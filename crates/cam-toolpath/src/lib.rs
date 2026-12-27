@@ -53,6 +53,7 @@ mod joined;
 pub use grow::moved_right;
 pub mod keep_clear;
 pub(crate) mod landing;
+pub use landing::down_on_stock;
 pub mod link;
 mod middle;
 pub mod offset;
@@ -70,6 +71,7 @@ pub mod rough3d;
 mod sides;
 pub mod slot;
 pub mod steer;
+pub mod stock_beside;
 mod tabs;
 pub mod thread;
 pub mod trace;
@@ -300,6 +302,20 @@ impl Cutter {
         {
             return Err(ToolpathError::TaperedTool { tool: tool.id.clone(), number: tool.number });
         }
+        Cutter::at_the_end(tool)
+    }
+
+    /// The cutter of `tool` for `strategy`. A dovetail mill goes along a contour by its end, where
+    /// it is widest: no wall is cut by more than that. Everywhere else as [`Cutter::of`].
+    fn along(tool: &Tool, strategy: &Strategy) -> Result<Cutter, ToolpathError> {
+        if tool.kind == solidcraft_cam_model::ToolKind::DovetailMill && matches!(strategy, Strategy::Contour2d { .. }) {
+            return Cutter::at_the_end(tool);
+        }
+        Cutter::of(tool)
+    }
+
+    /// The size of the tool's end, whatever its sides do above it.
+    fn at_the_end(tool: &Tool) -> Result<Cutter, ToolpathError> {
         let r = tool.diameter / 2.0;
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
@@ -569,8 +585,8 @@ fn has_picks(op: &Operation) -> bool {
         | Strategy::Adaptive2d { faces: picks, .. }
         | Strategy::Drill { holes: picks, .. }
         | Strategy::ThreadMill { holes: picks, .. }
-        | Strategy::Bore { holes: picks, .. }
-        | Strategy::Trace { curves: picks, .. } => !picks.is_empty(),
+        | Strategy::Bore { holes: picks, .. } => !picks.is_empty(),
+        Strategy::Trace { curves, sketch_curves, .. } => !curves.is_empty() || !sketch_curves.is_empty(),
         _ => false,
     }
 }
@@ -982,7 +998,7 @@ fn made<K: Regions>(
         let over_holes = geometry.bore_material_top.filter(|_| matches!(strategy, Strategy::Bore { internal: true, .. }));
         feeds.feed_plane = feed_plane(passes, over_holes.or_else(|| stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok()));
     }
-    let cutter = Cutter::of(tool)?;
+    let cutter = Cutter::along(tool, strategy)?;
     let mut findings = Vec::new();
     // Whether the strategy placed cutter compensation leads for a compensation at the control;
     // elsewhere such an operation is cut as Computer and named (George's go-through rule).
@@ -1091,7 +1107,25 @@ fn made<K: Regions>(
                     let (moves, found) = match direction {
                         FaceDirection::AlongX => along_x()?,
                         FaceDirection::AlongY => along_y()?,
-                        FaceDirection::Automatic => face::quicker(along_x()?, along_y()),
+                        FaceDirection::Automatic => {
+                            let x = along_x()?;
+                            // What each way could not be kept off is told for the way used alone.
+                            let lost_x = surroundings.take_not_kept();
+                            let y = match along_y() {
+                                Ok(y) => Some(y).filter(|y| face::along_y_is_better(&x, y)),
+                                Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+                                // Along X then: it could be made.
+                                Err(_) => None,
+                            };
+                            match y {
+                                Some(y) => y,
+                                None => {
+                                    surroundings.take_not_kept();
+                                    surroundings.put_not_kept(lost_x);
+                                    x
+                                }
+                            }
+                        }
                     };
                     findings.extend(found);
                     moves
@@ -1113,9 +1147,19 @@ fn made<K: Regions>(
         // Only the picked edges, as open chains (Verify Vera, 2026-12-20); picks that closed a
         // whole loop come as `regions`, and those with their air inside as `openings` (a hole):
         // each is cut round as a closed contour on its own air side (Verify Vera on #577).
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain: true, full_passes, .. }
-            if !geometry.open_chains.is_empty() || !(geometry.openings.is_empty() || geometry.regions.is_empty()) =>
-        {
+        Strategy::Contour2d {
+            passes,
+            side,
+            stepovers,
+            finish_passes,
+            finish_stepover,
+            tabs,
+            entry,
+            open_chain: true,
+            spring_pass,
+            full_passes,
+            ..
+        } if !geometry.open_chains.is_empty() || !(geometry.openings.is_empty() || geometry.regions.is_empty()) => {
             let keep = fixtures.map(|fx| fixtures::KeepOut::new(fx, tool, passes));
             let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
             let passes = lifted.as_ref().unwrap_or(passes);
@@ -1139,7 +1183,7 @@ fn made<K: Regions>(
                     &run,
                     keep.as_ref(),
                     remaining,
-                    *full_passes,
+                    contour::Laps { full_passes: *full_passes, repeat_finish: *spring_pass },
                     Some(&beside),
                     &feeds,
                     stop,
@@ -1209,7 +1253,7 @@ fn made<K: Regions>(
                     keep.as_ref(),
                     comp.as_ref(),
                     remaining,
-                    *full_passes,
+                    contour::Laps { full_passes: *full_passes, repeat_finish: *spring_pass },
                     &feeds,
                     stop,
                 );
@@ -1231,7 +1275,7 @@ fn made<K: Regions>(
             }
             moves
         }
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, full_passes, .. } => {
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, spring_pass, full_passes, .. } => {
             let comp = comp::Comp::of(op.compensation, passes, cutter.radius);
             comp_placed = true;
             let entry = entry.map(|p| {
@@ -1293,7 +1337,7 @@ fn made<K: Regions>(
                 keep.as_ref(),
                 comp.as_ref(),
                 remaining,
-                *full_passes,
+                contour::Laps { full_passes: *full_passes, repeat_finish: *spring_pass },
                 &feeds,
                 stop,
             )?;

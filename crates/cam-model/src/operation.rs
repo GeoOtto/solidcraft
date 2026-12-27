@@ -302,6 +302,10 @@ pub enum Strategy {
         /// Older files and the default: none, every loop on `side`. Left out of the file when empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sides: Vec<LoopSide>,
+        /// The last finishing pass is run a second time at the same size (with no finishing pass,
+        /// the one on the edge). Left out of the file when false, as in older files.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        spring_pass: bool,
         /// Every roughing pass runs its whole length, over stock and air alike. False (older
         /// files and the default): with two or more, each is cut only where stock stands. Left
         /// out of the file when false.
@@ -498,9 +502,13 @@ pub enum Strategy {
     /// into chains, at each depth from `passes.top` to `passes.bottom` by `passes.stepdown`.
     /// `axial_offset` lowers the tip further (mm; negative raises it). `chamfer` puts a chamfer
     /// mill's flank on the curve at `width`, the tip `tip_offset` below it, as `Chamfer2d`.
-    /// Same plan.
+    /// Same plan. `sketch_curves` are the sketch lines and texts it follows beside them (left out
+    /// of the file when empty; older files have none).
     Trace {
+        #[serde(default)]
         curves: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sketch_curves: Vec<SketchCurves>,
         passes: Passes,
         #[serde(default)]
         axial_offset: f64,
@@ -965,6 +973,17 @@ pub enum CutDirection {
     Conventional,
     /// Both ways, the tool staying down between passes where it can.
     Both,
+}
+
+/// The curves a trace follows in one sketch of the design.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SketchCurves {
+    /// The sketch, by its feature id.
+    pub sketch: u64,
+    /// The ids in it of the curves and of whole texts (a text by the id of its link, so it is
+    /// followed when its words change). Empty: every line drawn in the sketch but construction.
+    #[serde(default)]
+    pub curves: Vec<String>,
 }
 
 /// A trace's chamfer: the chamfer's width on the curve and how far the tool's tip goes below
@@ -1567,7 +1586,7 @@ impl Strategy {
     #[must_use]
     pub fn contour_on(&self, on: Side, picks: Vec<String>) -> Option<Strategy> {
         let mut one = self.clone();
-        let Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, sides, .. } = &mut one else { return None };
+        let Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, spring_pass, sides, .. } = &mut one else { return None };
         *edges = picks;
         *side = on;
         sides.clear();
@@ -1575,6 +1594,7 @@ impl Strategy {
             passes.radial_stock_to_leave = 0.0;
             *stepovers = 1;
             *finish_passes = 0;
+            *spring_pass = false;
         }
         Some(one)
     }

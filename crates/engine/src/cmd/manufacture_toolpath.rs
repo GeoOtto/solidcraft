@@ -40,6 +40,7 @@ use solidcraft_cam_toolpath::fit::{outline_length, tool_fit};
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{self, Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::remaining::Remaining;
+use solidcraft_cam_toolpath::stock_beside::StockShape;
 use solidcraft_cam_toolpath::thread::ThreadHole;
 /// What a thread mill cuts when no depth is typed, for the form that shows it.
 pub use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH, PROFILE_ANGLE_TOLERANCE_DEG};
@@ -765,6 +766,32 @@ pub struct PicksRead {
     /// The tabs a 2D Contour round these picks starts with ([`Tabs::starting`]): by the height of
     /// the tallest part body picked on, and the longest outline picked. `None`: another operation.
     pub tabs: Option<Tabs>,
+    /// The raw stock standing beside the edges a 2D Contour goes round the outside of (mm, the most
+    /// anywhere, square to them): what [`rough_passes`](solidcraft_cam_toolpath::stock_beside::rough_passes)
+    /// counts its roughing passes from. `None` where it isn't known, or something before it may have
+    /// cut there.
+    pub stock_beside: Option<f64>,
+}
+
+/// Whether a contour in place `oi` of `setup` meets the raw stock: nothing before it in the setup
+/// cuts beside the part. Taking the top down, holes, probing and marking don't.
+fn meets_raw_stock(setup: &Setup, oi: usize) -> bool {
+    setup.operations.iter().take(oi).filter(|o| !o.suppressed).all(|o| {
+        matches!(
+            o.kind.strategy(),
+            Some(
+                Strategy::Face { .. }
+                    | Strategy::Drill { .. }
+                    | Strategy::ThreadMill { .. }
+                    | Strategy::Bore { internal: true, .. }
+                    | Strategy::Trace { .. }
+                    | Strategy::Scribe { .. }
+                    | Strategy::Engrave(..)
+                    | Strategy::Probe(..)
+                    | Strategy::ManualNc(..)
+            )
+        )
+    })
 }
 
 /// What [`picks_fit`] reads, taken off the design so it can be worked out away from the window's
@@ -775,6 +802,7 @@ pub struct PicksFitJob {
     frame: Frame,
     tool: Tool,
     strategy: Strategy,
+    stock: Option<StockShape>,
 }
 
 /// The read [`picks_fit`] makes, not made yet. `None` where there is none to make.
@@ -791,23 +819,41 @@ pub fn begin_picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &s
     }?;
     let frame = Frame::of_operation(&setup.wcs, &unsaved(editing, tool, kind)).ok()?;
     let st = s.world_state().ok()?;
-    Some(PicksFitJob { st, bodies: setup.part_bodies.clone(), frame, tool: tool.clone(), strategy: strategy.clone() })
+    let oi = editing.and_then(|op| setup.operations.iter().position(|o| o.id == op)).unwrap_or(setup.operations.len());
+    let plane = match kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let contour = matches!(strategy, Strategy::Contour2d { .. });
+    let stock = if contour && meets_raw_stock(setup, oi) { StockShape::of(&setup.stock, plane.as_ref()) } else { None };
+    Some(PicksFitJob { st, bodies: setup.part_bodies.clone(), frame, tool: tool.clone(), strategy: strategy.clone(), stock })
 }
 
 impl PicksFitJob {
     /// The answer; `None` as [`picks_fit`] says, or once `stop` is set.
     pub fn run(&self, stop: &AtomicBool) -> Option<PicksRead> {
-        fit_of(&self.st, &self.bodies, &self.frame, &self.tool, &self.strategy, stop)
+        fit_of(&self.st, &self.bodies, &self.frame, &self.tool, &self.strategy, self.stock.as_ref(), stop)
     }
 }
 
-fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strategy: &Strategy, stop: &AtomicBool) -> Option<PicksRead> {
+fn fit_of(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    tool: &Tool,
+    strategy: &Strategy,
+    stock: Option<&StockShape>,
+    stop: &AtomicBool,
+) -> Option<PicksRead> {
     let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } | Strategy::Contour2d { passes, .. }) = strategy else {
         return None;
     };
     // Each area with the side its tool is on, and the heights its open sides are read at.
     let mut areas: Vec<(Region2, Side, Option<f64>)> = Vec::new();
     let mut tabs = None;
+    // The most stock beside the edges cut round the outside, once there is one.
+    let mut beside: Option<f64> = None;
+    let mut more = |mm: f64| beside = Some(beside.map_or(mm, |most: f64| most.max(mm)));
     let starting_tabs = |used: &[String], loops: &mut dyn Iterator<Item = &Region2>| {
         let tall = |id: &String| st.body(id).and_then(|b| span(b.edge_points().iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))));
         let plate = used.iter().filter_map(tall).map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
@@ -832,11 +878,18 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
                     // Whole loops picked with Open chain on are cut round, each on its own air side.
                     let read = edge_chains(st, bodies, frame, edges, *side, None).ok()?;
                     let round = if *side == Side::On { Side::On } else { Side::Outside };
+                    if let Some(stock) = stock {
+                        read.chains.iter().filter(|c| c.outside_area && !c.on).for_each(|c| more(stock.beside(&c.chain)));
+                        read.closed.iter().filter(|_| round == Side::Outside).for_each(|r| more(stock.round(&r.outer)));
+                    }
                     areas.extend(read.closed.into_iter().map(|r| (r, round, None)));
                     areas.extend(read.closed_openings.into_iter().map(|r| (r, Side::Inside, None)));
                     used.extend(read.used);
                 } else {
                     let read = edge_loops(st, bodies, frame, edges, true).ok()?;
+                    if let Some(stock) = stock.filter(|_| *side == Side::Outside) {
+                        read.loops.iter().for_each(|(r, _, _)| more(stock.round(&r.outer)));
+                    }
                     areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
                     used.extend(read.used);
                 }
@@ -861,7 +914,7 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
         let one = tool_fit(&Solidcore, region, *side, tool.diameter / 2.0, passes.radial_stock_to_leave, &open, quit).ok()?;
         fit = fit.with(one);
     }
-    (fit.pockets > 0 || tabs.is_some()).then_some(PicksRead { fit, tabs })
+    (fit.pockets > 0 || tabs.is_some() || beside.is_some()).then_some(PicksRead { fit, tabs, stock_beside: beside })
 }
 
 /// How close beside a floor (mm) [`walls_beside`] looks for the part's walls.
@@ -1721,8 +1774,18 @@ fn edge_chains_read(
                 && !or_left_out!(meets(&outer, above))
                 && or_left_out!(meets(&inner, own_below))
                 && or_left_out!(meets(&outer, own_below));
-            if smooth {
-                for width in CHAIN_LOOK {
+            // The picked body alone has metal over and under the edge on both sides: a wall that
+            // leans out over the floor at its foot, as a dovetail's does. Further out the floor's
+            // side shows its air.
+            let leaning = !one_side
+                && left == right
+                && or_left_out!(meets(&inner, own_above))
+                && or_left_out!(meets(&outer, own_above))
+                && or_left_out!(meets(&inner, own_below))
+                && or_left_out!(meets(&outer, own_below));
+            if smooth || leaning {
+                // A lean shows at once: what answers far out is something else.
+                for width in CHAIN_LOOK.into_iter().filter(|w| smooth || *w < CHAIN_FAR) {
                     // By the edge's own two sides: a floor narrower than the strip would give what
                     // lies past it to the other side, and the air would be read there.
                     let Some((inner, outer)) = sides_of(&segs, width).or_else(|| strips(&area, &segs, width).ok().flatten()) else { continue };
@@ -4114,7 +4177,12 @@ fn geometry(
                 }
             }
         }
-        Strategy::Trace { curves, .. } => {
+        Strategy::Trace { curves, sketch_curves, .. } => {
+            let (paths, left) = super::manufacture_trace::sketch_paths(st, frame, sketch_curves);
+            g.paths.extend(paths);
+            for (reference, why) in left {
+                leave_out(&reference, why);
+            }
             for reference in curves {
                 match locate(st, bodies, reference, RefKind::Edge).and_then(|(b, i)| Ok((level_edge(frame, b, i, reference)?, b.name.clone()))) {
                     Ok((seg, body)) => {
@@ -5973,6 +6041,7 @@ fn key_with(
         solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
     }
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    super::manufacture_trace::sketch_key(s, &op).hash(&mut h);
     // A tool break check reads the tool of the operation before it.
     if is_break_check(&op) {
         let before = tool_before(mfg, setup, oi);
@@ -7810,6 +7879,7 @@ fn strategy_toolpath(
                     heights_said = deep.is_some() || lifted.is_some();
                     raw.findings.extend(deep.into_iter().chain(lifted));
                 }
+                raw.findings.extend(straight_into_stock(strategy, tool, left.as_ref(), (cut_setup, oi, work_plane), &raw.moves, quit)?);
                 if let Some(tops) = tops
                     && !matches!(strategy, Strategy::Drill { .. })
                     && let Ok(feeds) = solidcraft_cam_toolpath::Feeds::of(op, tool)
@@ -7904,6 +7974,50 @@ fn stock_read(ends: &ProcessEnds, setup: &str, skipped: &[(String, String)]) -> 
     ends.after_setup(setup)?.fingerprint().hash(&mut h);
     skipped.hash(&mut h);
     Some(h.finish())
+}
+
+/// Where a pocket's or a 2D adaptive's tool comes straight down into stock, the deepest such place:
+/// told on what the operations before it (operation `oi` of `setup`) left, or on the raw stock while
+/// none of them may have opened a way in. Nothing is said where one may have and it can't be read here.
+fn straight_into_stock(
+    strategy: &Strategy,
+    tool: &Tool,
+    left: Option<&super::manufacture_surface::StockLeft<'_>>,
+    (setup, oi, work_plane): (&Setup, usize, Option<([f64; 3], [f64; 3], [f64; 3])>),
+    moves: &[Move],
+    stop: solidcraft_cam_toolpath::Stop,
+) -> std::result::Result<Option<Finding>, String> {
+    let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. }) = strategy else { return Ok(None) };
+    let radius = 0.5 * tool.diameter.max(0.0);
+    let hit = match left {
+        Some(l) => {
+            // A sliver already cut away may still show at a wall.
+            let radius = (radius - 3.0 * l.wall_skin()).max(0.5 * radius);
+            solidcraft_cam_toolpath::down_on_stock(moves, radius, l.floor_skin(), &|q| l.top_near(q[0], q[1], 0.0).ok().flatten(), stop)
+        }
+        None if setup.operations.iter().take(oi).any(super::manufacture_over_stock::opens) => return Ok(None),
+        None => {
+            let stock = &setup.stock;
+            let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(stock, work_plane.as_ref()) else { return Ok(None) };
+            // What came before took the top down to this one's, at least.
+            let top = if oi > 0 { hi[2].min(passes.top) } else { hi[2] };
+            let round = match stock {
+                Stock::Cylinder { center, radius, .. } if work_plane.is_none() => Some((*center, 0.0, *radius)),
+                Stock::Tube { center, inner_radius, outer_radius, .. } if work_plane.is_none() => Some((*center, *inner_radius, *outer_radius)),
+                _ => None,
+            };
+            let stands = |q: [f64; 2]| {
+                let inside = match round {
+                    Some((c, from, to)) => (from..=to).contains(&(q[0] - c[0]).hypot(q[1] - c[1])),
+                    None => (0..2).all(|k| lo[k] <= q[k] && q[k] <= hi[k]),
+                };
+                inside.then_some(top)
+            };
+            solidcraft_cam_toolpath::down_on_stock(moves, radius, 0.0, &stands, stop)
+        }
+    };
+    let hit = hit.map_err(|e| if matches!(e, solidcraft_cam_toolpath::ToolpathError::Cancelled) { STOPPED.to_string() } else { e.to_string() })?;
+    Ok(hit.map(|(at, depth)| Finding { at, kind: FindingKind::StraightIntoStock { depth, no_ramp: passes.ramp_angle.is_none() } }))
 }
 
 /// The stock a 2D operation's heights must clear: what the operations before it left (`left`),

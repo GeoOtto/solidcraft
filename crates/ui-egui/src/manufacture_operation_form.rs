@@ -741,6 +741,10 @@ pub struct OperationForm {
     pub contour_open_chain: bool,
     /// Contour: roughing passes run their whole length instead of only where stock stands.
     pub contour_full_passes: bool,
+    /// 2D contour: the last finishing pass once more. Its own box: the shop's starting value is for bores.
+    pub contour_spring_pass: bool,
+    /// Trace: the sketch lines and texts it follows beside the picked edges.
+    pub trace_sketch: Vec<solidcraft_engine::doc::manufacture::model::SketchCurves>,
     /// How deep a Face's last pass is (0: as deep as the others).
     pub face_finish_depth: String,
     /// Which way a Face's passes run.
@@ -1304,6 +1308,8 @@ impl OperationForm {
             face_ends_tool: 0.0,
             contour_open_chain: false,
             contour_full_passes: false,
+            contour_spring_pass: false,
+            trace_sketch: Vec::new(),
             face_finish_depth: len(0.0),
             face_direction: FaceDirection::Automatic,
             open_chain_set: false,
@@ -1634,9 +1640,11 @@ impl OperationForm {
                 entry,
                 open_chain,
                 sides,
+                spring_pass,
                 full_passes,
             } => {
                 self.contour_full_passes = *full_passes;
+                self.contour_spring_pass = *spring_pass;
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
                 self.open_chain_set = true;
@@ -1690,7 +1698,8 @@ impl OperationForm {
                 self.spring_pass = *spring_pass;
                 self.bore_direction = BORE_DIRECTIONS.iter().position(|d| d == direction).unwrap_or(0);
             }
-            Strategy::Trace { curves, passes, axial_offset, chamfer } => {
+            Strategy::Trace { curves, sketch_curves, passes, axial_offset, chamfer } => {
+                self.trace_sketch = sketch_curves.clone();
                 self.geometry = curves.clone();
                 self.read_passes(doc, passes);
                 self.axial_offset = len(*axial_offset);
@@ -3097,6 +3106,7 @@ impl OperationForm {
                     tabs: self.contour_tabs.tabs(|text| self.eval(doc, text, ValueKind::Length))?,
                     entry: self.contour_entry,
                     open_chain: self.contour_open_chain,
+                    spring_pass: self.contour_spring_pass,
                     full_passes: self.contour_full_passes,
                 }
             }
@@ -3152,6 +3162,7 @@ impl OperationForm {
                 };
                 Strategy::Trace {
                     curves: geometry,
+                    sketch_curves: self.trace_sketch.clone(),
                     passes: passes()?,
                     axial_offset: self
                         .eval(doc, &self.axial_offset, ValueKind::Length)

@@ -935,8 +935,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             Ok(())
         }
-        Strategy::Trace { curves, passes, axial_offset, chamfer } => {
+        Strategy::Trace { curves, sketch_curves, passes, axial_offset, chamfer } => {
             refs("curves", curves)?;
+            if sketch_curves.len() > 10_000 {
+                return Err("`sketch_curves` names too many sketches".into());
+            }
+            sketch_curves.iter().try_for_each(|s| refs("sketch_curves.curves", &s.curves))?;
             check_passes(passes)?;
             length("axial_offset", *axial_offset)?;
             if let Some(c) = chamfer {
@@ -1954,6 +1958,7 @@ mod tests {
             entry: None,
             open_chain: false,
             sides: given,
+            spring_pass: false,
             full_passes: false,
         };
         assert_eq!(check_strategy(&c(vec![])), Ok(()));
@@ -1982,6 +1987,7 @@ mod tests {
             entry,
             open_chain: false,
             sides: vec![],
+            spring_pass: false,
             full_passes: false,
         };
         assert_eq!(check_strategy(&c(None)), Ok(()));
@@ -2479,6 +2485,7 @@ mod tests {
         }
         let trace = |axial_offset: f64, chamfer: Option<solidcraft_cam_model::TraceChamfer>| Strategy::Trace {
             curves: vec!["sketch1::line2".into()],
+            sketch_curves: vec![],
             passes: passes(),
             axial_offset,
             chamfer,
@@ -2488,7 +2495,10 @@ mod tests {
         assert!(check_strategy(&trace(f64::INFINITY, None)).is_err());
         assert!(check_strategy(&trace(0.0, Some(TraceChamfer { width: 0.0, tip_offset: 0.1 }))).is_err());
         assert!(check_strategy(&trace(0.0, Some(TraceChamfer { width: 0.5, tip_offset: -0.1 }))).is_err());
-        assert!(check_strategy(&Strategy::Trace { curves: vec![" ".into()], passes: passes(), axial_offset: 0.0, chamfer: None }).is_err());
+        assert!(
+            check_strategy(&Strategy::Trace { curves: vec![" ".into()], sketch_curves: vec![], passes: passes(), axial_offset: 0.0, chamfer: None })
+                .is_err()
+        );
     }
 
     #[test]

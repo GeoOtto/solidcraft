@@ -281,6 +281,7 @@ fn contour_hears_stop() {
         tabs: None,
         entry: None,
         sides: vec![],
+        spring_pass: false,
         full_passes: false,
     };
     both("contour outside", st(Side::Outside, 20), &mill(), &of_regions());
@@ -316,7 +317,7 @@ fn wave() -> Geometry {
 #[test]
 fn slot_and_trace_hear_stop() {
     both("slot", Strategy::Slot { edges: vec![], passes: passes() }, &mill(), &wave());
-    both("trace", Strategy::Trace { curves: vec![], passes: passes(), axial_offset: 0.0, chamfer: None }, &mill(), &wave());
+    both("trace", Strategy::Trace { curves: vec![], sketch_curves: vec![], passes: passes(), axial_offset: 0.0, chamfer: None }, &mill(), &wave());
 }
 
 #[test]

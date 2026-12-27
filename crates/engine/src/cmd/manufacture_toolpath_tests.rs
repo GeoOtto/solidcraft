@@ -46,6 +46,11 @@ pub(crate) fn passes(top: f64, bottom: f64) -> Value {
            "axial_stock_to_leave": 0.0, "clearance_height": top + 15.0, "retract_height": top + 5.0, "ramp_angle": null, "lead_radius": 0.0})
 }
 
+/// The kinds of the findings of the first toolpath `generated`.
+fn kinds_said(generated: &Value) -> Vec<&str> {
+    generated["generated"][0]["findings"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap()).collect()
+}
+
 /// A 60 x 40 x 20 plate from the origin up, with a 20 x 20 pocket 5 deep at (10..30, 10..30) and
 /// a 6 mm hole 10 deep at (45, 20). One setup with stock 1 mm above it, and one end mill.
 pub(crate) fn plate() -> (Session, String) {
@@ -681,7 +686,7 @@ fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_chang
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert_eq!(g["generated"][0]["reused"], json!(false));
     let stats = &g["generated"][0]["stats"];
-    assert_eq!(g["generated"][0]["findings"], json!([]), "a plain pocket reports nothing");
+    assert_eq!(kinds_said(&g), ["straight_into_stock"], "a plain pocket with no ramp says how it comes in");
     assert!((stats["z_min"].as_f64().unwrap() - 15.0).abs() < 1e-9, "{stats}");
     assert!(stats["cutting_length"].as_f64().unwrap() > 0.0);
     let took = stats["generate_time_s"].as_f64().unwrap();
@@ -1078,7 +1083,10 @@ fn one_operations_stop_stops_it_alone() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
     let a = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
-    let b = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
+    // Ramped in, so it doesn't go by the stock the other leaves.
+    let mut ramped = passes(20.0, 16.0);
+    ramped["ramp_angle"] = json!(0.05);
+    let b = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": ramped}));
     let stops = [AtomicBool::new(true), AtomicBool::new(false)];
     let done = begin_generate_operations(&s, &[a.clone(), b.clone()]).unwrap().run_each(&stops, &|_, _| {});
     assert_eq!(done.stopped, vec![a.clone()]);
@@ -1171,7 +1179,12 @@ fn two_threads_asking_for_one_toolpath_at_once_make_it_once() {
 fn a_new_clearance_on_the_setup_makes_only_the_toolpaths_that_follow_it_again() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
-    let mut pocket = |bottom: f64| add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, bottom)}));
+    // Ramped in: one that comes straight down goes by the stock the ones before it left.
+    let mut pocket = |bottom: f64| {
+        let mut p = passes(20.0, bottom);
+        p["ramp_angle"] = json!(0.05);
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}))
+    };
     let (follows, own) = (pocket(15.0), pocket(16.0));
     // One with its own that starts from the holes drills before it left, which follow the setup's.
     run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0)]}));
@@ -3606,6 +3619,82 @@ fn a_trace_follows_picked_straight_and_round_edges() {
     assert!(geometry_of(&s, &sloped).is_err());
 }
 
+/// A trace of a sketch's lines and text, from the front and from the back of its plane: every
+/// path lies on the curve it was picked as, a text is one pick, and a changed word makes the
+/// toolpath out of date.
+#[test]
+fn a_trace_follows_sketch_lines_and_text() {
+    use super::super::manufacture_trace::{trace_sketch_pick, trace_sketch_words};
+    use solidcraft_math::prelude::*;
+    let (mut s, setup) = plate();
+    // On the plate's top, and seen from below.
+    for (y_dir, z) in [([0, 1, 0], 20.0), ([0, -1, 0], 0.0)] {
+        run(&mut s, "sketch.create", json!({"plane": {"origin": [5, 5, z], "x_dir": [1, 0, 0], "y_dir": y_dir}, "name": "Marks"}));
+        run(&mut s, "sketch.line", json!({"points": [[0, 0], [20, 0], [20, 5]]}));
+        run(&mut s, "sketch.circle.center", json!({"center": [30, 10], "radius": 4}));
+        run(&mut s, "sketch.text", json!({"text": "OP 50", "at": [2, 12], "height": 6}));
+        run(&mut s, "sketch.finish", json!({}));
+        let sketch = s.world_state().unwrap().sketches.last().unwrap().feature;
+        let solved = |s: &Session| s.world_state().unwrap().sketch(sketch).unwrap().clone();
+        let marks = solved(&s);
+        let letter = marks.sketch.curves.iter().find(|c| c.link.is_some()).unwrap();
+        let line = marks.sketch.curves.iter().find(|c| c.link.is_none()).unwrap();
+        let pick = |id: &str| trace_sketch_pick(&s, &crate::Sel::ExternalSketchCurve { sketch, id: id.to_string() }).unwrap();
+        let (text, one) = (pick(&letter.id), pick(&line.id));
+        assert_eq!((text.0, Some(&text.1)), (sketch, letter.link.as_ref()), "a letter picks the whole text");
+        assert_eq!(one, (sketch, line.id.clone()));
+        assert_eq!(trace_sketch_words(&s, sketch, Some(&text.1)), Some((marks.name.clone(), Some("OP 50".to_string()))));
+        assert_eq!(trace_sketch_words(&s, sketch, Some(&one.1)), Some((marks.name.clone(), Some("line".to_string()))));
+        let trace = |curves: Value| json!({"kind": "three_axis", "strategy": "trace", "sketch_curves": [{"sketch": sketch, "curves": curves}], "passes": passes(20.0, 19.8)});
+        let whole = add_op(&mut s, &setup, trace(json!([])));
+        let words = add_op(&mut s, &setup, trace(json!([text.1])));
+        let both = add_op(&mut s, &setup, trace(json!([one.1, text.1, letter.id])));
+        let (all, of_text) = (geometry_of(&s, &whole).unwrap().paths, geometry_of(&s, &words).unwrap().paths);
+        assert_eq!(all.len(), marks.sketch.curves.iter().filter(|c| !c.construction).count());
+        assert_eq!(of_text.len(), marks.sketch.link_curves(&text.1).len());
+        assert_eq!(geometry_of(&s, &both).unwrap().paths.len(), of_text.len() + 1, "a letter picked with its text is followed once");
+        // Where the sketch's own points lie on the setup, less than .0003 in off a path.
+        let wcs = &s.doc.manufacture.setups[0].wcs;
+        let frame = Frame::of_wcs(wcs).unwrap();
+        for i in 0..marks.sketch.curves.len() {
+            for piece in marks.sketch.exact_pieces(i) {
+                for t in [0.0, 0.3, 0.7, 1.0] {
+                    let q = piece.point_at(t);
+                    let q = marks.plane.origin + marks.plane.x * q.x + marks.plane.y * q.y;
+                    let q = frame.point_in([q.x, q.y, q.z]);
+                    let off = all.iter().flatten().map(|p| p.distance_to(Vec2::new(q[0], q[1]))).fold(f64::INFINITY, f64::min);
+                    assert!(off < 0.0076, "{off} at {q:?}");
+                }
+            }
+        }
+        let found = findings_of(&mut s, &words);
+        assert!(!cuts_at(&mut s, &words, 19.8).is_empty(), "{found:?}");
+        // Another text on the sketch leaves the toolpaths of this one and of the line as they are.
+        let alone = add_op(&mut s, &setup, trace(json!([one.1])));
+        run(&mut s, "cam.operation.generate", json!({"operation": alone}));
+        let old = |s: &Session| out_of_date_operations(s);
+        assert!(!old(&s).contains(&words) && !old(&s).contains(&alone));
+        run(&mut s, "sketch.edit", json!({"sketch": marks.name}));
+        run(&mut s, "sketch.text", json!({"text": "7", "at": [2, 30], "height": 4}));
+        run(&mut s, "sketch.finish", json!({}));
+        assert!(!old(&s).contains(&words) && !old(&s).contains(&alone), "another text is not this one");
+        for op in [whole, words, both, alone] {
+            run(&mut s, "cam.operation.delete", json!({"operation": op}));
+        }
+        run(&mut s, "timeline.delete", json!({"feature": marks.name}));
+    }
+    // A sketch standing up, and one that is gone, are left out with why.
+    run(&mut s, "sketch.create", json!({"plane": "XZ", "name": "Up"}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [20, 0]]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let up = s.world_state().unwrap().sketches.last().unwrap().feature;
+    let kind = json!({"kind": "three_axis", "strategy": "trace", "passes": passes(20.0, 19.8),
+        "sketch_curves": [{"sketch": up, "curves": []}, {"sketch": 9999, "curves": ["l1"]}]});
+    let op = add_op(&mut s, &setup, kind);
+    let why = geometry_of(&s, &op).unwrap_err();
+    assert!(why.contains("not at right angles to the tool") && why.contains("no longer in the design"), "{why}");
+}
+
 /// George's go-through rule (Iggy, 2026-12-10: Bore and Trace as #331 made the others): a pick
 /// that can't be read is left out with a red finding and the rest is still cut.
 #[test]
@@ -5128,9 +5217,12 @@ fn a_zero_whose_picks_have_moved_rides_every_toolpath_as_a_finding_that_holds_po
     run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
     assert_eq!(s.doc.manufacture.setups[0].wcs.origin, [-2.0, -2.0, 21.0]);
     let floor = floor_face(&s);
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(-1.0, -6.0)}));
+    // Ramped in from the stock's top, so nothing else is said.
+    let mut p = passes(0.0, -6.0);
+    p["ramp_angle"] = json!(0.05);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}));
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    assert_eq!(g["generated"][0]["findings"], json!([]), "the picks still give the zero");
+    assert_eq!(kinds_said(&g), [""; 0], "the picks still give the zero");
 
     // The stock grows to 5 mm a side. Zero stays where it was stored; the corner it was picked
     // on is now 3 mm away in X and in Y, and every toolpath of the setup says so.
@@ -8118,6 +8210,31 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
     }
 }
 
+/// The form's number of roughing passes comes from the raw stock beside the picked edges: the whole
+/// outline or one edge of it, on the outside only, and only while nothing before it cuts there.
+#[test]
+fn the_picks_say_how_much_stock_stands_beside_them() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60.0, "width": 40.0, "height": 10.0, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let stock = json!({"kind": "box", "min": [-3.0, -2.0, -10.0], "max": [66.0, 44.0, 1.0]});
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
+    let edge = edge_where(&s, |p| p.z.abs() < 1e-6 && p.y.abs() < 1e-6);
+    let contour = |side: &str, open: bool| json!({"kind": "three_axis", "strategy": "contour2d", "edges": [&edge], "passes": passes(0.0, -10.0), "side": side, "open_chain": open});
+    let beside = |s: &Session, kind: Value| picks_fit(s, &setup, None, "T1", &serde_json::from_value(kind).unwrap()).and_then(|r| r.stock_beside);
+    let near = |found: Option<f64>, mm: f64| assert!(found.is_some_and(|f| (f - mm).abs() < 1e-6), "{found:?}, not {mm}");
+    near(beside(&s, contour("outside", false)), 6.0);
+    near(beside(&s, contour("outside", true)), 2.0);
+    assert_eq!(beside(&s, contour("inside", false)), None);
+    // A face before it leaves the sides alone, another contour doesn't.
+    let face = json!({"kind": "three_axis", "strategy": "face", "passes": passes(1.0, 0.0)});
+    add_op(&mut s, &setup, face);
+    near(beside(&s, contour("outside", false)), 6.0);
+    add_op(&mut s, &setup, contour("outside", false));
+    assert_eq!(beside(&s, contour("outside", false)), None);
+}
+
 /// The tabs a 2D Contour starts with, before Generate: a 48 x 18 x 1 in plate gets one about every
 /// 6 in of its 132 in outline, 10% of its thickness tall, and the small opening in it gets 4.
 #[test]
@@ -8324,7 +8441,8 @@ fn floors_at_one_height_read_the_part_once() {
     let (mut s, op) = plate_of_pockets(3, 2);
     SECTIONS_READ.with(|n| n.set(0));
     let found = findings_of(&mut s, &op);
-    assert!(found.is_empty(), "{found:?}");
+    // The holes aren't drilled in this setup.
+    assert!(found.iter().map(|(kind, _)| kind.as_str()).eq(["straight_into_stock"]), "{found:?}");
     assert_eq!(SECTIONS_READ.with(std::cell::Cell::get), 2);
     // Each pocket is cut to its floor, straight over its hole.
     let c = cuts_at(&mut s, &op, 50.0);
@@ -8486,6 +8604,128 @@ fn an_open_chain_on_the_foot_of_a_wall_is_cut() {
         let c = cuts_at(&mut s, &op, 8.0);
         let at = if foot < 19.0 { foot - 5.0 } else { foot + 5.0 };
         assert!(!c.is_empty() && c.iter().all(|p| (p[1] - at).abs() < 1e-6), "{foot}: {found:?} {c:?}");
+    }
+}
+
+/// A pocket or a 2D adaptive with no ramp says how deep it comes straight down into stock, unless a
+/// hole the tool fits was drilled there first. A face before it opens nothing, and a ramped one
+/// says nothing.
+#[test]
+fn a_pocket_that_comes_straight_down_into_stock_says_so_unless_a_hole_is_there() {
+    let said = |ramp: Value, strategy: &str, drilled: bool, faced: bool| {
+        let (mut s, setup) = plate();
+        let floor = floor_face(&s);
+        if faced {
+            add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+        }
+        let mut p = passes(20.0, 15.0);
+        p["ramp_angle"] = ramp;
+        let kind = json!({"kind": "three_axis", "strategy": strategy, "faces": [floor], "optimal_load": 1.0, "passes": p});
+        let op = add_op(&mut s, &setup, kind.clone());
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let deepest = |g: &Value| {
+            let all = g["generated"][0]["findings"].as_array().unwrap().clone();
+            all.iter().find(|f| f["kind"] == "straight_into_stock").map(|f| (f["depth"].as_f64().unwrap(), f["no_ramp"] == json!(true)))
+        };
+        if !drilled {
+            return deepest(&g);
+        }
+        // Everything where it came down cut away first, by the same pocket ramped in.
+        let mut ramped = kind.clone();
+        ramped["passes"]["ramp_angle"] = json!(0.05);
+        run(&mut s, "cam.operation.update", json!({"operation": op, "kind": ramped}));
+        let after = add_op(&mut s, &setup, kind);
+        let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        let made = g["generated"].as_array().unwrap().iter().find(|t| t["operation"] == json!(after)).unwrap().clone();
+        deepest(&json!({"generated": [made]}))
+    };
+    for strategy in ["pocket2d", "adaptive2d"] {
+        // From the raw top at 21, or the faced one at 20, to the first level at 17.5.
+        assert_eq!(said(json!(null), strategy, false, false), Some((3.5, true)), "{strategy}");
+        assert_eq!(said(json!(null), strategy, false, true), Some((2.5, true)), "{strategy}, faced");
+        // The ramp starts at the top it was given, under what was never faced.
+        assert_eq!(said(json!(0.05), strategy, false, false), Some((1.0, false)), "{strategy}, ramped from under the raw top");
+        assert_eq!(said(json!(0.05), strategy, false, true), None, "{strategy}, ramped");
+        assert_eq!(said(json!(null), strategy, true, false), None, "{strategy}, cut before");
+    }
+}
+
+/// A small tool that takes the corners a big one left comes down on the big one's floor, close beside
+/// its walls: the stock there, a grid cell fat sideways, is no stock it comes down into.
+#[test]
+fn a_small_tool_coming_down_beside_a_roughed_wall_is_not_said_to_hit_stock() {
+    for left_on in [0.0, 0.3] {
+        let (mut s, setup) = plate();
+        run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0)]}));
+        let floor = floor_face(&s);
+        let mut rough = passes(21.0, 15.0);
+        rough["ramp_angle"] = json!(0.05);
+        rough["radial_stock_to_leave"] = json!(left_on);
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": rough}));
+        let rest = |strategy: &str| {
+            let mut p = passes(21.0, 15.0);
+            p["stepover"] = json!(1.0);
+            let faces = if strategy == "adaptive3d" { json!([]) } else { json!([floor]) };
+            json!({"kind": "three_axis", "strategy": strategy, "faces": faces, "optimal_load": 0.6, "tolerance": 0.1,
+                   "rest": strategy == "adaptive3d", "passes": p})
+        };
+        for strategy in ["pocket2d", "adaptive2d", "adaptive3d"] {
+            let op = add_op_with(&mut s, &setup, "T2", rest(strategy));
+            let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+            let made = g["generated"].as_array().unwrap().iter().find(|t| t["operation"] == json!(op)).unwrap();
+            let found = made["findings"].as_array().unwrap();
+            assert!(!found.iter().any(|f| f["kind"] == "straight_into_stock"), "{strategy}, {left_on} left: {found:?}");
+            assert!(made["stats"]["cutting_length"].as_f64().unwrap() > 1.0, "{strategy} cuts: {made}");
+            run(&mut s, "cam.operation.delete", json!({"operation": op}));
+        }
+    }
+}
+
+/// The foot of a dovetail, its walls leaning out over the floor beside them: an open contour along
+/// it runs a dovetail cutter on the floor's side, and never an end mill into the overhang.
+#[test]
+fn an_open_chain_on_the_foot_of_a_dovetail_is_cut_from_the_floor() {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    let v = Vec3::new;
+    let base = solidcraft_kernel::box_solid(v(0.0, 0.0, 0.0), v(50.0, 60.0, 8.0)).unwrap();
+    let tenon = solidcraft_kernel::box_solid(v(0.0, 18.0, 8.0), v(50.0, 42.0, 14.0)).unwrap();
+    let tenon = solidcraft_kernel::chamfer(&tenon, &[v(25.0, 18.0, 8.0), v(25.0, 42.0, 8.0)], 4.0).unwrap();
+    let part = solidcraft_kernel::boolean(&base, &tenon, BoolOp::Union).unwrap().unwrap();
+    let text = solidcraft_kernel::step_export(&[&part], "look-alike").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Part.step");
+    std::fs::write(&path, &text).unwrap();
+    // The tenon's foot stands 4 mm in from its top: at y = 22 and y = 38.
+    for (foot, out) in [(22.0, -1.0), (38.0, 1.0)] {
+        let mut s = Session::default();
+        run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+        let name = s.world_state().unwrap().bodies[0].name.clone();
+        if name != "Part" {
+            run(&mut s, "body.rename", json!({"body": name, "name": "Part"}));
+        }
+        let mut dovetail = tool_of("D1", 2, "dovetail_mill", 16.0);
+        dovetail["flute_length"] = json!(5.0);
+        dovetail["shoulder_length"] = json!(20.0);
+        dovetail["shaft_diameter"] = json!(6.0);
+        dovetail["taper_angle"] = json!(std::f64::consts::FRAC_PI_4);
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1"), dovetail]}));
+        let around = json!({"side": 1.0, "top": 0.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let edge = edge_where(&s, |p| (p.y - foot).abs() < 1e-6 && (p.z - 8.0).abs() < 1e-6);
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(14.0, 8.0), "side": "outside", "open_chain": true});
+        let op = add_op_with(&mut s, &setup, "D1", kind.clone());
+        let found = findings_of(&mut s, &op);
+        assert!(!found.iter().any(|(k, _)| k == "pick_left_out"), "{foot}: {found:?}");
+        let c = cuts_at(&mut s, &op, 8.0);
+        let along: Vec<_> = c.iter().filter(|p| p[0] > 1.0 && p[0] < 49.0).collect();
+        assert!(c.iter().any(|p| (p[1] - (foot + 8.0 * out)).abs() < 1e-3), "{foot}: {found:?} {c:?}");
+        assert!(along.iter().all(|p| (p[1] - foot) * out > 8.0 - 1e-3), "{foot}: {along:?}");
+        // An end mill as long as the wall is high would cut the overhang off: kept out of it, or said.
+        let op = add_op(&mut s, &setup, kind);
+        let found = findings_of(&mut s, &op);
+        let c = cuts_at(&mut s, &op, 8.0);
+        assert!(c.iter().all(|p| p[0] < -4.0 || p[0] > 54.0 || (p[1] - foot) * out > 9.0 - 1e-2), "{foot}: {found:?} {c:?}");
     }
 }
 

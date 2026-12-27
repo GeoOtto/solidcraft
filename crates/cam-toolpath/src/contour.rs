@@ -104,6 +104,21 @@ pub fn contour_with<K: Regions>(
     Ok((path.finish(passes.clearance_height), log.findings()))
 }
 
+/// How a contour's passes are run, besides how many there are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Laps {
+    /// Every roughing pass goes its whole length, whatever stock is there.
+    pub full_passes: bool,
+    /// The pass that makes the wall is run once more at the full depth.
+    pub repeat_finish: bool,
+}
+
+impl From<bool> for Laps {
+    fn from(full_passes: bool) -> Self {
+        Self { full_passes, repeat_finish: false }
+    }
+}
+
 /// Contour moves with several passes (Fusion's "multiple stepovers" and "finishing passes"):
 /// at every depth, `stepovers` roughing passes `passes.stepover` apart, working in toward the
 /// edge; then, at the final depth only, `finish_passes` passes `finish_stepover` apart, the last
@@ -189,7 +204,7 @@ pub fn contour_passes<K: Regions>(
 ///
 /// The finishing passes go round at the full depth, or, where the wall is deeper than the tool's
 /// `flutes` (mm; `None`: not known), at as few even depths as stay within them, each pass all the
-/// way down before the next ([`crate::flute_levels`]).
+/// way down before the next ([`crate::flute_levels`]). A repeat is one more of the last.
 #[allow(clippy::too_many_arguments)]
 pub fn contour_passes_around<K: Regions>(
     kernel: &K,
@@ -206,13 +221,14 @@ pub fn contour_passes_around<K: Regions>(
     keep: Option<&KeepOut>,
     comp: Option<&Comp>,
     remaining: Option<&dyn Remaining>,
-    full_passes: bool,
+    laps: impl Into<Laps>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let Laps { full_passes, repeat_finish } = laps.into();
     // One roughing pass is not trimmed: only what steps in toward the edge.
     let mut remaining = remaining.filter(|_| stepovers > 1);
-    if stepovers == 1 && finish_passes == 0 && tabs.is_none() && entry.is_none() && keep.is_none() {
+    if stepovers == 1 && finish_passes == 0 && !repeat_finish && tabs.is_none() && entry.is_none() && keep.is_none() {
         return contour_with(kernel, regions, cutter, side, passes, feeds, comp, stop);
     }
     check_passes(passes)?;
@@ -236,7 +252,10 @@ pub fn contour_passes_around<K: Regions>(
     let finish_band = f64::from(finish_passes) * finish_stepover;
     // Stock left by each pass, outermost first.
     let rough: Vec<f64> = (0..stepovers).rev().map(|k| stock + finish_band + f64::from(k) * passes.stepover).collect();
-    let finish: Vec<f64> = (0..finish_passes).rev().map(|j| stock + f64::from(j) * finish_stepover).collect();
+    let mut finish: Vec<f64> = (0..finish_passes).rev().map(|j| stock + f64::from(j) * finish_stepover).collect();
+    if repeat_finish {
+        finish.push(stock);
+    }
     let levels = depth_levels(passes)?;
     // The centre loops of every pass, the same at each depth; a pass inside that vanishes or
     // splits is dropped (None) and named once.
@@ -280,6 +299,10 @@ pub fn contour_passes_around<K: Regions>(
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
     }
     let finish_lead = |left: f64| {
+        // The pass on the edge once more: its own lead is cut already.
+        if finish_passes == 0 {
+            return passes.lead_radius;
+        }
         let room = (cleared - left).max(0.0);
         let lead = passes.lead_radius.min(lead_in_room(room, cutter.radius + left));
         if lead > MIN_LEAD { lead } else { 0.0 }

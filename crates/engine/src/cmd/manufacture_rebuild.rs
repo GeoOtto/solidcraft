@@ -1633,6 +1633,7 @@ pub(super) fn rebuild(
                 entry: None,
                 open_chain,
                 sides,
+                spring_pass: false,
                 full_passes: false,
             }
         }

@@ -1,6 +1,6 @@
 {
   "en": {
     "ui.cam.finding.straight_into_stock": "Comes straight down into stock here, {depth} deep. Drill there first; don't run it as it is.",
-    "ui.cam.finding.straight_into_stock_no_ramp": "Comes straight down into stock here, {depth} deep: no ramp is set and there is no open way in. Drill there first or set a ramp angle."
+    "ui.cam.finding.straight_into_stock_no_ramp": "Comes straight down into stock here, {depth} deep: no ramp is set. Drill there first or set a ramp angle."
   }
 }

@@ -237,6 +237,54 @@ const SKIN: f64 = 0.25;
 /// Most halvings that find how high the stock stands under the tool.
 const HALVINGS: usize = 8;
 
+/// The worst way straight down in `moves` that ends in stock, as [`into_stock`] finds it, for a
+/// caller that knows how high the stock stood over a point before them: `standing` (`None`: none
+/// there). The bottom of the way down, and how high stock stood over it.
+///
+/// # Errors
+/// [`ToolpathError::Cancelled`] when `stop` is raised.
+pub fn down_on_stock(
+    moves: &[Move],
+    radius: f64,
+    skin: f64,
+    standing: &dyn Fn([f64; 2]) -> Option<f64>,
+    stop: Stop,
+) -> Result<Option<([f64; 3], f64)>, ToolpathError> {
+    let mut worst: Option<([f64; 3], f64)> = None;
+    if !(radius > 0.0 && radius.is_finite()) {
+        return Ok(worst);
+    }
+    let skin = skin.max(SKIN);
+    let mut cut: Vec<Fed> = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    let mut coming = moves.iter().filter(|m| !m.kind.is_marker()).peekable();
+    while let Some(m) = coming.next() {
+        let to = m.to;
+        let Some(p) = at.replace(to) else { continue };
+        let straight = |a: [f64; 3], b: [f64; 3]| a[0] == b[0] && a[1] == b[1] && b[2] < a[2];
+        if straight(p, to) && !coming.peek().is_some_and(|n| straight(to, n.to)) {
+            stop.check()?;
+            let near: Vec<&Fed> = cut.iter().filter(|(a, b, _)| apart([to[0], to[1]], *a, *b) <= 2.0 * radius).collect();
+            let least = to[2] + worst.map_or(skin, |w| w.1.max(skin));
+            // How high stock stands over each point, less what the moves so far took of it.
+            let mut over: Vec<f64> = end_points(solidcraft_math::Vec2::new(to[0], to[1]), radius)
+                .map(|q| [q.x, q.y])
+                .filter(|q| !near.iter().any(|(a, b, high)| *high <= least && apart(*q, *a, *b) <= radius))
+                .filter_map(|q| {
+                    let stood = standing(q)?;
+                    Some(near.iter().filter(|(a, b, _)| apart(q, *a, *b) <= radius).fold(stood, |least, (_, _, high)| least.min(*high)))
+                })
+                .collect();
+            over.sort_by(|a, b| b.total_cmp(a));
+            if let Some(high) = over.get(HITS - 1).filter(|high| **high > least) {
+                worst = Some((to, high - to[2]));
+            }
+        }
+        feed_along(&m.kind, p, to, radius, &mut cut);
+    }
+    Ok(worst)
+}
+
 /// The worst place the tool comes straight down into stock ([`into_stock`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct IntoStock {
@@ -481,6 +529,27 @@ mod tests {
             assert!(down(2.6).is_some_and(|hit| hit.depth == 5.0));
             assert_eq!(down(0.5), None);
         }
+    }
+
+    /// The same told by heights: solid block, its edge, and a floor cut before it by the same moves.
+    #[test]
+    fn a_way_down_on_stock_is_found_by_its_height_too() {
+        let block = |q: [f64; 2]| (q[0] >= -9.0).then_some(0.0);
+        let down = |moves: &[Move]| down_on_stock(moves, 5.0, 0.0, &block, Stop::NEVER).unwrap();
+        let go = |x: f64, z: f64| [mv(MoveKind::Rapid, [x, 30.0, 10.0], 0.0), mv(MoveKind::Linear, [x, 30.0, z], 100.0)];
+        assert_eq!(down(&go(20.0, -5.0)), Some(([20.0, 30.0, -5.0], 5.0)));
+        assert!(down(&go(-11.4, -5.0)).is_some());
+        assert_eq!(down(&go(-13.5, -5.0)), None);
+        assert_eq!(down(&go(20.0, 0.0)), None);
+        // Down once, along, and down again on the floor that left: the first is the only one, and a
+        // deeper second level goes in from that floor.
+        let mut moves = go(20.0, -5.0).to_vec();
+        moves.push(mv(MoveKind::Linear, [40.0, 30.0, -5.0], 100.0));
+        moves.push(mv(MoveKind::Rapid, [40.0, 30.0, 10.0], 0.0));
+        moves.extend(go(30.0, -5.0));
+        assert_eq!(down(&moves), Some(([20.0, 30.0, -5.0], 5.0)));
+        moves.push(mv(MoveKind::Linear, [30.0, 30.0, -12.0], 100.0));
+        assert_eq!(down(&moves), Some(([30.0, 30.0, -12.0], 7.0)));
     }
 
     /// Ways down beside the block ask for its stock once, however many heights they end at.

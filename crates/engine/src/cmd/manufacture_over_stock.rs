@@ -8,7 +8,7 @@
 //! [`retract_over`] and [`clearance_over`].
 
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, Move, MoveKind, OperationKind, Passes, Stock, Strategy};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, Move, MoveKind, Operation, OperationKind, Passes, Stock, Strategy};
 
 use super::manufacture_surface::{PLUNGE_FROM, StockTops};
 use solidcraft_cam_toolpath::drill::DEFAULT_RETRACT_ABOVE;
@@ -76,7 +76,26 @@ pub(crate) fn links(strategy: &Strategy) -> Option<Links> {
     })
 }
 
+/// Whether `op` may leave a hole or a pocket that a later tool can come straight down in. Taking the
+/// top down, probing and marking leave none.
+pub(crate) fn opens(op: &Operation) -> bool {
+    let closed = matches!(
+        op.kind.strategy(),
+        Some(
+            Strategy::Face { .. }
+                | Strategy::Chamfer2d { .. }
+                | Strategy::Trace { .. }
+                | Strategy::Scribe { .. }
+                | Strategy::Engrave(..)
+                | Strategy::Probe(..)
+                | Strategy::ManualNc(..)
+        )
+    );
+    !op.suppressed && !closed
+}
+
 /// Whether operation `(si, oi)` must read the stock left before it to know its moves clear it:
+/// it goes straight down into a pocket after something that may have opened a way in ([`opens`]), or
 /// raw stock could stand within a tenth of an inch of its retract, or that far over its top (its
 /// first pass is then deeper than it says). Stock given as a body or by an earlier setup has no
 /// top to compare here, so it is read.
@@ -89,6 +108,13 @@ pub(crate) fn reads_stock(mfg: &Manufacture, si: usize, oi: usize) -> bool {
         OperationKind::MultiAxis(_) => return false,
     };
     let Some(Links { heights: Some((top, retract)), .. }) = links(strategy) else { return false };
+    // Entered straight down, it matters whether a hole was drilled there first.
+    if let Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } = strategy
+        && passes.ramp_angle.is_none()
+        && setup.operations.iter().take(oi).any(opens)
+    {
+        return true;
+    }
     match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => true,
         stock => solidcraft_cam_toolpath::face::stock_extent(stock, plane.as_ref()).is_ok_and(|(_, hi)| {

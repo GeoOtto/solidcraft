@@ -130,7 +130,7 @@ fn a_trim_reuses_the_strategy_and_turning_it_off_brings_the_cuts_back() {
     let off = generate(&mut s, &op);
     assert_eq!(off["edits"], json!(0));
     assert_eq!(stats(&off), stats(&first));
-    assert_eq!(off["findings"], json!([]));
+    assert_eq!(off["findings"], first["findings"]);
     // Undo turns it back on, and deleting it leaves the operation unedited.
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(generate(&mut s, &op)["edits"], json!(1));
@@ -178,8 +178,7 @@ fn an_edit_that_no_longer_fits_is_named_and_the_toolpath_is_still_made() {
     );
     let g = generate(&mut s, &op);
     assert_eq!(stats(&g), stats(&first));
-    let f = &g["findings"][0];
-    assert_eq!(f["kind"], "edit_skipped");
+    let f = g["findings"].as_array().unwrap().iter().find(|f| f["kind"] == "edit_skipped").expect("the edit is named");
     assert_eq!(f["edit"], json!(id));
     assert_eq!(f["why"], "pass_not_found");
 }

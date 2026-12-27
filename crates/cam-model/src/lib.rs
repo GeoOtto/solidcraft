@@ -47,8 +47,8 @@ pub use operation::{
     Engrave, EngraveContent, FACE_ARC_OF_DIAMETER, FACE_LEAST_RUN_OUT, FACE_RUN_OUT_OF_DIAMETER, FaceDirection, FaceEnds, FeedField, FeedFrom,
     FeedsSource, FilledFeed, FlowLines, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportInAir,
     ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, LoopSide, MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation, OperationKind,
-    Passes, ROUGH_LEAVES_OF_DIAMETER, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed,
-    ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width, rough_leaves,
+    Passes, ROUGH_LEAVES_OF_DIAMETER, ResolvedHeights, Side, SketchCurves, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection,
+    ThreadFeed, ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width, rough_leaves,
 };
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
