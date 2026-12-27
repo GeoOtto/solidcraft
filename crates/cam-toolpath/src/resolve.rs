@@ -12,6 +12,10 @@ use crate::ToolpathError;
 /// How far (mm) a face's vertices may sit off the plane and still be on it.
 pub const ON_PLANE: f64 = 1e-6;
 
+/// How far (mm, .00002 in) the corners of a flat face asked for by number may lie off its plane: a
+/// part stitched from loose faces has no truer ones.
+const LOOSE_FACE: f64 = 5e-4;
+
 /// How far (mm: .0001 in) a free-form surface, edge or outline may stray from a cylinder, plane,
 /// line or arc and still be machined as one. Some STEP files draw a plain round hole as a spline:
 /// SurfCAM row 184's 5/8 in counterbores stray .000044 in from round (2026-12-23), and Drill,
@@ -231,16 +235,19 @@ pub fn frame_plane(origin: [f64; 3], x_axis: [f64; 3], z_axis: [f64; 3], z: f64)
 
 /// The regions of the upward-facing planar faces of `body` lying in `plane` (pocket floors,
 /// a face's top), only those in `faces` when given, in the plane's coordinates, free-form outlines
-/// as the lines and arcs they are ([`lines_and_arcs`]), their corners [`closed`].
+/// as the lines and arcs they are ([`lines_and_arcs`]), their corners [`closed`]. A face asked for
+/// whose corners lie a hair off its plane is read as the flat face it is.
 pub fn floor_regions<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane, faces: Option<&[usize]>) -> Result<Vec<Region2>, ToolpathError> {
     let normal = plane.x.cross(plane.y);
-    let on = kernel.planar_faces_on(body, plane, ON_PLANE).map_err(ToolpathError::kernel)?;
-    let regions = on
-        .into_iter()
-        .filter(|f| faces.is_none_or(|want| want.contains(&f.face)))
-        .filter(|f| f.outward.dot(normal) > 0.5)
-        .flat_map(|f| f.regions)
-        .collect();
+    let read = |tolerance: f64| -> Result<Vec<Region2>, ToolpathError> {
+        let on = kernel.planar_faces_on(body, plane, tolerance).map_err(ToolpathError::kernel)?;
+        let wanted = on.into_iter().filter(|f| faces.is_none_or(|want| want.contains(&f.face)));
+        Ok(wanted.filter(|f| f.outward.dot(normal) > 0.5).flat_map(|f| f.regions).collect())
+    };
+    let mut regions = read(ON_PLANE)?;
+    if regions.is_empty() && faces.is_some() {
+        regions = read(LOOSE_FACE)?;
+    }
     Ok(lines_and_arcs(closed(regions), TRUE_SHAPE))
 }
 

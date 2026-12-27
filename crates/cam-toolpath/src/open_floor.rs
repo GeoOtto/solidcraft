@@ -10,6 +10,7 @@ use solidcraft_math::prelude::*;
 
 use crate::adaptive::split_at_points;
 use crate::error::ToolpathError;
+use crate::face::Rect;
 use crate::geom2::{TOL, seg_meets_seg, split_full_circles};
 use crate::offset::offset_regions;
 
@@ -37,7 +38,7 @@ impl FloorSides {
 
 /// How far (mm) an area must pass a pick to count as run off it, and how far inside the pick the
 /// part must stand to be in its way: past a wall's own reading error.
-const CLEARLY: f64 = 0.05;
+pub(crate) const CLEARLY: f64 = 0.05;
 
 /// How far (mm) a strip starts inside the pick, so the two overlap rather than meet edge to edge.
 const OVERLAP: f64 = 0.01;
@@ -95,6 +96,36 @@ pub(crate) fn run_off<K: Regions>(kernel: &K, picked: &[Region2], sides: &[Floor
         out = if ran_off && !out.is_empty() { boolean(&out, &area, BoolOp::Union)? } else { out.into_iter().chain(area).collect() };
     }
     Ok((out, ran_off))
+}
+
+/// How far (mm) apart corners of loosely read outlines may lie in X or Y and still be meant to line
+/// up: twice what an edge may stand off its plane to be read there.
+const LINES_UP: f64 = 2e-3;
+
+/// `lists` of outlines and the `stock` rectangle with the corners between straight sides moved so
+/// that those within [`LINES_UP`] of each other in X, or in Y, are at the very same one.
+pub(crate) fn lined_up<const N: usize>(lists: [&[Region2]; N], stock: Option<Rect>) -> ([Vec<Region2>; N], Option<Rect>) {
+    let corners = lists.iter().flat_map(|l| l.iter()).flat_map(|r| r.loops()).flat_map(|l| l.segs.iter().map(|s| s.start()));
+    let of_stock = stock.iter().flat_map(|(a, b)| [Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1])]);
+    let (mut xs, mut ys): (Vec<f64>, Vec<f64>) = corners.chain(of_stock).map(|p| (p.x, p.y)).unzip();
+    for all in [&mut xs, &mut ys] {
+        all.sort_by(f64::total_cmp);
+        // The first of each group stands for the rest.
+        all.dedup_by(|b, a| *b - *a <= LINES_UP);
+    }
+    let at = |all: &[f64], v: f64| all.get(all.partition_point(|a| *a <= v).saturating_sub(1)).copied().unwrap_or(v);
+    let moved = |lp: &Loop2| {
+        let n = lp.segs.len();
+        let line = |i: usize| matches!(lp.segs[i % n], Seg2::Line { .. });
+        let corner = |i: usize, p: Vec2| if line(i) && line(i + n - 1) { Vec2::new(at(&xs, p.x), at(&ys, p.y)) } else { p };
+        let side = |(i, s): (usize, &Seg2)| match s {
+            Seg2::Line { a, b } => Some(Seg2::Line { a: corner(i, *a), b: corner(i + 1, *b) }).filter(|s| s.start() != s.end()),
+            s => Some(s.clone()),
+        };
+        Loop2 { segs: lp.segs.iter().enumerate().filter_map(side).collect() }
+    };
+    let out = lists.map(|l| l.iter().map(|r| Region2 { outer: moved(&r.outer), holes: r.holes.iter().map(moved).collect() }).collect());
+    (out, stock.map(|(a, b)| ([at(&xs, a[0]), at(&ys, a[1])], [at(&xs, b[0]), at(&ys, b[1])])))
 }
 
 /// `pick` carried straight out of its open sides; `None` where it stays as picked.
@@ -235,7 +266,9 @@ fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff<'_>) -> Result<
                 (_, Some(q)) if !lies_in(off.whole, q)? => Past::Nothing,
                 _ => Past::LowerFloor,
             };
-            stretches.push((piece, past));
+            // A crumb at a side's end, where the wall beside it ends a hair short, is no way out.
+            let crumb = piece.length() < CLEARLY && piece.length() < 0.5 * s.length();
+            stretches.push((piece, if crumb { Past::Wall } else { past }));
         }
     }
     let ways: Vec<f64> = stretches.iter().map(|(s, past)| if *past == Past::Nothing { way_out(s, off) } else { off.past_part }).collect();

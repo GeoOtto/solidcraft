@@ -9782,6 +9782,37 @@ fn open_floor(floor: Region2, walls: Vec<Region2>) -> (Setup, Geometry) {
     (setup, Geometry { regions: vec![floor], floors: vec![solidcraft_cam_toolpath::FloorSides::Open], obstacles, ..Default::default() })
 }
 
+/// A step's floor on a part from another CAD, whose faces, sections and box each have the corners a
+/// hair off (by up to .0004 mm), is run off its three open sides like the same step drawn exactly.
+#[test]
+fn a_step_floor_with_loose_corners_is_run_off_its_open_sides() {
+    let r = tool().diameter / 2.0;
+    let mut n = 3_u32;
+    for (by, times) in [(0.0, 1), (2e-6, 8), (1e-5, 8), (1e-4, 8), (4e-4, 8)] {
+        for time in 0..times {
+            let mut near = |x: f64| {
+                n = n.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                x + by * (f64::from((n >> 16) & 1023) / 511.5 - 1.0)
+            };
+            let mut loose = |x0: f64, y0: f64, x1: f64, y1: f64| {
+                let at = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| v(near(x), near(y)));
+                region(Loop2::polygon(&at), vec![])
+            };
+            let (mut setup, mut geo) = open_floor(loose(0.0, 0.0, 100.0, 30.0), vec![loose(0.0, 30.0, 100.0, 50.0), loose(0.0, 30.0, 100.0, 50.0)]);
+            geo.obstacles[0].regions = vec![loose(0.0, 0.0, 100.0, 50.0), loose(0.0, 0.0, 100.0, 50.0)];
+            setup.stock = Stock::Box { min: [near(-3.0), near(-3.0), -20.0], max: [near(103.0), near(53.0), 0.0], tenon: None };
+            let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false };
+            let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+            let deep: Vec<[f64; 3]> = tp.moves.iter().filter(|m| (m.to[2] + 5.0).abs() < 1e-9).map(|m| m.to).collect();
+            let most = |k: usize| deep.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[k]), b.max(p[k])));
+            let ((x0, x1), (y0, y1)) = (most(0), most(1));
+            assert!(x0 < 0.0 && x1 > 100.0 && y0 < 0.0, "{by} {time}: {x0} {x1} {y0} {:?}", tp.findings);
+            assert!((y1 - (30.0 - r)).abs() < 0.01, "{by} {time}: along the wall {y1}");
+            assert!(tp.findings.is_empty(), "{by} {time}: {:?}", tp.findings);
+        }
+    }
+}
+
 /// A floor whose bottom is set .25 below it on purpose is still cleared off its open ends:
 /// the metal under it is what is cut, not a wall. What stands beside it is kept,
 /// also a shelf lower than the floor and higher than the cut.

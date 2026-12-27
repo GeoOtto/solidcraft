@@ -2793,21 +2793,31 @@ fn floors_run_off<K: Regions>(
         let stock = rest::Beside { outline: &[], top: face::stock_top(&setup.stock, work_plane)?, column };
         out = out.max(cutter.radius + stock.reach(passes.bottom) + leave + face::RUN_OUT);
     }
-    let past = outline.map_or(0.0, |o| open_floor::stock_past(o, &whole));
-    let within = match outline {
-        Some(o) => Some(offset::offset_regions(kernel, &[rect_region(o)], out)?),
-        None => None,
+    let run_off = |regions: &[Region2], standing: &[Region2], whole: &[Region2], outline: Option<face::Rect>| {
+        let past = outline.map_or(0.0, |o| open_floor::stock_past(o, whole));
+        let within = match outline {
+            // Clearly past where the strips end: the kernel can't tell two edges a hair apart.
+            Some(o) => Some(offset::offset_regions(kernel, &[rect_region(o)], out + open_floor::CLEARLY)?),
+            None => None,
+        };
+        let off = open_floor::RunOff {
+            standing,
+            whole,
+            within: within.as_deref(),
+            over_part: out,
+            past_part: past + out,
+            stock: outline,
+            radius: cutter.radius,
+        };
+        open_floor::run_off(kernel, regions, &geometry.floors, &off)
     };
-    let off = open_floor::RunOff {
-        standing: &standing,
-        whole: &whole,
-        within: within.as_deref(),
-        over_part: out,
-        past_part: past + out,
-        stock: outline,
-        radius: cutter.radius,
-    };
-    match open_floor::run_off(kernel, &geometry.regions, &geometry.floors, &off) {
+    // The faces, sections and box of a part from another CAD have their corners a hair off each
+    // other, and the kernel refuses edges that lie nearly on one line: tried again lined up.
+    let made = run_off(&geometry.regions, &standing, &whole, outline).or_else(|e| {
+        let ([regions, standing, whole], outline) = open_floor::lined_up([&geometry.regions, &standing, &whole], outline);
+        run_off(&regions, &standing, &whole, outline).map_err(|_| e)
+    });
+    match made {
         Ok((regions, ran_off)) => Ok(FloorsRunOff { regions, ran_off, outline, note: None }),
         // Cut as picked, and said: a toolpath, never a refusal.
         Err(e) => {
