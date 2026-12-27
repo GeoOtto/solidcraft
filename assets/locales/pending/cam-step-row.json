@@ -1,0 +1,66 @@
+{
+  "en": {
+    "ui.cam_op_row_cusp": "Cusp",
+    "ui.cam_op_row_finish_step": "Finish step",
+    "ui.cam_op_row_step": "Step",
+    "ui.cam_op_unit_down": "down",
+    "ui.cam_op_unit_load": "load",
+    "ui.cam_op_unit_over": "over"
+  },
+  "ar": {
+    "ui.cam_op_row_cusp": "النتوء",
+    "ui.cam_op_row_finish_step": "خطوة التشطيب",
+    "ui.cam_op_row_step": "الخطوة",
+    "ui.cam_op_unit_down": "نزول",
+    "ui.cam_op_unit_load": "حمل",
+    "ui.cam_op_unit_over": "جانبي"
+  },
+  "de": {
+    "ui.cam_op_row_cusp": "Rille",
+    "ui.cam_op_row_finish_step": "Schlichtschritt",
+    "ui.cam_op_row_step": "Schritt",
+    "ui.cam_op_unit_down": "tief",
+    "ui.cam_op_unit_load": "Last",
+    "ui.cam_op_unit_over": "seitlich"
+  },
+  "he": {
+    "ui.cam_op_row_cusp": "רכס",
+    "ui.cam_op_row_finish_step": "צעד גימור",
+    "ui.cam_op_row_step": "צעד",
+    "ui.cam_op_unit_down": "מטה",
+    "ui.cam_op_unit_load": "עומס",
+    "ui.cam_op_unit_over": "צד"
+  },
+  "ja": {
+    "ui.cam_op_row_cusp": "カスプ",
+    "ui.cam_op_row_finish_step": "仕上げ幅",
+    "ui.cam_op_row_step": "ステップ",
+    "ui.cam_op_unit_down": "深さ",
+    "ui.cam_op_unit_load": "負荷",
+    "ui.cam_op_unit_over": "幅"
+  },
+  "ko": {
+    "ui.cam_op_row_cusp": "커습",
+    "ui.cam_op_row_finish_step": "정삭 폭",
+    "ui.cam_op_row_step": "스텝",
+    "ui.cam_op_unit_down": "깊이",
+    "ui.cam_op_unit_load": "부하",
+    "ui.cam_op_unit_over": "폭"
+  },
+  "vi": {
+    "ui.cam_op_row_cusp": "Gờ",
+    "ui.cam_op_row_finish_step": "Bước tinh",
+    "ui.cam_op_row_step": "Bước",
+    "ui.cam_op_unit_down": "sâu",
+    "ui.cam_op_unit_load": "tải",
+    "ui.cam_op_unit_over": "ngang"
+  },
+  "zh": {
+    "ui.cam_op_row_cusp": "残高",
+    "ui.cam_op_row_finish_step": "精加工步距",
+    "ui.cam_op_row_step": "步距",
+    "ui.cam_op_unit_down": "下",
+    "ui.cam_op_unit_load": "载荷",
+    "ui.cam_op_unit_over": "侧"
+  }
+}

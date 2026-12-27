@@ -133,6 +133,16 @@ pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// the box's edges.
 /// Tokens: `row, space_2/4/6/24, font_small, font_label, form_inset, form_icon_size, form_dim`.
 pub fn boxes_row(ui: &mut Ui, text: &str, units: &[&str], mut add: impl FnMut(&mut Ui, usize)) {
+    boxes_with_marks(ui, text, units, 1, &mut add);
+}
+
+/// [`boxes_row`] of two boxes that can each have a mark at the same time: the marks have a place each
+/// beside the label, in the order of their boxes. For a short label. Tokens: `boxes_row`.
+pub fn two_mark_boxes_row(ui: &mut Ui, text: &str, units: &[&str; 2], mut add: impl FnMut(&mut Ui, usize)) {
+    boxes_with_marks(ui, text, units, 2, &mut add);
+}
+
+fn boxes_with_marks(ui: &mut Ui, text: &str, units: &[&str], marks: usize, add: &mut dyn FnMut(&mut Ui, usize)) {
     let t = Tokens::get();
     let (gap, count) = (t.space_6, units.len().max(1) as f32);
     let wide = |text: &str, font: egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font, t.form_dim).size().x.ceil();
@@ -142,14 +152,15 @@ pub fn boxes_row(ui: &mut Ui, text: &str, units: &[&str], mut add: impl FnMut(&m
     // Units of three letters differ by a pixel or two: rows under each other start in line.
     let control = all(2.0 * t.form_inset.round() + value + t.space_4 + unit.max(t.space_24) + 1.0);
     let (side, icon, row_width) = (label_icon_room(), label_icon(ui, text), dimension(ui.available_width()));
+    let beside = side * marks as f32;
     let label = super::metrics::label_width(ui, text) + icon.map_or(0.0, |_| label_icon_room()) + t.space_4;
-    let tight = units.len() > 1 && label + side + super::metrics::label_gap(ui, row_width) + control > row_width;
+    let tight = units.len() > 1 && label + beside + super::metrics::label_gap(ui, row_width) + control > row_width;
     let (control, beside_label) = match tight {
-        true => (all(2.0 * t.space_4 + value + t.space_2 + unit + 1.0), if icon.is_some() { 0.0 } else { side }),
-        false => (control, side),
+        true => (all(2.0 * t.space_4 + value + t.space_2 + unit + 1.0), if icon.is_some() { beside - side } else { beside }),
+        false => (control, beside),
     };
-    let boxes = Boxes { units, side, clip: ui.clip_rect(), tight, icon: icon.filter(|_| tight) };
-    with_room(ui, Room { control, beside_label }, |ui| boxes_in_row(ui, text, &boxes, &mut add));
+    let boxes = Boxes { units, side, marks, clip: ui.clip_rect(), tight, icon: icon.filter(|_| tight) };
+    with_room(ui, Room { control, beside_label }, |ui| boxes_in_row(ui, text, &boxes, add));
 }
 
 /// How a [`boxes_row`] draws its boxes.
@@ -157,6 +168,8 @@ struct Boxes<'a> {
     units: &'a [&'a str],
     /// The side of a mark.
     side: f32,
+    /// How many of them can have a mark at once, the last ones.
+    marks: usize,
     clip: egui::Rect,
     tight: bool,
     /// The label's picture, where a mark can take its place.
@@ -170,24 +183,31 @@ fn boxes_in_row(ui: &mut Ui, text: &str, boxes: &Boxes<'_>, add: &mut dyn FnMut(
         let count = boxes.units.len().max(1) as f32;
         let label_end = all.left() - super::metrics::label_gap(ui, row_width);
         let picture = all.right() - row_width + t.form_icon_size / 2.0;
-        let middle = if boxes.icon.is_some() { picture } else { label_end - side / 2.0 };
-        let at = egui::Rect::from_center_size(egui::pos2(middle, all.center().y), egui::Vec2::splat(side));
-        let place = MarkPlace { at, clip: boxes.clip, taken: Default::default() };
+        // Places from the boxes to the left; in a tight row the first one is the label's picture.
+        let places: Vec<MarkPlace> = (0..boxes.marks.max(1))
+            .map(|n| {
+                let left_of = (boxes.marks.max(1) - 1 - n) as f32;
+                let middle = if n == 0 && boxes.icon.is_some() { picture } else { label_end - side * (left_of + 0.5) };
+                let at = egui::Rect::from_center_size(egui::pos2(middle, all.center().y), egui::Vec2::splat(side));
+                MarkPlace { at, clip: boxes.clip, taken: Default::default() }
+            })
+            .collect();
         let wide = ((all.width() - t.space_6 * (count - 1.0)) / count).max(0.0);
         for (i, unit) in boxes.units.iter().enumerate() {
             let left = all.left() + (wide + t.space_6) * i as f32;
             let at = egui::Rect::from_min_size(egui::pos2(left, all.top()), vec2(wide, all.height()));
-            let mut info = egui::UiStackInfo::default()
-                .with_tag(LABEL_ELSEWHERE)
-                .with_tag_value(BOX_UNIT, (*unit).to_owned())
-                .with_tag_value(MARK_PLACE, place.clone());
+            let mut info = egui::UiStackInfo::default().with_tag(LABEL_ELSEWHERE).with_tag_value(BOX_UNIT, (*unit).to_owned());
+            if let Some(place) = places.get(i).or(places.last()) {
+                info = info.with_tag_value(MARK_PLACE, place.clone());
+            }
             if boxes.tight {
                 info = info.with_tag(TIGHT_BOXES);
             }
             ui.scope_builder(egui::UiBuilder::new().id_salt(i).max_rect(at).ui_stack_info(info), |ui| add(ui, i));
         }
-        if let Some(icon) = boxes.icon.filter(|_| !place.taken.load(std::sync::atomic::Ordering::Relaxed)) {
-            let at = egui::Rect::from_center_size(at.center(), egui::Vec2::splat(t.form_icon_size));
+        let free = |place: &&MarkPlace| !place.taken.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some((icon, place)) = boxes.icon.zip(places.first().filter(free)) {
+            let at = egui::Rect::from_center_size(place.at.center(), egui::Vec2::splat(t.form_icon_size));
             let mut painter = ui.painter().clone();
             painter.set_clip_rect(boxes.clip);
             crate::icons::paint_icon(&painter, at, icon, 1.0);

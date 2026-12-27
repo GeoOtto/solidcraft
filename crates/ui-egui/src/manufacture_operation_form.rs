@@ -8217,40 +8217,30 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
     if form.strategy == S::Contour {
         contour_count_row(doc, ui, form);
     }
-    // Blank or 0 cuts a contour in one pass at full depth (George, 2026-12-07).
     match form.strategy {
-        S::Parallel | S::Flow | S::Blend | S::Bore => {}
-        S::Contour => {
-            let one_pass = one_pass_hint(doc, form);
-            stepdown_row(doc, ui, form, hot, tr!("ui.cam_op_tip_stepdown_contour"), &one_pass);
-        }
-        S::SteepShallow | S::Contour3d => with_cusp(doc, p, ui, form, hot, Cusp::Walls, tr!("ui.cam_op_tip_stepdown")),
-        _ => {
+        S::Bore => {}
+        // One of the two alone, with the ridge it leaves beside it.
+        S::Contour3d => with_cusp(doc, p, ui, form, hot, Cusp::Walls, tr!("ui.cam_op_tip_stepdown")),
+        S::Flow | S::Blend => with_cusp(doc, p, ui, form, hot, Cusp::Floors, tr!("ui.cam_op_tip_flow_stepover")),
+        S::Parallel => with_cusp(doc, p, ui, form, hot, Cusp::Floors, tr!("ui.cam_op_tip_stepover")),
+        S::Slot => {
             stepdown_row(doc, ui, form, hot, tr!("ui.cam_op_tip_stepdown"), "");
         }
+        S::Contour => {
+            // Blank or 0 cuts a contour in one pass at full depth.
+            let help = format!("{}\n\n{}", tr!("ui.cam_op_tip_stepdown_contour"), one_pass_hint(doc, form));
+            step_row(doc, p, ui, form, hot, &help, tr!("ui.cam_op_one_pass"));
+            contour_finish_step_row(doc, ui, form);
+            contour_trim_row(ui, form);
+            contour_repeat_row(ui, form);
+        }
+        _ => step_row(doc, p, ui, form, hot, tr!("ui.cam_op_tip_stepdown"), ""),
     }
     if form.strategy == S::Adaptive3d {
         step_up_row(doc, ui, form);
     }
     if form.strategy == S::Face {
         tip(ui, tr!("ui.cam_op_tip_finish_depth"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_depth"), &mut form.face_finish_depth));
-    }
-    match form.strategy {
-        // Contour levels are spaced by the stepdown alone.
-        S::Slot | S::Contour3d => {}
-        S::Contour => {
-            contour_stepover_row(doc, ui, form, hot);
-            contour_trim_row(ui, form);
-            contour_repeat_row(ui, form);
-        }
-        S::Adaptive | S::Adaptive3d => {
-            stepover_row(doc, ui, form, hot, tr!("ui.cam_op_optimal_load"), tr!("ui.cam_op_tip_optimal_load"));
-        }
-        S::Flow | S::Blend => with_cusp(doc, p, ui, form, hot, Cusp::Floors, tr!("ui.cam_op_tip_flow_stepover")),
-        S::Parallel | S::SteepShallow => with_cusp(doc, p, ui, form, hot, Cusp::Floors, tr!("ui.cam_op_tip_stepover")),
-        _ => {
-            stepover_row(doc, ui, form, hot, tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover"));
-        }
     }
     draw_pass_ends(doc, ui, form);
     match form.strategy {
@@ -8299,6 +8289,47 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
     if let Some(said) = said {
         ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
     }
+}
+
+/// Stepdown and stepover side by side, as the stock to leave is, and for Steep and Shallow the ridges
+/// a round end leaves on walls and floors on a row under them. `hint` is what an empty stepdown does.
+fn step_row(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>, help: &str, hint: &str) {
+    let (over, label, over_help) = match form.is_adaptive() {
+        true => (tr!("ui.cam_op_unit_load"), tr!("ui.cam_op_optimal_load"), tr!("ui.cam_op_tip_optimal_load")),
+        false => (tr!("ui.cam_op_unit_over"), tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover")),
+    };
+    // One pass steps over to no other.
+    let steps_over = form.strategy != StrategyChoice::Contour || form.rough_passes.trim() != "1";
+    tip(ui, help, |ui| {
+        ui_kit::two_mark_boxes_row(ui, tr!("ui.cam_op_row_step"), &[tr!("ui.cam_op_unit_down"), over], |ui, i| {
+            if i == 0 {
+                if stepdown_row(doc, ui, form, hot, help, hint) {
+                    form.wall_cusp_typed = false;
+                }
+            } else {
+                gray_unless(ui, steps_over, tr!("ui.cam_op_stepover_one_pass"), |ui| {
+                    if stepover_row(doc, ui, form, hot, label, over_help) {
+                        form.cusp_typed = false;
+                    }
+                });
+            }
+        })
+    });
+    if form.strategy != StrategyChoice::SteepShallow {
+        return;
+    }
+    let rho = round_end(doc, p, form);
+    if rho.is_none() {
+        // A flat end leaves no ridge to ask for.
+        (form.wall_cusp_typed, form.cusp_typed) = (false, false);
+        return;
+    }
+    tip(ui, tr!("ui.cam_op_tip_cusp"), |ui| {
+        ui_kit::boxes_row(ui, tr!("ui.cam_op_row_cusp"), &[tr!("ui.cam_op_unit_wall"), tr!("ui.cam_op_unit_floor")], |ui, i| match i {
+            0 => cusp_row(doc, ui, rho, &mut form.stepdown, &mut form.wall_cusp, &mut form.wall_cusp_typed, Cusp::Walls),
+            _ => cusp_row(doc, ui, rho, &mut form.stepover, &mut form.cusp, &mut form.cusp_typed, Cusp::Floors),
+        })
+    });
 }
 
 /// The stepdown of a wall or the stepover of a floor, with the ridge it leaves beside it where the
@@ -8371,27 +8402,18 @@ fn contour_count_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm
     });
 }
 
-/// A contour's stepover, and its finishing passes' own beside it once it takes any.
-fn contour_stepover_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>) {
+/// The stepover of a contour's finishing passes, once it takes any.
+fn contour_finish_step_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     if !form.finish_passes.trim().parse::<u32>().is_ok_and(|n| n > 0) {
-        // One pass steps over to no other.
-        let steps = form.rough_passes.trim() != "1";
-        gray_unless(ui, steps, tr!("ui.cam_op_stepover_one_pass"), |ui| {
-            stepover_row(doc, ui, form, hot, tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover"));
-        });
         return;
     }
-    tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| {
-        ui_kit::boxes_row(ui, tr!("ui.cam_op_stepover"), &[tr!("ui.cam_op_unit_rough"), tr!("ui.cam_op_unit_finish")], |ui, i| {
-            if i == 0 {
-                stepover_row(doc, ui, form, hot, tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover"));
-            } else {
-                my_defaults::row(doc, ui, form, Own::FinishStepover, |ui, form| {
-                    tip(ui, tr!("ui.cam_op_tip_finish_stepover"), |ui| {
-                        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_stepover"), &mut form.finish_stepover)
-                    })
-                });
-            }
+    tip(ui, tr!("ui.cam_op_tip_finish_stepover"), |ui| {
+        ui_kit::boxes_row(ui, tr!("ui.cam_op_row_finish_step"), &[tr!("ui.cam_op_unit_over")], |ui, _| {
+            my_defaults::row(doc, ui, form, Own::FinishStepover, |ui, form| {
+                tip(ui, tr!("ui.cam_op_tip_finish_stepover"), |ui| {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_stepover"), &mut form.finish_stepover)
+                })
+            });
         })
     });
 }
