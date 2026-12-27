@@ -7248,6 +7248,7 @@ dependencies = [
 name = "solidcraft-cam-post"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "cad-values",
  "serde_json",
  "solidcraft-cam-engrave",
