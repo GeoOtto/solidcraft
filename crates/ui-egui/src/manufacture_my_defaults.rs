@@ -773,6 +773,10 @@ pub(crate) fn follow(doc: &Document, form: &mut OperationForm, saved: &Saved) {
             if form.editing.is_none() && (strategy == S::Contour) != (now.1 == S::Contour) {
                 form.mine.typed.remove(&F::Stepdown);
             }
+            // And unticks Cut both ways, which an adaptive has and an open contour has its own of.
+            if form.editing.is_none() && F::BothWays.applies(strategy) != F::BothWays.applies(now.1) {
+                form.mine.typed.remove(&F::BothWays);
+            }
             // It gives a 3D type its own tolerance again too.
             if form.editing.is_none() && now.1.is_3d() && (!strategy.is_3d() || strategy.tolerance() != now.1.tolerance()) {
                 form.mine.typed.remove(&F::Tolerance);

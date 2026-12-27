@@ -2961,7 +2961,7 @@ fn every_spacing_a_toolpath_cuts_by_has_its_box() {
     let (down, over, load) = (tr!("ui.cam_op_stepdown"), tr!("ui.cam_op_stepover"), tr!("ui.cam_op_optimal_load"));
     let (walls, floors) = (tr!("ui.cam_op_cusp_walls"), tr!("ui.cam_op_cusp"));
     for &strategy in S::ALL.iter().filter(|s| s.has_passes()) {
-        for kind in [ToolKind::EndMill, ToolKind::BallEndMill] {
+        for kind in [ToolKind::FlatEndMill, ToolKind::BallEndMill] {
             let ball = kind == ToolKind::BallEndMill;
             let mut wanted = match strategy {
                 S::Face | S::Contour | S::Pocket | S::Trace | S::SteepShallow => vec![down, over],
@@ -4860,8 +4860,7 @@ fn an_open_edge_is_cut_on_the_metals_side_and_both_ways() {
         }
         h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
         h.settle();
-        let shown = solidcraft_ui_registry::rect_of(&format!("dialog:control:{}", tr!("ui.cam_op_both_ways"))).is_some_and(|r| r.is_positive());
-        assert_eq!(shown, open);
+        assert_eq!(h.widget(tr!("ui.cam_op_both_ways")).is_some(), open);
     }
 }
 

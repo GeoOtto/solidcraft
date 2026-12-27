@@ -212,6 +212,55 @@ fn another_type_gets_its_own_defaults_or_the_shops() {
     assert!(!form.mine.holds(F::WallStock));
 }
 
+/// "Cut both ways" as a person's own default for a 2D Adaptive says nothing about a contour: a new
+/// one starts unticked, also one the Adaptive's form was turned into.
+#[test]
+fn a_new_open_contour_never_takes_an_adaptives_cut_both_ways() {
+    let (mut app, setup) = job();
+    let mine = saved(&[(F::BothWays, S::Adaptive, Amount::On(true))]);
+    let mut adaptive = new_form(&mut app, &setup, S::Adaptive, "half");
+    let mut contour = new_form(&mut app, &setup, S::Contour, "half");
+    contour.contour_open_chain = true;
+    let doc = &app.session.doc;
+    follow(doc, &mut adaptive, &mine);
+    follow(doc, &mut contour, &mine);
+    assert!(adaptive.both_ways && !contour.both_ways);
+    let half = doc.manufacture.tool("half");
+    adaptive.switch_strategy(doc, half, S::Contour);
+    adaptive.contour_open_chain = true;
+    follow(doc, &mut adaptive, &mine);
+    assert!(!adaptive.both_ways, "turned into a contour");
+    adaptive.switch_strategy(doc, half, S::Adaptive);
+    follow(doc, &mut adaptive, &mine);
+    assert!(adaptive.both_ways, "and back");
+}
+
+/// Two boxes on one row: Tab goes from the first to the second.
+#[test]
+fn tab_goes_from_the_first_box_of_a_pair_to_the_second() {
+    let mut h = Harness::new();
+    let (app, setup) = job();
+    *h.app = app;
+    let form = new_form(&mut h.app, &setup, S::Pocket, "half");
+    open(&mut h, form);
+    let row = reveal(&mut h, tr!("ui.cam_op_stepdown"));
+    let boxed = |label: &str| solidcraft_ui_registry::rect_of(&format!("dialog:control:{label}")).unwrap_or_else(|| panic!("{label}'s box"));
+    let (first, second) = (boxed(tr!("ui.cam_op_stepdown")), boxed(tr!("ui.cam_op_stepover")));
+    assert!((first.center().y - second.center().y).abs() < 1.0 && first.right() <= second.left(), "{first:?} {second:?}, the row at {row:?}");
+    click(&mut h, first.center(), egui::PointerButton::Primary);
+    let all = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![all.clone()]);
+    h.frame_with(vec![egui::Event::Text("0.11".into())]);
+    h.frame_with(vec![tab]);
+    h.frames(2);
+    h.frame_with(vec![all]);
+    h.frame_with(vec![egui::Event::Text("0.22".into())]);
+    h.frames(2);
+    let form = shown(&mut h);
+    assert_eq!((form.stepdown.as_str(), form.stepover.as_str()), ("0.11", "0.22"));
+}
+
 /// Stepover and optimal load are two boxes: a pocket's own stepover is gone again on a Face come
 /// to by way of a 2D Adaptive, and one typed in never keeps an own optimal load out.
 #[test]

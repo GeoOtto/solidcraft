@@ -2697,6 +2697,10 @@ impl OperationForm {
             b.shown.clone_from(&b.deepest);
         }
         self.strategy = choice;
+        // An adaptive's cut both ways and an open contour's are two boxes: neither says the other.
+        if Own::BothWays.applies(was) != Own::BothWays.applies(choice) {
+            self.both_ways = false;
+        }
         if let Some(tool) = tool {
             self.cycle_by_tool(doc, tool);
         }

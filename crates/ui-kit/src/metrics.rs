@@ -115,7 +115,7 @@ fn note_label_need(ui: &Ui, label: f32) {
 pub(super) fn label_column(ui: &Ui, text: &str, row_width: f32) -> f32 {
     if let Some(width) = ui.stack().iter().find_map(|node| node.tags().get_downcast::<f32>(super::layout::FIXED_LABEL)) {
         // A half's label has its own width worked out beside what its box needs.
-        return if super::layout::half_row(ui) { width } else { width.min(row_width * 0.6) };
+        return if super::layout::half_row(ui) { *width } else { width.min(row_width * 0.6) };
     }
     let t = Tokens::get();
     // Wide manager cards use the approved 104 pt label column; compact cards retain room
