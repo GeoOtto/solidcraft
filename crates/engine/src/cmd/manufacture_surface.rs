@@ -107,7 +107,7 @@ pub(crate) type Filled<'a> = &'a dyn Fn([f64; 2], f64) -> bool;
 
 /// Which openings of the part are capped among its facets, all in surface group `group`.
 #[derive(Clone, Copy)]
-struct Caps<'a> {
+pub(super) struct Caps<'a> {
     /// Every opening no wider than this.
     ride: Option<f64>,
     /// The holes the stock still fills.
@@ -442,16 +442,37 @@ fn make_3d(
         Some(p) => p,
         None => part,
     };
+    // How far past a line the center goes for the tool to reach what stands on it, as past the part's
+    // own outline below.
+    let past_line = if matches!(strategy, Strategy::Adaptive3d { .. }) {
+        tool.diameter + passes.radial_stock_to_leave.max(0.0)
+    } else {
+        0.5 * tool.diameter + passes.radial_stock_to_leave.max(0.0) + 2.0 * tolerance
+    };
+    let by_contact = matches!(
+        strategy,
+        Strategy::Parallel3d { boundary_by: BoundaryBy::Contact, .. }
+            | Strategy::SteepShallow3d { boundary_by: BoundaryBy::Contact, .. }
+            | Strategy::Contour3d { boundary_by: BoundaryBy::Contact, .. }
+    );
+    // A box or an outline is worked out from the design, then held to as one drawn there would be.
+    let worked_out = match boundary {
+        Boundary3d::Box { around, offsets } => {
+            let round = super::manufacture_boundary::round_picked(st, &model.bodies, around, &frame)?;
+            Some(super::manufacture_boundary::moved_out(round, *offsets)?)
+        }
+        Boundary3d::Faces { faces } => {
+            let grow = if by_contact { 0.0 } else { past_line };
+            Some(super::manufacture_boundary::outline_of(st, &model.bodies, faces, &frame, FACET_SHARE * tolerance, grow, stop)?)
+        }
+        _ => None,
+    };
+    let boundary = worked_out.as_ref().unwrap_or(boundary);
     let drawn = shared_edges(boundary);
     let boundary = drawn.as_ref().unwrap_or(boundary);
     // A drawn boundary by the contact point: cut only where the tool touches inside its loops.
-    let within = match (strategy, boundary) {
-        (
-            Strategy::Parallel3d { boundary_by: BoundaryBy::Contact, .. }
-            | Strategy::SteepShallow3d { boundary_by: BoundaryBy::Contact, .. }
-            | Strategy::Contour3d { boundary_by: BoundaryBy::Contact, .. },
-            Boundary3d::Region { loops },
-        ) if !loops.is_empty() => Some(loops.as_slice()),
+    let within = match boundary {
+        Boundary3d::Region { loops } if by_contact && !loops.is_empty() => Some(loops.as_slice()),
         _ => None,
     };
     // Only some slopes: cut only where the tool touches a face that steep.
@@ -504,9 +525,9 @@ fn make_3d(
     };
     // Picked faces are machined alone: their outline bounds the tool whatever boundary the
     // operation was saved with (a saved operation reads the stock; a new one the part), except a
-    // region drawn or a box round the stock, which the person set on purpose.
+    // region drawn or worked out from picks, or a box round the stock, set on purpose.
     let boundary = match (boundary, outlined_is_picked(picked.as_ref())) {
-        (Boundary3d::Stock | Boundary3d::Part | Boundary3d::Faces { .. }, true) => &Boundary3d::Part,
+        (Boundary3d::Stock | Boundary3d::Part, true) => &Boundary3d::Part,
         _ => boundary,
     };
     let region = match boundary {
@@ -520,11 +541,7 @@ fn make_3d(
             // around"): its centre goes a radius (and the stock and tolerance) outside the
             // outline, where the tool still rests on the edge, and the outside walls are finished
             // by passes round them; past that its passes would drop down beside the part.
-            let grow = if matches!(strategy, Strategy::Adaptive3d { .. }) {
-                tool.diameter + passes.radial_stock_to_leave.max(0.0)
-            } else {
-                0.5 * tool.diameter + passes.radial_stock_to_leave.max(0.0) + 2.0 * tolerance
-            };
+            let grow = past_line;
             // Finishing picked faces, what a ring of them goes round is another surface: left out.
             let around = outlined_is_picked(picked.as_ref()) && !matches!(strategy, Strategy::Adaptive3d { .. });
             let read = if around { solidcraft_cam_surface::silhouette::outline_with_holes } else { solidcraft_cam_surface::silhouette::outline };
@@ -557,10 +574,6 @@ fn make_3d(
                 return Err("neither the stock nor the part's outline could be read to go round them".into());
             }
             vec![vec![[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]]
-        }
-        Boundary3d::Faces { .. } => {
-            asked.push("A boundary from the silhouette of faces is not built yet: the stock was used as the boundary".to_string());
-            boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
         }
         _ => {
             let loops = boundary_loops(setup, boundary, work_plane.as_ref())?;
@@ -1262,7 +1275,7 @@ const FACET_SHARE: f64 = 0.125;
 /// With `caps`, caps over the part's openings join the facets in their group (see
 /// [`solidcraft_cam_surface::caps`]), and how many openings were capped to ride over, and how many
 /// because no drill has been in them.
-fn facets_of(
+pub(super) fn facets_of(
     bodies: &[(&solidcraft_kernel::Body, Vec<usize>)],
     frame: &SurfaceFrame,
     bound: f64,
@@ -1453,8 +1466,7 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
             }
             Ok(loops.clone())
         }
-        Boundary3d::Faces { .. } => Err("a boundary from the silhouette of faces is not built yet: use the stock or draw the boundary".into()),
-        Boundary3d::Part | Boundary3d::Around => Err("the part's outline is read with the part".into()),
+        Boundary3d::Part | Boundary3d::Around | Boundary3d::Faces { .. } | Boundary3d::Box { .. } => Err("the part's outline is read with the part".into()),
     }
 }
 

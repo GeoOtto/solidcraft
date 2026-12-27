@@ -930,6 +930,23 @@ pub enum Boundary3d {
     /// XY under `Positional`, in mm. Outer loops counter-clockwise, holes clockwise; the first
     /// point is not repeated.
     Region { loops: Vec<Vec<[f64; 2]>> },
+    /// Within the box, seen along the tool axis, round what is picked, each side moved out by its own
+    /// offset (mm; less than 0: in): X-, X+, Y- and Y+ of the frame `Region` is drawn in. Worked out
+    /// each time the toolpath is made, so it follows the design.
+    Box { around: BoundaryAround, offsets: [f64; 4] },
+}
+
+/// What a boundary worked out from the design, such as [`Boundary3d::Box`], goes round.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum BoundaryAround {
+    /// The bodies the operation machines.
+    #[default]
+    Part,
+    /// These design faces.
+    Faces { faces: Vec<String> },
+    /// These bodies of the design, by name.
+    Bodies { bodies: Vec<String> },
 }
 
 /// How an Adaptive goes from one pass to the next at the same depth.

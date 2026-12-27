@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    Boundary3d, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup,
+    Boundary3d, BoundaryAround, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup,
     SetupFinding, Stock, StockRule, Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
@@ -69,7 +69,7 @@ fn model_version() -> u32 {
 }
 
 /// The keys a design body's bare name is saved under in a setup. (`bodies` is a fixture model's own,
-/// but for the one in an operation's `model`.)
+/// but for the ones in an operation's `model` and in what its boundary's box goes round.)
 const BODY_KEYS: [&str; 4] = ["part_bodies", "fixture_bodies", "body", "also"];
 
 /// Puts the new names of `renames` in `saved`, a part of a saved setup kept under `key`: a body's bare
@@ -99,7 +99,7 @@ fn follow_bodies(saved: &mut serde_json::Value, key: &str, renames: &std::collec
             fields
                 .iter_mut()
                 .filter(|(k, _)| k.as_str() != "workholding" && !(on_library && k.as_str() == "body"))
-                .fold(false, |any, (k, v)| follow_bodies(v, if key == "model" && k == "bodies" { "part_bodies" } else { k }, renames) | any)
+                .fold(false, |any, (k, v)| follow_bodies(v, if ["model", "around"].contains(&key) && k == "bodies" { "part_bodies" } else { k }, renames) | any)
         }
         _ => false,
     }
@@ -1349,6 +1349,18 @@ fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Bounda
             }
             Ok(())
         }
+        Boundary3d::Box { around, offsets } => {
+            for d in offsets {
+                length("boundary offset", *d)?;
+            }
+            match around {
+                BoundaryAround::Part => Ok(()),
+                BoundaryAround::Faces { faces } if faces.is_empty() => Err("a `box` boundary round faces must name at least one".into()),
+                BoundaryAround::Faces { faces } => refs("boundary.around.faces", faces),
+                BoundaryAround::Bodies { bodies } if bodies.is_empty() => Err("a `box` boundary round bodies must name at least one".into()),
+                BoundaryAround::Bodies { bodies } => refs("boundary.around.bodies", bodies),
+            }
+        }
     }
 }
 /// Most roughing (or finishing) passes a 2D contour takes.
@@ -1761,7 +1773,7 @@ mod tests {
             "name": "A",
             "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
             "wcs": [zero("fixture"), {"on": "part", "body": "A"}],
-            "operations": [{"faces": ["A::F1:top", "F2:side", "B::A|B"], "model": {"bodies": ["A"]}}],
+            "operations": [{"faces": ["A::F1:top", "F2:side", "B::A|B"], "model": {"bodies": ["A"]}, "boundary": {"around": {"what": "bodies", "bodies": ["A"]}}}],
         });
         let renames = std::collections::HashMap::from([("A", "B"), ("B", "A")]);
         assert!(follow_bodies(&mut saved, "", &renames));
@@ -1774,7 +1786,7 @@ mod tests {
                 "name": "A",
                 "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
                 "wcs": [zero("fixture"), {"on": "part", "body": "B"}],
-                "operations": [{"faces": ["B::F1:top", "F2:side", "A::A|B"], "model": {"bodies": ["B"]}}],
+                "operations": [{"faces": ["B::F1:top", "F2:side", "A::A|B"], "model": {"bodies": ["B"]}, "boundary": {"around": {"what": "bodies", "bodies": ["B"]}}}],
             })
         );
         assert!(!follow_bodies(&mut saved, "", &std::collections::HashMap::from([("D", "E")])));

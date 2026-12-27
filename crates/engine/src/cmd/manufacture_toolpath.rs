@@ -7595,6 +7595,7 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
         let model_said = super::manufacture_own_model::findings(op, &model);
         used.extend(model.bodies);
         used.extend(super::manufacture_heights::bodies_read(op));
+        used.extend(super::manufacture_boundary::bodies_read(op));
         used.extend(setup.stock.bodies());
         let gone = parts_gone(st, setup, op, &raw);
         if unresolved.is_empty() && gone.is_empty() && model_said.is_empty() {

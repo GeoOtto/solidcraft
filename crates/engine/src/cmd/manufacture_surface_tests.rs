@@ -2509,6 +2509,71 @@ fn a_boundary_of_loops_that_share_an_edge_is_cut_between_them() {
     }
 }
 
+/// A 3D toolpath held in the box round a picked body cuts inside it, each side moved by its own
+/// offset, follows that body when it moves or goes, and cuts nothing where nothing is left of the box.
+#[test]
+fn a_box_round_a_picked_body_holds_the_tool_and_follows_the_body() {
+    let (mut s, setup) = boss();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 8, "height": 2, "corner": [4, 6, 60], "operation": "new", "body_name": "Mark"}));
+    let held = |mut kind: Value, offsets: [f64; 4]| {
+        kind["boundary"] = json!({"boundary": "box", "around": {"what": "bodies", "bodies": ["Mark"]}, "offsets": offsets});
+        kind
+    };
+    for kind in [steep_shallow(), adaptive(json!([]))] {
+        let op = add_op(&mut s, &setup, held(kind.clone(), [1.0, 2.0, 3.0, 4.0]));
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let cuts = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }));
+        let b = cuts.fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, m| [b[0].min(m.to[0]), b[1].max(m.to[0]), b[2].min(m.to[1]), b[3].max(m.to[1])]);
+        assert!(b[0] > 2.99 && b[1] < 16.01 && b[2] > 2.99 && b[3] < 18.01, "outside its box: {b:?}");
+        assert!(b[1] - b[0] > 10.0 && b[3] - b[2] > 10.0, "only part of its box: {b:?}");
+        let gone = add_op(&mut s, &setup, held(kind, [0.0, 0.0, -4.0, -4.0]));
+        assert!(made(&s, &gone).unwrap_err().contains("nothing is left"));
+    }
+    let op = s.doc.manufacture.setups[0].operations[0].id.clone();
+    let on_screen = |s: &crate::Session| super::super::manufacture_toolpath::shown_toolpaths(s).iter().any(|t| t.operation == op);
+    let generated = |s: &mut crate::Session| run(s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"].to_string();
+    generated(&mut s);
+    assert!(on_screen(&s));
+    run(&mut s, "body.rename", json!({"body": "Mark", "name": "Stop"}));
+    let kind = serde_json::to_string(&s.doc.manufacture.setups[0].operations[0].kind).unwrap();
+    assert!(kind.contains("Stop") && !kind.contains("Mark"), "{kind}");
+    generated(&mut s);
+    run(&mut s, "solid.remove", json!({"bodies": ["Stop"]}));
+    assert!(!on_screen(&s), "still current without the body its box goes round");
+    assert!(generated(&mut s).contains("Stop"));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(!on_screen(&s), "still said to be not made with the body back");
+}
+
+/// The outline of a picked face holds the tool as the part's own outline does: its center goes past the
+/// face by the tool's reach and no further.
+#[test]
+fn an_outline_of_picked_faces_holds_the_tool_beside_them() {
+    let (mut s, setup) = boss();
+    let top = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let level = |i: &usize| {
+            matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9)
+        };
+        let names = solidcraft_doc::naming::face_names(b);
+        (0..names.len()).filter(level).map(|i| format_geometry_ref("Part", &names[i])).collect::<Vec<_>>()
+    };
+    assert_eq!(top.len(), 1);
+    for (kind, past) in [(steep_shallow(), 0.5), (adaptive(json!([])), 1.0)] {
+        let mut kind = kind;
+        kind["boundary"] = json!({"boundary": "faces", "faces": top});
+        let op = add_op(&mut s, &setup, kind);
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let reach = past * end_mill()["diameter"].as_f64().unwrap() + 1.0;
+        let cuts: Vec<_> = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+        let on = |k: usize| cuts.iter().fold([f64::MAX, f64::MIN], |b, m| [b[0].min(m.to[k]), b[1].max(m.to[k])]);
+        for [lo, hi] in [on(0), on(1)] {
+            assert!(lo > 15.0 - reach && hi < 25.0 + reach && hi - lo > 9.0, "{lo} to {hi}, reach {reach}");
+        }
+    }
+}
+
 /// 3D Adaptive stays out of a loop drawn inside its boundary, whichever way round that loop runs.
 #[test]
 fn a_3d_adaptive_stays_out_of_a_loop_inside_its_boundary() {
