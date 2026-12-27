@@ -28,10 +28,11 @@ use solidcraft_engine::doc::manufacture::model::probe::{
     DEFAULT_CORRECTION_LIMIT, DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED, DEFAULT_SIZE_TOLERANCE, WALL_MARGIN,
 };
 use solidcraft_engine::doc::manufacture::model::{
-    AngleSettings, BlendCurves, BlendOrder, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT,
-    DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceDirection, FaceEnds, FixtureAvoid, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs,
-    HoleChamfer, Leads, LoopSide, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup,
-    SurfaceRole, Tabs, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
+    AngleSettings, BetweenPasses, BlendCurves, BlendOrder, Boundary3d, BoundaryBy, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP,
+    DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceDirection, FaceEnds, FixtureAvoid, FlowLines, HeavyBite,
+    HeightFrom, HeightRef, HeightRefs, HoleChamfer, Leads, LoopSide, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup,
+    ShallowPasses, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer,
+    WorkOffset, rough_leaves,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -743,6 +744,8 @@ pub struct OperationForm {
     pub contour_full_passes: bool,
     /// 2D contour: the last finishing pass once more. Its own box: the shop's starting value is for bores.
     pub contour_spring_pass: bool,
+    /// Adaptive: how the tool goes back to the next pass.
+    pub between_passes: BetweenPasses,
     /// Trace: the sketch lines and texts it follows beside the picked edges.
     pub trace_sketch: Vec<solidcraft_engine::doc::manufacture::model::SketchCurves>,
     /// How deep a Face's last pass is (0: as deep as the others).
@@ -872,6 +875,13 @@ pub struct OperationForm {
     pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
     /// The box, circle, chain or sketch a saved operation is held in (choice 4), kept as saved.
     pub boundary_picks: Option<Boundary3d>,
+    /// What a drawn boundary holds: the tool's center, or where it touches the part.
+    pub boundary_by: BoundaryBy,
+    /// The slopes a 3D finish cuts, from flat: a 3D contour starts at its steep angle instead.
+    pub slope_from: String,
+    pub slope_to: String,
+    /// Steep and Shallow: how the passes over the shallow areas run.
+    pub shallow_passes: ShallowPasses,
     pub groups: Vec<GroupForm>,
     /// Probing: the type (index into [`PROBE_KINDS`]), the overtravel and clearance (lengths),
     /// the feed (per minute, as the other feeds), and whether the stock box is measured.
@@ -1328,6 +1338,7 @@ impl OperationForm {
             contour_open_chain: false,
             contour_full_passes: false,
             contour_spring_pass: false,
+            between_passes: BetweenPasses::StayDown,
             trace_sketch: Vec::new(),
             face_finish_depth: len(0.0),
             sketch_rows: Default::default(),
@@ -1410,6 +1421,10 @@ impl OperationForm {
             boundary_faces: Vec::new(),
             boundary_region: None,
             boundary_picks: None,
+            boundary_by: BoundaryBy::Contact,
+            slope_from: "0 deg".into(),
+            slope_to: "90 deg".into(),
+            shallow_passes: ShallowPasses::Straight,
             groups: Vec::new(),
             probe_kind: if strategy == StrategyChoice::ProbeGeometry { SIZE_KIND } else { 0 },
             probe_kind_picked: None,
@@ -1837,7 +1852,20 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, rest, new_passes, between_passes: _ } => {
+            Strategy::Adaptive3d {
+                faces,
+                passes,
+                optimal_load,
+                tolerance,
+                boundary,
+                surfaces,
+                fine_stepdown,
+                flats,
+                rest,
+                new_passes,
+                between_passes,
+            } => {
+                self.between_passes = *between_passes;
                 self.rough_rest = *rest;
                 self.optimal_load = len(*optimal_load);
                 self.step_up = fine_stepdown.is_some();
@@ -1848,7 +1876,22 @@ impl OperationForm {
                 self.new_passes = *new_passes;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
-            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction, cap_openings, cover_undrilled, .. } => {
+            Strategy::Parallel3d {
+                faces,
+                passes,
+                angle,
+                tolerance,
+                boundary,
+                surfaces,
+                direction,
+                cap_openings,
+                cover_undrilled,
+                boundary_by,
+                slope_from,
+                slope_to,
+            } => {
+                self.boundary_by = *boundary_by;
+                self.read_slopes(Some(*slope_from), *slope_to);
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
                 self.read_cap(doc, *cap_openings);
                 self.cover_undrilled = *cover_undrilled;
@@ -1887,8 +1930,15 @@ impl OperationForm {
                 cover_undrilled,
                 spiral,
                 edge_band,
+                boundary_by,
+                slope_from,
+                slope_to,
+                shallow_passes,
                 ..
             } => {
+                self.boundary_by = *boundary_by;
+                self.read_slopes(Some(*slope_from), *slope_to);
+                self.shallow_passes = *shallow_passes;
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
                 self.blend_band = trim_number(edge_band * 100.0);
                 self.spiral = *spiral;
@@ -1896,7 +1946,9 @@ impl OperationForm {
                 self.cover_undrilled = *cover_undrilled;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, direction, slope, spiral, .. } => {
+            Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, direction, slope, spiral, boundary_by, slope_to, .. } => {
+                self.boundary_by = *boundary_by;
+                self.read_slopes(None, *slope_to);
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
                 self.spiral = *spiral;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
@@ -3307,7 +3359,7 @@ impl OperationForm {
                     fine_stepdown,
                     flats: self.flats,
                     new_passes: self.new_passes,
-                    between_passes: Default::default(),
+                    between_passes: self.between_passes,
                 }
             }
             StrategyChoice::Parallel => {
@@ -3317,15 +3369,16 @@ impl OperationForm {
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
                 let cap_openings = self.cap(doc)?;
+                let (slope_from, slope_to) = self.slopes(doc, None)?;
                 Strategy::Parallel3d {
                     faces: geometry,
                     passes: passes()?,
                     angle,
                     tolerance,
                     boundary,
-                    boundary_by: Default::default(),
-                    slope_from: 0.0,
-                    slope_to: std::f64::consts::FRAC_PI_2,
+                    boundary_by: self.boundary_by,
+                    slope_from,
+                    slope_to,
                     surfaces,
                     direction,
                     cap_openings,
@@ -3385,16 +3438,17 @@ impl OperationForm {
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
+                let (slope_from, slope_to) = self.slopes(doc, None)?;
                 Strategy::SteepShallow3d {
                     faces: geometry,
                     passes: passes()?,
                     slope,
                     tolerance,
                     boundary,
-                    boundary_by: Default::default(),
-                    slope_from: 0.0,
-                    slope_to: std::f64::consts::FRAC_PI_2,
-                    shallow_passes: Default::default(),
+                    boundary_by: self.boundary_by,
+                    slope_from,
+                    slope_to,
+                    shallow_passes: self.shallow_passes,
                     surfaces,
                     direction,
                     cusp: None,
@@ -3415,13 +3469,14 @@ impl OperationForm {
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
+                let (_, slope_to) = self.slopes(doc, Some(slope))?;
                 Strategy::Contour3d {
                     faces: geometry,
                     passes: passes()?,
                     tolerance,
                     boundary,
-                    boundary_by: Default::default(),
-                    slope_to: std::f64::consts::FRAC_PI_2,
+                    boundary_by: self.boundary_by,
+                    slope_to,
                     surfaces,
                     direction,
                     slope,
@@ -4218,6 +4273,32 @@ fn blank_passes() -> Passes {
 const BLEND_BAND: &str = "15";
 
 impl OperationForm {
+    /// The range of slopes to finish (radians from flat), from `from` where the form has that in
+    /// another box.
+    fn slopes(&self, doc: &Document, from: Option<f64>) -> Result<(f64, f64), String> {
+        use std::f64::consts::FRAC_PI_2;
+        let angle = |text: &str| {
+            self.eval(doc, text, ValueKind::Angle)
+                .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slopes"), reason = &e.to_string()).to_string())
+        };
+        let from = match from {
+            Some(from) => from,
+            None => angle(&self.slope_from)?,
+        };
+        let to = angle(&self.slope_to)?;
+        // Upright to the last digit, which a file leaves out.
+        let to = if (to - FRAC_PI_2).abs() < 1e-9 { FRAC_PI_2 } else { to };
+        if from >= 0.0 && from < to && to <= FRAC_PI_2 { Ok((from, to)) } else { Err(tr!("ui.cam_op_bad_slopes").to_string()) }
+    }
+
+    fn read_slopes(&mut self, from: Option<f64>, to: f64) {
+        let shown = |angle: f64| format!("{} deg", trim_number(angle.to_degrees()));
+        if let Some(from) = from {
+            self.slope_from = shown(from);
+        }
+        self.slope_to = shown(to);
+    }
+
     /// The Blend band typed (a percentage of the tool's diameter, a `%` after it allowed) as a
     /// share of the diameter: blank is 0 (parallel only); up to [`MAX_EDGE_BAND`] as a share.
     fn blend_band(&self) -> Result<f64, String> {
@@ -7955,6 +8036,12 @@ fn whole_button(ui: &mut egui::Ui, key: &str, words: &str) -> bool {
     ui_kit::with_control_room(ui, room, |ui| ui_kit::action_row(ui, key, words))
 }
 
+/// A choice in the boxes' column, wider where one of its choices needs it.
+fn whole_choice_row(ui: &mut egui::Ui, label: &str, key: &str, at: &mut usize, names: &[&str]) {
+    let room = ui_kit::ContentWidth::dropdown(ui, names) + solidcraft_theme::Tokens::get().space_24;
+    ui_kit::with_control_room(ui, room, |ui| ui_kit::choice_row(ui, label, key, at, names));
+}
+
 /// The From outside box of a 2D adaptive; a tick by hand stays.
 fn from_outside_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     let was = form.clears_outside(doc);
@@ -8129,6 +8216,34 @@ fn blend_band_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     });
 }
 
+/// The slopes a 3D finish cuts: from and to, or only to where the steep angle over it is the from.
+fn slopes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let units = [tr!("ui.cam_op_unit_from"), tr!("ui.cam_op_unit_to")];
+    let only_to = form.strategy == StrategyChoice::Contour3d;
+    let units = if only_to { &units[1..] } else { &units[..] };
+    let help = if only_to { tr!("ui.cam_op_tip_slope_to") } else { tr!("ui.cam_op_tip_slopes") };
+    tip(ui, help, |ui| {
+        ui_kit::boxes_row(ui, tr!("ui.cam_op_slopes"), units, |ui, i| {
+            let (label, text, hint) = if only_to || i == 1 {
+                (tr!("ui.cam_op_slope_to"), &mut form.slope_to, "90 deg")
+            } else {
+                (tr!("ui.cam_op_slope_from"), &mut form.slope_from, "0 deg")
+            };
+            ui_kit::text_row(ui, label, text, hint);
+        });
+    });
+}
+
+/// How Steep and Shallow's passes run over the shallow areas.
+fn shallow_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let names = [tr!("ui.cam_op_shallow_straight"), tr!("ui.cam_op_shallow_follow")];
+    let mut at = usize::from(form.shallow_passes == ShallowPasses::FollowEdge);
+    tip(ui, tr!("ui.cam_op_tip_shallow_passes"), |ui| {
+        whole_choice_row(ui, tr!("ui.cam_op_shallow_passes"), "cam_op_shallow_passes", &mut at, &names)
+    });
+    form.shallow_passes = if at == 1 { ShallowPasses::FollowEdge } else { ShallowPasses::Straight };
+}
+
 /// The rows under the stepover: how far the passes carry on, and where steep begins.
 fn draw_pass_ends(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     match form.strategy {
@@ -8143,14 +8258,23 @@ fn draw_pass_ends(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
                 });
             }
         }
-        StrategyChoice::Contour3d => slope_row(doc, ui, form),
+        StrategyChoice::Contour3d => {
+            slope_row(doc, ui, form);
+            slopes_row(ui, form);
+        }
         StrategyChoice::SteepShallow => {
             let halves = [ui_kit::Half::typed(ui, tr!("ui.cam_op_slope"), 6, ""), ui_kit::Half::typed(ui, tr!("ui.cam_op_blend_band"), 3, "%")];
             ui_kit::pair_row(ui, &halves, |ui, i| match i {
                 0 => slope_row(doc, ui, form),
-                _ => blend_band_row(doc, ui, form),
+                _ => {
+                    let straight = form.shallow_passes == ShallowPasses::Straight;
+                    gray_unless(ui, straight, tr!("ui.cam_op_blend_band_off"), |ui| blend_band_row(doc, ui, form));
+                }
             });
+            slopes_row(ui, form);
+            shallow_passes_row(ui, form);
         }
+        StrategyChoice::Parallel => slopes_row(ui, form),
         _ => {}
     }
 }
@@ -8350,6 +8474,9 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
     if form.strategy == S::Face {
         tip(ui, tr!("ui.cam_op_tip_finish_depth"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_depth"), &mut form.face_finish_depth));
     }
+    if form.strategy == S::Adaptive3d {
+        between_passes_row(ui, form);
+    }
     draw_pass_ends(doc, ui, form);
     match form.strategy {
         S::Bore => {
@@ -8545,6 +8672,16 @@ fn contour_trim_row(ui: &mut egui::Ui, form: &mut OperationForm) {
         tip(ui, tr!("ui.cam_op_tip_trim_to_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_trim_to_stock"), &mut on));
         form.contour_full_passes = !on;
     });
+}
+
+/// Whether an adaptive's tool stays down on its way to the next pass, or lifts where that is quicker.
+fn between_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let names = [tr!("ui.cam_op_stay_down"), tr!("ui.cam_op_quickest")];
+    let mut at = usize::from(form.between_passes == BetweenPasses::Quicker);
+    tip(ui, tr!("ui.cam_op_tip_between_passes"), |ui| {
+        whole_choice_row(ui, tr!("ui.cam_op_between_passes"), "cam_op_between_passes", &mut at, &names)
+    });
+    form.between_passes = if at == 1 { BetweenPasses::Quicker } else { BetweenPasses::StayDown };
 }
 
 /// Whether a contour's last pass along the wall runs a second time, with or without finish passes.
@@ -9458,6 +9595,13 @@ fn boundary_rows(ui: &mut egui::Ui, form: &mut OperationForm, boundaries: &[&str
     tip(ui, tr!("ui.cam_op_tip_boundary"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_boundary"), "cam_op_boundary", &mut form.boundary, boundaries));
     if form.boundary != before && form.pick_into == PickInto::Boundary {
         *press = Press::PickInto(PickInto::Geometry);
+    }
+    let held = matches!(form.strategy, StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Contour3d);
+    if held && form.boundary == 4 {
+        let names = [tr!("ui.cam_op_limit_contact"), tr!("ui.cam_op_limit_center")];
+        let mut at = usize::from(form.boundary_by == BoundaryBy::Center);
+        tip(ui, tr!("ui.cam_op_tip_limit_by"), |ui| whole_choice_row(ui, tr!("ui.cam_op_limit_by"), "cam_op_limit_by", &mut at, &names));
+        form.boundary_by = if at == 1 { BoundaryBy::Center } else { BoundaryBy::Contact };
     }
     if form.boundary == 2 {
         let count = form.boundary_faces.len().to_string();

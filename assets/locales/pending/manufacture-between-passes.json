@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam_op_between_passes": "Between passes",
+    "ui.cam_op_quickest": "Quickest",
+    "ui.cam_op_stay_down": "Stay down",
+    "ui.cam_op_tip_between_passes": "Stay down: goes back to the next pass at depth, around what is left standing. Quickest: lifts and rapids over where that takes less time."
+  },
+  "ar": {
+    "ui.cam_op_between_passes": "بين المسارات",
+    "ui.cam_op_quickest": "الأسرع",
+    "ui.cam_op_stay_down": "البقاء في العمق",
+    "ui.cam_op_tip_between_passes": "البقاء في العمق: تعود الأداة إلى المسار التالي على العمق نفسه، حول ما بقي قائمًا. الأسرع: ترتفع وتنتقل بسرعة حيث يستغرق ذلك وقتًا أقل."
+  },
+  "de": {
+    "ui.cam_op_between_passes": "Zwischen den Bahnen",
+    "ui.cam_op_quickest": "Am schnellsten",
+    "ui.cam_op_stay_down": "Unten bleiben",
+    "ui.cam_op_tip_between_passes": "Unten bleiben: fährt auf Tiefe zur nächsten Bahn zurück, um stehendes Material herum. Am schnellsten: hebt ab und fährt im Eilgang hinüber, wo das weniger Zeit braucht."
+  },
+  "he": {
+    "ui.cam_op_between_passes": "בין המעברים",
+    "ui.cam_op_quickest": "המהיר ביותר",
+    "ui.cam_op_stay_down": "להישאר למטה",
+    "ui.cam_op_tip_between_passes": "להישאר למטה: חוזר למעבר הבא בעומק, מסביב למה שנשאר עומד. המהיר ביותר: מתרומם ועובר בתנועה מהירה היכן שזה לוקח פחות זמן."
+  },
+  "ja": {
+    "ui.cam_op_between_passes": "パスの間",
+    "ui.cam_op_quickest": "最速",
+    "ui.cam_op_stay_down": "下げたまま",
+    "ui.cam_op_tip_between_passes": "下げたまま: 残っている材料をよけて、同じ深さのまま次のパスへ戻ります。最速: その方が短い時間で済む所では、上げて早送りで移動します。"
+  },
+  "ko": {
+    "ui.cam_op_between_passes": "패스 사이",
+    "ui.cam_op_quickest": "가장 빠르게",
+    "ui.cam_op_stay_down": "내린 채로",
+    "ui.cam_op_tip_between_passes": "내린 채로: 남아 있는 소재를 돌아 같은 깊이에서 다음 패스로 돌아갑니다. 가장 빠르게: 시간이 덜 걸리는 곳에서는 올려서 급속으로 넘어갑니다."
+  },
+  "vi": {
+    "ui.cam_op_between_passes": "Giữa các đường",
+    "ui.cam_op_quickest": "Nhanh nhất",
+    "ui.cam_op_stay_down": "Giữ dao ở dưới",
+    "ui.cam_op_tip_between_passes": "Giữ dao ở dưới: quay lại đường kế tiếp ở cùng độ sâu, vòng quanh phần còn đứng. Nhanh nhất: nhấc lên và chạy nhanh qua ở nơi tốn ít thời gian hơn."
+  },
+  "zh": {
+    "ui.cam_op_between_passes": "刀路之间",
+    "ui.cam_op_quickest": "最快",
+    "ui.cam_op_stay_down": "保持在下",
+    "ui.cam_op_tip_between_passes": "保持在下：在切削深度绕过剩余材料，回到下一条刀路。最快：在用时更少的地方抬刀并快速移动过去。"
+  }
+}

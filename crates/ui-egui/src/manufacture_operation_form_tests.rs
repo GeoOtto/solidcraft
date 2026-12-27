@@ -511,6 +511,51 @@ fn a_bore_and_a_trace_save_and_read_back() {
     assert_eq!(back.geometry, edges);
 }
 
+/// The 3D finishes' slopes, what limits them in a drawn boundary, how the shallow passes run, and an
+/// adaptive's way between passes: what a new form starts with, saved and read back.
+#[test]
+fn slopes_limits_and_ways_between_passes_are_saved_and_read_back() {
+    use solidcraft_engine::doc::manufacture::model::{BetweenPasses, BoundaryBy, ShallowPasses};
+    use std::f64::consts::FRAC_PI_2;
+    let (mut app, setup) = job();
+    let saved = |app: &mut SolveApp, form: &OperationForm| {
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        let op = run(app, id, params.clone())["operation"].as_str().unwrap().to_string();
+        let p = program(app);
+        (params["kind"].clone(), OperationForm::edit(&app.session.doc, &p, &op).unwrap())
+    };
+    let p = program(&mut app);
+    for choice in [StrategyChoice::Parallel, StrategyChoice::SteepShallow, StrategyChoice::Contour3d] {
+        let contour = choice == StrategyChoice::Contour3d;
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        assert_eq!((form.slope_from.as_str(), form.slope_to.as_str()), ("0 deg", "90 deg"), "every slope");
+        assert_eq!((form.boundary_by, form.shallow_passes), (BoundaryBy::Contact, ShallowPasses::Straight));
+        let kind = form.command(&app.session.doc).unwrap().1["kind"].clone();
+        let of = |kind: &Value, name: &str, usual: f64| kind.get(name).and_then(Value::as_f64).unwrap_or(usual);
+        assert_eq!((of(&kind, "slope_from", 0.0), of(&kind, "slope_to", FRAC_PI_2)), (0.0, FRAC_PI_2), "{choice:?}");
+        form.slope = "40 deg".into();
+        (form.slope_from, form.slope_to) = ("30 deg".into(), "60 deg".into());
+        form.boundary_by = BoundaryBy::Center;
+        form.shallow_passes = ShallowPasses::FollowEdge;
+        let (kind, back) = saved(&mut app, &form);
+        assert!((of(&kind, "slope_to", 0.0) - 60_f64.to_radians()).abs() < 1e-9, "{choice:?}: {kind}");
+        assert_eq!((back.slope_to.as_str(), back.boundary_by), ("60 deg", BoundaryBy::Center), "{choice:?}");
+        assert_eq!(back.slope_from, if contour { "0 deg" } else { "30 deg" }, "a contour starts at its steep angle");
+        let follows = choice == StrategyChoice::SteepShallow;
+        assert_eq!(back.shallow_passes, if follows { ShallowPasses::FollowEdge } else { ShallowPasses::Straight });
+        // From must be under to.
+        form.slope_to = if contour { "40 deg" } else { "30 deg" }.into();
+        assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_bad_slopes"), "{choice:?}");
+        form.slope_to = "95 deg".into();
+        assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_bad_slopes"), "{choice:?}");
+    }
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive3d);
+    assert_eq!(form.between_passes, BetweenPasses::StayDown);
+    form.between_passes = BetweenPasses::Quicker;
+    let (kind, back) = saved(&mut app, &form);
+    assert_eq!((kind["between_passes"].as_str(), back.between_passes), (Some("quicker"), BetweenPasses::Quicker));
+}
+
 /// A Trace takes sketch lines and texts beside edges: a letter is its whole text, a second click
 /// takes it out, a sketch clicked in the browser is all of it, and the picks are saved and read back.
 #[test]

@@ -842,7 +842,7 @@ fn a_long_action_in_a_narrow_panel_keeps_all_its_words() {
 #[test]
 fn a_value_beside_a_box_has_its_unit() {
     let ctx = crate::test_support::context();
-    let mut shown = |width: f32, value: &str| {
+    let shown = |width: f32, value: &str| {
         let (mut minute, value) = ("10".to_string(), value.to_owned());
         let mut draw = |ui: &mut Ui| {
             ui.set_width(width);
@@ -1159,7 +1159,7 @@ fn only_the_right_button_asks_a_row_for_its_entries() {
     use egui::{Event, Modifiers, PointerButton};
     for (button, wanted) in [(PointerButton::Primary, false), (PointerButton::Middle, false), (PointerButton::Secondary, true)] {
         let ctx = egui::Context::default();
-        let mut frame = |events: Vec<Event>| {
+        let frame = |events: Vec<Event>| {
             let mut asked = false;
             let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| asked = crate::row_menu_wanted(ui.ctx()));
             out.textures_delta.clear();
