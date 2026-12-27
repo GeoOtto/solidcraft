@@ -543,6 +543,16 @@ fn a_trace_takes_sketch_lines_and_text() {
     assert!(!form.nothing_picked());
     click(&mut app, &mut form, curve(false));
     assert_eq!(form.sketch_rows.labels(), ["Marks: OP 50"]);
+    // Nobody typed a depth: a mark .010 in under the sketch, which a chamfer's width replaces.
+    form.drive_defaults(&app.session.doc);
+    assert_eq!((form.bottom.as_str(), form.axial_offset.as_str()), ("20 mm", "0.254 mm"));
+    form.trace_chamfer = true;
+    form.drive_defaults(&app.session.doc);
+    assert_eq!(form.axial_offset, "0 mm");
+    form.trace_chamfer = false;
+    form.axial_offset = "0.5 mm".into();
+    form.drive_defaults(&app.session.doc);
+    assert_eq!(form.axial_offset, "0.5 mm", "typed: kept");
     form.bottom = "19.8 mm".into();
     let (id, params) = form.command(&app.session.doc).unwrap();
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();

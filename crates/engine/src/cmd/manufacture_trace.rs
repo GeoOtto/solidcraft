@@ -13,6 +13,7 @@ use solidcraft_math::ArcMap;
 use solidcraft_math::prelude::*;
 use solidcraft_sketch::{Curve, CurveKind, LinkSource, Sketch};
 
+use super::manufacture_plane::{Plane, frame_of};
 use super::manufacture_toolpath::Frame;
 use crate::{Sel, Session};
 
@@ -51,7 +52,11 @@ fn curves_picked<'a>(sketch: &Sketch, picked: &'a [String]) -> Vec<(Option<&'a s
     }
     let mut seen = std::collections::BTreeSet::new();
     // A curve picked by itself and with its text is followed once.
-    picked.iter().map(|id| (Some(id.as_str()), curves_named(sketch, id))).map(|(id, c)| (id, c.into_iter().filter(|i| seen.insert(*i)).collect())).collect()
+    picked
+        .iter()
+        .map(|id| (Some(id.as_str()), curves_named(sketch, id)))
+        .map(|(id, c)| (id, c.into_iter().filter(|i| seen.insert(*i)).collect()))
+        .collect()
 }
 
 /// What a sketch pick reads as in a line about it.
@@ -106,6 +111,14 @@ pub(crate) fn sketch_paths(st: &ModelState, frame: &Frame, picks: &[SketchCurves
         }
     }
     (paths, left)
+}
+
+/// The height (mm) of the lowest sketch of `picks` along `plane`'s tool axis in `setup` (`None`: its
+/// WCS); `None` with none left in the design.
+pub fn trace_sketch_level(s: &Session, st: &ModelState, setup: &str, plane: Option<&Plane>, picks: &[SketchCurves]) -> Option<f64> {
+    let frame = frame_of(s.doc.manufacture.setup(setup)?, plane)?;
+    let height = |pick: &SketchCurves| st.sketch(pick.sketch).map(|k| frame.point_in([k.plane.origin.x, k.plane.origin.y, k.plane.origin.z])[2]);
+    picks.iter().filter_map(height).reduce(f64::min)
 }
 
 /// What a trace's toolpath depends on in the design's sketches: where each picked one lies and

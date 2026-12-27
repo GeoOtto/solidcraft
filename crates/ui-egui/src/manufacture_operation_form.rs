@@ -748,6 +748,8 @@ pub struct OperationForm {
     /// How deep a Face's last pass is (0: as deep as the others).
     pub face_finish_depth: String,
     pub(crate) sketch_rows: crate::manufacture_trace_sketch::Rows,
+    /// The height (mm) of the lowest sketch picked.
+    pub(crate) sketch_level: Option<f64>,
     /// Which way a Face's passes run.
     pub face_direction: FaceDirection,
     /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
@@ -1009,13 +1011,15 @@ pub struct Filled {
     pub teeth_per_step: Option<String>,
     /// A new contour's, from the stock beside its edges.
     pub rough_passes: Option<String>,
+    /// A new trace's depth below its line.
+    pub axial_offset: Option<String>,
 }
 
 /// The boxes that follow a source as they stood before the rows were drawn
 /// ([`OperationForm::keep_typed`]).
 struct Followers {
     of: (String, StrategyChoice),
-    held: [Option<String>; 23],
+    held: [Option<String>; 24],
 }
 
 /// What the picked flat faces say of where a pocket or 2D adaptive starts, mm in the form's frame.
@@ -1053,6 +1057,9 @@ pub(crate) struct PickedBottoms {
     shown: String,
     deepest: String,
 }
+
+/// How deep a new trace cuts a sketch's lines or text, mm (.010 in): a mark, not a slot.
+const MARKING_DEPTH: f64 = 0.254;
 
 /// Put `value` in `field` when the person has not typed over what the form put there last.
 fn refill(field: &mut String, last: &mut Option<String>, value: String) {
@@ -1315,6 +1322,7 @@ impl OperationForm {
             trace_sketch: Vec::new(),
             face_finish_depth: len(0.0),
             sketch_rows: Default::default(),
+            sketch_level: None,
             face_direction: FaceDirection::Automatic,
             open_chain_set: false,
             closed_side: None,
@@ -1439,6 +1447,7 @@ impl OperationForm {
         };
         form.put_speed(doc, SpeedBox::ProbeFeed, DEFAULT_PROBE_FEED);
         form.filled = Filled {
+            axial_offset: Some(form.axial_offset.clone()),
             top: Some(form.top.clone()),
             bottom: Some(form.bottom.clone()),
             clearance: Some(form.clearance.clone()),
@@ -2369,7 +2378,7 @@ impl OperationForm {
     }
 
     /// Every box that follows a source, with what it holds and what the form last put in it.
-    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 23] {
+    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 24] {
         let spacing = if self.is_adaptive() { &self.optimal_load } else { &self.stepover };
         let [rpm, cutting, plunge, stepdown, across] = &mut self.shop_filled;
         let f = &mut self.filled;
@@ -2397,6 +2406,7 @@ impl OperationForm {
             (&self.thread_bottom, &mut f.thread_bottom),
             (&self.teeth_per_step, &mut f.teeth_per_step),
             (&self.rough_passes, &mut f.rough_passes),
+            (&self.axial_offset, &mut f.axial_offset),
         ]
     }
 
@@ -2455,8 +2465,15 @@ impl OperationForm {
         if self.strategy == StrategyChoice::ThreadMill {
             self.follow_thread(doc, typing);
         }
+        if self.strategy == StrategyChoice::Trace && self.editing.is_none() && !self.mine.holds(Own::BelowLine) {
+            // A chamfer's own width says how deep the tip goes.
+            let marks = !self.trace_sketch.is_empty() && !self.trace_chamfer;
+            drive(&mut self.axial_offset, &mut self.filled.axial_offset, shown(if marks { MARKING_DEPTH } else { 0.0 }), typing);
+        }
         // Cleared and left, a height goes back to what the picks, the part and the stock give.
-        if let Some(b) = &self.bottoms {
+        if let Some(level) = self.trace_level(doc) {
+            drive(&mut self.bottom, &mut self.filled.bottom, shown(level), typing);
+        } else if let Some(b) = &self.bottoms {
             drive(&mut self.bottom, &mut self.filled.bottom, b.shown.clone(), typing);
         } else if let Some(b) = &self.part_bottom
             && self.bottom.trim().is_empty()
@@ -2486,6 +2503,16 @@ impl OperationForm {
             drive(&mut self.hole_to, &mut self.filled.hole_to, limit_text(doc, most.unwrap_or(widest), most.is_some()), typing);
         }
         self.follow_groups(doc);
+    }
+
+    /// The height (mm) a trace's sketch picks lie at, or a picked edge's under them. A sketch over
+    /// the top marks the top.
+    fn trace_level(&self, doc: &Document) -> Option<f64> {
+        let level = self.sketch_level.filter(|_| self.strategy == StrategyChoice::Trace)?;
+        let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
+        let edge = self.bottoms.as_ref().filter(|_| !self.geometry.is_empty()).and_then(|b| at(&b.deepest));
+        let low = edge.map_or(level, |e| e.min(level));
+        Some(at(&self.top).map_or(low, |top| low.min(top)))
     }
 
     /// The even passes a contour left alone goes down in where its tool's flutes are shorter than
@@ -7829,7 +7856,9 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         StrategyChoice::Engrave => draw_engrave(app, ui, form),
         StrategyChoice::ThreadMill => draw_thread(app, ui, form),
         StrategyChoice::Trace => {
-            tip(ui, tr!("ui.cam_op_tip_axial_offset"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_offset"), &mut form.axial_offset));
+            my_defaults::row(&app.session.doc, ui, form, Own::BelowLine, |ui, form| {
+                tip(ui, tr!("ui.cam_op_tip_axial_offset"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_offset"), &mut form.axial_offset));
+            });
             tip(ui, tr!("ui.cam_op_tip_trace_chamfer"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_trace_chamfer"), &mut form.trace_chamfer));
             if form.trace_chamfer {
                 tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| {

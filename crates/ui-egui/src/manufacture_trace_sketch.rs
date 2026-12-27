@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use solidcraft_engine::Sel;
-use solidcraft_engine::cmd::manufacture_trace::{trace_sketch_pick, trace_sketch_words};
+use solidcraft_engine::cmd::manufacture_trace::{trace_sketch_level, trace_sketch_pick, trace_sketch_words};
 use solidcraft_engine::doc::ModelState;
 use solidcraft_engine::doc::manufacture::model::SketchCurves;
 
@@ -73,9 +73,11 @@ pub(crate) fn refresh(app: &SolveApp, form: &mut OperationForm) {
         if form.sketch_rows.built_from.is_some() {
             form.sketch_rows = Rows::default();
         }
+        form.sketch_level = None;
         return;
     }
     let Ok(st) = app.session.world_state() else { return };
+    form.sketch_level = trace_sketch_level(&app.session, &st, &form.setup, form.plane(), &form.trace_sketch);
     if form.sketch_rows.built_from.as_ref().is_some_and(|(m, picks)| Arc::ptr_eq(m, &st) && *picks == form.trace_sketch) {
         return;
     }
