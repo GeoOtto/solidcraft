@@ -231,7 +231,7 @@ fn chain_loop(frame: &manufacture_toolpath::Frame, chain: &[PickCurve], toleranc
 }
 
 /// A loop's points, its arcs as lines within `tolerance` of them; the first isn't repeated.
-fn as_lines(l: &Loop2, tolerance: f64) -> Option<Vec<[f64; 2]>> {
+pub(super) fn as_lines(l: &Loop2, tolerance: f64) -> Option<Vec<[f64; 2]>> {
     let mut out: Vec<[f64; 2]> = Vec::new();
     for seg in &l.segs {
         let step = match seg {
@@ -269,27 +269,9 @@ fn near_line(a: [f64; 2], b: [f64; 2], p: [f64; 2], tolerance: f64) -> bool {
     x * x + y * y <= tolerance * tolerance
 }
 
-/// Where a job's boundary lets the center of a tool of `radius` go.
-fn boundary_of(frame: &manufacture_toolpath::Frame, b: &Boundary, radius: f64, tolerance: f64) -> Result<Boundary3d, String> {
-    let tolerance = (0.1 * tolerance).max(1e-4);
-    let too_many =
-        |n: usize| if n > MAX_REGION_LINES { Err(format!("the boundary it was held to has over {MAX_REGION_LINES} lines")) } else { Ok(()) };
-    let points = |c: &PickCurve| if let PickCurve::Points(p) = c { p.len().saturating_sub(1) } else { 1 };
-    too_many(b.chains.iter().flatten().map(points).sum())?;
-    let loops: Vec<(Loop2, Vec<[f64; 2]>)> = b
-        .chains
-        .iter()
-        .map(|chain| {
-            let found = chain_loop(frame, chain, tolerance)?;
-            let lines = as_lines(&found, tolerance)?;
-            Some((found, lines))
-        })
-        .collect::<Option<_>>()
-        .ok_or("the boundary it was held to doesn't close into loops")?;
-    if loops.iter().any(|(_, l)| l.len() < 3 || area2(l) <= 2.0 * MATCH_TOL * MATCH_TOL) {
-        return Err("a loop of the boundary it was held to has no area".into());
-    }
-    too_many(loops.iter().map(|(_, l)| l.len()).sum())?;
+/// The areas `loops` draw, each loop anticlockwise and with itself as lines: a loop in an odd number of
+/// others is a hole in the smallest of them. Loops that share an edge are joined. And whether any loops touch.
+pub(super) fn nested(loops: &[(Loop2, Vec<[f64; 2]>)]) -> Result<(Vec<Region2>, bool), String> {
     // Loops may share an edge: which holds which is asked of a place that isn't on both.
     let on = |k: usize, p: [f64; 2]| {
         let l = &loops[k].1;
@@ -334,8 +316,50 @@ fn boundary_of(frame: &manufacture_toolpath::Frame, b: &Boundary, radius: f64, t
         })
     });
     if edge_shared {
-        regions = apart(&regions).map_err(|e| format!("the boundary it was held to has loops that touch, and they can't be joined: {e}"))?;
+        regions = apart(&regions)?;
     }
+    Ok((regions, touching))
+}
+
+/// `regions` as loops of lines within `tolerance` of them, outer ones anticlockwise and holes clockwise;
+/// `None` for a curve that is neither a line nor an arc.
+pub(super) fn drawn(regions: &[Region2], tolerance: f64) -> Option<Vec<Vec<[f64; 2]>>> {
+    let mut loops = Vec::new();
+    for region in regions {
+        for (l, hole) in std::iter::once((&region.outer, false)).chain(region.holes.iter().map(|h| (h, true))) {
+            let mut points = as_lines(l, tolerance)?;
+            if (area2(&points) > 0.0) == hole {
+                points.reverse();
+            }
+            loops.push(points);
+        }
+    }
+    Some(loops)
+}
+
+/// Where a job's boundary lets the center of a tool of `radius` go.
+fn boundary_of(frame: &manufacture_toolpath::Frame, b: &Boundary, radius: f64, tolerance: f64) -> Result<Boundary3d, String> {
+    let tolerance = (0.1 * tolerance).max(1e-4);
+    let too_many =
+        |n: usize| if n > MAX_REGION_LINES { Err(format!("the boundary it was held to has over {MAX_REGION_LINES} lines")) } else { Ok(()) };
+    let points = |c: &PickCurve| if let PickCurve::Points(p) = c { p.len().saturating_sub(1) } else { 1 };
+    too_many(b.chains.iter().flatten().map(points).sum())?;
+    let loops: Vec<(Loop2, Vec<[f64; 2]>)> = b
+        .chains
+        .iter()
+        .map(|chain| {
+            let found = chain_loop(frame, chain, tolerance)?;
+            let lines = as_lines(&found, tolerance)?;
+            Some((found, lines))
+        })
+        .collect::<Option<_>>()
+        .ok_or("the boundary it was held to doesn't close into loops")?;
+    if loops.iter().any(|(_, l)| l.len() < 3 || area2(l) <= 2.0 * MATCH_TOL * MATCH_TOL) {
+        return Err("a loop of the boundary it was held to has no area".into());
+    }
+    too_many(loops.iter().map(|(_, l)| l.len()).sum())?;
+    let (regions, touching) =
+        nested(&loops).map_err(|e| format!("the boundary it was held to has loops that touch, and they can't be joined: {e}"))?;
     // Held by where the tool touches, its center may be up to a radius outside.
     let out = b.offset
         + match b.tool {
@@ -349,16 +373,7 @@ fn boundary_of(frame: &manufacture_toolpath::Frame, b: &Boundary, radius: f64, t
         false => format!("the boundary it was held to can't be used: {e}"),
     };
     let moved = offset::offset_regions(&Solidcore, &regions, out).map_err(|e| unusable(e.to_string()))?;
-    let mut loops = Vec::new();
-    for region in &moved {
-        for (l, hole) in std::iter::once((&region.outer, false)).chain(region.holes.iter().map(|h| (h, true))) {
-            let mut points = as_lines(l, tolerance).ok_or("the boundary it was held to holds curves Millmold can't use yet")?;
-            if (area2(&points) > 0.0) == hole {
-                points.reverse();
-            }
-            loops.push(points);
-        }
-    }
+    let loops = drawn(&moved, tolerance).ok_or("the boundary it was held to holds curves Millmold can't use yet")?;
     if loops.is_empty() {
         return Err("the tool does not fit inside the boundary it was held to".into());
     }

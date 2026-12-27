@@ -6,7 +6,7 @@
 //! arcs within [`FIT`] of it.
 
 use cad_values::{Seg2, Vec2};
-use solidcraft_doc::manufacture::model::{Operation, SketchCurves, Strategy};
+use solidcraft_doc::manufacture::model::{Boundary3d, Operation, SketchCurves, Strategy};
 use solidcraft_doc::{ModelState, SolvedSketch};
 use solidcraft_geom::Seg2ArcFit;
 use solidcraft_math::ArcMap;
@@ -23,8 +23,11 @@ const FIT: f64 = 0.005;
 /// A sketch leaning less than this (the sine of the angle) lies at right angles to the tool axis.
 const LEVEL: f64 = 1e-6;
 
-/// The sketch picks of `op`, when it is a trace with any.
+/// The sketch picks of `op`: a trace's, or those its boundary is drawn by.
 fn picks_of(op: &Operation) -> Option<&[SketchCurves]> {
+    if let Some(Boundary3d::Sketch { sketch_curves, .. }) = super::manufacture_boundary::boundary_of(op) {
+        return Some(sketch_curves);
+    }
     match op.kind.strategy()? {
         Strategy::Trace { sketch_curves, .. } if !sketch_curves.is_empty() => Some(sketch_curves),
         _ => None,
@@ -91,7 +94,7 @@ pub(crate) fn sketch_paths(st: &ModelState, frame: &Frame, picks: &[SketchCurves
         };
         let across = [solved.plane.x, solved.plane.y].map(|d| frame.dir_in([d.x, d.y, d.z])[2].abs());
         if across.iter().any(|lean| !(*lean <= LEVEL)) {
-            left.push((solved.name.clone(), "the sketch is not at right angles to the tool: a trace follows level sketches".to_string()));
+            left.push((solved.name.clone(), "the sketch is not at right angles to the tool: only level sketches are followed".to_string()));
             continue;
         }
         for (id, curves) in curves_picked(&solved.sketch, &pick.curves) {
@@ -121,7 +124,7 @@ pub fn trace_sketch_level(s: &Session, st: &ModelState, setup: &str, plane: Opti
     picks.iter().filter_map(height).reduce(f64::min)
 }
 
-/// What a trace's toolpath depends on in the design's sketches: where each picked one lies and
+/// What a toolpath that follows sketch curves depends on in the design's sketches: where each picked one lies and
 /// the curves followed in it. `None` for an operation that follows none.
 pub(crate) fn sketch_key(s: &Session, op: &Operation) -> Option<u64> {
     use std::hash::{Hash, Hasher};

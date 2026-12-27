@@ -870,8 +870,8 @@ pub struct OperationForm {
     pub boundary: usize,
     pub boundary_faces: Vec<String>,
     pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
-    /// The bounding box a saved operation is held in (choice 4), kept as saved.
-    pub boundary_box: Option<Boundary3d>,
+    /// The box, circle, chain or sketch a saved operation is held in (choice 4), kept as saved.
+    pub boundary_picks: Option<Boundary3d>,
     pub groups: Vec<GroupForm>,
     /// Probing: the type (index into [`PROBE_KINDS`]), the overtravel and clearance (lengths),
     /// the feed (per minute, as the other feeds), and whether the stock box is measured.
@@ -1409,7 +1409,7 @@ impl OperationForm {
             boundary: 0,
             boundary_faces: Vec::new(),
             boundary_region: None,
-            boundary_box: None,
+            boundary_picks: None,
             groups: Vec::new(),
             probe_kind: if strategy == StrategyChoice::ProbeGeometry { SIZE_KIND } else { 0 },
             probe_kind_picked: None,
@@ -1981,9 +1981,9 @@ impl OperationForm {
             Boundary3d::Faces { faces } => (2, faces.clone(), None),
             Boundary3d::Around => (3, Vec::new(), None),
             Boundary3d::Region { loops } => (4, Vec::new(), Some(loops.clone())),
-            Boundary3d::Box { .. } => (4, Vec::new(), None),
+            Boundary3d::Box { .. } | Boundary3d::Circle { .. } | Boundary3d::Chain { .. } | Boundary3d::Sketch { .. } => (4, Vec::new(), None),
         };
-        self.boundary_box = matches!(boundary, Boundary3d::Box { .. }).then(|| boundary.clone());
+        self.boundary_picks = (self.boundary == 4 && self.boundary_region.is_none()).then(|| boundary.clone());
         self.groups = surfaces
             .iter()
             .map(|g| {
@@ -3587,7 +3587,7 @@ impl OperationForm {
         };
         let tolerance = len(&self.tolerance, tr!("ui.cam_op_tolerance"))?;
         let boundary = match (self.boundary, &self.boundary_region) {
-            _ if self.boundary >= 4 && self.boundary_box.is_some() => self.boundary_box.clone().unwrap_or_default(),
+            _ if self.boundary >= 4 && self.boundary_picks.is_some() => self.boundary_picks.clone().unwrap_or_default(),
             (2, _) if self.boundary_faces.is_empty() => return Err(tr!("ui.cam_op_need_boundary_faces").to_string()),
             (2, _) => Boundary3d::Faces { faces: self.boundary_faces.clone() },
             (3, _) => Boundary3d::Around,
@@ -9397,8 +9397,13 @@ fn lines_3d(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off: &[
         if form.boundary_region.is_some() {
             boundaries.push(tr!("ui.cam_op_boundary_region"));
         }
-        if form.boundary_box.is_some() {
-            boundaries.push(tr!("ui.cam_op_boundary_box"));
+        if let Some(picks) = &form.boundary_picks {
+            boundaries.push(match picks {
+                Boundary3d::Circle { .. } => tr!("ui.circle"),
+                Boundary3d::Chain { .. } => tr!("ui.chain"),
+                Boundary3d::Sketch { .. } => tr!("ui.sketch"),
+                _ => tr!("ui.cam_op_boundary_box"),
+            });
         }
         // "The part outline (plus a tool width)": the line says it short, the list in full.
         let now = boundaries.get(form.boundary).copied().unwrap_or_default().split(['(', '\u{FF08}']).next().unwrap_or_default().trim();

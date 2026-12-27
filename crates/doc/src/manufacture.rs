@@ -1353,16 +1353,40 @@ fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Bounda
             for d in offsets {
                 length("boundary offset", *d)?;
             }
-            match around {
-                BoundaryAround::Part => Ok(()),
-                BoundaryAround::Faces { faces } if faces.is_empty() => Err("a `box` boundary round faces must name at least one".into()),
-                BoundaryAround::Faces { faces } => refs("boundary.around.faces", faces),
-                BoundaryAround::Bodies { bodies } if bodies.is_empty() => Err("a `box` boundary round bodies must name at least one".into()),
-                BoundaryAround::Bodies { bodies } => refs("boundary.around.bodies", bodies),
+            check_around(around)
+        }
+        Boundary3d::Circle { around, offset } => {
+            length("boundary offset", *offset)?;
+            check_around(around)
+        }
+        Boundary3d::Chain { edges, offset } => {
+            length("boundary offset", *offset)?;
+            if edges.is_empty() {
+                return Err("a `chain` boundary must name at least one edge".into());
             }
+            refs("boundary.edges", edges)
+        }
+        Boundary3d::Sketch { sketch_curves, offset } => {
+            length("boundary offset", *offset)?;
+            if sketch_curves.is_empty() || sketch_curves.len() > 10_000 {
+                return Err("a `sketch` boundary must name a sketch, and at most 10000".into());
+            }
+            sketch_curves.iter().try_for_each(|s| refs("boundary.sketch_curves.curves", &s.curves))
         }
     }
 }
+
+/// What a box or a circle goes round is named.
+fn check_around(around: &BoundaryAround) -> Result<(), String> {
+    match around {
+        BoundaryAround::Part => Ok(()),
+        BoundaryAround::Faces { faces } if faces.is_empty() => Err("a boundary round faces must name at least one".into()),
+        BoundaryAround::Faces { faces } => refs("boundary.around.faces", faces),
+        BoundaryAround::Bodies { bodies } if bodies.is_empty() => Err("a boundary round bodies must name at least one".into()),
+        BoundaryAround::Bodies { bodies } => refs("boundary.around.bodies", bodies),
+    }
+}
+
 /// Most roughing (or finishing) passes a 2D contour takes.
 pub const MAX_CONTOUR_PASSES: u32 = 50;
 

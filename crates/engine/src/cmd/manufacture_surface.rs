@@ -455,17 +455,16 @@ fn make_3d(
             | Strategy::SteepShallow3d { boundary_by: BoundaryBy::Contact, .. }
             | Strategy::Contour3d { boundary_by: BoundaryBy::Contact, .. }
     );
-    // A box or an outline is worked out from the design, then held to as one drawn there would be.
+    // A box, circle, chain or outline is worked out from the design, then held to as one drawn there would be.
     let worked_out = match boundary {
-        Boundary3d::Box { around, offsets } => {
-            let round = super::manufacture_boundary::round_picked(st, &model.bodies, around, &frame)?;
-            Some(super::manufacture_boundary::moved_out(round, *offsets)?)
-        }
         Boundary3d::Faces { faces } => {
             let grow = if by_contact { 0.0 } else { past_line };
             Some(super::manufacture_boundary::outline_of(st, &model.bodies, faces, &frame, FACET_SHARE * tolerance, grow, stop)?)
         }
-        _ => None,
+        _ => match super::manufacture_boundary::from_picks(st, &model.bodies, boundary, &frame, stop) {
+            Some(read) => Some(Boundary3d::Region { loops: read.map_err(|e| e.why)?.loops }),
+            None => None,
+        },
     };
     let boundary = worked_out.as_ref().unwrap_or(boundary);
     let drawn = shared_edges(boundary);
@@ -1466,7 +1465,7 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
             }
             Ok(loops.clone())
         }
-        Boundary3d::Part | Boundary3d::Around | Boundary3d::Faces { .. } | Boundary3d::Box { .. } => Err("the part's outline is read with the part".into()),
+        _ => Err("this boundary is read with the part".into()),
     }
 }
 

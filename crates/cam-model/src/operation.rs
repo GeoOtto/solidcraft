@@ -934,6 +934,14 @@ pub enum Boundary3d {
     /// offset (mm; less than 0: in): X-, X+, Y- and Y+ of the frame `Region` is drawn in. Worked out
     /// each time the toolpath is made, so it follows the design.
     Box { around: BoundaryAround, offsets: [f64; 4] },
+    /// Within the smallest circle, seen along the tool axis, round what is picked, its radius grown by
+    /// `offset` (mm; less than 0: smaller). Worked out each time, as `Box`.
+    Circle { around: BoundaryAround, offset: f64 },
+    /// Within closed chains of design edges seen along the tool axis, moved out by `offset` (mm; less
+    /// than 0: in). A loop in another is an island, which more offset makes smaller: more is cut.
+    Chain { edges: Vec<String>, offset: f64 },
+    /// Within closed loops of sketch lines, seen and moved as `Chain`'s.
+    Sketch { sketch_curves: Vec<SketchCurves>, offset: f64 },
 }
 
 /// What a boundary worked out from the design, such as [`Boundary3d::Box`], goes round.
@@ -1131,7 +1139,7 @@ pub enum CutDirection {
     Both,
 }
 
-/// The curves a trace follows in one sketch of the design.
+/// The curves a trace follows, or a boundary is drawn by, in one sketch of the design.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SketchCurves {
     /// The sketch, by its feature id.

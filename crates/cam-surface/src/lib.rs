@@ -22,6 +22,7 @@ pub mod blend;
 mod boxes;
 pub mod caps;
 mod cells;
+pub mod circle;
 pub mod cusp;
 mod error;
 pub mod facets;
