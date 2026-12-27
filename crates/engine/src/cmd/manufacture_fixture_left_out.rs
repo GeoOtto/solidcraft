@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
-use solidcraft_doc::Document;
+use solidcraft_doc::{Document, ModelBody};
 
 use crate::params::bad;
 use crate::{Result, Session};
@@ -20,17 +20,32 @@ pub fn fixture_components(doc: &Document) -> BTreeSet<u64> {
     own.chain(linked).filter(|c| *c != 0).collect()
 }
 
+/// Every component that is workholding: the fixtures, and what stands only inside one.
+pub(super) fn workholding_components(doc: &Document) -> BTreeSet<u64> {
+    let fixtures = fixture_components(doc);
+    if fixtures.is_empty() {
+        return fixtures;
+    }
+    let outside = reached_from(doc, [0], &fixtures);
+    &reached_from(doc, fixtures, &BTreeSet::new()) - &outside
+}
+
 /// The components the design places, the design itself (0) included.
 fn placed(doc: &Document) -> BTreeSet<u64> {
-    let mut reached = BTreeSet::from([0]);
+    reached_from(doc, [0], &BTreeSet::new())
+}
+
+/// `from` and every component placed somewhere inside them, going into none of `but`.
+fn reached_from(doc: &Document, from: impl IntoIterator<Item = u64>, but: &BTreeSet<u64>) -> BTreeSet<u64> {
+    let mut next: Vec<u64> = from.into_iter().collect();
+    let mut reached: BTreeSet<u64> = next.iter().copied().collect();
     let mut children = std::collections::BTreeMap::<u64, Vec<u64>>::new();
     for o in doc.active_occurrences() {
         children.entry(o.parent).or_default().push(o.component);
     }
-    let mut next = vec![0];
     while let Some(parent) = next.pop() {
         for child in children.get(&parent).into_iter().flatten() {
-            if reached.insert(*child) {
+            if !but.contains(child) && reached.insert(*child) {
                 next.push(*child);
             }
         }
@@ -56,6 +71,31 @@ pub fn without_fixtures(doc: &Document) -> (Cow<'_, Document>, Vec<String>) {
     let still = placed(&left);
     left.remove_occurrences(&left.occurrences.iter().filter(|o| before.contains(&o.parent) && !still.contains(&o.parent)).map(|o| o.id).collect());
     (Cow::Owned(left), names)
+}
+
+/// Whether the component being worked on is a fixture, or stands inside one.
+pub(super) fn works_on_fixture(s: &Session) -> bool {
+    s.active_component != 0 && workholding_components(&s.doc).contains(&s.active_component)
+}
+
+/// Takes the setups' fixtures out of the `bodies` a feature that names none works on, also one with
+/// its eye on: it is not the part, unless it is what is worked on.
+pub(super) fn leave_out_fixtures(s: &Session, bodies: &mut Vec<&ModelBody>) {
+    if !works_on_fixture(s) {
+        let fixtures = super::manufacture_fixture_piece::fixture_piece_bodies(s);
+        bodies.retain(|b| !fixtures.contains(&b.name));
+    }
+}
+
+/// The bodies a cut or intersect takes that takes every body and names none: all but the
+/// fixtures, whose eye is off, so nobody would see one cut. `*` in a design with none, so bodies
+/// made later count too.
+pub(super) fn every_body_but_fixtures(s: &Session) -> Vec<String> {
+    let st = s.model.state();
+    let all: Vec<&ModelBody> = st.bodies.iter().filter(|b| !b.envelope).collect();
+    let mut left = all.clone();
+    leave_out_fixtures(s, &mut left);
+    if left.len() == all.len() { vec!["*".to_string()] } else { left.into_iter().map(|b| b.name.clone()).collect() }
 }
 
 /// Runs `export` on a copy of the design without its fixtures, when `p` names no bodies and the

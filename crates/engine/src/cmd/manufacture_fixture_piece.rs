@@ -151,10 +151,10 @@ fn pieces_of(u: &FixtureUse) -> impl Iterator<Item = &DesignPiece> {
     u.piece.iter().chain(&u.jaws)
 }
 
-/// The names of the bodies that are fixtures of some setup: never its part or its stock, unless a
-/// person picks them.
+/// The names of the bodies that are fixtures of some setup, or stand inside one: never its part or
+/// its stock, unless a person picks them.
 pub fn fixture_piece_bodies(s: &Session) -> HashSet<String> {
-    let pieces = super::manufacture_fixture_left_out::fixture_components(&s.doc);
+    let pieces = super::manufacture_fixture_left_out::workholding_components(&s.doc);
     if pieces.is_empty() {
         return HashSet::new();
     }
