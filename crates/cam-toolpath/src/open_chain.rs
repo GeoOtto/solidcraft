@@ -300,7 +300,10 @@ pub fn chain_path<K: Regions>(
     // stopped where it did. Without all of the part's walls the outline is what there is to keep to.
     let over_open_edges = || {
         let alone = if oc.on || oc.outside_area || d <= TOL || !run.whole_part || run.part.is_empty() { None } else { beside_alone(oc, d) };
-        alone.filter(|way| way.iter().all(|s| clear_of_part(s, d, run)))
+        // What leans out over the floor itself, or stands on the picks, runs along them all the way: it
+        // is no wall across them, and the outline's own pass goes under it just as much.
+        let over_floor = |p: Vec2, metal: &Region2| oc.chain.iter().any(|s| s.distance_to(p) < 2.0 * READ_LOOSE) || overhangs(metal, &oc.area, p);
+        alone.filter(|way| way.iter().all(|s| clear_of_part_but(s, d, run, &over_floor)))
     };
     let mut segs = match over_open_edges().map_or_else(|| beside(kernel, oc, d, stop), Ok) {
         // The rest of the outline stops the offset: the picked edges alone give the pass.
@@ -339,7 +342,7 @@ pub fn chain_path<K: Regions>(
         segs = segs.iter().rev().map(|s| s.reversed()).collect();
         stopped.reverse();
     }
-    Ok(ChainPath { segs: split_full_circles(segs), stopped })
+    Ok(ChainPath { segs: split_full_circles(segs), stopped, on: oc.on })
 }
 
 /// One pass's tool-centre path along an open chain.
@@ -349,6 +352,8 @@ pub struct ChainPath {
     /// Whether the path's start and its end stop at the chain (the part stands in the way of the
     /// run-out) rather than out past the stock.
     pub stopped: [bool; 2],
+    /// Whether the tool runs on the chain itself, with the part on both its sides.
+    pub on: bool,
 }
 
 /// The stretch of `lp` from its point nearest `s` to its point nearest `e`, the way that passes
@@ -481,7 +486,10 @@ fn run_out(p: Vec2, t: Vec2, away: Option<Vec2>, tool_radius: f64, run: &RunOut<
     {
         return Some(way.clone());
     }
-    if clear(&straight) {
+    // Going straight on, the tool only gets farther from what stands behind the end: a wall that
+    // leans out over the pass along the picks is no part standing past them.
+    let behind = |q: Vec2, _: &Region2| (q - p).dot(t) <= READ_LOOSE;
+    if clear(&straight) || straight.iter().all(|s| clear_of_part_but(s, tool_radius, run, &behind)) {
         return Some(straight);
     }
     if let Some((way, _)) = curved
@@ -510,6 +518,48 @@ fn clear_of_part(seg: &Seg2, tool_radius: f64, run: &RunOut<'_>) -> bool {
     !regions.any(|r| r.loops().flat_map(|l| &l.segs).any(|s| seg_gap(seg, s) < reach) || stands_in(r, seg.start()))
 }
 
+/// How far (mm) a slanted or imported wall's own box may stick out past the wall.
+const READ_LOOSE: f64 = 5.0 * PART_TOUCH;
+
+/// How finely a side of the part is looked at where only some of it counts (mm), and, where that
+/// changes along it, down to how short a piece.
+const PIECE: [f64; 2] = [0.25, 0.1 * PART_TOUCH];
+
+/// [`clear_of_part`], but for the places on the part's sides that `not` says don't count.
+fn clear_of_part_but(seg: &Seg2, tool_radius: f64, run: &RunOut<'_>, not: &dyn Fn(Vec2, &Region2) -> bool) -> bool {
+    let reach = (tool_radius - PART_TOUCH).max(TOL);
+    let in_the_way = |r: &Region2, side: &Seg2| {
+        let mut pieces = vec![*side];
+        while let Some(piece) = pieces.pop() {
+            if seg_gap(seg, &piece) >= reach {
+                continue;
+            }
+            let long = piece.length();
+            if long <= PIECE[0] && [piece.start(), piece.mid(), piece.end()].into_iter().all(|p| not(p, r)) {
+                continue;
+            }
+            if long <= PIECE[1] {
+                return true;
+            }
+            pieces.extend([piece.part(0.5, 1.0), piece.part(0.0, 0.5)]);
+        }
+        false
+    };
+    let mut regions = run.part.iter().filter(|o| o.top > run.floor + PART_TOUCH).flat_map(|o| &o.regions);
+    !regions.any(|r| r.loops().flat_map(|l| &l.segs).any(|s| in_the_way(r, s)) || stands_in(r, seg.start()))
+}
+
+/// Whether the metal of `metal` about `p`, a point on its outline, all stands over `floor`: a wall
+/// leaning out over it, not one that rises beside it. A floor's outline goes round what stands on it.
+fn overhangs(metal: &Region2, floor: &Region2, p: Vec2) -> bool {
+    let near = 2.0 * READ_LOOSE;
+    (0..8).all(|k| {
+        let a = f64::from(k) * std::f64::consts::FRAC_PI_4 + 0.1;
+        let q = p + Vec2::new(a.cos(), a.sin()) * near;
+        !stands_in(metal, q) || stands_in(floor, q) || floor.loops().flat_map(|l| &l.segs).any(|s| s.distance_to(q) < READ_LOOSE)
+    })
+}
+
 /// Whether `p`, off the outline of `region`, is in its material.
 fn stands_in(region: &Region2, p: Vec2) -> bool {
     winding(&region.outer, p) != 0 && region.holes.iter().all(|h| winding(h, p) == 0)
@@ -525,6 +575,24 @@ fn leads(segs: &[Seg2], rho: f64) -> Option<(Seg2, Seg2)> {
     let lead_in = Seg2::Arc { center: p0 + d0.perp() * rho, radius: rho, start: (-d0).angle(), sweep: std::f64::consts::FRAC_PI_2 };
     let lead_out = Seg2::Arc { center: p1 + d1.perp() * rho, radius: rho, start: (-d1.perp()).angle(), sweep: std::f64::consts::FRAC_PI_2 };
     Some((lead_in, lead_out))
+}
+
+/// Said where the tool comes down or goes up through a wall that leans out over the pass.
+const UNDER_WALL: &str = "The part leans out over this end of the open contour, with no room beside it: the tool comes down or goes up through it here";
+
+/// The way from an end `p` of a pass (whose direction there is `along`) straight off the wall to where
+/// the tool can come down and go up beside the part: none needed where it already can. An error where
+/// there is no such place within the tool's diameter.
+fn beside_the_wall(p: Vec2, along: Vec2, radius: f64, run: &RunOut<'_>) -> Result<Option<Seg2>, ()> {
+    let clear = |q: Vec2| clear_of_part(&Seg2::Line { a: q, b: q }, radius, run);
+    if clear(p) {
+        return Ok(None);
+    }
+    let Some(along) = along.normalized() else { return Err(()) };
+    let off = along.perp();
+    let step = 0.05 * radius;
+    let place = (1..=40).map(|k| p + off * (f64::from(k) * step)).find(|q| clear(*q)).ok_or(())?;
+    Ok(Some(Seg2::Line { a: p, b: place }))
 }
 
 /// Said where a roughing or finishing pass away from an open edge had no room and the ones nearer the
@@ -718,6 +786,7 @@ pub fn open_chain_passes<K: Regions>(
     // lead arcs left out because they would meet the part: each named once.
     let mut plunged: Vec<(Vec2, f64)> = Vec::new();
     let mut leads_dropped: Vec<Vec2> = Vec::new();
+    let mut under_wall: Option<(Vec2, f64)> = None;
     // One pass, and what of it was cut: every stretch, or those over `stock`.
     let mut cut = |path: &mut Path,
                    cp: &ChainPath,
@@ -776,11 +845,26 @@ pub fn open_chain_passes<K: Regions>(
                     all.extend(lead_in);
                     all.extend(r.segs.iter().copied());
                     all.extend(lead_out);
+                    // Under a wall that leans out over the pass, it comes down and goes up beside the wall.
+                    if !cp.on {
+                        if let Some(first) = all.first().copied() {
+                            match beside_the_wall(first.start(), first.start_tangent(), cutter.radius, run) {
+                                Ok(way) => all.splice(0..0, way.map(|s| s.reversed())).for_each(drop),
+                                Err(()) => under_wall = under_wall.or(Some((first.start(), z))),
+                            }
+                        }
+                        if let Some(last) = all.last().copied() {
+                            match beside_the_wall(last.end(), last.end_tangent(), cutter.radius, run) {
+                                Ok(way) => all.extend(way),
+                                Err(()) => under_wall = under_wall.or(Some((last.end(), z))),
+                            }
+                        }
+                    }
                     let Some(start) = all.first().map(|s| s.start()) else { continue };
                     // Straight down into stock no pass has cleared: named at its point and depth.
                     if cp.stopped[0]
                         && lead_in.is_none()
-                        && segs.first().is_some_and(|s| s.start().dist(start) < 1e-6)
+                        && segs.first().zip(r.segs.first()).is_some_and(|(s, t)| s.start().dist(t.start()) < 1e-6)
                         && !plunged.iter().any(|(q, _)| q.dist(start) < 1e-6)
                     {
                         plunged.push((start, z));
@@ -856,6 +940,12 @@ pub fn open_chain_passes<K: Regions>(
         };
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
     }
+    if let Some((p, z)) = under_wall {
+        findings.push(Finding {
+            at: [p.x, p.y, z],
+            kind: FindingKind::PartNotKept { body: run.part.first().map_or_else(String::new, |o| o.name.clone()), why: UNDER_WALL.to_string() },
+        });
+    }
     for p in leads_dropped {
         findings.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::note("Lead arc left out here: it would meet the part", &[]) });
     }
@@ -916,7 +1006,7 @@ mod tests {
         assert_eq!(near(&side), None);
         // Said though only the finishing pass came from the picks alone, once, in red.
         let at = |kind: FindingKind| Finding { at: [0.0; 3], kind };
-        let pass = |said: Vec<Finding>| Some((ChainPath { segs: Vec::new(), stopped: [false; 2] }, said));
+        let pass = |said: Vec<Finding>| Some((ChainPath { segs: Vec::new(), stopped: [false; 2], on: false }, said));
         let (run_out, alone) = (at(FindingKind::note("a run-out", &[])), at(FindingKind::note(PICKS_ALONE_NOTE, &[])));
         let red = at(FindingKind::PartNotKept { body: String::new(), why: PICKS_ALONE_NEAR.to_string() });
         assert!(red.kind.holds_post());
@@ -975,5 +1065,39 @@ mod tests {
         let path = beside_alone(&oc, 5.0).unwrap();
         assert!(path.windows(2).all(|w| w[0].end().dist(w[1].start()) < 1e-6), "{path:?}");
         assert!(path.iter().all(|s| oc.chain.iter().all(|c| seg_gap(s, c) > 4.98)), "{path:?}");
+    }
+
+    /// A wall leaning out over the floor beside a pass: a hair, as an imported one does, or as far as a
+    /// dovetail's lip. The pass along its foot is run out past both of the floor's open ends.
+    #[test]
+    fn a_wall_leaning_out_over_the_pass_does_not_stop_it_short() {
+        let floor = [(0.0, 0.0), (0.0, -30.0), (90.0, -30.0), (90.0, 0.0)].map(|(x, y)| Vec2::new(x, y));
+        let area = Region2 { outer: Loop2::polygon(&floor), holes: Vec::new() };
+        let oc = OpenChain { chain: vec![area.outer.segs[3]], area, outside_area: false, on: false };
+        // Its box read a hair long at the ends too.
+        let block = |y0: f64, y1: f64, e: f64| Region2 {
+            outer: Loop2::polygon(&[(-e, y0), (90.0 + e, y0), (90.0 + e, y1), (-e, y1)].map(|(x, y)| Vec2::new(x, y))),
+            holes: Vec::new(),
+        };
+        let stock = Some(([-1.0, -31.0], [91.0, 31.0]));
+        for lean in [0.0, 0.012, 0.05, 0.3, 3.0] {
+            // As one slab of the wall, and as the sloped face's own box beside the section behind it.
+            for regions in [vec![block(-lean, 30.0, 0.0)], vec![block(0.0, 30.0, 0.0), block(-lean, 1.0, 0.02)]] {
+                let wall = probe::Obstacle { name: "wall".into(), kind: probe::ObstacleKind::Part, regions, bottom: 0.0, top: 9.0 };
+                let run = RunOut { stock, part: &[&wall], whole_part: true, floor: 0.0 };
+                let mut notes = Vec::new();
+                let cp = chain_path(&Solidcore, &oc, 6.0, 6.0, &run, Stop::NEVER, &mut notes).unwrap();
+                let xs = || cp.segs.iter().flat_map(|s| [s.start().x, s.end().x]);
+                assert!(xs().any(|x| x < -6.9) && xs().any(|x| x > 96.9) && notes.is_empty(), "{lean}: {:?} {notes:?}", cp.segs);
+                assert!(cp.segs.iter().all(|s| (s.start().y + 6.0).abs() < 1e-9 && (s.end().y + 6.0).abs() < 1e-9), "{lean}: {:?}", cp.segs);
+                // A real wall across one end still stops it there.
+                let end = [(90.0, -30.0), (95.0, -30.0), (95.0, 30.0), (90.0, 30.0)].map(|(x, y)| Vec2::new(x, y));
+                let end = Region2 { outer: Loop2::polygon(&end), holes: Vec::new() };
+                let across = probe::Obstacle { name: "across".into(), regions: vec![end], ..wall.clone() };
+                let cp = chain_path(&Solidcore, &oc, 6.0, 6.0, &RunOut { part: &[&wall, &across], ..run }, Stop::NEVER, &mut notes).unwrap();
+                let xs = || cp.segs.iter().flat_map(|s| [s.start().x, s.end().x]);
+                assert!(xs().all(|x| x < 84.0 + 1e-6) && !notes.is_empty(), "{lean}: {:?} {notes:?}", cp.segs);
+            }
+        }
     }
 }

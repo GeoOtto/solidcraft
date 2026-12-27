@@ -246,10 +246,11 @@ fn a_toolpath_let_go_of_to_make_room_is_not_made_again_by_itself() {
     assert_eq!(statuses(&s).of(&a), Some(&Has::LetGo));
     assert!(operations_without_toolpath(&s).is_empty(), "nothing to make by itself");
     assert_eq!(shown_toolpaths(&s).len(), 1);
-    // What it was made from changed: due like any other, and made it is as before.
+    // What it was made from changed: due like any other, and made it is as before. The second one
+    // goes straight down into the same pocket, so what the first leaves there makes it due too.
     run(&mut s, "cam.operation.update", json!({"operation": a, "kind": pocket(14.0)}));
     assert_eq!(statuses(&s).of(&a), Some(&Has::OutOfDate { last: None }));
-    assert_eq!(operations_without_toolpath(&s), std::slice::from_ref(&a));
+    assert_eq!(operations_without_toolpath(&s), [a.clone(), b]);
     run(&mut s, "cam.operation.generate", json!({"operation": a}));
     assert!(matches!(statuses(&s).of(&a), Some(Has::Current { .. })));
 }

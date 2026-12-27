@@ -8656,6 +8656,8 @@ fn a_pocket_that_comes_straight_down_into_stock_says_so_unless_a_hole_is_there()
 fn a_small_tool_coming_down_beside_a_roughed_wall_is_not_said_to_hit_stock() {
     for left_on in [0.0, 0.3] {
         let (mut s, setup) = plate();
+        // The hole in the floor is solid stock: coming down into it straight is said, and rightly.
+        run(&mut s, "solid.cylinder", json!({"radius": 3.0, "height": 10.0, "base": [45, 20, 10], "operation": "join", "targets": ["Part"]}));
         run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0)]}));
         let floor = floor_face(&s);
         let mut rough = passes(21.0, 15.0);
@@ -8729,6 +8731,71 @@ fn an_open_chain_on_the_foot_of_a_dovetail_is_cut_from_the_floor() {
     }
 }
 
+/// The same foot ending inside the part, at a wall across one end or both: the lip over the foot is
+/// wider than the cutter's way beside it, so the cutter never comes straight down through the lip
+/// without a word.
+#[test]
+fn a_dovetail_foot_that_ends_inside_the_part_is_not_entered_through_its_lip() {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    let v = Vec3::new;
+    for blind in [0, 1, 2] {
+        let mut part = solidcraft_kernel::box_solid(v(0.0, 0.0, 0.0), v(70.0, 60.0, 8.0)).unwrap();
+        let tenon = solidcraft_kernel::box_solid(v(0.0, 18.0, 8.0), v(70.0, 42.0, 14.0)).unwrap();
+        let tenon = solidcraft_kernel::chamfer(&tenon, &[v(35.0, 18.0, 8.0), v(35.0, 42.0, 8.0)], 4.0).unwrap();
+        part = solidcraft_kernel::boolean(&part, &tenon, BoolOp::Union).unwrap().unwrap();
+        let walls = &[[0.0, 10.0], [60.0, 70.0]][..blind];
+        for w in walls {
+            let wall = solidcraft_kernel::box_solid(v(w[0], 0.0, 8.0), v(w[1], 60.0, 14.0)).unwrap();
+            part = solidcraft_kernel::boolean(&part, &wall, BoolOp::Union).unwrap().unwrap();
+        }
+        let text = solidcraft_kernel::step_export(&[&part], "look-alike").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Part.step");
+        std::fs::write(&path, &text).unwrap();
+        let mut s = Session::default();
+        run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+        let name = s.world_state().unwrap().bodies[0].name.clone();
+        if name != "Part" {
+            run(&mut s, "body.rename", json!({"body": name, "name": "Part"}));
+        }
+        let mut dovetail = tool_of("D1", 2, "dovetail_mill", 16.0);
+        dovetail["flute_length"] = json!(5.0);
+        dovetail["shoulder_length"] = json!(20.0);
+        dovetail["shaft_diameter"] = json!(6.0);
+        dovetail["taper_angle"] = json!(std::f64::consts::FRAC_PI_4);
+        run(&mut s, "cam.tools.add", json!({"tools": [dovetail]}));
+        let around = json!({"side": 1.0, "top": 0.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let edge = edge_where(&s, |p| (p.y - 22.0).abs() < 1e-6 && (p.z - 8.0).abs() < 1e-6);
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(14.0, 8.0), "side": "outside", "open_chain": true});
+        let op = add_op_with(&mut s, &setup, "D1", kind);
+        let found = findings_of(&mut s, &op);
+        let moves = moves_of(&mut s, &op);
+        // How far the tool's middle is from what stands to the part's top: the lip and the walls.
+        let off = |p: [f64; 3]| {
+            let from = |x0: f64, x1: f64, y0: f64, y1: f64| {
+                let (dx, dy) = ((x0 - p[0]).max(p[0] - x1).max(0.0), (y0 - p[1]).max(p[1] - y1).max(0.0));
+                (dx * dx + dy * dy).sqrt()
+            };
+            walls.iter().map(|w| from(w[0], w[1], 0.0, 60.0)).fold(from(0.0, 70.0, 18.0, 42.0), f64::min)
+        };
+        let through = moves.windows(2).find(|w| {
+            let (a, b) = (w[0].to, w[1].to);
+            b[2] < 13.0 && b[2] < a[2] - 1e-9 && off(b).min(off(a)) < 8.0 - 1e-2
+        });
+        let said = found.iter().any(|(k, _)| k != "note" && k != "pick_left_out");
+        assert!(through.is_none() || said, "{blind} blind: {through:?} {found:?}");
+        assert!(moves.iter().any(|m| (m.to[2] - 8.0).abs() < 1e-9) || !found.is_empty(), "{blind} blind: nothing cut and nothing said");
+        // Open at both ends it runs out past both of them, and needs no word.
+        if blind == 0 {
+            let on = moves.iter().filter(|m| (m.to[2] - 8.0).abs() < 1e-9).map(|m| m.to[0]);
+            let (from, to) = on.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
+            assert!(from < -8.0 && to > 78.0 && !said, "{from} to {to}: {through:?} {found:?}");
+        }
+    }
+}
+
 /// `text`, a STEP file, with every point moved by up to `by` mm each way: what faces stitched into a
 /// solid are like, their edges missing each other by a hair at the corners.
 fn loosened(text: &str, by: f64) -> String {
@@ -8749,6 +8816,90 @@ fn loosened(text: &str, by: f64) -> String {
         out.push('\n');
     }
     out
+}
+
+/// A slot open at both ends in an imported part, drawn exactly and with corners that miss by a hair:
+/// a contour of its walls' two foot edges runs past both ends on every pass, and never comes down on
+/// the floor inside. So with walls leaning a hair either way, and with the slot askew in the setup,
+/// where a slanted wall's box reaches out over the floor. A wall hanging over too far is left in red.
+#[test]
+fn a_slot_open_at_both_ends_is_run_through_along_both_walls() {
+    use solidcraft_kernel_api::Vec3;
+    use solidcraft_kernel_api::record::{Loop2, Plane, Region2, Seg2, Vec2};
+    // The block's end, drawn from its left: `lean` is how far the slot's walls hang over its floor.
+    let made = |lean: f64, turn: f64| {
+        let c = [(0.0, 0.0), (60.0, 0.0), (60.0, 20.0), (43.0 - lean, 20.0), (43.0, 9.0), (18.0, 9.0), (18.0 + lean, 20.0), (0.0, 20.0)];
+        let c = c.map(|(y, z)| Vec2::new(y, z));
+        let plane = Plane { origin: Vec3::ZERO, x: Vec3::new(-turn.sin(), turn.cos(), 0.0), y: Vec3::Z };
+        let segs = (0..c.len()).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % c.len()] }).collect();
+        let part = solidcraft_kernel::extrude(&plane, &[Region2 { outer: Loop2 { segs }, holes: vec![] }], 0.0, 70.0);
+        solidcraft_kernel::step_export(&[&part.unwrap()[0]], "look-alike").unwrap()
+    };
+    let mut bad = Vec::new();
+    for (by, off, lean, turn) in [
+        (0.0, 0.0, 0.0, 0.0_f64),
+        (2e-6, 0.0, 0.0, 0.0),
+        (5e-5, 0.0, 0.0, 0.0),
+        (0.0, -1e-4, 0.0, 0.0),
+        (0.0, 1e-4, 0.0, 0.0),
+        (5e-5, -1e-4, 0.0, 0.0),
+        (0.0, 0.0, 0.008, 0.0),
+        (0.0, 0.0, -0.5, 0.0),
+        (0.0, 0.0, 0.0, 0.4),
+        (5e-5, 0.0, 0.0, 0.4),
+        (0.0, 0.0, 0.008, 0.4),
+        (0.0, 0.0, -0.05, 0.4),
+        (0.0, 0.0, 0.05, 0.0),
+    ] {
+        let case = format!("loose {by}, bottom {off}, lean {lean}, turned {turn}");
+        // A place in the slot's own directions.
+        let own = |x: f64, y: f64| [x * turn.cos() + y * turn.sin(), y * turn.cos() - x * turn.sin()];
+        let text = made(lean, turn);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Part.step");
+        std::fs::write(&path, loosened(&text, by)).unwrap();
+        let mut s = Session::default();
+        run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+        let name = s.world_state().unwrap().bodies[0].name.clone();
+        if name != "Part" {
+            run(&mut s, "body.rename", json!({"body": name, "name": "Part"}));
+        }
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let around = json!({"side": 2.0, "top": 0.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let foot = |y: f64| edge_where(&s, |p| (own(p.x, p.y)[1] - y).abs() < 0.01 && (p.z - 9.0).abs() < 0.01);
+        let edges = [foot(18.0), foot(43.0)];
+        let mut passes = passes(20.0, 9.0 + off);
+        passes["stepdown"] = json!(20.0);
+        passes["stepover"] = json!(1.5);
+        passes["lead_radius"] = json!(1.5);
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes, "side": "outside", "open_chain": true, "stepovers": 2});
+        let op = add_op(&mut s, &setup, kind);
+        let found = findings_of(&mut s, &op);
+        if lean > 0.01 {
+            assert!(found.iter().any(|(k, _)| k == "part_blocked"), "{case}: {found:?}");
+            continue;
+        }
+        let c: Vec<[f64; 2]> = cuts_at(&mut s, &op, 9.0 + off).iter().map(|p| own(p[0], p[1])).collect();
+        for y in [23.0, 24.5, 38.0, 36.5] {
+            let on: Vec<f64> = c.iter().filter(|p| (p[1] - y).abs() < 0.01).map(|p| p[0]).collect();
+            let (from, to) = on.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(*x), b.max(*x)));
+            if from > -5.0 || to < 75.0 {
+                bad.push(format!("{case}, pass {y}: {from} to {to}"));
+            }
+        }
+        // It comes down and goes up clear of the part at both ends, and nothing is said in red.
+        let moves = moves_of(&mut s, &op);
+        let plunged = moves.windows(2).any(|w| {
+            let x = own(w[1].to[0], w[1].to[1])[0];
+            w[1].to[2] < 19.0 && w[1].to[2] < w[0].to[2] - 1e-9 && x > -4.9 && x < 74.9
+        });
+        if found.iter().any(|(k, _)| k != "note") || plunged {
+            bad.push(format!("{case}: {found:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// A pocket open at the front, its walls' foot rounded, in a part whose edges miss each other by a
