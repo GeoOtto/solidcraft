@@ -401,10 +401,8 @@ fn strategies_not_built_yet_give_an_empty_toolpath_that_says_so_and_2d_ones_are_
                "passes": {"top": 21.0, "bottom": 11.0, "stepdown": 2.5, "stepover": 1.0, "radial_stock_to_leave": 0.0,
                           "axial_stock_to_leave": 0.0, "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0}}),
     );
-    // Generate never refuses (George, 2026-12-08): no moves, and a finding that says why.
-    let (t, _) = made(&s, &scallop).unwrap().expect("a 3D strategy");
-    assert!(t.moves.is_empty());
-    assert!(t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("not built yet"))), "{:?}", t.findings);
+    // Generate never refuses (George, 2026-12-08): no moves, and a red finding that says why.
+    assert!(refused(&s, &scallop).contains("not built yet"));
     let face = add_op(
         &mut s,
         &setup,
