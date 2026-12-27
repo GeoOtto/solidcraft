@@ -2511,6 +2511,30 @@ fn a_new_setup_has_no_machine_until_one_is_picked() {
     assert_eq!(new_form(&mut h).machine, Some(picked));
 }
 
+/// Stock longer than the picked machine travels is said under the Machine row, once for each axis,
+/// and not on a machine with room or with none picked.
+#[test]
+fn a_setup_says_when_its_stock_is_longer_than_the_machine_travels() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.default_units = "in".into();
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 34, "width": 10, "height": 2})).unwrap();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(mut f)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a new setup's form") };
+    let mut on = |machine: &str, size: [f64; 3]| {
+        f.machine = Some(machine.into());
+        long_stock_lines(&h.app.session.doc, &f, Some(size.map(|inch| inch * 25.4)))
+    };
+    assert!(on("", [34.0, 10.0, 2.0]).is_empty());
+    let said = on("haas-vf-2ss", [34.0, 10.0, 2.0]);
+    assert!(said.len() == 1 && said[0].contains("34 in along X") && said[0].contains("travels 30 in"), "{said:?}");
+    assert_eq!(on("haas-vf-2ss", [34.0, 20.0, 2.0]).len(), 2);
+    assert!(on("haas-vm-3-2017", [34.0, 10.0, 2.0]).is_empty());
+    assert!(on("haas-vf-2ss", [30.0, 16.0, 2.0]).is_empty(), "as long as the travel fits");
+}
+
 /// A new setup's stock and fixtures stay in the view while a number is half typed, and follow the
 /// next good one; what is drawn is then marked old, so nothing is saved from it (George,
 /// 2026-12-23: the fixture shows before the setup is saved).

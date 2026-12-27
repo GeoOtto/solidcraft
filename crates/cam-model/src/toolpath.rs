@@ -561,6 +561,17 @@ pub fn says_why_locked(finding: &Finding) -> bool {
     matches!(&finding.kind, FindingKind::Note { text, .. } if text.starts_with(LOCKED_WHY))
 }
 
+/// How the note begins that says a toolpath goes further than its machine travels
+/// ([`says_too_long`]).
+pub const TOO_LONG: &str = "Too long for the ";
+
+/// Whether this finding says the toolpath goes further than its machine travels. That is about the
+/// whole setup, so its row says it too.
+#[must_use]
+pub fn says_too_long(kind: &FindingKind) -> bool {
+    matches!(kind, FindingKind::Note { text, .. } if text.starts_with(TOO_LONG))
+}
+
 /// A note's sentence with each `{}` replaced, in order, by its length written by `length` (which
 /// takes mm and gives the reader's units, with the unit). A `{}` with no length left reads "?",
 /// and lengths with no `{}` left are added at the end in brackets, so nothing is dropped.

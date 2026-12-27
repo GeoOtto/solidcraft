@@ -55,6 +55,8 @@ pub struct SetupForm {
     pub machine: Option<String>,
     /// The Machine row's choices, `(id, name)`: the program's machines, then the shop's.
     pub machines: Vec<(String, String)>,
+    /// How far X and Y of each of them travel, mm, by its id; `None` for one not known.
+    pub travels: std::collections::BTreeMap<String, [Option<f64>; 2]>,
     /// A new setup's Template row.
     pub template: crate::manufacture_templates::TemplateChoice,
     /// The work material: picked from the shop's materials file, or typed.
@@ -488,6 +490,12 @@ fn load_machines(app: &mut SolveApp, f: &mut SetupForm) {
         return;
     }
     if let Ok(answer) = app.session.execute("cam.machines.shop", &json!({})) {
+        f.travels = answer["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| Some((m["id"].as_str()?.to_string(), [m["travel"][0].as_f64(), m["travel"][1].as_f64()])))
+            .collect();
         f.machines = answer["machines"]
             .as_array()
             .into_iter()
@@ -519,6 +527,22 @@ fn machine_row(ui: &mut egui::Ui, f: &mut SetupForm) {
         ui_kit::choice_row(ui, tr!("ui.cam.machine"), "cam_setup_machine", &mut pick, &names);
     });
     f.machine = Some(pick.checked_sub(1).and_then(|i| f.machines.get(i)).map(|(id, _)| id.clone()).unwrap_or_default());
+}
+
+/// What stands under the Machine row when the stock is longer than the picked machine travels. It
+/// says so and no more: a long bar can still be cut in its middle.
+fn long_stock_lines(doc: &solidcraft_engine::doc::Document, f: &SetupForm, size: Option<[f64; 3]>) -> Vec<String> {
+    let (Some(size), Some(id)) = (size, &f.machine) else { return Vec::new() };
+    let Some((travel, (_, name))) = f.travels.get(id).zip(f.machines.iter().find(|(m, _)| m == id)) else { return Vec::new() };
+    ["X", "Y"]
+        .into_iter()
+        .zip(size.into_iter().zip(*travel))
+        .filter_map(|(axis, (long, travel))| {
+            let travel = travel.filter(|t| long > t + 1e-6)?;
+            let (long, travel) = (tenths(doc, long), tenths(doc, travel));
+            Some(tr!("ui.cam.stock_past_travel", long = &long, axis = axis, machine = name.as_str(), travel = &travel).to_string())
+        })
+        .collect()
 }
 
 /// The tool of toolpath `op`.
@@ -716,6 +740,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
         // 2026-12-06): the machine is the last setup's.
         machine: last["machine"].as_str().map(str::to_string),
         machines: Vec::new(),
+        travels: Default::default(),
         template: crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::MachineFirst),
     }
     .with_origin_on_the_part_after_earlier_setups()
@@ -856,6 +881,7 @@ pub(crate) fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> Set
         refit: s["stock_rule"].is_object(),
         machine: Some(s["machine"].as_str().unwrap_or_default().to_string()),
         machines: Vec::new(),
+        travels: Default::default(),
         template: Default::default(),
         material: crate::manufacture_material::edit_fields(s),
         preview: None,
@@ -2201,21 +2227,25 @@ struct OnToolpaths {
     count: usize,
     /// Whether any is of the toolpaths as they are now; else all are of before the last change.
     now: bool,
+    /// How many of the toolpaths go further than the setup's machine travels.
+    too_long: usize,
 }
 
 /// The mark at the end of a setup's row that says something is off with its stock or zero, where
 /// an operation's row has its check mark: no line of its own, so the rows below keep their place.
 /// Its words on hover; a click opens the list.
 fn setup_mark(app: &SolveApp, ui: &egui::Ui, row: &egui::Response, lines: &[crate::manufacture_warnings::Line], on_toolpaths: OnToolpaths, id: &str) {
-    if lines.is_empty() && on_toolpaths.count == 0 {
+    if lines.is_empty() && on_toolpaths.count + on_toolpaths.too_long == 0 {
         return;
     }
     let t = solidcraft_theme::Tokens::get();
     // A red line counts in red, as on a toolpath's row, and faded while all there is, is of before.
     let own = lines.iter().filter(|l| l.red).count();
-    let now = !lines.is_empty() || on_toolpaths.now;
+    let now = !lines.is_empty() || on_toolpaths.now || on_toolpaths.too_long > 0;
     let at = if own + on_toolpaths.count > 0 {
         rows::pill(ui, row.rect.right_center(), own + on_toolpaths.count, if now { t.error } else { t.error.gamma_multiply(FADED) })
+    } else if on_toolpaths.too_long > 0 {
+        rows::pill(ui, row.rect.right_center(), on_toolpaths.too_long, t.warning)
     } else {
         let size = ui_kit::row_height() * 0.7;
         let at = egui::Rect::from_center_size(egui::pos2(row.rect.right() - size * 0.6, row.rect.center().y), egui::vec2(size, size));
@@ -2225,6 +2255,9 @@ fn setup_mark(app: &SolveApp, ui: &egui::Ui, row: &egui::Response, lines: &[crat
     let mut words: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
     if on_toolpaths.count > 0 {
         words.push(tr!("manufacture.output.operation_problems", count = &on_toolpaths.count.to_string()).to_string());
+    }
+    if on_toolpaths.too_long > 0 {
+        words.push(tr!("ui.cam.setup_too_long", count = &on_toolpaths.too_long.to_string()).to_string());
     }
     crate::scenario::publish_target(&format!("cam:setup-mark:{id}"), at);
     // The list holds only what is found now: a faded count has nothing to open yet.
@@ -2282,8 +2315,10 @@ fn program_view(
         let lines = warned.get(si).map_or(&[][..], Vec::as_slice);
         // What is wrong on its toolpaths counts too, or a folded setup would hide it.
         let problems: Vec<_> = live.iter().filter_map(|o| Marks::of(app, &made, o, false).problems()).collect();
-        let on_toolpaths = OnToolpaths { count: problems.iter().map(|(n, _)| n).sum(), now: problems.iter().any(|(_, now)| *now) };
+        let too_long = live.iter().filter(|o| made.too_long(o)).count();
+        let on_toolpaths = OnToolpaths { count: problems.iter().map(|(n, _)| n).sum(), now: problems.iter().any(|(_, now)| *now), too_long };
         let mark = match on_toolpaths.count + lines.iter().filter(|l| l.red).count() {
+            0 if too_long > 0 => Marks::width(ui, too_long),
             0 if lines.is_empty() => 0.0,
             0 => ui_kit::row_height() * 0.9,
             red => Marks::width(ui, red),
@@ -3290,6 +3325,10 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     page::pair(ui, f, machine_row, |ui, f| {
         ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, tr!("ui.cam.on_machine_hint"));
     });
+    let size = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(stock_size);
+    for line in long_stock_lines(&app.session.doc, f, size) {
+        ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning);
+    }
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset. Each
     // part folds away once it is done (George 2026-12-07), and folded shows what it holds.
     let stock_was = f.stock.stock_bodies().to_vec();
@@ -3298,7 +3337,6 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     f.stock.casting.part.clone_from(&f.place.part);
     let casting_tool = f.stock.casting.tool;
     let changes_were = f.stock.casting.changes.clone();
-    let size = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(stock_size);
     f.place.called = crate::manufacture_operation_form::part_number(app);
     let summary = joined(&[part_summary(&f.place), material_summary(&f.material), stock_summary(&f.stock)]);
     setup_part(ui, "cam_setup_stock", tr!("ui.cam.section_part_stock"), &summary, |ui| {

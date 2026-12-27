@@ -5975,11 +5975,33 @@ fn shown_of(s: &Session, e: &Entry) -> ShownToolpath {
         setup: e.setup.clone(),
         paths: e.paths.clone(),
         axis: e.axis,
-        findings: e.findings.clone(),
+        findings: with_travel(s, e),
         generate_time_s: e.stats.generate_time_s,
         cut_time: CutTime { feed_s: e.motion.feed_time, rapid_s: e.motion.rapid_time(rapid) },
         probe_depth: e.toolpath.probe_depth(),
     }
+}
+
+/// `e`'s findings, behind those that say it goes further than its setup's machine travels: read
+/// from the machine as it is now, so a change of its travel needs no new toolpath.
+fn with_travel(s: &Session, e: &Entry) -> Arc<Vec<ShownFinding>> {
+    let mfg = &s.doc.manufacture;
+    let machine = mfg.setup(&e.setup).and_then(|x| super::manufacture_surface::machine_of(mfg, x));
+    let past = match machine {
+        Some(m) if e.upright => super::manufacture_machine_check::past_travel(m, e.motion.xy_range),
+        _ => Vec::new(),
+    };
+    if past.is_empty() {
+        return e.findings.clone();
+    }
+    let at = e.axis.map_or(Vec3::ZERO, |(at, _)| at);
+    Arc::new(past.into_iter().map(|kind| ShownFinding { at, kind }).chain(e.findings.iter().cloned()).collect())
+}
+
+/// Whether the tool stands along the setup's Z all through `t`: the machine's X and Y are then the
+/// toolpath's own.
+fn stands_upright(t: &Toolpath) -> bool {
+    t.work_plane.is_none() && t.moves.iter().all(|m| m.kind.is_marker() || matches!(m.kind, MoveKind::Manual { .. }) || m.axis[2] > 1.0 - 1e-9)
 }
 
 /// The rapid rate of `setup`'s machine, mm/min; `None` while it has none.
@@ -6033,6 +6055,8 @@ struct Entry {
     stats: ToolpathStats,
     /// What its moves add up to, as the setup sheet reads them.
     motion: solidcraft_cam_sheet::motion::Motion,
+    /// The tool stands along the setup's Z all through it ([`stands_upright`]).
+    upright: bool,
     paths: Arc<Vec<DisplayPath>>,
     axis: Option<(Vec3, Vec3)>,
     findings: Arc<Vec<ShownFinding>>,
@@ -7707,6 +7731,7 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     let findings = Arc::new(placed_findings(&wcs, &toolpath));
     let mut stats = stats_of(&toolpath);
     let motion = solidcraft_cam_sheet::motion::of_toolpath(&toolpath);
+    let upright = stands_upright(&toolpath);
     clock.lap("findings and stats");
     clock.report();
     stats.generate_time_s = started.elapsed().as_secs_f64();
@@ -7764,6 +7789,7 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             toolpath: toolpath.clone(),
             stats: stats.clone(),
             motion,
+            upright,
             paths,
             axis,
             findings,

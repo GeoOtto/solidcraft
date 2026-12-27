@@ -1,5 +1,5 @@
-//! What a toolpath's moves add up to: distances, time at the programmed feeds and the lowest and
-//! highest tool tip, all exact (arcs as arcs, never as chords).
+//! What a toolpath's moves add up to: distances, time at the programmed feeds and how far the tool
+//! tip goes in X, Y and Z, all exact (arcs as arcs, never as chords).
 //!
 //! A toolpath's moves are in its setup's WCS, or in its 3+2 work plane when it has one; every Z
 //! reported here is in the setup's WCS, so the sheet's min Z is the one the operator touches off.
@@ -17,6 +17,9 @@ pub struct Motion {
     pub feed_time: f64,
     /// Lowest and highest tool tip Z in the setup's WCS, mm; `None` before any move.
     pub z_range: Option<(f64, f64)>,
+    /// How far the tool tip goes in X and in Y of the setup's WCS, lowest and highest, mm; `None`
+    /// before any move.
+    pub xy_range: [Option<(f64, f64)>; 2],
 }
 
 impl Motion {
@@ -26,6 +29,9 @@ impl Motion {
         self.rapid_distance += other.rapid_distance;
         self.feed_time += other.feed_time;
         self.z_range = merge_range(self.z_range, other.z_range);
+        for (mine, theirs) in self.xy_range.iter_mut().zip(other.xy_range) {
+            *mine = merge_range(*mine, theirs);
+        }
     }
 
     /// Time at rapid for `rapid_feed` mm/min; `None` when no usable rapid rate is known.
@@ -78,14 +84,9 @@ impl Frame {
         [c(0), c(1), c(2)]
     }
 
-    /// Height in the WCS of a point given in this frame.
-    fn wcs_z(&self, p: Vec3) -> f64 {
-        self.origin[2] + self.x[2] * p[0] + self.y[2] * p[1] + self.z[2] * p[2]
-    }
-
-    /// The WCS Z component of a direction given in this frame.
-    fn wcs_dz(&self, d: Vec3) -> f64 {
-        self.x[2] * d[0] + self.y[2] * d[1] + self.z[2] * d[2]
+    /// The WCS X, Y or Z (`i`) component of a direction given in this frame.
+    fn wcs_along(&self, d: Vec3, i: usize) -> f64 {
+        self.x[i] * d[0] + self.y[i] * d[1] + self.z[i] * d[2]
     }
 }
 
@@ -129,11 +130,11 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
             if let Some(from) = at {
                 feed_move(&mut m, dist(from, mv.to), mv.feed);
             }
-            note_z(&mut m, frame.wcs_z(mv.to));
+            note_at(&mut m, frame.wcs_point(mv.to));
             let mut prev = mv.to;
             for s in path.iter().filter(|s| finite3(s.to)) {
                 feed_move(&mut m, dist(prev, s.to), s.feed);
-                note_z(&mut m, frame.wcs_z(s.to));
+                note_at(&mut m, frame.wcs_point(s.to));
                 prev = s.to;
             }
             at = Some(prev);
@@ -150,39 +151,39 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
                     (MoveKind::Rapid | MoveKind::Linear, None) => {}
                     _ => continue,
                 }
-                note_z(&mut m, frame.wcs_z(s.to));
+                note_at(&mut m, frame.wcs_point(s.to));
                 at = Some(s.to);
             }
             continue;
         }
         let Some(from) = at else {
             at = Some(mv.to);
-            note_z(&mut m, frame.wcs_z(mv.to));
+            note_at(&mut m, frame.wcs_point(mv.to));
             continue;
         };
         match &mv.kind {
             MoveKind::Rapid => {
                 m.rapid_distance += dist(from, mv.to);
-                note_z(&mut m, frame.wcs_z(mv.to));
+                note_at(&mut m, frame.wcs_point(mv.to));
             }
             MoveKind::Linear | MoveKind::ProbeMove => {
                 let len = dist(from, mv.to);
                 feed_move(&mut m, len, mv.feed);
-                note_z(&mut m, frame.wcs_z(mv.to));
+                note_at(&mut m, frame.wcs_point(mv.to));
             }
             MoveKind::Arc { center, normal, ccw } => match arc(from, mv.to, *center, *normal, *ccw) {
                 Some(a) => {
                     feed_move(&mut m, a.length(), mv.feed);
-                    let (lo, hi) = a.z_range(&frame);
-                    note_z(&mut m, lo);
-                    note_z(&mut m, hi);
+                    let ranges = [a.range(&frame, 0), a.range(&frame, 1), a.range(&frame, 2)];
+                    note_at(&mut m, ranges.map(|r| r.0));
+                    note_at(&mut m, ranges.map(|r| r.1));
                 }
                 // Not a real arc (a zero radius, a bad normal): the straight line is the honest
                 // fallback for a length, and both ends still count for height.
                 None => {
                     feed_move(&mut m, dist(from, mv.to), mv.feed);
-                    note_z(&mut m, frame.wcs_z(from));
-                    note_z(&mut m, frame.wcs_z(mv.to));
+                    note_at(&mut m, frame.wcs_point(from));
+                    note_at(&mut m, frame.wcs_point(mv.to));
                 }
             },
             MoveKind::Cycle { .. }
@@ -218,9 +219,9 @@ fn cycle_motion(m: &mut Motion, frame: &Frame, mv: &Move, cycle: DrillCycle, dep
         return None;
     }
     let r_point = along(r_above);
-    note_z(m, frame.wcs_z(along(-depth)));
-    note_z(m, frame.wcs_z(r_point));
-    note_z(m, frame.wcs_z(mv.to));
+    note_at(m, frame.wcs_point(along(-depth)));
+    note_at(m, frame.wcs_point(r_point));
+    note_at(m, frame.wcs_point(mv.to));
     let approach = r_above.max(0.0);
     let stroke = depth + approach;
     feed_move(m, stroke, mv.feed);
@@ -258,9 +259,13 @@ fn feed_move(m: &mut Motion, len: f64, feed: f64) {
     }
 }
 
-fn note_z(m: &mut Motion, z: f64) {
-    if z.is_finite() {
-        m.z_range = merge_range(m.z_range, Some((z, z)));
+/// Counts the tool tip at `p`, in the setup's WCS.
+fn note_at(m: &mut Motion, p: Vec3) {
+    let [x, y] = &mut m.xy_range;
+    for (range, c) in [(x, p[0]), (y, p[1]), (&mut m.z_range, p[2])] {
+        if c.is_finite() {
+            *range = merge_range(*range, Some((c, c)));
+        }
     }
 }
 
@@ -307,9 +312,9 @@ impl Arc {
         (self.radius * self.sweep).hypot(self.rise)
     }
 
-    /// Lowest and highest WCS Z over the arc (or helix): the ends, plus every turning point of
-    /// the height that falls inside the sweep, found in closed form.
-    fn z_range(&self, frame: &Frame) -> (f64, f64) {
+    /// Lowest and highest WCS X, Y or Z (`i`) over the arc (or helix): the ends, plus every turning
+    /// point that falls inside the sweep, found in closed form.
+    fn range(&self, frame: &Frame, i: usize) -> (f64, f64) {
         let at = |t: f64| {
             let k = self.start_offset + self.rise * (t / self.sweep);
             let p = [
@@ -317,14 +322,14 @@ impl Arc {
                 self.center[1] + self.radius * (self.u[1] * t.cos() + self.v[1] * t.sin()) + self.n[1] * k,
                 self.center[2] + self.radius * (self.u[2] * t.cos() + self.v[2] * t.sin()) + self.n[2] * k,
             ];
-            frame.wcs_z(p)
+            frame.wcs_point(p)[i]
         };
         let mut lo = at(0.0).min(at(self.sweep));
         let mut hi = at(0.0).max(at(self.sweep));
         // z(t) = A cos t + B sin t + C t + const, so z'(t) = 0 where sin(t - t0) = C / R.
-        let a = self.radius * frame.wcs_dz(self.u);
-        let b = self.radius * frame.wcs_dz(self.v);
-        let c = frame.wcs_dz(self.n) * self.rise / self.sweep;
+        let a = self.radius * frame.wcs_along(self.u, i);
+        let b = self.radius * frame.wcs_along(self.v, i);
+        let c = frame.wcs_along(self.n, i) * self.rise / self.sweep;
         let r = a.hypot(b);
         if r > 1e-12 && (c / r).abs() <= 1.0 {
             let t0 = b.atan2(a);

@@ -11,7 +11,7 @@ use serde_json::Value;
 pub struct MachinesShopParams {}
 
 /// The program's machines first, then the shop's machines not in it yet, each
-/// `{id, name, in_program}`. A new setup with no machine named gets the first.
+/// `{id, name, in_program, travel}`: how far its X and Y travel, mm, null when not known. A new setup with no machine named gets the first.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct MachinesShop {
     #[schemars(with = "Vec<Value>")]

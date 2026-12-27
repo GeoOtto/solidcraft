@@ -368,8 +368,9 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
             let name = &app.session.doc.manufacture.setups[at].name;
             let mut lines = crate::manufacture_window::setup_warnings(app, ctx).get(at).cloned().unwrap_or_default();
             for op in app.session.doc.manufacture.setups[at].operations.iter().filter(|o| !o.suppressed) {
-                let own = crate::manufacture_toolpath_view::warning_lines(app, &op.id).into_iter().filter(|l| l.red);
-                lines.extend(own.map(|l| Line::of_toolpath(format!("{}: {}", op.name, l.text), l.size, l.at)));
+                let too_long = solidcraft_engine::doc::manufacture::model::TOO_LONG;
+                let own = crate::manufacture_toolpath_view::warning_lines(app, &op.id).into_iter().filter(|l| l.red || l.text.starts_with(too_long));
+                lines.extend(own.map(|l| Line { red: l.red, ..Line::of_toolpath(format!("{}: {}", op.name, l.text), l.size, l.at) }));
             }
             lines.extend(crate::manufacture_actions::found_lines(app, id).into_iter().filter(|l| l.red));
             Some((tr!("ui.cam.warnings.title", name = name).to_string(), lines))

@@ -956,6 +956,11 @@ impl Made {
         self.findings(operation).filter(|_| !self.cuts_nothing(operation)).map(crate::manufacture_warnings::finding_counts).unwrap_or_default()
     }
 
+    /// Whether `operation`'s current toolpath goes further than its machine travels.
+    pub(crate) fn too_long(&self, operation: &str) -> bool {
+        self.findings(operation).is_some_and(|f| f.iter().any(|f| solidcraft_engine::doc::manufacture::model::says_too_long(&f.kind)))
+    }
+
     /// "Generated in 4.2 s" for the operations of `ops` that have a current toolpath: one
     /// operation's time, or a setup's total. None while none of them is generated, and for one
     /// that cuts nothing: its row says why instead.

@@ -2,7 +2,7 @@
 
 use solidcraft_derive::json;
 
-use super::super::tests::{add_op, floor_face, passes, plate, run};
+use super::super::tests::{add_op, end_mill, floor_face, front_bottom_edge, passes, plate, run};
 use super::*;
 
 // The five walks of the store as they were before (cam 48afde31db), to hold the one walk against.
@@ -317,4 +317,57 @@ fn what_a_toolpath_is_made_from_changes_with_its_own_values_and_the_model() {
     run(&mut s, "cam.operation.update", json!({"operation": b, "suppressed": true}));
     assert!(of(&s, &b).is_some_and(|m| m.off()) && of(&s, &a) == with);
     assert!(Arc::ptr_eq(&made_from(&s), &made_from(&s)), "worked out once");
+}
+
+/// A toolpath that goes further than its machine travels says so once it is made, wherever the part
+/// sits: tool and all, so a bar just short of the travel says it too. It follows a change of
+/// machine with no new toolpath, and holds nothing.
+#[test]
+fn a_toolpath_longer_than_its_machine_travels_says_so() {
+    const IN: f64 = 25.4;
+    // A plate `long` x `wide` in contoured round its outside, and what it says on each machine:
+    // the axis, how far it goes and the travel, in inches.
+    let said = |long: f64, wide: f64, machines: &[&str]| -> Vec<Vec<(char, f64, f64)>> {
+        let mut s = Session::default();
+        let size = json!({"length": long * IN, "width": wide * IN, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"});
+        run(&mut s, "solid.box", size);
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let setup =
+            run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0}}))["setup"].as_str().unwrap().to_string();
+        let edge = front_bottom_edge(&s);
+        add_op(
+            &mut s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"}),
+        );
+        let mut on = |machine: &str| {
+            if !machine.is_empty() {
+                run(&mut s, "cam.machine.add", json!({"machine": machine}));
+            }
+            run(&mut s, "cam.setup.update", json!({"setup": setup, "machine": machine}));
+            run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+            let shown = shown_toolpaths(&s);
+            assert_eq!(shown.len(), 1);
+            let long = shown[0].findings.iter().filter(|f| solidcraft_doc::manufacture::model::says_too_long(&f.kind));
+            long.map(|f| {
+                assert!(!f.kind.holds_post());
+                let FindingKind::Note { text, lengths } = &f.kind else { panic!("{:?}", f.kind) };
+                let axis = if text.contains("along X") { 'X' } else { 'Y' };
+                (axis, lengths[0] / IN, lengths[1] / IN)
+            })
+            .collect()
+        };
+        machines.iter().map(|m| on(m)).collect()
+    };
+    let all = ["", "haas-vf-2ss", "haas-vm-3-2017"];
+    let long = said(34.0, 10.0, &all);
+    assert!(long[0].is_empty() && long[2].is_empty(), "no machine, and one with room: {long:?}");
+    assert!(matches!(long[1][..], [('X', goes, travel)] if goes > 34.0 && goes < 36.0 && (travel - 30.0).abs() < 1e-9), "{long:?}");
+    let turned = said(10.0, 34.0, &all);
+    assert!(turned[0].is_empty(), "{turned:?}");
+    assert!(matches!(turned[2][..], [('Y', _, travel)] if (travel - 26.0).abs() < 1e-9), "{turned:?}");
+    // Shorter than the travel, but not with the tool past both ends.
+    let just = said(29.9, 10.0, &all);
+    assert!(matches!(just[1][..], [('X', goes, _)] if goes > 30.0 && goes < 32.0), "{just:?}");
+    assert!(said(27.0, 10.0, &all).iter().all(Vec::is_empty));
 }

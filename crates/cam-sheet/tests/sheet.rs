@@ -201,6 +201,17 @@ fn arc_in_a_vertical_plane_reaches_its_lowest_point() {
     assert!(close(lo, 0.0) && close(hi, 5.0), "{lo} {hi}");
 }
 
+/// How far the tool goes in X and Y counts what an arc reaches past its ends: a half circle from
+/// (5, 0) to (-5, 0) goes 10 in X and 5 in Y.
+#[test]
+fn an_arc_counts_in_x_and_y_past_its_ends() {
+    let arc = MoveKind::Arc { center: [0.0; 3], normal: [0.0, 0.0, 1.0], ccw: true };
+    let p = path("o", "t", vec![mv(MoveKind::Rapid, [5.0, 0.0, 0.0], 0.0), mv(arc, [-5.0, 0.0, 0.0], 300.0)]);
+    let [x, y] = motion::of_toolpath(&p).xy_range.map(|r| r.unwrap_or((f64::NAN, f64::NAN)));
+    assert!(close(x.0, -5.0) && close(x.1, 5.0), "{x:?}");
+    assert!(close(y.0, 0.0) && close(y.1, 5.0), "{y:?}");
+}
+
 /// One helical turn of radius 5 dropping 2 mm: length hypot(10 pi, 2), Z from 0 to -2.
 #[test]
 fn helix_counts_its_rise() {

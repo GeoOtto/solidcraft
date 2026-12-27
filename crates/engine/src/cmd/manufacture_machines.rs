@@ -22,7 +22,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("→ machines: [{id, name, in_program}] (the program's first, then the shop's not in it)"),
+        .params("→ machines: [{id, name, in_program, travel: [x, y] mm, null when not known}] (the program's first, then the shop's not in it)"),
     CommandSpec::new("cam.machine.add", "Add Machine", crate::checked!("cam.machine.add", add))
         .icon("import")
         .contract(&ADD)
@@ -87,13 +87,17 @@ pub(super) fn default_for_new_setup(s: &Session) -> Option<String> {
     m.setups.iter().rev().find_map(|x| x.machine.clone()).or_else(|| m.machines.first().map(|x| x.id.clone()))
 }
 
+fn listed(m: &Machine, in_program: bool) -> Value {
+    json!({ "id": m.id, "name": m.name, "in_program": in_program, "travel": [m.travel('X'), m.travel('Y')] })
+}
+
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let _: MachinesShopParams = crate::schema::read("cam.machines.shop", p)?;
     let program = &s.doc.manufacture.machines;
-    let mut machines: Vec<Value> = program.iter().map(|m| json!({ "id": m.id, "name": m.name, "in_program": true })).collect();
+    let mut machines: Vec<Value> = program.iter().map(|m| listed(m, true)).collect();
     for m in shop_machines() {
         if !program.iter().any(|x| x.id == m.id) {
-            machines.push(json!({ "id": m.id, "name": m.name, "in_program": false }));
+            machines.push(listed(&m, false));
         }
     }
     Ok(json!({ "machines": machines }))

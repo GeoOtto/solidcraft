@@ -14,7 +14,7 @@ use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sheet::SheetUnits;
 use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, PostedReport, TimeOptions, check_posted, program_time, tool_lengths};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcMotion, NcTime, OffsetFrom, Setup, WorkOffset};
+use solidcraft_doc::manufacture::model::{AxisKind, FindingKind, Machine, NcMotion, NcTime, OffsetFrom, Setup, TOO_LONG, WorkOffset};
 
 use super::manufacture_output::length_words;
 
@@ -32,6 +32,29 @@ pub(crate) struct MachineLines {
     /// check stopped.
     pub(crate) time: Option<NcTime>,
 }
+
+/// Why a toolpath can't fit the machine its setup is on, wherever the part sits on the table: one
+/// line for each of X and Y it goes further along than the machine travels. Only for a tool that
+/// stands straight up all along (`Motion::xy_range` of a toolpath with no tilt): the setup's X and Y
+/// are then the machine's.
+pub(crate) fn past_travel(machine: &Machine, goes: [Option<(f64, f64)>; 2]) -> Vec<FindingKind> {
+    let name = machine.name.replace("{}", "");
+    ['X', 'Y']
+        .into_iter()
+        .zip(goes)
+        .filter_map(|(axis, range)| {
+            let (lo, hi) = range?;
+            let travel = machine.travel(axis)?;
+            (hi - lo > travel + SAME).then(|| {
+                let text = format!("{TOO_LONG}{name}: it goes {{}} along {axis}, and the machine travels {{}}, wherever the part sits");
+                FindingKind::note(text, &[hi - lo, travel])
+            })
+        })
+        .collect()
+}
+
+/// Two lengths this close are the same one, mm.
+const SAME: f64 = 1e-6;
 
 /// Names each section's operation in `time`. `posted` says which operations (by id) are in the
 /// program: one left out must not take the time of another of its name.

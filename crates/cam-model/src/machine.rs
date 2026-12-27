@@ -218,6 +218,16 @@ impl From<MachineWire> for Machine {
     }
 }
 
+impl Machine {
+    /// How far linear axis `address` (`'X'`, `'Y'` or `'Z'`) travels, end to end, mm; `None` for an
+    /// axis it lacks or whose ends nobody has given.
+    #[must_use]
+    pub fn travel(&self, address: char) -> Option<f64> {
+        let axis = self.head_axes.iter().chain(&self.table_axes).find(|a| a.address == address && a.kind == AxisKind::Linear)?;
+        Some(axis.limits.max? - axis.limits.min?).filter(|t| t.is_finite() && *t > 0.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Axis {
     /// The address posted: X, Y, Z, A, B or C.
