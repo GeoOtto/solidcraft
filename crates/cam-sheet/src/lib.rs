@@ -397,6 +397,9 @@ pub struct SheetOperation {
     pub rapid_time: Option<f64>,
     /// False when the operation has no toolpath yet; its numbers are then zero.
     pub generated: bool,
+    /// What the programmer typed for the person at the machine; left out when there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
     /// How many problem spots the strategy reported (the length of `findings`).
     #[serde(default)]
     pub finding_count: u32,
@@ -559,6 +562,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             feed_time: m.feed_time,
             rapid_time: m.rapid_time(rapid),
             generated: path.is_some(),
+            note: op.note.trim().to_string(),
             finding_count: path.map_or(0, |t| u32::try_from(for_the_sheet(t).count()).unwrap_or(u32::MAX)),
             findings: path.map(|t| for_the_sheet(t).map(|f| sheet_finding(t, f, input.units())).collect()).unwrap_or_default(),
         });

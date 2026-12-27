@@ -63,6 +63,19 @@ fn the_first_post_of_a_setup_keeps_its_program_and_a_change_after_it_is_told() {
     assert_eq!(state(&s), ProgramState::Changed);
     post(&mut s, &setup, Some(&id));
     assert_eq!(state(&s), ProgramState::Posted);
+    // So is a note to the operator: the toolpath stays as it is, and the program has to go out again.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "note": " Check the bore here "}));
+    assert_eq!(s.doc.manufacture.setups[0].operations[0].note, "Check the bore here");
+    assert!(crate::cmd::manufacture_toolpath::out_of_date_toolpaths(&s).is_empty());
+    assert_eq!(state(&s), ProgramState::Changed);
+    let r = post(&mut s, &setup, Some(&id));
+    let read = |k: &str| std::fs::read_to_string(r[k].as_str().unwrap()).unwrap();
+    assert!(read("program").contains("(NOTE: CHECK THE BORE HERE)"), "{}", read("program"));
+    assert!(std::fs::read_to_string(&s.doc.manufacture.nc_programs[0].last_post.as_ref().unwrap().files[1]).unwrap().contains("Check the bore here"));
+    assert!(s.execute("cam.operation.update", &json!({"operation": op, "note": "x".repeat(301)})).is_err());
+    run(&mut s, "cam.operation.update", json!({"operation": op, "note": ""}));
+    assert_eq!(state(&s), ProgramState::Changed);
+    post(&mut s, &setup, Some(&id));
     // A new name for the setup that gives the program the same name changes nothing in it.
     run(&mut s, "cam.setup.update", json!({"setup": setup, "name": "OP50-1"}));
     assert_eq!(state(&s), ProgramState::Posted);

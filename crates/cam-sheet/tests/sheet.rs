@@ -78,6 +78,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         speed_up_light_cuts: true,
         both_ways: false,
         free_feed: None,
+        note: String::new(),
     }
 }
 
@@ -441,6 +442,7 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
 fn a_setup_sheet_from_a_document() {
     let (mut setups, mut tools, paths, machines) = sample();
     setups[0].operations[2].compensation = Compensation::Wear;
+    setups[0].operations[1].note = "Check the bore here ".into();
     tools[1].manual_tool_change = true;
     let job = JobContext {
         work_order: Some("26-1177".into()),
@@ -509,6 +511,7 @@ fn a_setup_sheet_from_a_document() {
     assert_eq!(s.operations[2].compensation, Compensation::Wear);
     assert_eq!(s.operations[1].compensation, Compensation::Computer);
     assert_eq!(s.operations.len(), 4);
+    assert_eq!(s.operations[1].note, "Check the bore here");
     assert_eq!(s.operations[3].strategy, "Drill (peck)");
     assert!(!s.operations[3].generated && s.operations[3].tool_number.is_none());
     assert_eq!(sheet.warnings.len(), 2, "{:?}", sheet.warnings);
@@ -516,6 +519,7 @@ fn a_setup_sheet_from_a_document() {
     let text = to_json(&sheet).unwrap_or_default();
     assert_eq!(from_json(&text), Ok(sheet.clone()));
     assert!(text.contains("\"display_units\": \"in\""));
+    assert_eq!(text.matches("\"note\"").count(), 1, "only where one was typed");
     assert_eq!(file_name(&sheet), "OP50 ACME-1234 26-1177.sheet.json");
 }
 

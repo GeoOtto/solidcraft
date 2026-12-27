@@ -1483,6 +1483,9 @@ impl<'a> Haas<'a> {
         if let Some(text) = crate::made_here_comment(tp, self.name(tp)) {
             self.w.long_comment(&text);
         }
+        for line in crate::note_lines(&self.job.setups, &tp.operation) {
+            self.w.comment(&line);
+        }
         if plan.helix {
             self.w.comment(COMP_HELIX_FIRST_RUN);
         }
@@ -2205,6 +2208,9 @@ impl<'a> Haas<'a> {
         }
         if let Some(text) = crate::made_here_comment(tp, self.name(tp)) {
             self.w.long_comment(&text);
+        }
+        for line in crate::note_lines(&self.job.setups, &tp.operation) {
+            self.w.comment(&line);
         }
         // A second angle that turns C measures from the shop's own C: the first comes off before
         // the approach states C0., so the table is back where the shop's C puts it.

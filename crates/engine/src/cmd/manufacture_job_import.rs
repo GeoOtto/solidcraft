@@ -628,6 +628,7 @@ fn rebuilt_op(
         model: None,
         speed_up_light_cuts: true,
         free_feed: None,
+        note: String::new(),
         both_ways: made.both_ways,
         id,
         name: locked.name.clone(),

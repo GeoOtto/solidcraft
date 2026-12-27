@@ -52,6 +52,11 @@ pub struct Operation {
     /// cut too. `None`: worked out from the cutting feed, so it follows a change of that feed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_feed: Option<f64>,
+    /// What the programmer wants the person at the machine to know about this toolpath, as typed.
+    /// Written in the program over its moves and on the setup sheet; it changes no move. Empty:
+    /// none, as in every older design.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
     /// Hand edits of the generated toolpath, applied in order after every generation
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -86,6 +91,16 @@ pub struct OwnModel {
     /// The bodies stand in place of the setup's part, not beside it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_place: bool,
+}
+
+impl Operation {
+    /// Longest [`Operation::note`], in characters.
+    pub const MAX_NOTE_CHARS: usize = 300;
+
+    /// This operation without its note, for a key of what it cuts.
+    pub fn without_note(&self) -> std::borrow::Cow<'_, Self> {
+        if self.note.is_empty() { std::borrow::Cow::Borrowed(self) } else { std::borrow::Cow::Owned(Self { note: String::new(), ..self.clone() }) }
+    }
 }
 
 /// Where a rebuilt operation came from. Shown and turned into findings, never parsed: no decision

@@ -143,6 +143,39 @@ impl PostWarning {
     }
 }
 
+/// What starts every line of a programmer's note in a program, so none can be read back as an
+/// operation's own comment or as a tool loaded by hand.
+pub(crate) const NOTE: &str = "NOTE: ";
+
+/// The programmer's note to the operator on operation `id`, as the program's comment lines: each
+/// typed line apart, broken between words where it is longer than a comment. Signs a control may
+/// take for something else inside a comment are written as words. Empty when it has none.
+pub(crate) fn note_lines(setups: &[PostSetup<'_>], id: &str) -> Vec<String> {
+    let Some(op) = setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == id) else { return Vec::new() };
+    let width = format::COMMENT_WIDTH - NOTE.len();
+    let mut out = Vec::new();
+    for typed in op.note.lines() {
+        let said = typed.replace('%', " PCT").replace(';', ",").replace('\u{b0}', " DEG").replace('\u{b1}', "+/-");
+        let mut line = String::new();
+        for word in said.split_whitespace() {
+            for piece in word.chars().collect::<Vec<_>>().chunks(width) {
+                if !line.is_empty() && line.chars().count() + 1 + piece.len() > width {
+                    out.push(format!("{NOTE}{line}"));
+                    line.clear();
+                }
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.extend(piece);
+            }
+        }
+        if !line.is_empty() {
+            out.push(format!("{NOTE}{line}"));
+        }
+    }
+    out
+}
+
 /// The comment over an operation brought from another program whose own toolpath was out of date
 /// there, so what follows was made here and nobody has seen it run.
 /// `None` for any other. Post's own list says it already, so it is no [`PostWarning`].

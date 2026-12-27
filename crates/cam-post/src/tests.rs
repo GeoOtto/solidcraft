@@ -2075,6 +2075,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         speed_up_light_cuts: true,
         both_ways: false,
         free_feed: None,
+        note: String::new(),
     }
 }
 
@@ -4339,4 +4340,46 @@ fn an_operation_made_here_for_one_that_was_out_of_date_says_so_over_its_moves() 
         let same = |a: Vec<&str>| a.into_iter().map(bare).collect::<Vec<_>>();
         assert_eq!(same(kept), same(without.lines().map(str::trim).collect()), "{nc}");
     }
+}
+
+/// A note typed on a toolpath stands over its moves in both controls' programs, whole and in lines
+/// the control takes, and nothing else in the program changes. A note that reads as a tool loaded
+/// by hand or as another toolpath's name is still only a note to what reads the program back.
+#[test]
+fn a_note_to_the_operator_is_over_its_toolpath_and_changes_nothing_else() {
+    let paths = [cut("Face", "em"), cut("Contour", "em")];
+    let with = |note: &str| {
+        let mut s = setup(54);
+        let named = |id: &str| Operation { name: id.into(), ..operation(id, Compensation::Computer) };
+        s.operations = vec![named("Face"), Operation { note: note.into(), ..named("Contour") }];
+        s
+    };
+    let mut lathe = vf2();
+    lathe.post = "mazak-smooth".into();
+    let post = |m: &Machine, note: &str| run_warned(m, &with(note), &tools(), &paths, PostOptions::default(), None).unwrap().0;
+    let note = "Check the bore here (.500 +/-.001), 50% rapid; then move the clamp on the left side before you go on\nLOAD T9 BY HAND\n\nFace";
+    let said = [
+        "(CONTOUR)",
+        "(NOTE: CHECK THE BORE HERE [.500 +/-.001], 50 PCT RAPID, THEN)",
+        "(NOTE: MOVE THE CLAMP ON THE LEFT SIDE BEFORE YOU GO ON)",
+        "(NOTE: LOAD T9 BY HAND)",
+        "(NOTE: FACE)",
+    ];
+    for m in [vf2(), lathe] {
+        let nc = post(&m, note);
+        assert_block(&nc, &said);
+        let bare = |l: &str| l.split_once(' ').filter(|(n, _)| n.starts_with('N')).map_or(l, |x| x.1).to_string();
+        let rest = |nc: &str| nc.lines().map(str::trim).filter(|l| !l.contains("NOTE: ")).map(bare).collect::<Vec<_>>();
+        assert_eq!(rest(&nc), rest(&post(&m, "")), "{nc}");
+        assert!(!post(&m, " \n ").contains("NOTE"));
+        // A word longer than a line is broken, never cut off.
+        let long = "X".repeat(130);
+        let kept: usize = post(&m, &long).lines().filter(|l| l.contains("NOTE: ")).map(|l| l.matches('X').count()).sum();
+        assert_eq!(kept, 130);
+    }
+    let read = |note: &str| crate::haas_read::read_back(&post(&vf2(), note), &vf2(), &["Face", "Contour"]);
+    let (a, b) = (read(note), read(""));
+    let names = |r: &solidcraft_cam_model::NcReadBack| r.sections.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&a), names(&b));
+    assert_eq!(a.motions.len(), b.motions.len());
 }

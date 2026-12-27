@@ -1187,6 +1187,9 @@ fn check_manual_op(op: &Operation) -> Result<(), Refusal> {
     if !op.edits.is_empty() {
         return Err("a Manual NC entry has nothing to edit: `edits` must be empty".into());
     }
+    if !op.note.is_empty() {
+        return Err("a Manual NC entry has its own text: `note` must be empty".into());
+    }
     Ok(())
 }
 
@@ -1460,6 +1463,9 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("plunge_feed", op.plunge_feed)?;
     if let Some(feed) = op.free_feed {
         rate("free_feed", feed)?;
+    }
+    if op.note.chars().count() > Operation::MAX_NOTE_CHARS {
+        return Err(format!("`note` must be at most {} characters", Operation::MAX_NOTE_CHARS).into());
     }
     if is_manual_nc(op) {
         check_manual_op(op)?;

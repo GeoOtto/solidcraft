@@ -109,6 +109,9 @@ setup sheet shows), `overall_length`, `holder`,
 `min_z`, `max_z`, `cutting_distance`, `rapid_distance`, `feed_time`, `rapid_time`, `generated`
 (false: no toolpath yet, numbers are zero).
 
+`note`: what the programmer typed for the person at the machine, such as `Check the bore here`; it
+may hold several lines. Left out when there is none. Print it whole, under its operation.
+
 `finding_count` and `findings`: every problem spot the strategy reported about its toolpath (a
 toolpath is always made, and its problem spots must reach the person). Each finding is `kind`
 (`corner_engagement`, `engagement_over_limit`, `no_entry`, `unreached`, `too_narrow`, or `other`

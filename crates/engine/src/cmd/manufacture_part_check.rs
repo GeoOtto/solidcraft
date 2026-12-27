@@ -563,7 +563,7 @@ fn check_inner(
                 library,
                 session: s.uid,
                 setup: bare.clone(),
-                operation: serde_json::to_string(op).ok()?,
+                operation: serde_json::to_string(&op.without_note()).ok()?,
                 tool: serde_json::to_string(tool).ok()?,
                 threads: super::manufacture_toolpath::threads_key(&s.doc.manufacture, su, op)?,
                 toolpath: t.clone(),

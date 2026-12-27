@@ -700,6 +700,9 @@ impl<'a> Mazak<'a> {
         if let Some(text) = crate::made_here_comment(tp, name) {
             self.w.long_comment(&text);
         }
+        for line in crate::note_lines(&self.job.setups, &tp.operation) {
+            self.w.comment(&line);
+        }
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.flat_plane();
         self.approach(tp, tool, &frame, first_move, offset)?;

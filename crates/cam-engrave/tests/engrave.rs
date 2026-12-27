@@ -255,6 +255,7 @@ fn operation(kind: OperationKind) -> Operation {
         speed_up_light_cuts: true,
         both_ways: false,
         free_feed: None,
+        note: String::new(),
     }
 }
 

@@ -723,6 +723,7 @@ fn probe_op(p: Probe) -> Operation {
         speed_up_light_cuts: true,
         both_ways: false,
         free_feed: None,
+        note: String::new(),
     }
 }
 

@@ -5607,6 +5607,7 @@ pub(crate) fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) 
         speed_up_light_cuts: true,
         both_ways: false,
         free_feed: None,
+        note: String::new(),
         kind: kind.clone(),
         suppressed: false,
         fixture_avoid: None,
@@ -6052,13 +6053,14 @@ fn own_key(s: &Session, op_id: &str) -> Option<u64> {
 }
 
 /// `op` with only what its strategy's toolpath is made from: its hand edits left out, and what
-/// cuts nothing: what it is called, and which of its speeds the shop's table filled in. A new
+/// cuts nothing: what it is called, its note to the operator, and which of its speeds the shop's table filled in. A new
 /// operation's form makes its toolpath before it has a name ([`adopt_draft`]).
 fn what_it_cuts(op: &Operation) -> Operation {
     let mut op = op.clone();
     op.edits.clear();
     op.id.clear();
     op.name.clear();
+    op.note.clear();
     op.preset = None;
     op.feeds_source = Default::default();
     op.feeds_filled.clear();
@@ -6126,7 +6128,7 @@ fn key_with(
         let ops = if *k == si { su.operations.get(..oi)? } else { &su.operations[..] };
         serde_json::to_string(&without_name(su)).ok()?.hash(&mut h);
         for o in ops.iter().filter(|_| stock_ops) {
-            serde_json::to_string(o).ok()?.hash(&mut h);
+            serde_json::to_string(&o.without_note()).ok()?.hash(&mut h);
             serde_json::to_string(&mfg.tool(&o.tool)).ok()?.hash(&mut h);
         }
     }
@@ -6138,7 +6140,7 @@ fn key_with(
     // operation and its tool, and the whole of each setup its stock comes from: more than it
     // reads, never less. Speeds and feeds move none of their holes.
     if reads_earlier(setup, oi) {
-        let slow = |o: &Operation| Operation { spindle_rpm: 0.0, cutting_feed: 0.0, plunge_feed: 0.0, ..o.clone() };
+        let slow = |o: &Operation| Operation { spindle_rpm: 0.0, cutting_feed: 0.0, plunge_feed: 0.0, note: String::new(), ..o.clone() };
         for before in setups_before(mfg, setup) {
             serde_json::to_string(&without_name(before)).ok()?.hash(&mut h);
             for earlier in &before.operations {

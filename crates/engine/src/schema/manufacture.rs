@@ -391,6 +391,11 @@ pub struct OperationCreateParams {
     /// 5080.
     #[serde(default)]
     pub free_feed: Option<f64>,
+    /// What the person at the machine should know about this toolpath, such as "check the bore
+    /// here": over its moves in the program and on the setup sheet, at most 300 characters. Left
+    /// out: none.
+    #[serde(default)]
+    pub note: Option<String>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, the speeds and
     /// feeds this call leaves out are filled in from it, never left blank; a named `preset` wins.
     #[serde(default)]
@@ -486,6 +491,11 @@ pub struct OperationUpdateParams {
     /// again. Left out: kept.
     #[serde(default)]
     pub free_feed: Option<f64>,
+    /// What the person at the machine should know about this toolpath: over its moves in the
+    /// program and on the setup sheet, at most 300 characters; `""` takes it off. No move changes.
+    /// Left out: kept.
+    #[serde(default)]
+    pub note: Option<String>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, a changed tool or
     /// kind of cut fills afresh every value that was filled before; typed values stay.
     #[serde(default)]

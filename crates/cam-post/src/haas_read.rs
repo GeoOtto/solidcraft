@@ -437,7 +437,7 @@ impl Reader {
             if let Some(name) = section_of(&self.sections, &text) {
                 self.out.sections.push(NcSection { line: self.line, name: name.clone() });
                 self.section = Some(name.clone());
-            } else if let Some(n) = by_hand(&text) {
+            } else if let Some(n) = by_hand(&text).filter(|_| !text.starts_with(crate::NOTE)) {
                 self.tool = Some(n);
                 self.staged = None;
                 self.push_here(NcMotionKind::ToolChange { tool: n, by_hand: true });
