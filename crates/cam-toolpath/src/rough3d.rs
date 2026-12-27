@@ -1067,6 +1067,8 @@ fn rough_with<K: Regions + Sync>(
     let mut floors: Vec<Floor> = Vec::new();
     // The levels the tool has no room at where stock stands: what stands over the part there is left.
     let mut no_room: Vec<f64> = Vec::new();
+    // The levels with nothing left to cut: an earlier operation was there, or they are over the stock.
+    let mut open: Vec<f64> = Vec::new();
     // Why levels cut nothing, for the note when none cut anything.
     let mut quiet: Vec<Quiet> = Vec::new();
     // With step-up levels, the levels take the first half of the bar.
@@ -1082,9 +1084,15 @@ fn rough_with<K: Regions + Sync>(
                 areas: &mut Vec<(f64, Vec<Region2>)>,
                 floors: &mut Vec<Floor>,
                 no_room: &mut Vec<f64>,
+                open: &mut Vec<f64>,
                 quiet: &mut Vec<Quiet>| {
         if matches!(o.quiet, Some(Quiet::NoRoom | Quiet::OutsideBoundary)) {
             no_room.push(z);
+        }
+        // Rest roughing, the part's own walls are all that shows where there is room beside them.
+        let walls = remaining.is_some() && o.quiet == Some(Quiet::OutsideBoundary);
+        if o.done && (walls || matches!(o.quiet, Some(Quiet::NoMaterial | Quiet::NoStock))) {
+            open.push(z);
         }
         quiet.extend(o.quiet);
         // What it really cut: a step above counts the stock it kept off beside a fixture as standing.
@@ -1124,7 +1132,7 @@ fn rough_with<K: Regions + Sync>(
             if job.lumps_after(&o, z, high)? {
                 lumps_left(&mut out, &o, z);
             }
-            keep(o, z, &mut held_off, &mut out, &mut from, &mut done_at, &mut areas, &mut floors, &mut no_room, &mut quiet);
+            keep(o, z, &mut held_off, &mut out, &mut from, &mut done_at, &mut areas, &mut floors, &mut no_room, &mut open, &mut quiet);
             k += 1;
             continue;
         };
@@ -1252,7 +1260,7 @@ fn rough_with<K: Regions + Sync>(
             } else {
                 Went::Left
             };
-            keep(o, z, &mut held_off, &mut out, &mut from, &mut done_at, &mut areas, &mut floors, &mut no_room, &mut quiet);
+            keep(o, z, &mut held_off, &mut out, &mut from, &mut done_at, &mut areas, &mut floors, &mut no_room, &mut open, &mut quiet);
             k = j + 1;
             shown = shown.max(k as f64 / count as f64);
             surface_stop.report(shown);
@@ -1265,15 +1273,17 @@ fn rough_with<K: Regions + Sync>(
     }
     let mut t = Sums::start();
     if fine.is_some() || !flats.is_empty() {
-        job.step_up(&zs, &areas, (&floors, &no_room), fine.unwrap_or(f64::INFINITY), &flats, &mut out, &mut held_off, surface_stop, spread)?;
+        job.step_up(&zs, &areas, (&floors, &no_room, &open), fine.unwrap_or(f64::INFINITY), &flats, &mut out, &mut held_off, surface_stop, spread)?;
     }
+    job.sums.lap(&mut t, "fine steps and flats");
     // (Between two levels on a flat face it was said above.)
     if fine.is_none()
         && !out.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == FLOOR_LEFT_NOTE))
-        && let Some((at, left)) = job.left_on_pocket_floors(&zs, &areas, &no_room, &flats, surface_stop)?
+        && let Some((at, left)) = job.left_on_pocket_floors(&zs, &areas, (&no_room, &open), &flats, surface_stop)?
     {
         out.findings.push(Finding { at, kind: FindingKind::note(POCKET_FLOOR_LEFT_NOTE, &[left, at[2]]) });
     }
+    job.sums.lap(&mut t, "floors left in pockets");
     let (in_the_way, nothing_at) = job.part_in_the_way(&zs, surface_stop)?;
     use solidcraft_cam_surface::Part;
     let wide = job.wide();
@@ -1557,6 +1567,9 @@ enum RestAt {
 struct Space<'a> {
     /// The height the tool comes down from: the nearest cleared level above, or the stock's top.
     high: f64,
+    /// The level right above, where an earlier operation left nothing over it: the tool comes down
+    /// from there if the stock shows it clear.
+    open: Option<f64>,
     /// The area the level at the bottom of the space cleared, if it cleared any.
     seed: Option<&'a [Region2]>,
     /// The height of the level that cleared it.
@@ -2743,7 +2756,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         &self,
         zs: &[f64],
         areas: &[(f64, Vec<Region2>)],
-        no_room: &[f64],
+        (no_room, open): (&[f64], &[f64]),
         flats: &[f64],
         stop: solidcraft_cam_surface::Stop<'_>,
     ) -> Result<Option<([f64; 3], f64)>, Rough3dError> {
@@ -2751,7 +2764,6 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut worst: Option<([f64; 3], f64)> = None;
         for w in zs.windows(2) {
             let &[high, low] = w else { continue };
-            let Some(above) = area_at(high) else { continue };
             let under = match area_at(low) {
                 Some(a) => a,
                 None if no_room.contains(&low) => &[],
@@ -2760,7 +2772,26 @@ impl<K: Regions + Sync> Job<'_, K> {
             let from = flats.iter().copied().filter(|f| *f > low && *f < high).fold(high, f64::min);
             // What stands just under it, read once it is asked for: an earlier tool may have been deeper
             // there, and its floor shows up to the skin over where it is.
+            let standing =
+                |r: &dyn Remaining| section_of(r, (from - POCKET_FLOOR_LEAST + skin_allowed(r.floor_skin())).min(from), from, self.s.tolerance);
             let mut stands: Option<Vec<Region2>> = None;
+            let room;
+            let above = match (area_at(high), self.remaining) {
+                (Some(a), _) => a,
+                // An earlier tool left nothing over this level: the pieces are where this one has room.
+                (None, Some(r)) if open.contains(&high) => {
+                    let left = standing(r)?;
+                    if left.is_empty() {
+                        continue;
+                    }
+                    stands = Some(left);
+                    let level = self.outline(high, self.s.tolerance, self.looked_at(self.boundary), stop)?;
+                    let here = regions_of(&level.loops, self.s.tolerance, STEPS * self.s.tolerance.max(waterline::MIN_SEGMENT));
+                    room = crate::remaining::meet(self.kernel, &here, self.boundary).unwrap_or_default();
+                    &room
+                }
+                _ => continue,
+            };
             for piece in above {
                 if !under.is_empty() && !crate::remaining::meet(self.kernel, std::slice::from_ref(piece), under).is_ok_and(|m| m.is_empty()) {
                     continue;
@@ -2782,8 +2813,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                         continue;
                     }
                     if let (Some(r), None) = (self.remaining, &stands) {
-                        let read = (from - POCKET_FLOOR_LEAST + skin_allowed(r.floor_skin())).min(from);
-                        stands = Some(section_of(r, read, from, self.s.tolerance)?);
+                        stands = Some(standing(r)?);
                     }
                     if stands.as_ref().is_none_or(|s| s.iter().any(inside)) {
                         worst = Some(([p.x, p.y, from], left));
@@ -2810,16 +2840,34 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut seed = space.seed.map(|a| (a.to_vec(), space.low));
         let mut at = start;
         let mut out = LevelOut { done: true, ..LevelOut::default() };
+        // Where the stock left stands over the level above, wide by the tool, and the height it was read
+        // from. The skin a cut wall shows is no stock (as in [`Job::rest_at`]).
+        let left: Option<Floor> = match (space.open, self.remaining) {
+            (Some(a), Some(r)) => {
+                let read = a + skin_allowed(r.floor_skin()) + self.s.tolerance;
+                let skin = wall_skin_allowed(r.wall_skin(), r.section_spread(self.s.tolerance)) + self.s.tolerance;
+                if read < high && skin < self.cutter.radius {
+                    let stands = section_of(r, read, high, self.s.tolerance)?;
+                    crate::remaining::grown(self.kernel, &stands, self.cutter.radius - skin).ok().map(|g| (read, g))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         for (j, &(z, flat)) in space.heights.iter().enumerate() {
-            let mut o = self.level(
-                z,
-                high,
-                Some(high),
-                at,
-                surface_stop,
-                &|f| progress((j as f64 + f) / n),
-                seed.as_ref().map(|(a, low)| (a.as_slice(), *low)),
-            )?;
+            let made = |from: f64| {
+                let seed = seed.as_ref().map(|(a, low)| (a.as_slice(), *low));
+                self.level(z, from, Some(high), at, surface_stop, &|f| progress((j as f64 + f) / n), seed)
+            };
+            let mut o = match &left {
+                Some(floor) => {
+                    let o = made(floor.0)?;
+                    let clear = cleared_down_to(&o.moves, z, floor.0, std::slice::from_ref(floor), high, self.cutter.radius);
+                    if clear > floor.0 { made(high)? } else { o }
+                }
+                None => made(high)?,
+            };
             if seed.is_none() {
                 o = self.down_from_floor(o, z, high, Some(high), at.flatten(), space.floors, surface_stop)?;
             }
@@ -2852,7 +2900,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         &self,
         zs: &[f64],
         areas: &[(f64, Vec<Region2>)],
-        (floors, no_room): (&[Floor], &[f64]),
+        (floors, no_room, open): (&[Floor], &[f64], &[f64]),
         fine: f64,
         flats: &[f64],
         out: &mut Roughed,
@@ -2867,10 +2915,10 @@ impl<K: Regions + Sync> Job<'_, K> {
             // The space above: up to the level above, or the stock's top above the first.
             let above = k.checked_sub(1).and_then(|j| zs.get(j)).copied();
             let mut heights: Vec<(f64, bool)> = flats.iter().filter(|&&f| f > z && f < above.unwrap_or(self.s.top)).map(|&f| (f, true)).collect();
-            // The fine steps where the level above was cleared (the tool comes down to it in air); over
-            // one with no room for the tool too, where the lowest with room is cut as a level is.
-            let bare = |h: f64| no_room.contains(&h);
-            if seed.is_some() && above.is_none_or(|a| area_at(a).is_some()) || bare(z) && above.is_none_or(|a| area_at(a).is_some() || bare(a)) {
+            // The fine steps where the level above was cleared, or had nothing left to cut (the tool comes
+            // down to it in air); over one with no room for the tool too, where the lowest with room is cut
+            // as a level is.
+            if (seed.is_some() || no_room.contains(&z)) && above.is_none_or(|a| area_at(a).is_some() || open.contains(&a)) {
                 heights.extend(
                     step_heights(z, above.unwrap_or(self.s.top), fine)
                         .into_iter()
@@ -2884,7 +2932,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             heights.sort_by(|a, b| a.0.total_cmp(&b.0));
             // The tool comes down from the nearest cleared level above.
             let high = zs.iter().take(k).rev().copied().find(|&a| area_at(a).is_some()).unwrap_or(self.s.top);
-            gaps.push(Space { high, low: z, seed, heights, floors });
+            gaps.push(Space { high, open: above.filter(|a| open.contains(a)), low: z, seed, heights, floors });
         }
         if gaps.is_empty() {
             return Ok(());
