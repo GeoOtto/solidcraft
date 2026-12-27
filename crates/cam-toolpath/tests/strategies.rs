@@ -4521,7 +4521,7 @@ fn a_tool_with_no_tip_angle_goes_through_with_no_point() {
     let cycle = DrillCycle::Drill { dwell_s: 0.0 };
     let with = |kind: ToolKind, tip_angle: Option<f64>| Tool { kind, tip_angle, ..tool() };
     assert!((extra_depth(cycle, true, 1.5, &with(ToolKind::Reamer, None)).unwrap() - 1.5).abs() < 1e-9);
-    let point = with(ToolKind::Drill, None).diameter / 2.0 / 59f64.to_radians().tan();
+    let point = with(ToolKind::Drill, None).diameter / 2.0 / 59f64.to_radians().det_tan();
     for drill in [with(ToolKind::Drill, None), with(ToolKind::Drill, Some(118f64.to_radians()))] {
         assert!((extra_depth(cycle, true, 0.0, &drill).unwrap() - point).abs() < 1e-9);
     }

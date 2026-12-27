@@ -997,7 +997,9 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     spot["shaft_diameter"] = json!(10.0);
     let mut drill = tool_of("T7", 7, "drill", 6.2);
     drill["tip_angle"] = json!(118f64.to_radians());
-    run(&mut s, "cam.tools.add", json!({"tools": [tap, big, no_pitch, mill, spot, drill]}));
+    let mut fits = tool_of("T8", 8, "drill", 5.9);
+    fits["tip_angle"] = json!(118f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [tap, big, no_pitch, mill, spot, drill, fits]}));
     let hole = hole_face(&s);
     let op = |s: &mut crate::Session, tool: &str, kind: serde_json::Value| {
         let made = run(
@@ -1038,6 +1040,23 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     assert!(gouges(&deeper) > 0, "a millimetre past the floor: {deeper:?}");
     let (_, beside) = as_made_and_shifted(&mut s, &setup, &tapped, [-10.0, 0.0, 0.0]);
     assert!(gouges(&beside) > 0, "not in its hole: {beside:?}");
+
+    // Down to the plate's own bottom, through the solid under the hole: a drill that fits the hole,
+    // the tap's own drill and the tap after them all cut into the part there.
+    let under = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z < -0.99 && point.z.abs() < 1e-9));
+    let mut through = Vec::new();
+    for (tool, cycle) in [
+        ("T8", json!({"cycle": "drill", "dwell_s": 0.0})),
+        ("T7", json!({"cycle": "drill", "dwell_s": 0.0})),
+        ("T2", json!({"cycle": "tap", "rigid": true})),
+    ] {
+        through.push(op(&mut s, tool, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": cycle, "bottom_face": under})));
+        let (made, _) = as_made_and_shifted(&mut s, &setup, &through[through.len() - 1], [0.0; 3]);
+        assert!(gouges(&made) > 0, "{tool} through solid metal: {made:?}");
+    }
+    for made in through {
+        run(&mut s, "cam.operation.delete", json!({"operation": made}));
+    }
 
     // An M8 x 1.25 needs 6.375 at the least here: the 6 hole is too small, said and still red.
     let wrong = op(&mut s, "T3", tapping.clone());

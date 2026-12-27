@@ -8598,6 +8598,13 @@ pub(crate) fn asked_hole_cuts(
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return None,
     };
+    // Down to a picked face a drill goes on through the part under its hole: only as deep as the
+    // hole itself is metal asked for, so the rest still reads as cutting into the part.
+    let mut own_depth = strategy.clone();
+    if let Strategy::Drill { bottom_face, .. } = &mut own_depth {
+        *bottom_face = None;
+    }
+    let strategy = &own_depth;
     let (tap, chamfer) = match strategy {
         Strategy::Drill { cycle: DrillCycle::Tap { .. }, chamfer: None, .. } => (true, None),
         Strategy::Drill { chamfer: Some(c), .. } => (false, Some(*c)),
