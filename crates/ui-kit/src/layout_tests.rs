@@ -1390,7 +1390,7 @@ fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
 }
 
 /// A box too narrow for a value, its own unit and the box's word, if it has one, gives up the value's unit first, and
-/// then the word: what is left of the value is never cut in its unit ("0.393701 i").
+/// then what is past its fourth decimal, and then the word: what is left of the value is never cut in its unit ("0.393701 i").
 #[test]
 fn a_long_value_in_a_narrow_box_drops_its_own_unit_and_then_the_boxs_word() {
     let ctx = crate::test_support::context();
@@ -1420,7 +1420,8 @@ fn a_long_value_in_a_narrow_box_drops_its_own_unit_and_then_the_boxs_word() {
         words
     };
     assert_eq!(said(480.0, "0.393701 in", false), ["0.393701 in", "0.393701 in", "from", "to"]);
-    assert_eq!(said(232.0, "0.393701 in", false), ["0.393701", "0.393701", "to"]);
+    // Past the fourth decimal goes before the word does.
+    assert_eq!(said(232.0, "0.393701 in", false), ["0.3937", "0.393701", "from", "to"]);
     assert_eq!(said(232.0, "0.5 in", false), ["0.5 in", "0.5 in", "from", "to"]);
     // One box alone in its row the same: whole, or without the unit.
     assert_eq!(said(232.0, "0.275591 in", true), ["0.275591 in"]);

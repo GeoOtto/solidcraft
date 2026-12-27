@@ -1553,6 +1553,9 @@ fn editor_with(
     };
     let (shown, beside) = (if value.is_empty() { hint } else { value.as_str() }, before_unit + unit.size().x);
     let whole = fits(shown, beside);
+    // Still too long beside its word ("0.393701 down"): what's past the fourth decimal goes too.
+    let rounded = short.as_deref().filter(|short| !fits(short, beside)).and_then(four_decimals).filter(|short| fits(short, beside));
+    let short = rounded.or(short);
     let beside = whole || short.as_deref().is_some_and(|short| fits(short, beside));
     // Not even that: then the value alone, never cut off in the middle of its own unit.
     let shortened = !whole && short.is_some() && (beside || !fits(shown, 0.0));
@@ -1612,6 +1615,15 @@ fn editor_with(
         super::note_value_focus(ui.ctx(), &response);
     }
     (!completed && response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)), response.changed(), response)
+}
+
+/// `number` to four decimals, when it has more and that isn't zero.
+fn four_decimals(number: &str) -> Option<String> {
+    let (_, decimals) = number.split_once('.')?;
+    let v = number.parse::<f64>().ok().filter(|v| v.is_finite() && decimals.len() > 4)?;
+    let text = format!("{v:.4}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    text.parse::<f64>().is_ok_and(|v| v != 0.0).then(|| text.to_owned())
 }
 
 /// The one dropdown arrow every kit dropdown draws (the kit chevron, dimmed), instead of egui's triangle.
