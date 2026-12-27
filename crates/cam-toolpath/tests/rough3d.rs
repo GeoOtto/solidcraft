@@ -3812,3 +3812,25 @@ fn a_pocket_floor_left_under_the_last_level_with_room_is_said() {
         assert_eq!(said(None, 10.0, area), None);
     }
 }
+
+/// A loop drawn inside another is a place to stay out of, whichever way round either runs; one inside that
+/// is an area again, and one beside them stands alone.
+#[test]
+fn a_loop_inside_another_is_kept_out_of() {
+    let sq = |c: f64, h: f64| vec![[c - h, -h], [c + h, -h], [c + h, h], [c - h, h]];
+    for turned in 0..16 {
+        let mut loops = [sq(0.0, 5.0), sq(0.0, 30.0), sq(50.0, 8.0), sq(0.0, 10.0)];
+        for (k, l) in loops.iter_mut().enumerate() {
+            if turned >> k & 1 == 1 {
+                l.reverse();
+            }
+        }
+        let got = solidcraft_cam_toolpath::remaining::nested_loops(&loops);
+        let mut holes: Vec<usize> = got.iter().map(|r| r.holes.len()).collect();
+        holes.sort_unstable();
+        assert_eq!(holes, [0, 0, 1], "{turned}");
+        let area = |l: &Loop2| 0.5 * l.segs.iter().map(|s| s.start().x * s.end().y - s.end().x * s.start().y).sum::<f64>();
+        let all: f64 = got.iter().flat_map(Region2::loops).map(area).sum();
+        assert!((all - (3600.0 - 400.0 + 100.0 + 256.0)).abs() < 1e-9, "{turned}: {all}");
+    }
+}

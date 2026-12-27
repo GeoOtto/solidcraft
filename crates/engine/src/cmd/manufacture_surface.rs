@@ -282,7 +282,11 @@ pub(crate) fn generate_3d_with(
                 (Boundary3d::Stock, Some(p)) => p.grown(cutter.radius + tolerance),
                 _ => None,
             };
-            let regions: Vec<Region2> = past.unwrap_or_else(|| region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect());
+            let regions: Vec<Region2> = past.unwrap_or_else(|| match boundary {
+                // A loop drawn inside another is kept out of.
+                Boundary3d::Region { .. } => solidcraft_cam_toolpath::remaining::nested_loops(&region),
+                _ => region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect(),
+            });
             // The most side load the passes take without leaving stock standing: a larger optimal load
             // is cut at that and said, never refused (George, 2026-12-08: Generate never refuses).
             let style = solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp;
