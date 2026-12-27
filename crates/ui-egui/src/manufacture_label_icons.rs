@@ -164,6 +164,8 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_ramp_angle", "plane_angle"),
     ("ui.cam_op_slope", "draft"),
     ("ui.cam_op_parallel_angle", "constraint_angle"),
+    ("ui.cam_op_face_direction", "axis_edge"),
+    ("ui.cam_op_finish_depth", "offset_face"),
     ("ui.cam_op_angle", "constraint_angle"),
     ("ui.cam_op_tolerance", "compare"),
     ("ui.cam_op_cycle", "cam_drill"),

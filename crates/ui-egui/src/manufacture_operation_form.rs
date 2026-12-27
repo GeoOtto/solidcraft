@@ -741,8 +741,8 @@ pub struct OperationForm {
     pub contour_open_chain: bool,
     /// Contour: roughing passes run their whole length instead of only where stock stands.
     pub contour_full_passes: bool,
-    /// How deep a Face's last pass is, mm (0: as deep as the others).
-    pub face_finish_depth: f64,
+    /// How deep a Face's last pass is (0: as deep as the others).
+    pub face_finish_depth: String,
     /// Which way a Face's passes run.
     pub face_direction: FaceDirection,
     /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
@@ -1304,7 +1304,7 @@ impl OperationForm {
             face_ends_tool: 0.0,
             contour_open_chain: false,
             contour_full_passes: false,
-            face_finish_depth: 0.0,
+            face_finish_depth: len(0.0),
             face_direction: FaceDirection::Automatic,
             open_chain_set: false,
             closed_side: None,
@@ -1618,7 +1618,7 @@ impl OperationForm {
         match s {
             Strategy::Face { passes, ends, finish_depth, direction } => {
                 self.face_ends = *ends;
-                self.face_finish_depth = *finish_depth;
+                self.face_finish_depth = len(*finish_depth);
                 self.face_direction = *direction;
                 self.face_ends_tool = doc.manufacture.tool(&self.tool).map_or(0.0, |t| t.diameter);
                 self.read_passes(doc, passes);
@@ -3068,7 +3068,14 @@ impl OperationForm {
             StrategyChoice::Face => Strategy::Face {
                 passes: passes()?,
                 ends: self.own_face_ends(doc),
-                finish_depth: self.face_finish_depth,
+                finish_depth: {
+                    let label = tr!("ui.cam_op_finish_depth").to_string();
+                    let deep = len(&self.face_finish_depth, label.clone())?;
+                    if deep < 0.0 {
+                        return Err(tr!("ui.cam_op_bad_value", field = &label, reason = self.face_finish_depth.trim()));
+                    }
+                    deep
+                },
                 direction: self.face_direction,
             },
             StrategyChoice::Contour => {
@@ -7794,6 +7801,7 @@ fn draw_cut_rows(ui: &mut egui::Ui, form: &mut OperationForm) {
 /// Which way the passes run, over the stepover.
 fn draw_pass_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     match form.strategy {
+        StrategyChoice::Face => face_direction_row(ui, form),
         StrategyChoice::Bore => {
             let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional")];
             my_defaults::row(doc, ui, form, Own::BoreDirection, |ui, form| {
@@ -7831,6 +7839,18 @@ fn draw_pass_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
         }
         _ => {}
     }
+}
+
+/// Which way a Face's passes run, the quicker way first: what a new one starts on.
+const FACE_DIRECTIONS: [FaceDirection; 3] = [FaceDirection::Automatic, FaceDirection::AlongX, FaceDirection::AlongY];
+
+fn face_direction_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let names = [tr!("ui.cam_op_face_automatic"), tr!("ui.cam_op_face_along_x"), tr!("ui.cam_op_face_along_y")];
+    let mut at = FACE_DIRECTIONS.iter().position(|d| *d == form.face_direction).unwrap_or_default();
+    tip(ui, tr!("ui.cam_op_tip_face_direction"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam_op_face_direction"), "cam_op_face_direction", &mut at, &names)
+    });
+    form.face_direction = FACE_DIRECTIONS.get(at).copied().unwrap_or(form.face_direction);
 }
 
 /// The rows under the stepover: how far the passes carry on, and where steep begins.
@@ -8012,6 +8032,9 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
     }
     if form.strategy == S::Adaptive3d {
         step_up_row(doc, ui, form);
+    }
+    if form.strategy == S::Face {
+        tip(ui, tr!("ui.cam_op_tip_finish_depth"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_depth"), &mut form.face_finish_depth));
     }
     match form.strategy {
         // Contour levels are spaced by the stepdown alone.

@@ -1,0 +1,74 @@
+{
+  "en": {
+    "ui.cam_op_face_along_x": "Along X",
+    "ui.cam_op_face_along_y": "Along Y",
+    "ui.cam_op_face_automatic": "Automatic",
+    "ui.cam_op_face_direction": "Pass direction",
+    "ui.cam_op_finish_depth": "Finish depth",
+    "ui.cam_op_tip_face_direction": "Which way the passes run. Automatic tries both and keeps the one that leaves less undone, then the quicker one.",
+    "ui.cam_op_tip_finish_depth": "One last pass this deep over the whole face, after the rough depths. 0 takes no finishing pass."
+  },
+  "ar": {
+    "ui.cam_op_face_along_x": "على امتداد X",
+    "ui.cam_op_face_along_y": "على امتداد Y",
+    "ui.cam_op_face_automatic": "تلقائي",
+    "ui.cam_op_face_direction": "اتجاه المسارات",
+    "ui.cam_op_finish_depth": "عمق التشطيب",
+    "ui.cam_op_tip_face_direction": "الاتجاه الذي تسير فيه المسارات. يجرّب التلقائي الاتجاهين ويختار الذي يترك أقل دون قطع، ثم الأسرع.",
+    "ui.cam_op_tip_finish_depth": "مسار أخير بهذا العمق على الوجه كله بعد أعماق التخشين. 0 يعني بلا مسار تشطيب."
+  },
+  "de": {
+    "ui.cam_op_face_along_x": "Entlang X",
+    "ui.cam_op_face_along_y": "Entlang Y",
+    "ui.cam_op_face_automatic": "Automatisch",
+    "ui.cam_op_face_direction": "Bahnrichtung",
+    "ui.cam_op_finish_depth": "Schlichttiefe",
+    "ui.cam_op_tip_face_direction": "In welche Richtung die Bahnen laufen. Automatisch probiert beide und nimmt die, die weniger stehen lässt, dann die schnellere.",
+    "ui.cam_op_tip_finish_depth": "Eine letzte Bahn mit dieser Tiefe über die ganze Fläche, nach den Schrupptiefen. 0 macht keine Schlichtbahn."
+  },
+  "he": {
+    "ui.cam_op_face_along_x": "לאורך X",
+    "ui.cam_op_face_along_y": "לאורך Y",
+    "ui.cam_op_face_automatic": "אוטומטי",
+    "ui.cam_op_face_direction": "כיוון המעברים",
+    "ui.cam_op_finish_depth": "עומק גימור",
+    "ui.cam_op_tip_face_direction": "הכיוון שבו רצים המעברים. אוטומטי מנסה את שניהם ובוחר את זה שמשאיר פחות לא חתוך, ואז את המהיר יותר.",
+    "ui.cam_op_tip_finish_depth": "מעבר אחרון בעומק זה על כל הפאה, אחרי עומקי החספוס. 0 פירושו ללא מעבר גימור."
+  },
+  "ja": {
+    "ui.cam_op_face_along_x": "X に沿って",
+    "ui.cam_op_face_along_y": "Y に沿って",
+    "ui.cam_op_face_automatic": "自動",
+    "ui.cam_op_face_direction": "パスの方向",
+    "ui.cam_op_finish_depth": "仕上げ深さ",
+    "ui.cam_op_tip_face_direction": "パスの進む方向です。自動は両方を試し、削り残しの少ない方、次に早い方を選びます。",
+    "ui.cam_op_tip_finish_depth": "荒加工の深さの後に、面全体をこの深さで最後に1回加工します。0 は仕上げパスなしです。"
+  },
+  "ko": {
+    "ui.cam_op_face_along_x": "X 방향",
+    "ui.cam_op_face_along_y": "Y 방향",
+    "ui.cam_op_face_automatic": "자동",
+    "ui.cam_op_face_direction": "패스 방향",
+    "ui.cam_op_finish_depth": "정삭 깊이",
+    "ui.cam_op_tip_face_direction": "패스가 지나가는 방향입니다. 자동은 둘 다 해 보고 덜 남기는 쪽을, 그다음 더 빠른 쪽을 고릅니다.",
+    "ui.cam_op_tip_finish_depth": "황삭 깊이 다음에 면 전체를 이 깊이로 마지막 한 번 가공합니다. 0이면 정삭 패스가 없습니다."
+  },
+  "vi": {
+    "ui.cam_op_face_along_x": "Dọc theo X",
+    "ui.cam_op_face_along_y": "Dọc theo Y",
+    "ui.cam_op_face_automatic": "Tự động",
+    "ui.cam_op_face_direction": "Hướng đường chạy",
+    "ui.cam_op_finish_depth": "Chiều sâu phay tinh",
+    "ui.cam_op_tip_face_direction": "Hướng các đường chạy. Tự động thử cả hai và giữ hướng để sót ít hơn, rồi đến hướng nhanh hơn.",
+    "ui.cam_op_tip_finish_depth": "Một đường cuối sâu bấy nhiêu trên toàn mặt, sau các lớp phay thô. 0 là không có đường phay tinh."
+  },
+  "zh": {
+    "ui.cam_op_face_along_x": "沿 X",
+    "ui.cam_op_face_along_y": "沿 Y",
+    "ui.cam_op_face_automatic": "自动",
+    "ui.cam_op_face_direction": "刀路方向",
+    "ui.cam_op_finish_depth": "精加工深度",
+    "ui.cam_op_tip_face_direction": "刀路的走向。自动会尝试两个方向，选择残留更少的，其次选择更快的。",
+    "ui.cam_op_tip_finish_depth": "在各粗加工深度之后，以此深度对整个面最后走一遍。0 表示没有精加工刀路。"
+  }
+}

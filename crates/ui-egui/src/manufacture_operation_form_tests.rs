@@ -2508,6 +2508,45 @@ fn a_contours_passes_are_trimmed_to_the_stock_until_unticked() {
     }
 }
 
+/// A new Face has no finish pass and runs the quicker way; a depth typed for it and each way of
+/// running the passes is saved and read back, and a depth below nothing is not.
+#[test]
+fn a_faces_finish_depth_and_pass_direction_are_saved_and_read_back() {
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 2400}));
+    crate::manufacture_window::open(&mut h.app);
+    let p = program(&mut h.app);
+    let new = OperationForm::new(&h.app.session.doc, &p, &setup, StrategyChoice::Face);
+    assert_eq!(new.face_direction, FaceDirection::Automatic);
+    let kind = |form: &OperationForm, h: &crate::scenario::Harness| form.command(&h.app.session.doc).unwrap().1["kind"].clone();
+    assert_eq!(kind(&new, &h)["finish_depth"].as_f64().unwrap_or_default(), 0.0);
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(new.clone())));
+    h.settle();
+    for row in [tr!("ui.cam_op_finish_depth"), tr!("ui.cam_op_face_direction")] {
+        assert!(h.widget(row).is_some(), "{row}: on the page");
+    }
+    let mut typed = new;
+    typed.face_finish_depth = "0.5 mm".into();
+    for (direction, saved) in [(FaceDirection::AlongX, None), (FaceDirection::AlongY, Some("along_y")), (FaceDirection::Automatic, Some("automatic"))]
+    {
+        typed.face_direction = direction;
+        let (id, params) = typed.command(&h.app.session.doc).unwrap();
+        assert!((params["kind"]["finish_depth"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{}", params["kind"]);
+        assert_eq!(params["kind"]["direction"].as_str(), saved);
+        let op = run(&mut h.app, id, params)["operation"].as_str().unwrap().to_string();
+        let p = program(&mut h.app);
+        let read = OperationForm::edit(&h.app.session.doc, &p, &op).unwrap();
+        assert_eq!(read.face_direction, direction);
+        assert!((kind(&read, &h)["finish_depth"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+    }
+    typed.face_finish_depth = "-1 mm".into();
+    let refused = typed.command(&h.app.session.doc).unwrap_err();
+    assert!(refused.contains(tr!("ui.cam_op_finish_depth")), "{refused}");
+}
+
 /// Holding tabs: none until ticked, then 4 of .25 x .04 in ramped over (George, 2026-12-06), each
 /// box saved and read back; tabs saved at picked places stay there; unticked, they are gone.
 #[test]
