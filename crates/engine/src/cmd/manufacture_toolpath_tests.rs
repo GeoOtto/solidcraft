@@ -4519,7 +4519,7 @@ fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_igno
 }
 
 /// A renamed body stays the setup's part, with the same toolpath and the same pick, and undo brings
-/// the old name back there too. A part body that is really gone is said.
+/// the old name back there too.
 #[test]
 fn a_setup_follows_its_part_body_when_it_is_renamed() {
     let (mut s, setup) = plate();
@@ -4547,13 +4547,58 @@ fn a_setup_follows_its_part_body_when_it_is_renamed() {
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(named(&s), "Part, Bar");
     assert_eq!(made(&mut s), before);
+}
 
-    // Gone, it isn't left out without a word.
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].part_bodies[1] = "Bar 2".to_string();
-    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
-    let why = found.iter().find_map(|f| if let FindingKind::PartNotKept { body, why } = &f.kind { (body == "Bar 2").then(|| why.clone()) } else { None });
-    assert!(why.is_some_and(|w| w.contains("no longer in the design")), "{found:?}");
+/// A part body the setup names that is not in the design is a red line on every toolpath, whatever it
+/// cuts, in Simulate and in Post; and with the body back the toolpath is out of date.
+#[test]
+fn a_part_body_gone_from_the_design_is_said_on_every_toolpath_and_in_simulate_and_post() {
+    let (mut s, setup) = plate();
+    super::super::manufacture_output::tests::with_machine(&mut s, &setup);
+    run(&mut s, "solid.box", json!({"length": 60, "width": 4, "height": 4, "corner": [0, -30, 0], "operation": "new", "body_name": "Bar"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Part", "Bar"]}));
+    let edge = format!("Part::{}", front_bottom_edge(&s).rsplit("::").next().unwrap());
+    let contour = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"});
+    let ops =
+        [add_op(&mut s, &setup, contour), add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}))];
+    let said = |s: &mut Session, op: &str| {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let whys =
+            found.into_iter().filter_map(|f| if let FindingKind::PartNotKept { body, why } = f.kind { (body == "Bar").then_some(why) } else { None });
+        whys.collect::<Vec<_>>()
+    };
+    for op in &ops {
+        assert_eq!(said(&mut s, op), Vec::<String>::new());
+    }
+
+    run(&mut s, "solid.remove", json!({"bodies": ["Bar"]}));
+    assert_eq!(s.doc.manufacture.setups[0].part_bodies.join(", "), "Part, Bar");
+    for op in &ops {
+        let whys = said(&mut s, op);
+        assert!(whys.len() == 1 && whys[0].contains("no longer in the design"), "{whys:?}");
+    }
+    let dir = std::env::temp_dir().join(format!("part-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let simulated = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
+    let _ = std::fs::remove_dir_all(&dir);
+    for shown in [simulated, posted] {
+        let lines = shown["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a.as_str().unwrap().contains("Bar, a part body of this setup, is no longer in the design"));
+        assert_eq!(lines.count(), ops.len(), "{shown}");
+    }
+
+    // Back, it is kept out of again: none of them is as it would be made now.
+    assert_eq!(shown_toolpaths(&s).len(), ops.len());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(shown_toolpaths(&s).len(), 0);
+    for op in &ops {
+        assert_eq!(said(&mut s, op), Vec::<String>::new());
+    }
 }
 
 /// An inch plate 3 x 2 x 1 with a 0.266 hole through under a 0.5 counterbore 0.3 deep, its top
