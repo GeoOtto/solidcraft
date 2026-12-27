@@ -781,3 +781,17 @@ fn a_toolpath_with_no_settings_to_rebuild_it_from_says_so() {
     assert_eq!(said(2), (vec!["a picked area".into(), "a picked area".into(), none.into()], vec![format!("1 toolpath can't be edited: {none}")]));
     assert_eq!(said(3).1, Vec::<String>::new());
 }
+
+/// A slim neck above the flutes comes over section by section, so the check sees it as it is.
+#[test]
+fn a_tool_keeps_the_sections_of_its_neck() {
+    let mut j = job("inch", vec![op("a", "em", "moves/a.json")]);
+    j["tools"][0]["shoulder_length"] = json!(30.0);
+    j["tools"][0]["shaft"] = json!([
+        {"height": 6.0, "lower_diameter": 11.0, "upper_diameter": 11.0},
+        {"height": 2.0, "lower_diameter": 11.0, "upper_diameter": 12.7}
+    ]);
+    let read = read(&bundle(&j, &[("moves/a.json", contour())])).unwrap();
+    let shaft: Vec<_> = read.tools[0].shaft.iter().map(|s| (s.height, s.lower_diameter, s.upper_diameter)).collect();
+    assert_eq!(shaft, [(6.0, 11.0, 11.0), (2.0, 11.0, 12.7)]);
+}

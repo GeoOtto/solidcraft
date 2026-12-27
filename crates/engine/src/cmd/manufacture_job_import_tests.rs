@@ -912,6 +912,8 @@ fn a_rebuilt_3d_adaptive_keeps_its_boundary_and_the_faces_it_keeps_off() {
                 block(json!({"chains": [hole], "tool": "inside", "offset": -1}), json!({})),
                 Some("does not fit inside"),
             ),
+            ("bitten", "em", cut.clone(), block(json!({"chains": [around, rectangle(0.0, 10.0, 8.0, 30.0, 20.0)]}), json!({})), None),
+            ("beside", "em", cut.clone(), block(json!({"chains": [pocket, rectangle(30.0, 10.0, 50.0, 30.0, 20.0)]}), json!({})), None),
             ("steep only", "em", cut, block(inside(json!([pocket])), json!({"slope_from": 30})), Some("range of slopes")),
         ],
     );
@@ -954,6 +956,14 @@ fn a_rebuilt_3d_adaptive_keeps_its_boundary_and_the_faces_it_keeps_off() {
     assert!(gaps("deep").contains("below the original's deepest cut") && !gaps("held").contains("deepest cut"), "{}", gaps("deep"));
     assert_eq!(read(&s, "ring").1, [[-1.0, -1.0, 61.0, 41.0], [41.0, 16.0, 49.0, 24.0]]);
     assert_eq!(read(&s, "touching").1, [[5.0, 5.0, 35.0, 35.0]]);
+    // Loops that share an edge: the space between them, and two side by side as one.
+    for (name, held, area) in [("bitten", [0.0, 0.0, 60.0, 40.0], 2240.0), ("beside", [10.0, 10.0, 50.0, 30.0], 800.0)] {
+        assert_eq!(read(&s, name).1, [held], "{name}");
+        let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+        let op = ops.iter().find(|o| o.name == format!("{name} name")).unwrap();
+        let OperationKind::ThreeAxis(Strategy::Adaptive3d { boundary: Boundary3d::Region { loops }, .. }) = &op.kind else { panic!("{:?}", op.kind) };
+        assert!((solidcraft_cam_surface::region::area2(&loops[0]) / 2.0 - area).abs() < 1e-3, "{name}: {loops:?}");
+    }
     let id = read(&s, "held").0;
     run(&mut s, "cam.operation.generate", json!({"operation": id}));
     let t = run(&mut s, "cam.toolpath", json!({"operation": id}));

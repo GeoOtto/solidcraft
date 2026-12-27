@@ -240,6 +240,31 @@ fn as_lines(l: &Loop2, tolerance: f64) -> Option<Vec<[f64; 2]>> {
     Some(out)
 }
 
+/// The same places as `regions`, whose loops share an edge, held by loops that don't: a hole along
+/// the edge of its region takes a bite out of it, and regions side by side are one.
+fn apart(regions: &[Region2]) -> Result<Vec<Region2>, String> {
+    const JOINED: f64 = 1e-6;
+    let mut all: Vec<Region2> = Vec::new();
+    for r in regions {
+        let mut own = vec![Region2 { outer: r.outer.clone(), holes: Vec::new() }];
+        for hole in &r.holes {
+            let hole = [Region2 { outer: hole.clone(), holes: Vec::new() }];
+            own = Solidcore.region_boolean(&own, &hole, BoolOp::Cut, JOINED).map_err(|e| e.to_string())?;
+        }
+        all = if all.is_empty() { own } else { Solidcore.region_boolean(&all, &own, BoolOp::Union, JOINED).map_err(|e| e.to_string())? };
+    }
+    Ok(all)
+}
+
+/// Whether `p` is within `tolerance` of the line from `a` to `b`.
+fn near_line(a: [f64; 2], b: [f64; 2], p: [f64; 2], tolerance: f64) -> bool {
+    let (dx, dy, px, py) = (b[0] - a[0], b[1] - a[1], p[0] - a[0], p[1] - a[1]);
+    let long = dx * dx + dy * dy;
+    let t = if long > 0.0 { ((px * dx + py * dy) / long).clamp(0.0, 1.0) } else { 0.0 };
+    let (x, y) = (px - t * dx, py - t * dy);
+    x * x + y * y <= tolerance * tolerance
+}
+
 /// Where a job's boundary lets the center of a tool of `radius` go.
 fn boundary_of(frame: &manufacture_toolpath::Frame, b: &Boundary, radius: f64, tolerance: f64) -> Result<Boundary3d, String> {
     let tolerance = (0.1 * tolerance).max(1e-4);
@@ -261,8 +286,24 @@ fn boundary_of(frame: &manufacture_toolpath::Frame, b: &Boundary, radius: f64, t
         return Err("a loop of the boundary it was held to has no area".into());
     }
     too_many(loops.iter().map(|(_, l)| l.len()).sum())?;
+    // Loops may share an edge: which holds which is asked of a place that isn't on both.
+    let on = |k: usize, p: [f64; 2]| {
+        let l = &loops[k].1;
+        l.iter().zip(l.iter().cycle().skip(1)).any(|(a, b)| near_line(*a, *b, p, MATCH_TOL))
+    };
+    let places = |i: usize| {
+        let l = &loops[i].1;
+        l.iter().zip(l.iter().cycle().skip(1)).flat_map(|(a, b)| [*a, [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]])
+    };
+    let touching = (0..loops.len()).any(|i| (0..loops.len()).any(|k| k != i && loops[i].1.iter().any(|p| on(k, *p))));
     // A loop in an odd number of others is a hole in the smallest of them.
-    let holders = |i: usize| -> Vec<usize> { (0..loops.len()).filter(|&k| k != i && inside(&loops[k].1, loops[i].1[0])).collect() };
+    let holders = |i: usize| -> Vec<usize> {
+        let within = |k: usize| match touching {
+            true => places(i).find(|p| !on(k, *p)).is_some_and(|p| inside(&loops[k].1, p)),
+            false => inside(&loops[k].1, loops[i].1[0]),
+        };
+        (0..loops.len()).filter(|&k| k != i && within(k)).collect()
+    };
     let area = |i: usize| area2(&loops[i].1);
     let mut regions: Vec<(usize, Region2)> =
         (0..loops.len()).filter(|&i| holders(i).len() % 2 == 0).map(|i| (i, Region2 { outer: loops[i].0.clone(), holes: Vec::new() })).collect();
@@ -275,7 +316,10 @@ fn boundary_of(frame: &manufacture_toolpath::Frame, b: &Boundary, radius: f64, t
             region.holes.push(loops[i].0.clone());
         }
     }
-    let regions: Vec<Region2> = regions.into_iter().map(|(_, r)| r).collect();
+    let mut regions: Vec<Region2> = regions.into_iter().map(|(_, r)| r).collect();
+    if touching {
+        regions = apart(&regions).map_err(|e| format!("the boundary it was held to has loops that touch, and they can't be joined: {e}"))?;
+    }
     // Held by where the tool touches, its center may be up to a radius outside.
     let out = b.offset
         + match b.tool {
