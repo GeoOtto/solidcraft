@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam_op_count_sketch": "Sketch: {count}",
+    "ui.cam_op_need_trace": "Click edges, sketch lines or text to trace in the view.",
+    "ui.cam_op_pick_trace_how": "Click an edge to add its whole loop, Alt-click for one edge. Click a sketch line, or a text for all its letters. For a whole sketch, click it in the browser. Click again to take it out.",
+    "ui.cam_op_trace_sketch_gone": "No longer in the design"
+  },
+  "ar": {
+    "ui.cam_op_count_sketch": "الرسم: {count}",
+    "ui.cam_op_need_trace": "انقر في العرض الحواف أو خطوط الرسم أو النص المراد تتبعه.",
+    "ui.cam_op_pick_trace_how": "انقر حافة لإضافة حلقتها كاملة، أو Alt مع النقر لحافة واحدة. انقر خطًا في الرسم، أو نصًا لكل أحرفه. لرسم كامل، انقره في المتصفح. انقر مرة أخرى للإزالة.",
+    "ui.cam_op_trace_sketch_gone": "لم يعد موجودًا في التصميم"
+  },
+  "de": {
+    "ui.cam_op_count_sketch": "Skizze: {count}",
+    "ui.cam_op_need_trace": "Klicken Sie in der Ansicht auf Kanten, Skizzenlinien oder Text zum Nachfahren.",
+    "ui.cam_op_pick_trace_how": "Klick auf eine Kante nimmt ihre ganze Schleife, Alt-Klick nur die eine Kante. Klick auf eine Skizzenlinie, oder auf einen Text für alle Buchstaben. Für eine ganze Skizze klicken Sie sie im Browser an. Ein weiterer Klick nimmt es heraus.",
+    "ui.cam_op_trace_sketch_gone": "Nicht mehr in der Konstruktion"
+  },
+  "he": {
+    "ui.cam_op_count_sketch": "סקיצה: {count}",
+    "ui.cam_op_need_trace": "לחצו בתצוגה על קצוות, קווי סקיצה או טקסט למעקב.",
+    "ui.cam_op_pick_trace_how": "לחיצה על קצה מוסיפה את כל הלולאה שלו, Alt-לחיצה רק קצה אחד. לחצו על קו בסקיצה, או על טקסט לכל אותיותיו. לסקיצה שלמה לחצו עליה בדפדפן. לחיצה נוספת מוציאה.",
+    "ui.cam_op_trace_sketch_gone": "כבר לא בתכנון"
+  },
+  "ja": {
+    "ui.cam_op_count_sketch": "スケッチ: {count}",
+    "ui.cam_op_need_trace": "トレースするエッジ、スケッチの線、文字をビューでクリックしてください。",
+    "ui.cam_op_pick_trace_how": "エッジをクリックするとループ全体、Alt+クリックで 1 本だけ追加します。スケッチの線をクリックするか、文字をクリックすると全文字を追加します。スケッチ全体はブラウザーでクリックします。もう一度クリックすると外れます。",
+    "ui.cam_op_trace_sketch_gone": "設計にもうありません"
+  },
+  "ko": {
+    "ui.cam_op_count_sketch": "스케치: {count}",
+    "ui.cam_op_need_trace": "따라갈 모서리, 스케치 선 또는 문자를 뷰에서 클릭하세요.",
+    "ui.cam_op_pick_trace_how": "모서리를 클릭하면 전체 루프, Alt+클릭하면 하나만 추가됩니다. 스케치 선을 클릭하거나, 문자를 클릭하면 모든 글자가 추가됩니다. 스케치 전체는 브라우저에서 클릭하세요. 다시 클릭하면 빠집니다.",
+    "ui.cam_op_trace_sketch_gone": "더 이상 설계에 없음"
+  },
+  "vi": {
+    "ui.cam_op_count_sketch": "Phác thảo: {count}",
+    "ui.cam_op_need_trace": "Nhấp vào cạnh, đường phác thảo hoặc chữ cần chạy theo trong khung nhìn.",
+    "ui.cam_op_pick_trace_how": "Nhấp một cạnh để thêm cả vòng của nó, Alt-nhấp để lấy một cạnh. Nhấp một đường phác thảo, hoặc một dòng chữ để lấy mọi chữ cái. Để lấy cả phác thảo, nhấp vào nó trong trình duyệt. Nhấp lần nữa để bỏ ra.",
+    "ui.cam_op_trace_sketch_gone": "Không còn trong thiết kế"
+  },
+  "zh": {
+    "ui.cam_op_count_sketch": "草图：{count}",
+    "ui.cam_op_need_trace": "在视图中单击要描的边、草图线或文字。",
+    "ui.cam_op_pick_trace_how": "单击一条边添加其整个环，Alt 单击只添加一条边。单击草图线，或单击文字添加其全部字母。要添加整个草图，请在浏览器中单击它。再次单击即可移除。",
+    "ui.cam_op_trace_sketch_gone": "设计中已不存在"
+  }
+}

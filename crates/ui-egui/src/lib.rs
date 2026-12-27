@@ -283,6 +283,7 @@ mod manufacture_tool_shelf;
 mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
+mod manufacture_trace_sketch;
 mod manufacture_tree_row;
 mod manufacture_vise_slide;
 mod manufacture_warnings;

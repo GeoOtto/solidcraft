@@ -1,0 +1,42 @@
+{
+  "en": {
+    "ui.cam_op_repeat_finish": "Repeat the finish pass",
+    "ui.cam_op_repeat_no_finish": "No finish pass to repeat",
+    "ui.cam_op_tip_repeat_finish": "Runs the last finish pass a second time at the same size, to take out what the tool pushed away from."
+  },
+  "ar": {
+    "ui.cam_op_repeat_finish": "تكرار مسار التشطيب",
+    "ui.cam_op_repeat_no_finish": "لا يوجد مسار تشطيب لتكراره",
+    "ui.cam_op_tip_repeat_finish": "يشغّل آخر مسار تشطيب مرة ثانية بالمقاس نفسه، لإزالة ما تركه انحراف الأداة."
+  },
+  "de": {
+    "ui.cam_op_repeat_finish": "Schlichtbahn wiederholen",
+    "ui.cam_op_repeat_no_finish": "Keine Schlichtbahn zum Wiederholen",
+    "ui.cam_op_tip_repeat_finish": "Fährt die letzte Schlichtbahn ein zweites Mal auf demselben Maß, um abzunehmen, wovon das Werkzeug abgedrängt wurde."
+  },
+  "he": {
+    "ui.cam_op_repeat_finish": "חזרה על מעבר הגימור",
+    "ui.cam_op_repeat_no_finish": "אין מעבר גימור לחזור עליו",
+    "ui.cam_op_tip_repeat_finish": "מריץ את מעבר הגימור האחרון פעם שנייה באותה מידה, כדי להוריד את מה שהכלי נדחף ממנו."
+  },
+  "ja": {
+    "ui.cam_op_repeat_finish": "仕上げパスを繰り返す",
+    "ui.cam_op_repeat_no_finish": "繰り返す仕上げパスがありません",
+    "ui.cam_op_tip_repeat_finish": "最後の仕上げパスを同じ寸法でもう一度通し、工具の逃げで残った分を取ります。"
+  },
+  "ko": {
+    "ui.cam_op_repeat_finish": "정삭 패스 반복",
+    "ui.cam_op_repeat_no_finish": "반복할 정삭 패스가 없음",
+    "ui.cam_op_tip_repeat_finish": "마지막 정삭 패스를 같은 치수로 한 번 더 돌려 공구가 밀려나 남은 것을 없앱니다."
+  },
+  "vi": {
+    "ui.cam_op_repeat_finish": "Lặp lại đường tinh",
+    "ui.cam_op_repeat_no_finish": "Không có đường tinh để lặp lại",
+    "ui.cam_op_tip_repeat_finish": "Chạy lại đường tinh cuối ở cùng kích thước, để lấy phần còn lại do dao bị đẩy ra."
+  },
+  "zh": {
+    "ui.cam_op_repeat_finish": "重复精加工刀路",
+    "ui.cam_op_repeat_no_finish": "没有可重复的精加工刀路",
+    "ui.cam_op_tip_repeat_finish": "以相同尺寸再走一次最后的精加工刀路，去除让刀留下的余量。"
+  }
+}

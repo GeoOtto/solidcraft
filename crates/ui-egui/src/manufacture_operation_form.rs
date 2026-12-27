@@ -747,6 +747,7 @@ pub struct OperationForm {
     pub trace_sketch: Vec<solidcraft_engine::doc::manufacture::model::SketchCurves>,
     /// How deep a Face's last pass is (0: as deep as the others).
     pub face_finish_depth: String,
+    pub(crate) sketch_rows: crate::manufacture_trace_sketch::Rows,
     /// Which way a Face's passes run.
     pub face_direction: FaceDirection,
     /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
@@ -1006,13 +1007,15 @@ pub struct Filled {
     pub thread_top: Option<String>,
     pub thread_bottom: Option<String>,
     pub teeth_per_step: Option<String>,
+    /// A new contour's, from the stock beside its edges.
+    pub rough_passes: Option<String>,
 }
 
 /// The boxes that follow a source as they stood before the rows were drawn
 /// ([`OperationForm::keep_typed`]).
 struct Followers {
     of: (String, StrategyChoice),
-    held: [Option<String>; 22],
+    held: [Option<String>; 23],
 }
 
 /// What the picked flat faces say of where a pocket or 2D adaptive starts, mm in the form's frame.
@@ -1311,6 +1314,7 @@ impl OperationForm {
             contour_spring_pass: false,
             trace_sketch: Vec::new(),
             face_finish_depth: len(0.0),
+            sketch_rows: Default::default(),
             face_direction: FaceDirection::Automatic,
             open_chain_set: false,
             closed_side: None,
@@ -1444,6 +1448,7 @@ impl OperationForm {
             radial_stock: Some(form.radial_stock.clone()),
             axial_stock: Some(form.axial_stock.clone()),
             pitch: Some(form.pitch.clone()),
+            rough_passes: Some(form.rough_passes.clone()),
             ..Filled::default()
         };
         let (suited, others) = tools_for(&p, strategy);
@@ -1645,6 +1650,7 @@ impl OperationForm {
             } => {
                 self.contour_full_passes = *full_passes;
                 self.contour_spring_pass = *spring_pass;
+                self.filled.rough_passes = None;
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
                 self.open_chain_set = true;
@@ -2363,7 +2369,7 @@ impl OperationForm {
     }
 
     /// Every box that follows a source, with what it holds and what the form last put in it.
-    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 22] {
+    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 23] {
         let spacing = if self.is_adaptive() { &self.optimal_load } else { &self.stepover };
         let [rpm, cutting, plunge, stepdown, across] = &mut self.shop_filled;
         let f = &mut self.filled;
@@ -2390,6 +2396,7 @@ impl OperationForm {
             (&self.thread_top, &mut f.thread_top),
             (&self.thread_bottom, &mut f.thread_bottom),
             (&self.teeth_per_step, &mut f.teeth_per_step),
+            (&self.rough_passes, &mut f.rough_passes),
         ]
     }
 
@@ -2439,6 +2446,11 @@ impl OperationForm {
                 let each = self.contour_passes(doc).map_or((t - b).max(0.0), |(_, each)| each);
                 drive(&mut self.stepdown, &mut self.filled.stepdown, shown(each), typing);
             }
+            if self.editing.is_none()
+                && let Some(count) = self.passes_for_the_stock(doc)
+            {
+                drive(&mut self.rough_passes, &mut self.filled.rough_passes, count.to_string(), typing);
+            }
         }
         if self.strategy == StrategyChoice::ThreadMill {
             self.follow_thread(doc, typing);
@@ -2482,6 +2494,26 @@ impl OperationForm {
         let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
         let deep = at(&self.top)? - at(&self.bottom)? - at(&self.axial_stock).unwrap_or(0.0);
         flute_passes(deep, doc.manufacture.tool(&self.tool)?).filter(|(n, _)| *n > 1)
+    }
+
+    /// How many roughing passes take off the stock beside a contour's edges: 1 where that can't be
+    /// told. `None` while the picks are read, or a box it goes by is half typed: the count stays.
+    fn passes_for_the_stock(&self, doc: &Document) -> Option<u32> {
+        if self.geometry.is_empty() {
+            return Some(1);
+        }
+        let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
+        let read = self.tool_fit.read.as_ref()?;
+        let finishes = self.finish_passes.trim().parse::<u32>().ok()?;
+        let each = if finishes > 0 { at(&self.finish_stepover)? } else { 0.0 };
+        let left = at(&self.radial_stock)? + f64::from(finishes) * each;
+        let radius = doc.manufacture.tool(&self.tool)?.diameter / 2.0;
+        let stepover = at(&self.stepover)?;
+        Some(
+            read.stock_beside
+                .and_then(|beside| solidcraft_engine::cmd::manufacture_toolpath::rough_passes(beside, left, stepover, radius))
+                .unwrap_or(1),
+        )
     }
 
     /// The line under a contour's own stepdown where the cut takes several passes: how deep each
@@ -2568,6 +2600,7 @@ impl OperationForm {
         self.auto_holes = false;
         self.modelled_chamfer_angle = None;
         self.geometry.clear();
+        self.trace_sketch.clear();
         self.picked_flats = None;
         self.walls.clear();
         self.diameters.clear();
@@ -2997,6 +3030,7 @@ impl OperationForm {
         self.kept_kind.is_none()
             && !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces)
             && self.geometry.is_empty()
+            && !(self.strategy == StrategyChoice::Trace && !self.trace_sketch.is_empty())
     }
 
     /// Whether `refused`, what this form's Save said, still holds. A warning that the same Save
@@ -3020,6 +3054,7 @@ impl OperationForm {
         }
         if self.nothing_picked() {
             return Err(match self.strategy.geometry() {
+                Geometry::Edges if self.strategy == StrategyChoice::Trace => tr!("ui.cam_op_need_trace").to_string(),
                 Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
                 Geometry::Floors => tr!("ui.cam_op_need_floors_or_edges").to_string(),
                 _ => tr!("ui.cam_op_need_holes").to_string(),
@@ -3682,6 +3717,11 @@ impl OperationForm {
         self.text_held = None;
         if !self.geometry.is_empty() {
             self.geometry.clear();
+            self.note = Some(tr!("ui.cam_op_plane_picks_cleared").to_string());
+        }
+        // A sketch is traced only square to it: the picks of the old plane don't fit the new one.
+        if self.strategy == StrategyChoice::Trace && !self.trace_sketch.is_empty() {
+            self.trace_sketch.clear();
             self.note = Some(tr!("ui.cam_op_plane_picks_cleared").to_string());
         }
         // What the picks are is a question of the tool axis, the same faces picked again included.
@@ -5084,7 +5124,11 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
         // The view's own click takes these (`manufacture_probe_pick::view`): the part under the
         // stock is not what was meant.
         PickInto::Geometry if form.strategy == StrategyChoice::Probe && !form.probe_on.on_part() => {}
-        PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_) => toggle_picks(app, form, alone || form.single_edges),
+        PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_) => {
+            if form.pick_into != PickInto::Geometry || !crate::manufacture_trace_sketch::take(app, form) {
+                toggle_picks(app, form, alone || form.single_edges);
+            }
+        }
     }
     let _ = app.run("select.set", json!({"items": []}));
 }
@@ -5661,6 +5705,7 @@ fn edge_sels<'a>(st: &solidcraft_engine::doc::ModelState, refs: impl Iterator<It
 
 /// Build the pick rows again when the model or the picks changed.
 pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
+    crate::manufacture_trace_sketch::refresh(app, form);
     let Ok(st) = app.session.world_state() else { return };
     let curves = if form.strategy == StrategyChoice::Blend && form.blend_from == 1 { form.blend_curves.clone() } else { Default::default() };
     if !form.shown.curves_from.as_ref().is_some_and(|(m, c)| std::sync::Arc::ptr_eq(m, &st) && *c == curves) {
@@ -6533,6 +6578,10 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
     if f.strategy == StrategyChoice::Probe && !f.probe_on.on_part() {
         return Vec::new();
     }
+    let sketched = f.sketch_rows.lit(f.hover_row.is_some());
+    if f.sketch_rows.pointed() {
+        return sketched;
+    }
     match f.hover_row.and_then(|r| f.shown.rows.get(r)) {
         Some(row) => row.sels.clone(),
         // Over something picked already, it goes unlit: the click would take it out.
@@ -6542,6 +6591,7 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
             .iter()
             .flat_map(|r| r.sels.iter().cloned())
             .chain(f.shown.curves.iter().cloned())
+            .chain(sketched)
             .filter(|s| !f.hover_pick.1.iter().any(|h| same_pick(h, s)))
             .collect(),
         None => f
@@ -6550,6 +6600,7 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
             .iter()
             .flat_map(|r| r.sels.iter().cloned())
             .chain(f.shown.curves.iter().cloned())
+            .chain(sketched)
             .chain(f.hover_pick.1.iter().cloned())
             .collect(),
     }
@@ -7534,6 +7585,10 @@ fn picked_words(form: &OperationForm) -> String {
     // A round face in two halves is one row, and counts once.
     let count = if form.shown.rows.is_empty() { form.geometry.len() } else { form.shown.rows.len() }.to_string();
     match geometry {
+        Geometry::Edges if form.sketch_rows.len() > 0 => {
+            let sketched = tr!("ui.cam_op_count_sketch", count = &form.sketch_rows.len().to_string()).to_string();
+            if form.geometry.is_empty() { sketched } else { format!("{}, {sketched}", edge_counts(&form.shown.rows)) }
+        }
         Geometry::Edges | Geometry::Floors | Geometry::Holes if form.geometry.is_empty() => tr!("ui.cam_op_probe_none_picked").to_string(),
         Geometry::Edges if !form.shown.rows.is_empty() => edge_counts(&form.shown.rows),
         Geometry::Edges => tr!("ui.cam_op_edges_picked", count = &count),
@@ -7590,6 +7645,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             None
         };
         let how = match geometry {
+            Geometry::Edges if form.strategy == StrategyChoice::Trace => tr!("ui.cam_op_pick_trace_how"),
             Geometry::Edges => tr!("ui.cam_op_pick_edges_how"),
             _ if form.strategy == StrategyChoice::Probe && form.stock_alone() => "",
             _ => tr!("ui.cam_op_pick_how"),
@@ -7684,7 +7740,8 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             ui_kit::status_line(ui, &tr!("ui.cam_op_side_unread", row = &(row + 1).to_string()), ui_kit::StatusTone::Warning);
         }
         form.hover_row = hover;
-        if form.geometry.len() > 1 && action(ui, "cam_op_clear", tr!("ui.cam_op_clear"), tr!("ui.cam_op_tip_clear")) {
+        crate::manufacture_trace_sketch::rows(ui, form);
+        if form.geometry.len() + form.sketch_rows.len() > 1 && action(ui, "cam_op_clear", tr!("ui.cam_op_clear"), tr!("ui.cam_op_tip_clear")) {
             press = Press::Clear;
         }
         // Holes by size (George, 2026-12-07): every hole the size of those picked, or in a range.
@@ -8104,6 +8161,7 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
         S::Contour => {
             contour_stepover_row(doc, ui, form, hot);
             contour_trim_row(ui, form);
+            contour_repeat_row(ui, form);
         }
         S::Adaptive | S::Adaptive3d => {
             stepover_row(doc, ui, form, hot, tr!("ui.cam_op_optimal_load"), tr!("ui.cam_op_tip_optimal_load"));
@@ -8267,6 +8325,14 @@ fn contour_trim_row(ui: &mut egui::Ui, form: &mut OperationForm) {
         let mut on = !form.contour_full_passes;
         tip(ui, tr!("ui.cam_op_tip_trim_to_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_trim_to_stock"), &mut on));
         form.contour_full_passes = !on;
+    });
+}
+
+/// Whether a contour's last finish pass runs a second time.
+fn contour_repeat_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let finishes = form.finish_passes.trim() != "0";
+    gray_unless(ui, finishes, tr!("ui.cam_op_repeat_no_finish"), |ui| {
+        tip(ui, tr!("ui.cam_op_tip_repeat_finish"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_repeat_finish"), &mut form.contour_spring_pass));
     });
 }
 

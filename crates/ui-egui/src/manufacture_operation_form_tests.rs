@@ -511,6 +511,51 @@ fn a_bore_and_a_trace_save_and_read_back() {
     assert_eq!(back.geometry, edges);
 }
 
+/// A Trace takes sketch lines and texts beside edges: a letter is its whole text, a second click
+/// takes it out, a sketch clicked in the browser is all of it, and the picks are saved and read back.
+#[test]
+fn a_trace_takes_sketch_lines_and_text() {
+    let (mut app, setup) = job();
+    run(&mut app, "sketch.create", json!({"plane": {"origin": [5, 5, 20], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "Marks"}));
+    run(&mut app, "sketch.line", json!({"points": [[0, 0], [20, 0]]}));
+    run(&mut app, "sketch.text", json!({"text": "OP 50", "at": [2, 12], "height": 6}));
+    run(&mut app, "sketch.finish", json!({}));
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let marks = st.sketches.last().unwrap().clone();
+    let sketch = marks.feature;
+    let pick = |letter: bool| marks.sketch.curves.iter().find(|c| c.link.is_some() == letter && !c.construction).unwrap().id.clone();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Trace);
+    assert!(form.nothing_picked());
+    assert_eq!(form.kind(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_trace"));
+    let click = |app: &mut SolveApp, form: &mut OperationForm, sel: Sel| {
+        app.session.selection = vec![sel];
+        live_pick(app, form, false);
+        refresh_shown(app, form);
+        assert!(app.session.selection.is_empty() && form.note.is_none(), "{:?}", form.note);
+    };
+    let curve = |letter: bool| Sel::ExternalSketchCurve { sketch, id: pick(letter) };
+    click(&mut app, &mut form, curve(true));
+    click(&mut app, &mut form, curve(false));
+    assert_eq!(form.sketch_rows.labels(), ["Marks: OP 50", "Marks: line"]);
+    assert_eq!(form.sketch_rows.lit(false).len(), marks.sketch.curves.iter().filter(|c| !c.construction).count());
+    assert!(form.sketch_rows.lit(true).is_empty(), "the pointer on an edge's row lights that alone");
+    assert!(!form.nothing_picked());
+    click(&mut app, &mut form, curve(false));
+    assert_eq!(form.sketch_rows.labels(), ["Marks: OP 50"]);
+    form.bottom = "19.8 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p2 = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
+    assert_eq!((&back.trace_sketch, back.geometry.len()), (&form.trace_sketch, 0));
+    // The whole sketch takes the place of its picks, and goes with a second click.
+    click(&mut app, &mut form, Sel::Feature { id: sketch });
+    assert_eq!(form.sketch_rows.labels(), ["Marks"]);
+    click(&mut app, &mut form, Sel::Feature { id: sketch });
+    assert!(form.trace_sketch.is_empty() && form.nothing_picked());
+}
+
 /// A new contour comes straight down in one full-depth pass (George, 2026-12-07): no ramp, and
 /// a blank or 0 stepdown is the whole depth. A preset's stepdown still counts.
 #[test]
@@ -2545,6 +2590,52 @@ fn a_faces_finish_depth_and_pass_direction_are_saved_and_read_back() {
     typed.face_finish_depth = "-1 mm".into();
     let refused = typed.command(&h.app.session.doc).unwrap_err();
     assert!(refused.contains(tr!("ui.cam_op_finish_depth")), "{refused}");
+}
+
+/// A new contour's rough passes follow the stock beside its edges, until a number is typed: the
+/// stock, the stepover and the finish passes each move the count, and what can't be told is 1.
+/// The box that repeats the finish pass is live only with one, and is saved and read back.
+#[test]
+fn a_contours_rough_passes_follow_the_stock_until_typed() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    refresh_tool_fit(&app, None, &mut form);
+    form.stepover = "2 mm".into();
+    let doc = &app.session.doc;
+    let radius = doc.manufacture.tool(&form.tool).unwrap().diameter / 2.0;
+    let beside = |form: &mut OperationForm, mm: Option<f64>| {
+        form.tool_fit.read.as_mut().expect("the picks are read").stock_beside = mm;
+        form.follow_values(doc, false);
+        form.rough_passes.clone()
+    };
+    let count = |mm: f64, left: f64| solidcraft_engine::cmd::manufacture_toolpath::rough_passes(mm, left, 2.0, radius).unwrap().to_string();
+    assert_eq!(beside(&mut form, None), "1");
+    let five = beside(&mut form, Some(5.0));
+    assert_eq!(five, count(5.0, 0.0));
+    assert_ne!(five, "1");
+    (form.finish_passes, form.finish_stepover) = ("2".into(), "1 mm".into());
+    assert_eq!(beside(&mut form, Some(5.0)), count(5.0, 2.0));
+    form.finish_passes = "".into();
+    let kept = form.rough_passes.clone();
+    assert_eq!(beside(&mut form, Some(9.0)), kept, "half typed: it stays");
+    form.finish_passes = "1".into();
+    form.rough_passes = "7".into();
+    assert_eq!(beside(&mut form, Some(5.0)), "7", "typed");
+    assert!(!form.contour_spring_pass);
+    form.contour_spring_pass = true;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["spring_pass"], json!(true));
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!(back.contour_spring_pass);
+    refresh_tool_fit(&app, None, &mut back);
+    back.follow_values(&app.session.doc, false);
+    assert_eq!(back.rough_passes, "7", "a saved count stays");
 }
 
 /// Holding tabs: none until ticked, then 4 of .25 x .04 in ramped over (George, 2026-12-06), each
