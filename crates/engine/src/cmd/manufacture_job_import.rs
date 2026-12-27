@@ -354,6 +354,7 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
             stock_rule,
             fixture_bodies,
             workholding: Vec::new(),
+            fixture_links: Vec::new(),
             findings: Vec::new(),
             part_bodies: setup_parts,
             operations: Vec::new(),

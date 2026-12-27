@@ -512,3 +512,36 @@ fn a_fixture_is_exported_when_it_is_named_or_the_design_itself_is_written() {
     let why = s.execute("file.export", &json!({"path": path.to_string_lossy()})).unwrap_err().to_string();
     assert!(why.contains("only fixtures") && !path.exists(), "{why}");
 }
+
+/// The main version shows a library fixture in the design as a linked component. This one reads the
+/// library's, and says so in red once that component was changed; either way it is workholding.
+#[test]
+fn a_linked_fixture_changed_in_the_design_is_said_not_used() {
+    let (dir, mut s, def) = job();
+    let file = dir.path().join("vise.sc").to_string_lossy().into_owned();
+    let mut vise = Session::default();
+    run(&mut vise, "solid.box", json!({"length": 60, "width": 40, "height": 30, "body_name": "Vise body"}));
+    run(&mut vise, "file.save", json!({"path": file}));
+    let linked = run(&mut s, "component.insert_design", json!({"path": file}))["component"].as_u64().unwrap();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    let link = solidcraft_doc::manufacture::model::FixtureLink { use_id: "p".into(), component: linked, ..Default::default() };
+    crate::cmd::manufacture::manufacture(&mut s).setup_mut(&setup).unwrap().fixture_links.push(link.clone());
+    let said = |s: &Session| -> Vec<SetupFinding> {
+        checked(s, &setup, Some(dir.path())).1.findings.into_iter().filter(|f| matches!(f, SetupFinding::LinkedChangeNotUsed { .. })).collect()
+    };
+    let (_, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step"}));
+    assert_eq!(reply["fixtures_left_out"].as_array().map(Vec::len), Some(2), "{reply}");
+    assert!(fixture_piece_bodies(&s).contains("Vise body"));
+    assert!(said(&s).is_empty());
+    run(&mut s, "component.break_link", json!({"component": linked}));
+    let line = SetupFinding::LinkedChangeNotUsed { fixture: "p".into() };
+    assert_eq!(said(&s), [line.clone()]);
+    assert!(line.is_red());
+    // A rename, and a save and opening it again, keep the link with its setup.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "name": "OP60"}));
+    let job = dir.path().join("job.sc").to_string_lossy().into_owned();
+    run(&mut s, "file.save", json!({"path": job}));
+    run(&mut s, "doc.open", json!({"path": job}));
+    assert_eq!(s.doc.manufacture.setup(&setup).unwrap().fixture_links, [link]);
+    assert_eq!(said(&s), [line]);
+}

@@ -4864,6 +4864,7 @@ fn setup() -> Setup {
         made_by: None,
         offset_place: None,
         workholding: vec![],
+        fixture_links: vec![],
         findings: vec![],
         part_bodies: vec![],
         operations: vec![],

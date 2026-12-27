@@ -6,7 +6,7 @@ use serde_json::Value;
 use solidcraft_cam_sheet::filing;
 use solidcraft_doc::manufacture::{
     self as mfg,
-    model::{FixtureUse, Setup, SetupFinding, Stock, Tenon, ZeroPick},
+    model::{FixtureLink, FixtureUse, Setup, SetupFinding, Stock, Tenon, ZeroPick},
 };
 use solidcraft_doc::manufacture_program::NcProgram;
 
@@ -170,6 +170,8 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
         // The same zero, following the first part's when that is moved.
         zero_from: Some(vec![ZeroPick::Setup { setup: before.id.clone() }]),
         made_by: None,
+        // The places a component has in the design are the first part's.
+        fixture_links: before.fixture_links.iter().map(|l| FixtureLink { occurrences: Vec::new(), ..l.clone() }).collect(),
         operations: Vec::new(),
         findings: Vec::new(),
         ..before.clone()

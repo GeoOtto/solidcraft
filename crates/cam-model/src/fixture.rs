@@ -862,6 +862,9 @@ pub enum SetupFinding {
     /// The fixture library has other numbers for `fixture` now (its seat, jaws or model) than the
     /// setup took from it: the setup goes on with its own.
     LibraryDiffers { fixture: String },
+    /// `fixture` is shown in the design by a component the setup placed ([`crate::FixtureLink`]),
+    /// and that component was changed there: the change is not used, only the library's fixture.
+    LinkedChangeNotUsed { fixture: String },
     /// `fixture` was changed in the design, and no flat face is left on it at joint point `point`
     /// (from 1; `None`: the face it stands on), which the setup uses.
     PieceFaceGone { fixture: String, point: Option<u32> },
@@ -997,6 +1000,7 @@ impl SetupFinding {
             | SetupFinding::JointLost { .. }
             | SetupFinding::PieceFaceGone { .. }
             | SetupFinding::LibraryDiffers { .. }
+            | SetupFinding::LinkedChangeNotUsed { .. }
             | SetupFinding::PieceNotCopied { .. }
             | SetupFinding::TenonCut { .. }
             | SetupFinding::JointOffStation { .. }

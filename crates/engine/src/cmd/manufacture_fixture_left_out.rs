@@ -12,10 +12,12 @@ use solidcraft_doc::Document;
 use crate::params::bad;
 use crate::{Result, Session};
 
-/// The design components that are a fixture, or cut jaws, of any setup.
+/// The design components that are or show a fixture, or cut jaws, of any setup.
 pub fn fixture_components(doc: &Document) -> BTreeSet<u64> {
     let uses = doc.manufacture.setups.iter().flat_map(|s| &s.workholding);
-    uses.flat_map(|u| [&u.piece, &u.jaws]).flatten().map(|p| p.component).filter(|c| *c != 0).collect()
+    let own = uses.flat_map(|u| [&u.piece, &u.jaws]).flatten().map(|p| p.component);
+    let linked = doc.manufacture.setups.iter().flat_map(|s| &s.fixture_links).map(|l| l.component);
+    own.chain(linked).filter(|c| *c != 0).collect()
 }
 
 /// The components the design places, the design itself (0) included.

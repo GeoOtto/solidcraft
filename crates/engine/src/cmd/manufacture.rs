@@ -918,6 +918,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
         stock_rule,
         fixture_bodies,
         workholding,
+        fixture_links: Vec::new(),
         findings: Vec::new(),
         part_bodies,
         operations: Vec::new(),

@@ -1503,6 +1503,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         made_by: None,
         offset_place: None,
         workholding: Vec::new(),
+        fixture_links: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),

@@ -154,7 +154,7 @@ fn pieces_of(u: &FixtureUse) -> impl Iterator<Item = &DesignPiece> {
 /// The names of the bodies that are fixtures of some setup: never its part or its stock, unless a
 /// person picks them.
 pub fn fixture_piece_bodies(s: &Session) -> HashSet<String> {
-    let pieces: HashSet<u64> = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).flat_map(pieces_of).map(|p| p.component).collect();
+    let pieces = super::manufacture_fixture_left_out::fixture_components(&s.doc);
     if pieces.is_empty() {
         return HashSet::new();
     }
@@ -222,11 +222,18 @@ pub(crate) fn follow(s: &Session, setup: &mut Setup) {
     let mut settled = settled.into_iter();
     setup.findings.retain(|f| {
         let done = settled.next().unwrap_or_default();
-        !matches!(f, SetupFinding::PieceEdited { .. } | SetupFinding::PieceFaceGone { .. }) && !(done && matches!(f, SetupFinding::PieceNotCopied { .. }))
+        !matches!(f, SetupFinding::PieceEdited { .. } | SetupFinding::PieceFaceGone { .. } | SetupFinding::LinkedChangeNotUsed { .. }) && !(done && matches!(f, SetupFinding::PieceNotCopied { .. }))
     });
     let stood_on: Vec<(String, u32)> =
         setup.workholding.iter().filter_map(|u| u.config.on.as_ref()).map(|m| (m.fixture.clone(), m.station)).collect();
     let mut said = Vec::new();
+    // A component that shows a fixture is the library's while it is linked to its file.
+    let changed = |c: u64| s.doc.components.iter().any(|x| x.id == c) && !s.doc.links.contains_key(&c);
+    for u in &setup.workholding {
+        if setup.fixture_links.iter().any(|l| l.use_id == u.use_id() && changed(l.component)) {
+            said.push(SetupFinding::LinkedChangeNotUsed { fixture: u.use_id().to_string() });
+        }
+    }
     for u in &mut setup.workholding {
         if let Some(jaws) = u.jaws.as_mut() {
             jaws.read = Some(match bodies_of(s, jaws.component).and_then(keep) {
