@@ -9470,7 +9470,7 @@ fn a_face_reads_only_what_other_bodies_have_above_its_bottom() {
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
     let setup = &s.doc.manufacture.setups[0];
     let OperationKind::ThreeAxis(strategy) = &setup.operations[0].kind else { panic!("{op}") };
-    let OtherParts { parts, findings, read } = other_parts(st, setup, &frame, strategy, &[], Stop::NEVER);
+    let OtherParts { parts, findings, read } = other_parts(&st, setup, &frame, strategy, &[], Stop::NEVER);
     assert!(findings.is_empty(), "{findings:?}");
     // The top step and the lug, as a whole reading has them; the two steps under the bottom are left out.
     let whole = |name: &str| prisms(&frame, st.body(name).unwrap(), ObstacleKind::Part).unwrap();
@@ -9479,7 +9479,7 @@ fn a_face_reads_only_what_other_bodies_have_above_its_bottom() {
     assert_eq!(read, ["Part", "Lug"]);
     // A stop is heard before the first reading.
     let stop = AtomicBool::new(true);
-    assert!(other_parts(st, setup, &frame, strategy, &[], Stop::on(&stop)).parts.is_empty());
+    assert!(other_parts(&st, setup, &frame, strategy, &[], Stop::on(&stop)).parts.is_empty());
 }
 
 #[test]
