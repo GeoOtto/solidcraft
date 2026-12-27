@@ -9123,10 +9123,12 @@ fn a_pocket_that_comes_straight_down_into_stock_says_so_unless_a_hole_is_there()
 /// its walls: the stock there, a grid cell fat sideways, is no stock it comes down into.
 #[test]
 fn a_small_tool_coming_down_beside_a_roughed_wall_is_not_said_to_hit_stock() {
-    for left_on in [0.0, 0.3] {
+    for (left_on, filled) in [(0.0, true), (0.3, true), (0.0, false)] {
         let (mut s, setup) = plate();
         // The hole in the floor is solid stock: coming down into it straight is said, and rightly.
-        run(&mut s, "solid.cylinder", json!({"radius": 3.0, "height": 10.0, "base": [45, 20, 10], "operation": "join", "targets": ["Part"]}));
+        if filled {
+            run(&mut s, "solid.cylinder", json!({"radius": 3.0, "height": 10.0, "base": [45, 20, 10], "operation": "join", "targets": ["Part"]}));
+        }
         run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0)]}));
         let floor = floor_face(&s);
         let mut rough = passes(21.0, 15.0);
@@ -9145,7 +9147,9 @@ fn a_small_tool_coming_down_beside_a_roughed_wall_is_not_said_to_hit_stock() {
             let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
             let made = g["generated"].as_array().unwrap().iter().find(|t| t["operation"] == json!(op)).unwrap();
             let found = made["findings"].as_array().unwrap();
-            assert!(!found.iter().any(|f| f["kind"] == "straight_into_stock"), "{strategy}, {left_on} left: {found:?}");
+            let said = found.iter().any(|f| f["kind"] == "straight_into_stock");
+            // Only the 3D Adaptive goes into the open hole; the others clear the picked floor.
+            assert_eq!(said, !filled && strategy == "adaptive3d", "{strategy}, {left_on} left: {found:?}");
             assert!(made["stats"]["cutting_length"].as_f64().unwrap() > 1.0, "{strategy} cuts: {made}");
             run(&mut s, "cam.operation.delete", json!({"operation": op}));
         }
