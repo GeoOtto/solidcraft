@@ -4,7 +4,7 @@
 //! holds is the setup's `part_bodies`, which the part check, a probe, the stock and the zero read.
 
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Strategy};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Strategy, Toolpath};
 
 /// What a toolpath is made from.
 #[derive(Clone, Debug, PartialEq)]
@@ -129,7 +129,25 @@ pub(super) fn findings(op: &Operation, model: &ModelOf) -> Vec<Finding> {
     }
     let then = if own.in_place { "the setup's part is machined and kept off too" } else { "the toolpath is made without it" };
     out.extend(model.left_out.iter().map(|(name, why)| red(name, format!("{why}, so {then}"))));
+    // On the row and the sheet too, for whoever runs it: the cutter may go into the part.
+    if own.in_place && !model.is_part && model.left_out.is_empty() && read_by(&op.kind) {
+        out.push(Finding { at: [0.0; 3], kind: FindingKind::note(format!("Made from {}{INSTEAD}", model.bodies.join(", ").replace("{}", "")), &[]) });
+    }
     out
+}
+
+/// How the line on a toolpath made from bodies in place of the part ends.
+const INSTEAD: &str = " instead of the setup's part";
+
+/// Post's lines for those of `toolpaths` made from other bodies in place of the part.
+pub(super) fn in_place_lines(setup: &Setup, toolpaths: &[(String, std::sync::Arc<Toolpath>)]) -> Vec<String> {
+    let said = |t: &Toolpath| {
+        t.findings
+            .iter()
+            .find_map(|f| if let FindingKind::Note { text, .. } = &f.kind { text.ends_with(INSTEAD).then(|| text.clone()) } else { None })
+    };
+    let name = |id: &String| setup.operations.iter().find(|o| o.id == *id).map_or_else(|| id.clone(), |o| o.name.clone());
+    toolpaths.iter().filter_map(|(id, t)| said(t).map(|text| format!("{}: {text}", name(id)))).collect()
 }
 
 /// An operation given a model it can't have is refused where it is set; one already saved is made

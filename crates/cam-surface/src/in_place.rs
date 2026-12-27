@@ -115,11 +115,13 @@ pub fn ways_off(part: &dyn Surface, tool: &Stack, moves: Vec<Move>, s: &Over, st
         crate::stack::Piece { lift: p.lift + near, flat, corner, radius, ..*p }
     });
     let rests = |p: [f64; 3]| -> Result<f64, SurfaceError> { Ok(part.drop(&slim, p[0], p[1], s.tolerance, stop)?.z.unwrap_or(f64::NEG_INFINITY)) };
-    // Straight up or down to `to`, the rapid `m` where that is over the part.
-    let upright = |out: &mut Vec<Move>, m: &Move, from: Option<f64>, to: [f64; 3]| -> Result<(), SurfaceError> {
+    // Straight up or down to `to`, the rapid `m` where that is over the part. `onto` a cut's own
+    // height, the last of the way down is fed whatever the part is: stock may stand there.
+    let upright = |out: &mut Vec<Move>, m: &Move, from: Option<f64>, to: [f64; 3], onto: bool| -> Result<(), SurfaceError> {
         let low = from.map_or(to[2], |z| z.min(to[2]));
-        let over = rests([to[0], to[1], low])?;
-        if low >= over {
+        let rest = rests([to[0], to[1], low])?;
+        let over = if onto { rest.max(to[2]) } else { rest };
+        if low >= over && !onto {
             out.push(Move { to, ..m.clone() });
             return Ok(());
         }
@@ -141,16 +143,17 @@ pub fn ways_off(part: &dyn Surface, tool: &Stack, moves: Vec<Move>, s: &Over, st
         Ok(())
     };
     let mut out: Vec<Move> = Vec::with_capacity(moves.len());
-    // Up from `p`, across over everything and down onto `to`, in plain rapids: only a hop that stays
-    // down is fed.
+    // Up from `p`, across over everything and down onto `to`, in place of `m`. One that was fed ends
+    // on a cut, so its way down does too.
     let round = |out: &mut Vec<Move>, m: &Move, p: [f64; 3], to: [f64; 3]| -> Result<(), SurfaceError> {
+        let onto = m.kind != MoveKind::Rapid;
         let m = Move { kind: MoveKind::Rapid, feed: 0.0, role: MoveRole::default(), ..m.clone() };
         let high = s.link_z.max(p[2]).max(to[2]);
         if high > p[2] {
-            upright(out, &m, Some(p[2]), [p[0], p[1], high])?;
+            upright(out, &m, Some(p[2]), [p[0], p[1], high], false)?;
         }
         out.push(Move { to: [to[0], to[1], high], ..m.clone() });
-        if to[2] < high { upright(out, &m, Some(high), to) } else { Ok(()) }
+        if to[2] < high { upright(out, &m, Some(high), to, onto) } else { Ok(()) }
     };
     let mut at: Option<[f64; 3]> = None;
     let mut left = moves.into_iter().peekable();
@@ -196,7 +199,7 @@ pub fn ways_off(part: &dyn Surface, tool: &Stack, moves: Vec<Move>, s: &Over, st
                 }
                 round(&mut out, &m, p, to)?;
             }
-            _ => upright(&mut out, &m, from.map(|p| p[2]), to)?,
+            _ => upright(&mut out, &m, from.map(|p| p[2]), to, false)?,
         }
     }
     Ok(out)
@@ -257,19 +260,24 @@ mod tests {
         let off = |moves: Vec<Move>| ways_off(&part, &tool(), moves, &s, Stop::NEVER).unwrap();
 
         // A low hop over where the part really stands goes over everything; one beside it stays.
-        let hop = vec![rapid([-20.0, 0.0, 25.0]), rapid([-20.0, 0.0, 1.0]), cut([-20.0, 0.0, 0.0]), rapid([-20.0, 0.0, 2.0])];
+        let hop = [rapid([-20.0, 0.0, 25.0]), rapid([-20.0, 0.0, 1.0]), cut([-20.0, 0.0, 0.0]), rapid([-20.0, 0.0, 2.0])];
         let beside: Vec<Move> = hop.iter().cloned().chain([rapid([-10.0, 9.0, 2.0])]).collect();
         assert_eq!(off(beside.clone()), beside);
         let over: Vec<Move> = hop.iter().cloned().chain([rapid([40.0, 0.0, 2.0])]).collect();
         let want = [(true, [-20.0, 0.0, 25.0]), (true, [40.0, 0.0, 25.0]), (true, [40.0, 0.0, 2.0])];
         assert_eq!(ends(&off(over)[4..]), want);
 
-        // So does a link that stays down, all its moves as one.
+        // So does a link that stays down, all its moves as one. It ended on a cut: its last bit is fed.
         let link = |to| Move { role: MoveRole::Link, ..cut(to) };
         let stay = |ends: &[f64]| hop[..3].iter().cloned().chain(ends.iter().map(|x| link([*x, 0.0, 0.0]))).collect::<Vec<_>>();
         assert_eq!(off(stay(&[-15.0, -10.0])), stay(&[-15.0, -10.0]));
-        let want = [(true, [-20.0, 0.0, 25.0]), (true, [40.0, 0.0, 25.0]), (true, [40.0, 0.0, 0.0])];
-        assert_eq!(ends(&off(stay(&[-10.0, 10.0, 40.0]))[3..]), want);
+        let want = [(true, [-20.0, 0.0, 25.0]), (true, [40.0, 0.0, 25.0]), (true, [40.0, 0.0, 1.0]), (false, [40.0, 0.0, 0.0])];
+        let round = off(stay(&[-10.0, 10.0, 40.0]));
+        assert_eq!(ends(&round[3..]), want);
+        assert!(round[6].feed == 100.0 && round[6].role == MoveRole::Plunge, "{:?}", round[6]);
+        // Onto a cut inside the part it is fed from over the part, not from over the cut.
+        let inside = off(stay(&[-10.0, 10.0]));
+        assert!((inside[5].to[2] - 11.0).abs() < 0.05 && inside[6].to == [10.0, 0.0, 0.0] && inside[6].feed == 100.0, "{inside:?}");
 
         // Down into the part and up out of it: fed as far as the part stands.
         let into = vec![rapid([10.0, 0.0, 25.0]), rapid([10.0, 0.0, 1.0]), cut([10.0, 0.0, 0.0]), rapid([10.0, 0.0, 25.0])];

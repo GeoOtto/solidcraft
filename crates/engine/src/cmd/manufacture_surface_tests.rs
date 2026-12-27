@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FindingKind, MoveKind};
+use solidcraft_doc::manufacture::model::{FindingKind, MoveKind, MoveRole};
 use solidcraft_geom::Seg2Geom as _;
 use solidcraft_kernel::FaceSurface;
 
@@ -2531,7 +2531,8 @@ fn a_box_round_a_picked_body_holds_the_tool_and_follows_the_body() {
         let op = add_op(&mut s, &setup, held(kind.clone(), [1.0, 2.0, 3.0, 4.0]));
         let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
         let cuts = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }));
-        let b = cuts.fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, m| [b[0].min(m.to[0]), b[1].max(m.to[0]), b[2].min(m.to[1]), b[3].max(m.to[1])]);
+        let b =
+            cuts.fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, m| [b[0].min(m.to[0]), b[1].max(m.to[0]), b[2].min(m.to[1]), b[3].max(m.to[1])]);
         assert!(b[0] > 2.99 && b[1] < 16.01 && b[2] > 2.99 && b[3] < 18.01, "outside its box: {b:?}");
         assert!(b[1] - b[0] > 10.0 && b[3] - b[2] > 10.0, "only part of its box: {b:?}");
         let gone = add_op(&mut s, &setup, held(kind, [0.0, 0.0, -4.0, -4.0]));
@@ -2606,9 +2607,7 @@ fn an_outline_of_picked_faces_holds_the_tool_beside_them() {
     let top = {
         let st = s.world_state().unwrap();
         let b = st.body("Part").unwrap();
-        let level = |i: &usize| {
-            matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9)
-        };
+        let level = |i: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9);
         let names = solidcraft_doc::naming::face_names(b);
         (0..names.len()).filter(level).map(|i| format_geometry_ref("Part", &names[i])).collect::<Vec<_>>()
     };
@@ -2819,6 +2818,10 @@ fn a_finish_on_a_body_in_place_of_the_part_rapids_over_the_real_part() {
     // The part check reads the real part and finds nothing there; a change to either body puts it out of date.
     let kept = run(&mut s, "cam.operation.generate", json!({"operation": held}))["generated"][0]["findings"].to_string();
     assert!(!kept.contains("model_body_left_out"), "{kept}");
+    assert!(kept.contains("Made from Low instead of the setup's part"), "{kept}");
+    let shown = super::super::manufacture_toolpath::toolpath_of(&s, &s.world_state().unwrap(), &held).unwrap().0;
+    let shown = super::super::manufacture_own_model::in_place_lines(&s.doc.manufacture.setups[1], &[(held.clone(), shown)]);
+    assert_eq!(shown.len(), 1, "{shown:?}");
     let in_setup = s.doc.manufacture.setups[1].id.clone();
     let said = run(&mut s, "cam.simulate", json!({"setup": in_setup}))["alerts"].to_string().to_lowercase();
     assert!(!said.contains("rapid") && !said.contains("holder"), "{said}");
@@ -2842,6 +2845,56 @@ fn a_finish_on_a_body_in_place_of_the_part_rapids_over_the_real_part() {
     assert!(refused(&s, &held).contains("none of the picked faces"));
 }
 
+/// 3D Adaptive on a slab in place of a part with a post on it: links that would stay down through the
+/// post go over it and over the clamp on top of it, and come down onto the cut at the plunge feed.
+/// What it leaves is told against the slab, so the post is not said to be left.
+#[test]
+fn a_roughing_on_a_body_in_place_of_the_part_feeds_down_after_going_over_it() {
+    let mut s = Session::default();
+    for name in ["Part", "Low"] {
+        run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 5, "corner": [0, 0, 0], "operation": "new", "body_name": name}));
+    }
+    run(&mut s, "solid.box", json!({"length": 20, "width": 16, "height": 20, "corner": [30, 12, 5], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 45, "corner": [38, 18, 25], "operation": "new", "body_name": "Clamp"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let stock = json!({"kind": "box", "min": [0, 0, 0], "max": [80, 40, 10]});
+    let params = json!({"op_number": 50, "part_bodies": ["Part"], "stock": stock, "fixture_bodies": ["Clamp"]});
+    let setup = run(&mut s, "cam.setup.create", params)["setup"].as_str().unwrap().to_string();
+    let mut kind = adaptive(json!([]));
+    kind["passes"]["top"] = json!(10.0);
+    kind["passes"]["bottom"] = json!(5.0);
+    kind["passes"]["stepdown"] = json!(5.0);
+    kind["passes"]["retract_height"] = json!(14.0);
+    let op = add_op(&mut s, &setup, kind);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "model": {"set": {"bodies": ["Low"], "in_place": true}}}));
+    let said = run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"].to_string();
+    assert!(!said.contains("left_uncut") && !said.contains("core_left"), "{said}");
+    let t = super::super::manufacture_toolpath::toolpath_of(&s, &s.world_state().unwrap(), &op).unwrap().0;
+    // Every point of a move, a millimeter apart, that isn't a cut, and stands lower than it may.
+    let at_post = |x: f64, y: f64, by: f64| x > 30.0 - by && x < 50.0 + by && y > 12.0 - by && y < 28.0 + by;
+    let (mut over, mut fed) = (0, 0);
+    for w in t.moves.windows(2) {
+        let (a, b, m) = (w[0].to, w[1].to, &w[1]);
+        let along = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let cut = m.kind != MoveKind::Rapid && !matches!(m.role, MoveRole::Link | MoveRole::Plunge | MoveRole::Retract);
+        if along > 1e-6 && !cut {
+            let n = along.ceil() as usize;
+            for i in 0..=n {
+                let p: [f64; 3] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * i as f64 / n as f64);
+                assert!(!at_post(p[0], p[1], 4.5) || p[2] > 25.0, "through the post at {p:?}: {m:?}");
+                let clamp = (p[0] - 40.0).abs() < 6.5 && (p[1] - 20.0).abs() < 6.5;
+                assert!(!clamp || p[2] > 70.0, "into the clamp at {p:?}: {m:?}");
+                over += usize::from(at_post(p[0], p[1], 0.0));
+            }
+        }
+        if along < 1e-6 && b[2] < a[2] && b[2] < 5.5 {
+            assert!(m.kind == MoveKind::Linear, "a rapid down onto the floor: {a:?} {m:?}");
+            fed += 1;
+        }
+    }
+    assert!(over > 0 && fed > 1, "{over} over the post, {fed} down");
+}
+
 /// A holder that clears the body machined but not the part it stands in for stays off the part: beside a
 /// wall only the real part has, the tool comes down as far out as its holder needs.
 #[test]
@@ -2854,7 +2907,8 @@ fn a_holder_stays_off_the_part_where_the_body_in_its_place_is_lower() {
     run(&mut s, "solid.box", json!({"length": 10, "width": 40, "height": 40, "corner": [35, 0, 10], "operation": "join", "targets": ["Part"]}));
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
     let stock = json!({"kind": "box", "min": [0, 0, 0], "max": [80, 40, 10]});
-    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
     let top = {
         let st = s.world_state().unwrap();
         let b = st.body("Low").unwrap();
@@ -2876,7 +2930,9 @@ fn a_holder_stays_off_the_part_where_the_body_in_its_place_is_lower() {
         tool.holder = Some(Holder { description: "nose".into(), product_id: None, segments: vec![nose] });
         let (t, _) = made(&s, &op).unwrap().unwrap();
         let ends = t.moves.windows(2).filter(|w| w[1].kind == MoveKind::Linear && w[0].to[2].max(w[1].to[2]) < 11.0);
-        let across = |w: &[Move]| if (w[0].to[0] - 40.0) * (w[1].to[0] - 40.0) <= 0.0 { 0.0 } else { (w[0].to[0] - 40.0).abs().min((w[1].to[0] - 40.0).abs()) };
+        let across = |w: &[Move]| {
+            if (w[0].to[0] - 40.0) * (w[1].to[0] - 40.0) <= 0.0 { 0.0 } else { (w[0].to[0] - 40.0).abs().min((w[1].to[0] - 40.0).abs()) }
+        };
         ends.map(across).fold(f64::INFINITY, f64::min)
     };
     // Its flutes taller than the wall: the cutter goes by the plate alone.
@@ -2891,15 +2947,12 @@ fn a_holder_stays_off_the_part_where_the_body_in_its_place_is_lower() {
 fn toolpaths_alike_but_for_their_model_are_each_made_on_their_own() {
     let mut s = Session::default();
     for (name, height) in [("Part", 10), ("High", 14)] {
-        run(
-            &mut s,
-            "solid.box",
-            json!({"length": 80, "width": 40, "height": height, "corner": [0, 0, 0], "operation": "new", "body_name": name}),
-        );
+        run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": height, "corner": [0, 0, 0], "operation": "new", "body_name": name}));
     }
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
     let stock = json!({"kind": "box", "min": [0, 0, 0], "max": [80, 40, 16]});
-    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
     let kind = json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "angle": 0.0, "tolerance": 0.05,
         "passes": {"top": 16.0, "bottom": 9.0, "stepdown": 2.5, "stepover": 4.0, "radial_stock_to_leave": 0.0,
                    "axial_stock_to_leave": 0.0, "clearance_height": 30.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0}});

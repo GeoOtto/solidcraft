@@ -1696,6 +1696,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         unchecked.push(line);
     }
     warnings.extend(jaw_lines(&setup, units));
+    warnings.extend(super::manufacture_own_model::in_place_lines(&setup, &shared));
     warnings.splice(0..0, part_notes.into_iter().chain(stock_notes).chain(on_machine.notes).chain(drilling.notes));
     // That it is a try is read first, before any of them.
     warnings.splice(0..0, try_mark.map(tries::try_line));
