@@ -259,6 +259,7 @@ fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff<'_>) -> Result<
                 points.extend(seg_meets_seg(&moved, k).into_iter().map(|q| s.point_at(s.closest_param(q))));
             }
         }
+        let first = stretches.len();
         for piece in split_at_points(&s, &points) {
             let beside = |by: f64| moved_out(&piece, by).map(|m| m.mid());
             let past = match (beside(CLEARLY), beside(off.radius)) {
@@ -266,10 +267,10 @@ fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff<'_>) -> Result<
                 (_, Some(q)) if !lies_in(off.whole, q)? => Past::Nothing,
                 _ => Past::LowerFloor,
             };
-            // A crumb at a side's end, where the wall beside it ends a hair short, is no way out.
-            let crumb = piece.length() < CLEARLY && piece.length() < 0.5 * s.length();
-            stretches.push((piece, if crumb { Past::Wall } else { past }));
+            stretches.push((piece, past));
         }
+        let of_side = stretches.split_off(first);
+        stretches.extend(without_crumbs(of_side, &s));
     }
     let ways: Vec<f64> = stretches.iter().map(|(s, past)| if *past == Past::Nothing { way_out(s, off) } else { off.past_part }).collect();
     let (small, (mut near, mut far), plain) = small_sides(kernel, &stretches, &ways, off)?;
@@ -294,6 +295,27 @@ fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff<'_>) -> Result<
         }
     }
     Ok(((near, far), plain))
+}
+
+/// The stretches `pieces` of the side `s`, each crumb of it (on a loosely fitted part, a wall or a
+/// lower floor beside the side ends a hair short of it) taken for what the longest whole stretch
+/// next to it is: no way out where that is a wall, and never what keeps two open sides from meeting
+/// at their corner. A crumb of wall stays a wall.
+fn without_crumbs(pieces: Vec<(Seg2, Past)>, s: &Seg2) -> Vec<(Seg2, Past)> {
+    let is_crumb = |(piece, _): &(Seg2, Past)| piece.length() < CLEARLY && piece.length() < 0.5 * s.length();
+    let mut out = Vec::with_capacity(pieces.len());
+    for (i, piece) in pieces.iter().enumerate() {
+        let mut past = piece.1;
+        if past != Past::Wall && is_crumb(piece) {
+            let before = pieces.iter().take(i).rev().find(|p| !is_crumb(p));
+            let after = pieces.iter().skip(i + 1).find(|p| !is_crumb(p));
+            if let Some(whole) = before.into_iter().chain(after).max_by(|a, b| a.0.length().total_cmp(&b.0.length())) {
+                past = whole.1;
+            }
+        }
+        out.push((piece.0, past));
+    }
+    out
 }
 
 /// How far out of the side `s`, past which the part ends, the stock's edge is, with the room past

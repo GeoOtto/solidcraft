@@ -9813,6 +9813,55 @@ fn a_step_floor_with_loose_corners_is_run_off_its_open_sides() {
     }
 }
 
+/// The same step with a lower floor in front of it, drawn square and turned: the corners off its open
+/// sides are cleared too, however loose the outlines are. A turned one the kernel can't work out is
+/// cut as if it had walls, and says so.
+#[test]
+fn a_loose_step_over_a_lower_floor_is_cleared_past_its_outside_corners() {
+    let mut n = 3_u32;
+    let mut walled = 0;
+    for (by, times) in [(0.0, 1), (1e-5, 8), (1e-4, 8), (4e-4, 12)] {
+        for (time, turn) in (0..times).flat_map(|t| [(t, 0.0_f64), (t, 30.0)]) {
+            let (sin, cos) = (turn.to_radians().det_sin(), turn.to_radians().det_cos());
+            let turned = |x: f64, y: f64| [x * cos - y * sin, x * sin + y * cos];
+            let mut near = |x: f64| {
+                n = n.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                x + by * (f64::from((n >> 16) & 1023) / 511.5 - 1.0)
+            };
+            let mut loose = |x0: f64, y0: f64, x1: f64, y1: f64| {
+                let at = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| turned(x, y)).map(|[x, y]| v(near(x), near(y)));
+                region(Loop2::polygon(&at), vec![])
+            };
+            let (mut setup, mut geo) = open_floor(loose(0.0, 0.0, 100.0, 30.0), vec![loose(0.0, 30.0, 100.0, 50.0)]);
+            geo.obstacles[0].regions = vec![loose(0.0, 0.0, 100.0, 50.0), loose(0.0, -20.0, 100.0, 50.0)];
+            let corners = [(-3.0, -23.0), (103.0, -23.0), (103.0, 53.0), (-3.0, 53.0)].map(|(x, y)| turned(x, y));
+            let most = |k: usize| corners.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[k]), b.max(p[k])));
+            let ((x0, x1), (y0, y1)) = (most(0), most(1));
+            setup.stock = Stock::Box { min: [near(x0), near(y0), -20.0], max: [near(x1), near(y1), 0.0], tenon: None };
+            let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false };
+            let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+            // How near the tool's center comes, at the floor, to a place just off each outside corner.
+            let nearest = |[x, y]: [f64; 2]| {
+                let cuts = tp.moves.windows(2).filter(|w| w.iter().all(|m| (m.to[2] + 5.0).abs() < 1e-9));
+                cuts.map(|w| Seg2::Line { a: v(w[0].to[0], w[0].to[1]), b: v(w[1].to[0], w[1].to[1]) })
+                    .filter(|s| s.length() > 1e-9)
+                    .map(|s| (s.point_at(s.closest_param(v(x, y))) - v(x, y)).len())
+                    .fold(f64::MAX, f64::min)
+            };
+            let said = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("so they are cut as walls"));
+            if turn > 0.0 && tp.findings.iter().any(said) {
+                walled += 1;
+                continue;
+            }
+            for (x, y) in [(-2.5, -2.5), (102.5, -2.5)] {
+                let off = nearest(turned(x, y));
+                assert!(off < tool().diameter / 2.0, "{by} {time} turned {turn}: {off} off the corner at {x} {y}: {:?}", tp.findings);
+            }
+        }
+    }
+    assert!(walled <= 3, "{walled}");
+}
+
 /// A floor whose bottom is set .25 below it on purpose is still cleared off its open ends:
 /// the metal under it is what is cut, not a wall. What stands beside it is kept,
 /// also a shelf lower than the floor and higher than the cut.

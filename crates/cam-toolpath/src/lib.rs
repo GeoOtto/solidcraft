@@ -425,7 +425,14 @@ pub fn generate_with<K: Regions>(
     // them (George's bar, 2026-12-23).
     let closed = weld::geometry(geometry);
     let geometry = closed.as_ref().unwrap_or(geometry);
-    let made = made_to_floors(kernel, setup, op, tool, geometry, remaining, fixtures, stop);
+    let made = made_to_floors(kernel, setup, op, tool, geometry, remaining, fixtures, stop).or_else(|e| {
+        // Floors run off their open sides can come to an outline the kernel refuses further on: cut
+        // as picked then, and said, as where the run off itself fails.
+        let Some(walls) = walled(op, geometry).filter(|_| matches!(e, ToolpathError::Kernel(_)) && stop.check().is_ok()) else { return Err(e) };
+        let Ok(mut t) = made_to_floors(kernel, setup, op, tool, &walls, remaining, fixtures, stop) else { return Err(e) };
+        t.findings.push(cut_as_walls(geometry, cuts_down_to(op).unwrap_or_default(), &e));
+        Ok(t)
+    });
     // The stop also ends a boolean part way, which then answers as one that failed.
     stop.check()?;
     match made {
@@ -447,6 +454,20 @@ pub fn generate_with<K: Regions>(
             Ok(t)
         }
     }
+}
+
+/// The picks of `op`, a pocket or adaptive, with the open sides of their floors as walls; `None` where
+/// none is open.
+fn walled(op: &Operation, geometry: &Geometry) -> Option<Geometry> {
+    let clears = matches!(op.kind.strategy()?, Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. });
+    (clears && geometry.floors.iter().any(|f| f.run_off())).then(|| Geometry { floors: Vec::new(), ..geometry.clone() })
+}
+
+/// The note at the first pick where a floor's open sides are cut as walls, since `why`.
+fn cut_as_walls(geometry: &Geometry, bottom: f64, why: &ToolpathError) -> Finding {
+    let at = geometry.regions.iter().find_map(|r| r.outer.segs.first()).map(solidcraft_math::Seg2Geom::start).unwrap_or_default();
+    let text = format!("The open sides of this floor could not be worked out ({why}), so they are cut as walls");
+    Finding { at: [at.x, at.y, bottom], kind: FindingKind::note(&text, &[]) }
 }
 
 /// The lowest height `op` cuts to, for a strategy that clears or goes round down to its bottom.
@@ -2820,11 +2841,7 @@ fn floors_run_off<K: Regions>(
     match made {
         Ok((regions, ran_off)) => Ok(FloorsRunOff { regions, ran_off, outline, note: None }),
         // Cut as picked, and said: a toolpath, never a refusal.
-        Err(e) => {
-            let at = geometry.regions.iter().find_map(|r| r.outer.segs.first()).map(solidcraft_math::Seg2Geom::start).unwrap_or_default();
-            let text = format!("The open sides of this floor could not be worked out ({e}), so they are cut as walls");
-            Ok(as_picked(Some(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::note(&text, &[]) })))
-        }
+        Err(e) => Ok(as_picked(Some(cut_as_walls(geometry, passes.bottom, &e)))),
     }
 }
 
