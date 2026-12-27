@@ -596,7 +596,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         let hits: Vec<_> = report
             .events
             .iter()
-            .filter(|e| !in_skin(e))
+            .filter(|e| !in_skin(e) && !(bare && of_spindle(e)))
             .map(|e| {
                 let proven = sure.iter().find(|h| h.move_index == e.move_index && h.kind == e.kind);
                 (e.move_index, proven.map(cam_sim::SimEvent::how_deep).or_else(|| (!in_doubt(e, edge)).then(|| e.how_deep())))

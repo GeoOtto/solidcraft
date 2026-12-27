@@ -655,6 +655,19 @@ fn the_machines_spindle_in_the_stock_collides_on_feeds_and_rapids_wherever_it_re
     // Past the block with its ends clear of it: found on the way.
     let past = vec![rapid([50.0, -200.0, -55.0]), rapid([50.0, 200.0, -55.0])];
     assert!(hits(&run(past, Some(&spindle))).iter().any(|e| e.move_index == 1 && near(e.depth, 5.0, 1e-9)));
+    // On a tool with no holder where the spindle starts is a guess: said once, at its deepest,
+    // however many moves meet it, so the list keeps its room for what is known.
+    let bare = Tool { holder: None, ..held.clone() };
+    let mut moves = beside();
+    moves.extend((0..50).map(|k| rapid([130.0, 20.0, -56.0 - f64::from(k % 2)])));
+    let list = |t: &Tool| {
+        let options = SimOptions { max_events: 5, ..SimOptions::default() };
+        crate::sim::simulate_asked(&path(moves.clone()), t, &mut block(), &options, crate::sim::Erosion::default(), None, None, Some(&spindle))
+            .unwrap()
+    };
+    let (guessed, known) = (list(&bare), list(&held));
+    assert!(matches!(hits(&guessed)[..], [e] if e.move_index == 1 && near(e.depth, 10.0, 1e-9)) && !guessed.truncated, "{:?}", guessed.events);
+    assert!(hits(&known).len() == 5 && known.unlisted.all > 40, "{:?}", known.unlisted);
     // Its face just over the top, and beside the block further off than it is wide: clear.
     let over = vec![rapid([130.0, 20.0, 60.0]), line([130.0, 20.0, -49.9])];
     assert!(hits(&run(over, Some(&spindle))).is_empty());

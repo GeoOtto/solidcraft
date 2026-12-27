@@ -704,6 +704,14 @@ pub(crate) fn simulate_asked(
                 .or_insert(hit);
         }
     }
+    // With no holder on the tool where its spindle starts is a guess, too low: that it meets the
+    // stock there is said once, at its deepest, or a thousand such guesses fill the list and hide
+    // that nothing else was found.
+    if tool.holder.as_ref().is_none_or(|h| h.segments.is_empty()) {
+        let deepest = found.iter().filter(|((_, _, p), _)| *p == SPINDLE).reduce(|a, b| if b.1.depth > a.1.depth { b } else { a });
+        let deepest = deepest.map(|(key, _)| *key);
+        found.retain(|key, _| key.2 != SPINDLE || Some(*key) == deepest);
+    }
     let mut hits: Vec<((usize, bool, usize), Hit)> = found.into_iter().collect();
     hits.sort_by_key(|((_, _, p), h)| (h.first, *p));
     let mut events = Events::default();

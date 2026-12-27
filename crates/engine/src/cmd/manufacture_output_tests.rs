@@ -1594,6 +1594,12 @@ fn the_machines_spindle_in_the_stock_is_red_and_no_machine_says_it_is_not_checke
     hold(&mut s, None);
     let found = stock_of(&s, &su, vec![down.clone()]);
     assert!(holding(&found).is_empty() && found.unchecked.iter().any(|w| w.contains("no holder") && w.contains("spindle")), "{found:?}");
+    // However many moves that guess is made on, it is that one line: no "places not listed" of
+    // which no list says anything (three finishing passes read "more than 1000 places" so).
+    let mut long = down.clone();
+    long.moves.extend((0..1200).map(|k| mv(MoveKind::Linear, [if k % 2 == 0 { 71.0 } else { 70.0 }, 15.0, -45.0], 300.0)));
+    let many = stock_of(&s, &su, vec![long]);
+    assert!(holding(&many).is_empty() && many.unchecked == found.unchecked, "{:?}", many.unchecked);
     // On a holder 10 mm high it comes 15 mm into the stock.
     hold(&mut s, Some(holder));
     let found = stock_of(&s, &su, vec![down.clone()]);
@@ -1782,6 +1788,31 @@ fn a_rub_in_a_wall_the_setup_before_cut_is_red_only_when_all_that_setup_did_is_k
     // Nor is a wall it did cut told from uncut stock then.
     let along = check(&s, 500.0, 0.0);
     assert!(along.issues.iter().any(|i| i.may_touch), "{along:?}");
+}
+
+#[test]
+fn a_full_list_is_red_with_its_worst_place_and_only_a_note_when_all_of_it_is_the_checks_own_skin() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let setup = boxed(&mut s, &setup).id;
+    let check = |z: f64, moves: Vec<Move>| {
+        let mut all = vec![mv(MoveKind::Rapid, [-20.0, 15.0, 25.0], 0.0), mv(MoveKind::Rapid, [-20.0, 15.0, z], 0.0)];
+        all.extend(moves);
+        let one = vec![(op.clone(), Arc::new(path_of(&op, "em10", all)))];
+        crate::cmd::manufacture_stock_check::stock_check(&s, &[(setup.clone(), one)], &|| false, DisplayUnits::Millimetres.into())
+    };
+    let back_and_forth = |z: f64| (0..1200).map(move |k| mv(MoveKind::Rapid, [if k % 2 == 0 { 20.0 } else { 22.0 }, 15.0, z], 0.0));
+    // Back and forth 1200 times in the slot it has just cut: no more than the thin layer kept there.
+    let mut moves = vec![mv(MoveKind::Linear, [60.0, 15.0, 10.0], 500.0)];
+    moves.extend(back_and_forth(10.0));
+    let skin = check(10.0, moves);
+    assert!(skin.issues.is_empty() && skin.unchecked.is_empty(), "{:?} {:?}", skin.issues.first(), skin.unchecked);
+    assert!(skin.notes.iter().any(|n| n.contains("on at least 1000 moves") && n.contains("wall or floor already cut")), "{:?}", skin.notes);
+    // As often through stock no cut has reached, 5 deep, and 8 deep once in the middle of it.
+    let mut moves: Vec<Move> = back_and_forth(15.0).collect();
+    moves[700].to[2] = 12.0;
+    let hits = check(15.0, moves);
+    let red: Vec<_> = hits.unchecked.iter().filter(|l| l.contains("not listed")).collect();
+    assert!(matches!(red[..], [l] if l.contains(" of them not listed; the deepest is 8.") && l.ends_with(" deep, at move 703")), "{red:?}");
 }
 
 #[test]
