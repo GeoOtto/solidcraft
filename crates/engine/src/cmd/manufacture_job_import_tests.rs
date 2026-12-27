@@ -942,6 +942,54 @@ fn a_rebuilt_flow_waits_for_a_compare_before_it_takes_over() {
     assert!(c["within_tolerance"] == false && c["leaves"].as_f64().unwrap() > 0.5, "{c}");
 }
 
+/// An adaptive that cut both ways does here too. A 2D Contour that did stays locked: said by the job,
+/// or seen in its moves, where a wall was run along one way at one depth and the other way at the next.
+#[test]
+fn an_original_that_cut_both_ways_is_never_turned_into_a_one_way_one_unsaid() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    // Along the plate's front side, the wall on the left going to +X.
+    let side = |ways: &[bool]| {
+        let mut moves = Vec::new();
+        for (i, right) in ways.iter().enumerate() {
+            let z = 16.0 - 2.0 * i as f64;
+            let ends = if *right { [-6.0, 66.0] } else { [66.0, -6.0] };
+            moves.extend([mv("rapid", [ends[0], -5.0, 30.0], 0.0), mv("linear", [ends[0], -5.0, z], 200.0), mv("linear", [ends[1], -5.0, z], 600.0)]);
+        }
+        json!(moves)
+    };
+    let front = |more: Value| {
+        let mut b = contour_block(20.0, 10.0, json!([{"kind": "line", "from": [0, 0, 20], "to": [60, 0, 20]}]));
+        b.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        b
+    };
+    let floor = |more: Value| {
+        let mut b = json!({"kind": "adaptive2d", "top": 20, "bottom": 15, "optimal_load": 2, "picks": {"faces": [{"samples": [[20, 20, 15], [12, 28, 15], [29, 11, 15]]}]}});
+        b.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        b
+    };
+    let cleared = round(15.0, 15.0, 25.0, 25.0, 15.0);
+    editable_of(
+        &mut s,
+        vec![
+            ("one way", "em", side(&[false, false, false, false]), front(json!({})), None),
+            ("back and forth", "em", side(&[false, true, false, true]), front(json!({})), Some("both ways along its walls")),
+            ("told", "em", side(&[false, false, false, false]), front(json!({"direction": "both"})), Some("both ways along its walls")),
+            ("conventional", "em", side(&[true, true, true, true]), front(json!({})), None),
+            ("adaptive", "em", cleared.clone(), floor(json!({"direction": "both"})), None),
+            ("adaptive unsaid", "em", cleared, floor(json!({})), None),
+        ],
+    );
+    let of = |name: &str| {
+        let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+        let op = ops.iter().find(|o| o.name == format!("{name} name")).unwrap();
+        (op.both_ways, op.imported.as_ref().unwrap().gaps.join(" | "))
+    };
+    assert!(!of("one way").1.contains("conventional") && of("conventional").1.contains("every pass climbs"), "{:?}", of("conventional"));
+    let (told, unsaid) = (of("adaptive"), of("adaptive unsaid"));
+    assert!(told.0 && !told.1.contains("one way") && !unsaid.0 && unsaid.1.contains("cutting one way"), "{told:?} {unsaid:?}");
+}
+
 /// A blend comes in with its faces and the curves it ran between, switched off as a flow is. A
 /// step-over measured at the tool's tip is the one on the faces that takes as many passes.
 #[test]

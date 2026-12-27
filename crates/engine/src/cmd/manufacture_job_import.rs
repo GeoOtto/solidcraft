@@ -626,8 +626,9 @@ fn rebuilt_op(
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
         speed_up_light_cuts: true,
-        both_ways: false,
         free_feed: None,
+        both_ways: matches!(r.kind, import::RebuildKind::Adaptive2d | import::RebuildKind::Adaptive3d)
+            && r.direction == Some(model::CutDirection::Both),
         id,
         name: locked.name.clone(),
         tool: locked.tool.clone(),

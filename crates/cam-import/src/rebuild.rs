@@ -27,7 +27,7 @@
 //! the block would, and the report says why.
 
 use serde::Deserialize;
-use solidcraft_cam_model::{DrillCycle, Side, Vec3};
+use solidcraft_cam_model::{CutDirection, DrillCycle, Side, Vec3};
 
 use crate::{MAX_LENGTH, MAX_SOURCE_CHARS, dot, norm, scaled};
 
@@ -259,6 +259,7 @@ pub struct Rebuild {
     pub tolerance: Option<f64>,
     /// The source held the cut to a range of slopes.
     pub slope_limits: bool,
+    pub direction: Option<CutDirection>,
     /// The source cut in several layers down to the faces.
     pub layers: bool,
     /// The finer steps an adaptive goes back up in between its levels.
@@ -326,6 +327,7 @@ struct RebuildIn {
     /// Degrees from flat.
     slope_from: Option<f64>,
     slope_to: Option<f64>,
+    direction: Option<CutDirection>,
     #[serde(default)]
     layers: bool,
     fine_stepdown: Option<f64>,
@@ -728,6 +730,7 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         extension: length("extension", r.extension, k, Sign::NotNegative)?,
         tolerance: length("tolerance", r.tolerance, k, Sign::Positive)?,
         slope_limits,
+        direction: r.direction,
         layers: r.layers,
         fine_stepdown: length("fine step-down", r.fine_stepdown, k, Sign::Positive)?,
         flats: r.flats,

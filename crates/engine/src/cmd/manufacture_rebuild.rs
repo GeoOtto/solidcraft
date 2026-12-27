@@ -16,9 +16,9 @@ use solidcraft_cam_surface::region::{MAX_REGION_LINES, area2, check_region, insi
 use solidcraft_cam_toolpath::{chamfer, offset, resolve};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    BlendCurves, Boundary3d, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, FaceDirection, FlowLines, HeightFrom, HeightRefs, HoleChamfer, Leads,
-    LoopSide, Move, MoveKind, Operation, OperationKind, Passes, ResolvedHeights, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tool,
-    ToolKind, Wcs, WorkOffset, operation,
+    BlendCurves, Boundary3d, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, FaceDirection, FlowLines, HeightFrom, HeightRefs,
+    HoleChamfer, Leads, LoopSide, Move, MoveKind, Operation, OperationKind, Passes, ResolvedHeights, Setup, Side, Stock, Strategy, SurfaceGroup,
+    SurfaceRole, Tool, ToolKind, Wcs, WorkOffset, operation,
 };
 use solidcraft_kernel::{BoolOp, FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -507,6 +507,55 @@ fn cutting_points(moves: &[Move], step: f64, most: usize) -> Vec<P> {
         }
     }
     out
+}
+
+const CLIMBS: &str = "it cut conventional: here every pass climbs";
+
+/// Which way the original ran along the walls of `picks`, read from its moves: with the wall on the
+/// tool's right it climbs. `Both` when a tenth of its way or more is each; `None` when it ran beside
+/// none of them.
+fn cut_way(frame: &manufacture_toolpath::Frame, picks: &[PickCurve], tool: &Tool, moves: &[Move]) -> Option<CutDirection> {
+    /// How many places of the moves are looked at, at most.
+    const PLACES: usize = 4000;
+    let radius = tool.diameter / 2.0;
+    let walls: Vec<Vec<P>> = picks.iter().map(|c| samples(c).into_iter().map(|p| frame.point_in(p)).collect()).collect();
+    let points = cutting_points(moves, radius, PLACES);
+    let [mut climb, mut conventional] = [0.0; 2];
+    for w in points.windows(2) {
+        let run = sub(w[1], w[0]);
+        let flat = run[0].hypot(run[1]);
+        // Two places further apart than a step have a rapid between them.
+        if flat < MATCH_TOL || len(run) > radius * (1.0 + 1e-6) {
+            continue;
+        }
+        let (tx, ty) = (run[0] / flat, run[1] / flat);
+        let (x, y) = (0.5 * (w[0][0] + w[1][0]), 0.5 * (w[0][1] + w[1][1]));
+        // The nearest wall on the left and on the right it runs level with.
+        let mut near = [f64::INFINITY; 2];
+        for seg in walls.iter().flat_map(|l| l.windows(2)) {
+            let (dx, dy) = (seg[1][0] - seg[0][0], seg[1][1] - seg[0][1]);
+            let long = dx * dx + dy * dy;
+            let along = if long > 0.0 { (((x - seg[0][0]) * dx + (y - seg[0][1]) * dy) / long).clamp(0.0, 1.0) } else { 0.0 };
+            let (vx, vy) = (seg[0][0] + along * dx - x, seg[0][1] + along * dy - y);
+            let d = vx.hypot(vy);
+            if d > 0.2 * radius && (tx * vx + ty * vy).abs() < 0.2 * d {
+                let side = &mut near[usize::from(tx * vy - ty * vx < 0.0)];
+                *side = side.min(d);
+            }
+        }
+        match near.map(|d| d <= 4.0 * radius) {
+            [true, false] => conventional += flat,
+            [false, true] => climb += flat,
+            _ => {}
+        }
+    }
+    let whole = climb + conventional;
+    match (climb > 0.1 * whole, conventional > 0.1 * whole) {
+        (true, true) => Some(CutDirection::Both),
+        (true, false) => Some(CutDirection::Climb),
+        (false, true) => Some(CutDirection::Conventional),
+        (false, false) => None,
+    }
 }
 
 /// Which side of each loop of `edges` the original cut on, read from its own cutting moves
@@ -1766,6 +1815,23 @@ pub(super) fn rebuild(
             }
         }
     }
+    match (r.kind, r.direction) {
+        (RebuildKind::Contour2d, said) => {
+            let way = match said {
+                Some(way) => Some(way),
+                None => cut_way(&manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?, &r.edges, tool, moves),
+            };
+            match way {
+                Some(CutDirection::Both) => return Err("it cuts both ways along its walls, which Millmold's 2D Contour doesn't do yet".into()),
+                Some(CutDirection::Conventional) => gaps.push(CLIMBS.into()),
+                Some(CutDirection::Climb) | None => {}
+            }
+        }
+        (RebuildKind::Adaptive2d | RebuildKind::Adaptive3d, None) => defaults.push("cutting one way"),
+        (RebuildKind::Adaptive2d | RebuildKind::Adaptive3d | RebuildKind::Pocket2d, Some(CutDirection::Conventional)) => gaps.push(CLIMBS.into()),
+        (RebuildKind::Pocket2d, Some(CutDirection::Both)) => gaps.push("it cut both ways: here every pass climbs".into()),
+        _ => {}
+    }
     let mut left_over = false;
     let mut sketch = None;
     let strategy = match r.kind {
@@ -1935,7 +2001,10 @@ pub(super) fn rebuild(
                 gaps.push("which way its passes run can't be read from its original: they follow the faces' longer lines".into());
                 FlowLines::Longer
             });
-            defaults.push("cut direction");
+            let direction = r.direction.unwrap_or_else(|| {
+                defaults.push("cut direction");
+                Default::default()
+            });
             Strategy::Flow3d {
                 faces,
                 passes,
@@ -1947,7 +2016,7 @@ pub(super) fn rebuild(
                     operation::finish_tolerance()
                 }),
                 surfaces: Vec::new(),
-                direction: Default::default(),
+                direction,
             }
         }
         RebuildKind::Blend3d => {
@@ -2003,7 +2072,10 @@ pub(super) fn rebuild(
                     }
                 }
             }
-            defaults.push("cut direction");
+            let direction = r.direction.unwrap_or_else(|| {
+                defaults.push("cut direction");
+                Default::default()
+            });
             Strategy::Blend3d {
                 faces,
                 passes,
@@ -2017,7 +2089,7 @@ pub(super) fn rebuild(
                     operation::finish_tolerance()
                 }),
                 surfaces: Vec::new(),
-                direction: Default::default(),
+                direction,
             }
         }
         RebuildKind::Adaptive3d => {

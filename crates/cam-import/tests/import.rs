@@ -407,6 +407,8 @@ fn an_adaptive_rebuild_reads_its_load_in_mm_and_its_rest() {
     let r = read(json!({ "kind": "adaptive2d", "optimal_load": 0.05, "rest": true, "picks": { "faces": [{ "samples": [[0, 0, 0]] }] } }));
     assert!(r.kind == RebuildKind::Adaptive2d && r.rest && r.faces.len() == 1);
     assert!((r.optimal_load.unwrap() - 1.27).abs() < 1e-9);
+    let both = read(json!({ "kind": "adaptive2d", "direction": "both" }));
+    assert_eq!(both.direction, Some(solidcraft_cam_model::CutDirection::Both));
     let r = read(json!({ "kind": "adaptive2d" }));
     assert!(r.optimal_load.is_none() && !r.rest);
 }
