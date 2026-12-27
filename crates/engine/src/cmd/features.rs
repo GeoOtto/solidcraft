@@ -741,6 +741,9 @@ fn auto_operation_in(s: &Session, p: &Value, st: &solidcraft_doc::ModelState, fr
     } else {
         active_scope(s, st)
     };
+    if parts.is_empty() && part_scope.is_none() {
+        super::manufacture_fixture_left_out::leave_out_fixtures(s, &mut bodies);
+    }
     // The hidden body the sketch is on is never probed: a Join or Cut that names no body leaves it alone.
     if parts.is_empty() && hidden_face.is_some() {
         bodies.retain(|b| shown_solid(s, b));
@@ -1590,6 +1593,13 @@ pub(super) fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, worl
     } else {
         participants
     };
+    // The fixtures of a setup are bodies of the design too, hidden ones: a cut that names no body
+    // is never of one.
+    let every = participants == ["*"];
+    let participants = if every { super::manufacture_fixture_left_out::every_body_but_fixtures(s) } else { participants };
+    if every && participants.is_empty() {
+        return Err(EngineError::Other("the design holds only fixtures: name the body to cut".into()));
+    }
     // An extrude's Join, Cut or Intersect with no bodies picked changes the bodies of the active
     // component that are shown, never a hidden one (#2464). The shown ones are kept as its
     // participants, so showing or hiding bodies later doesn't change the model. Not with
@@ -2589,6 +2599,7 @@ pub fn shown_scope_for(s: &Session, operation: Operation) -> Option<Vec<String>>
 
 fn shown_targets(s: &Session, mut bodies: Vec<&solidcraft_doc::ModelBody>, operation: Operation) -> Vec<String> {
     bodies.retain(|b| shown_solid(s, b));
+    super::manufacture_fixture_left_out::leave_out_fixtures(s, &mut bodies);
     // An automatic cut skips meshes when it has a solid to cut. With only meshes, keep the
     // target so the evaluator can name it and suggest Convert Mesh, as when all bodies are shown.
     if operation == Operation::Cut && bodies.iter().any(|b| !b.body.is_mesh()) {

@@ -577,3 +577,54 @@ fn a_drawing_of_the_plate_itself_draws_it() {
     assert_eq!(listed(json!({"source": {"occurrences": [[place]]}})), [(false, false), (true, true)]);
     assert_eq!(listed(json!({"hide_bodies": part})), [(false, false), (true, true)]);
 }
+
+/// A pocket cut in Design through the parts of an assembly, with no body named, takes no metal from
+/// a plate under them: its eye is off, so nobody would see it cut.
+#[test]
+fn a_cut_that_names_no_body_leaves_the_fixtures_alone() {
+    let (_dir, mut s, def) = job();
+    run(&mut s, "component.create", json!({"name": "Block"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    run(&mut s, "component.move_bodies", json!({"bodies": ["Part"], "component": "Block"}));
+    let setup = create(&mut s, &[plate("p", &def, 0.0)]);
+    let id = component(&s, &setup);
+    // What a person put inside the plate's component is workholding too.
+    run(&mut s, "component.activate", json!({"component": id}));
+    run(&mut s, "component.create", json!({"name": "Clamp"}));
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 5, "corner": [0, 0, 30], "body_name": "Strap"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    let fixtures = fixture_piece_bodies(&s);
+    assert!(fixtures.contains("Strap") && fixtures.len() == 2 && !fixtures.contains("Part"), "{fixtures:?}");
+    let volumes = |s: &Session| -> std::collections::BTreeMap<String, f64> {
+        let st = s.model.state();
+        st.bodies.iter().map(|b| (b.name.clone(), crate::kernel::measure(&b.body).unwrap().volume)).collect()
+    };
+    let before = volumes(&s);
+    let moved = |s: &Session| -> Vec<String> {
+        volumes(s).into_iter().filter(|(n, v)| before.get(n).is_none_or(|was| (was - v).abs() > 1e-6)).map(|(n, _)| n).collect()
+    };
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Pocket"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [20, 15], "radius": 5}));
+    run(&mut s, "sketch.finish", json!({}));
+    let cut = json!({"sketch": "Pocket", "operation": "cut", "distance": 200, "direction": "symmetric"});
+    let steps = s.undo.len();
+    for all in [false, true] {
+        let mut p = cut.clone();
+        p["all_bodies_touched"] = json!(all);
+        run(&mut s, "solid.extrude", p);
+        assert_eq!(moved(&s), ["Part"], "all bodies {all}");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.undo.len(), steps);
+    }
+    // With its eye on it is still a fixture.
+    let plate_body = fixtures.iter().find(|n| *n != "Strap").unwrap().clone();
+    run(&mut s, "browser.visibility", json!({"items": [plate_body], "visible": true}));
+    run(&mut s, "solid.extrude", cut.clone());
+    assert_eq!(moved(&s), ["Part"]);
+    run(&mut s, "edit.undo", json!({}));
+    // Named, it is cut.
+    let mut p = cut;
+    p["participants"] = json!([plate_body]);
+    run(&mut s, "solid.extrude", p);
+    assert_eq!(moved(&s), [plate_body]);
+}
