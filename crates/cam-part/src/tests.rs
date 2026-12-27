@@ -3779,9 +3779,10 @@ fn a_gouge_along_the_line_of_a_loose_corner_stays_red_and_a_clear_pass_there_cle
                     // The part with no facets takes most of a minute a pass there: asked once.
                     let alone = name.starts_with("from STEP") && loosely < 0.1 && at == CORNERS[1] && x[0] < 30.0;
                     let unsure = if x[0] > 30.0 { 2.7 * loosely } else { 0.0 };
-                    // A file's edges run to the corner where it states it: a tool that is clear of
-                    // the part there is further off than it is loose.
-                    let clear = if x[0] > 30.0 && loosely > 0.1 { loosely + clear } else { clear };
+                    // A file's edges run to the corner where it states it, so they end apart from
+                    // each other: a tool that is clear of the part there is further from that point,
+                    // which stands nearly half as far off the faces, than it is loose.
+                    let clear = if x[0] > 30.0 && loosely > 0.1 { 1.5 * loosely + clear } else { clear };
                     clean_then_red(
                         &name,
                         &body,
