@@ -124,7 +124,7 @@ impl Manufacture {
     }
 
     /// Follows design bodies renamed (`renames`: old name to new) in every setup: its part, stock and
-    /// fixture bodies, its zero, and the picks of its toolpaths. Whether anything named one of them.
+    /// fixture bodies, its zero, and the picks of its toolpaths and the fixtures they ignore. Whether anything named one of them.
     pub fn rename_bodies(&mut self, renames: &std::collections::HashMap<&str, &str>) -> bool {
         let mut any = false;
         for setup in &mut self.setups {
@@ -134,7 +134,13 @@ impl Manufacture {
             }
             match serde_json::from_value(saved) {
                 Ok(renamed) => {
-                    *setup = renamed;
+                    let fixtures = std::mem::replace(setup, renamed).fixture_bodies;
+                    // A toolpath ignores a fixture from the library by its id, which may read like a body.
+                    for name in setup.operations.iter_mut().flat_map(|op| &mut op.fixtures_ignored).filter(|n| fixtures.contains(n)) {
+                        if let Some(new) = renames.get(name.as_str()) {
+                            *name = new.to_string();
+                        }
+                    }
                     any = true;
                 }
                 Err(e) => log::warn!("setup {} doesn't follow a renamed body: {e}", setup.id),
