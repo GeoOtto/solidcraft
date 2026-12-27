@@ -211,9 +211,7 @@ impl Events {
 /// center.
 fn aside(cell: f64, radius: f64, from: f64, sure: bool, mut meets: impl FnMut(f64) -> bool) -> f64 {
     let fine = cell / 4.0;
-    // A part this wide has a line of the stock in it wherever it stands.
-    let least = cell * std::f64::consts::FRAC_1_SQRT_2 + 1e-6;
-    let (mut met, mut clear) = (from, radius - least);
+    let (mut met, mut clear) = (from, radius - least_radius(cell));
     if !(fine > 0.0 && clear > met) || meets(clear) {
         return f64::INFINITY;
     }
@@ -226,6 +224,11 @@ fn aside(cell: f64, radius: f64, from: f64, sure: bool, mut meets: impl FnMut(f6
         }
     }
     if sure { met } else { clear }
+}
+
+/// A part of the tool this wide has a line of the stock in it wherever it stands.
+fn least_radius(cell: f64) -> f64 {
+    cell * std::f64::consts::FRAC_1_SQRT_2 + 1e-6
 }
 
 /// Whether move `m` of `toolpath` is a rapid.
@@ -490,6 +493,7 @@ pub(crate) fn simulate_asked(
     let cut_radius = cutter.max_radius(|k| k == ToolPart::Flutes);
     let cell = stock.cell();
     let radii = PARTS.map(|q| cutter.max_radius(|k| k == q));
+    let straight = PARTS.map(|q| q != ToolPart::Flutes && cutter.straight_sided(q));
     let narrow: Vec<bool> = PARTS.iter().map(|&q| cutter.max_radius(|k| k == q) <= cut_radius + 1e-9).collect();
     // Where a cut has been, against the setup's first stock: this run's columns as they are at
     // each pose, a strip's own and the few rows past its edges ([`OwnCuts`]).
@@ -647,7 +651,20 @@ pub(crate) fn simulate_asked(
                     for i in from..=to {
                         let pose = at(i);
                         let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
-                        if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner, first_stock) {
+                        let key = (span.move_index, span.rapid, p);
+                        // Only what reaches further in than the move's poses so far is looked for.
+                        let so_far = found.get(&key).map_or(0.0, |h| h.aside);
+                        // How far in from its side a shank or holder is comes with the first look at a
+                        // tool standing straight up; one that leans is asked for again below.
+                        let look = if upright && straight.get(p).copied().unwrap_or(false) && so_far < f64::INFINITY {
+                            strip
+                                .overlap_and_reach(&cutter, pose.tip, part, inner, first_stock)
+                                .map(|(depth, clear, reach)| (depth, clear, Some(reach)))
+                        } else {
+                            let look = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner, first_stock);
+                            look.map(|(depth, clear)| (depth, clear, None))
+                        };
+                        if let Some((depth, inner_clear, reach)) = look {
                             let within = inner.is_some() && inner_clear;
                             // Asked only where it can count: a narrow part on a feed move, within.
                             let own = within
@@ -662,13 +679,12 @@ pub(crate) fn simulate_asked(
                                 Some(o) if within => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
                                 _ => Skin::default(),
                             };
-                            let key = (span.move_index, span.rapid, p);
-                            // Only what reaches further in than the move's poses so far is looked for.
-                            let so_far = found.get(&key).map_or(0.0, |h| h.aside);
                             let aside = if part == ToolPart::Flutes {
                                 f64::INFINITY
                             } else if within || so_far == f64::INFINITY {
                                 so_far
+                            } else if let Some(reach) = reach {
+                                if reach < radii.get(p).copied().unwrap_or(0.0) - least_radius(cell) { so_far.max(reach) } else { f64::INFINITY }
                             } else {
                                 let mut meets = |by: f64| {
                                     let less = cutter.part_narrowed(part, by);

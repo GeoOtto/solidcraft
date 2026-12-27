@@ -294,6 +294,34 @@ impl Cutter {
         Some(Cutter { tool: self.tool.clone(), pieces, bottom: BottomOnce::default(), flute_length: self.flute_length })
     }
 
+    /// Whether its `part` is made of cylinders and cones only, so that [`Cutter::reach_in`] says all
+    /// of how far in material comes.
+    pub(crate) fn straight_sided(&self, part: ToolPart) -> bool {
+        self.pieces.iter().all(|(p, piece)| *p != part || matches!(piece, Piece::Frustum { .. }))
+    }
+
+    /// How far in from the side of its pieces `part` accepts the material `col` (heights) of a line
+    /// comes that stands `away` from the axis of the tool upright at the height `tip`: the most the
+    /// pieces can be made less all round and still meet some of it; 0 where it meets none. Round
+    /// pieces are passed over ([`Cutter::straight_sided`]).
+    pub(crate) fn reach_in(&self, away: f64, tip: f64, col: &[(f64, f64)], part: impl Fn(ToolPart) -> bool) -> f64 {
+        let mut most = 0.0_f64;
+        for (_, piece) in self.pieces.iter().filter(|(p, _)| part(*p)) {
+            let Piece::Frustum { h0, h1, r0, r1 } = *piece else { continue };
+            if r0.max(r1) - away <= most {
+                continue;
+            }
+            for &(from, to) in col {
+                let (a, b) = ((from - tip).max(h0), (to - tip).min(h1));
+                // As the overlap counts it: a touch is none.
+                if b - a > 1e-9 {
+                    most = most.max(piece.radius_at(a).max(piece.radius_at(b)) - away);
+                }
+            }
+        }
+        most
+    }
+
     /// Its `part` alone, `by` less all round and as long as it was; `None` when nothing is left of
     /// it, and for a round piece, which has no side to be less at.
     pub(crate) fn part_narrowed(&self, part: ToolPart, by: f64) -> Option<Cutter> {

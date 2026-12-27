@@ -624,7 +624,7 @@ impl DexelStock {
     /// any column, mm, or `None` when they are clear.
     #[must_use]
     pub fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
-        overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None, None, None).map(|(depth, _)| depth)
+        overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None, None, None, None).map(|(depth, _)| depth)
     }
 }
 
@@ -809,7 +809,8 @@ fn met(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<(f64, f64)> {
 /// a pose: the longest overlap of any column, and whether `inner` (a smaller tool at the same
 /// pose) is clear of the material in every column the tool overlaps (`true` without one). `tops`,
 /// those columns' own, passes over the tiles that lie below the pieces. Material `first` says was
-/// never there does not count for `inner`.
+/// never there does not count for `inner`. `reach`, for a tool standing straight up, is raised to
+/// how far in from its side the material comes ([`Cutter::reach_in`]).
 #[allow(clippy::too_many_arguments)]
 fn overlap_in(
     g: &Layout,
@@ -822,6 +823,7 @@ fn overlap_in(
     inner: Option<&Cutter>,
     first: Option<First<'_>>,
     mut tops: Option<&mut Tops>,
+    mut reach: Option<&mut f64>,
 ) -> Option<(f64, bool)> {
     let low = cutter.lowest_z(tip, axis, part)?;
     if low >= g.top {
@@ -863,6 +865,13 @@ fn overlap_in(
             joined(&mut cut);
             let Some(o) = longest(&cut, col) else { continue };
             deepest = Some(deepest.map_or(o, |d| d.max(o)));
+            if let Some(reach) = reach.as_deref_mut() {
+                // Only a column nearer the axis than the furthest in so far can be further in.
+                let (away, left) = ((x - tip.x).powi(2) + (y - tip.y).powi(2), band.radius - *reach);
+                if away < left * left {
+                    *reach = reach.max(cutter.reach_in(away.sqrt(), tip.z, col, part));
+                }
+            }
             if inner_clear && let Some(c) = inner {
                 c.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut_inner);
                 if let Some(top) = first.and_then(|f| f.real_top(i, j)) {
@@ -1021,7 +1030,7 @@ impl StripCopy {
     /// Whether, and how deep, the pieces `part` accepts overlapped this material at a pose: as
     /// [`Strip::overlap`].
     pub(crate) fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
-        overlap_in(&self.g, self.j0, &self.columns, cutter, tip, axis, part, None, None, None).map(|(depth, _)| depth)
+        overlap_in(&self.g, self.j0, &self.columns, cutter, tip, axis, part, None, None, None, None).map(|(depth, _)| depth)
     }
 }
 
@@ -1526,7 +1535,22 @@ impl Strip<'_> {
         inner: Option<&Cutter>,
         first: Option<First<'_>>,
     ) -> Option<(f64, bool)> {
-        overlap_in(&self.g, self.j0, self.columns, cutter, tip, axis, part, inner, first, self.tops.as_mut())
+        overlap_in(&self.g, self.j0, self.columns, cutter, tip, axis, part, inner, first, self.tops.as_mut(), None)
+    }
+
+    /// [`Strip::overlap`], and how far in from its side ([`Cutter::reach_in`]) the material comes into
+    /// `part` of the upright `cutter` at `tip`: found on the columns looked at anyway.
+    pub(crate) fn overlap_and_reach(
+        &mut self,
+        cutter: &Cutter,
+        tip: Vec3,
+        part: ToolPart,
+        inner: Option<&Cutter>,
+        first: Option<First<'_>>,
+    ) -> Option<(f64, bool, f64)> {
+        let mut reach = 0.0;
+        let met = overlap_in(&self.g, self.j0, self.columns, cutter, tip, Vec3::Z, |q| q == part, inner, first, self.tops.as_mut(), Some(&mut reach));
+        met.map(|(depth, clear)| (depth, clear, reach))
     }
 }
 
@@ -2223,7 +2247,7 @@ mod column_tests {
             made(ToolKind::BallEndMill, 6.35, 3.175, 6.0, 12.0, 6.35),
             made(ToolKind::FlatEndMill, 12.7, 0.0, 5.0, 11.0, 12.7),
         ];
-        let (mut met, mut clear) = (0, 0);
+        let (mut met, mut clear, mut sides) = (0, 0, 0);
         for cutter in &tools {
             let inner = cutter.shrunk(0.3, |k| k != ToolPart::Holder).unwrap();
             for axis in [Vec3::Z, Vec3::new(0.3, 0.2, 1.0).normalized().unwrap(), Vec3::new(1e-8, 0.0, 1.0), -Vec3::Z] {
@@ -2246,9 +2270,24 @@ mod column_tests {
                     at = to;
                     for tip in [to, Vec3::new(next(0.0, 70.0), next(0.0, 45.0), z(next(4.0, 21.0)))] {
                         for part in [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holder] {
-                            let every = overlap_in(&g, 7, strip.columns, cutter, tip, axis, |q| q == part, Some(&inner), None, None);
+                            let every = overlap_in(&g, 7, strip.columns, cutter, tip, axis, |q| q == part, Some(&inner), None, None, None);
                             let quick = strip.overlap(cutter, tip, axis, |q| q == part, Some(&inner), None);
                             assert_eq!(quick.map(|(d, c)| (d.to_bits(), c)), every.map(|(d, c)| (d.to_bits(), c)), "{part:?} at {tip:?} along {axis:?}");
+                            // How far in its side is, read off the same look: a part less by a hair
+                            // under that still meets some of the stock, by a hair over it none.
+                            if part != ToolPart::Flutes && axis == Vec3::Z && cutter.straight_sided(part) {
+                                let look = strip.overlap_and_reach(cutter, tip, part, Some(&inner), None);
+                                assert_eq!(look.map(|(d, c, _)| (d.to_bits(), c)), every.map(|(d, c)| (d.to_bits(), c)), "{part:?} at {tip:?}");
+                                let mut meets = |by: f64| {
+                                    let less = cutter.part_narrowed(part, by);
+                                    less.is_some_and(|c| strip.overlap(&c, tip, axis, |_| true, None, None).is_some())
+                                };
+                                // Less by more than its narrow end is wide, a cone's slope is not its own.
+                                if let Some((_, _, by)) = look.filter(|l| l.2 < 9.0) {
+                                    assert!((by < 1e-6 || meets(by - 1e-6)) && !meets(by + 1e-6), "{by} in, {part:?} at {tip:?}");
+                                    sides += 1;
+                                }
+                            }
                             if every.is_some() { met += 1 } else { clear += 1 }
                         }
                     }
@@ -2260,7 +2299,7 @@ mod column_tests {
                 }
             }
         }
-        assert!(met > 500 && clear > 500, "{met} touched, {clear} clear");
+        assert!(met > 500 && clear > 500 && sides > 100, "{met} touched, {clear} clear, {sides} with a side");
     }
 
     /// A stretch passed over whole ([`Strip::clear_along`]) holds no pose that touches: along
