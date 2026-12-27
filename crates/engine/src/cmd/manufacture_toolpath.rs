@@ -2610,7 +2610,7 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
             continue;
         }
         seen.push(name);
-        // One gone from the design is said for every strategy ([`parts_gone`]).
+        // One gone from the design is said for every strategy ([`bodies_gone`]).
         let Some(b) = st.body(name) else { continue };
         let read = if b.body.is_mesh() { Err("it is a mesh".to_string()) } else { prisms(frame, b, ObstacleKind::Part) };
         match read {
@@ -2627,10 +2627,11 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
     (parts, findings)
 }
 
-/// One red line for each part body of `setup` that is not in the design (deleted, or back under another
-/// name), whatever `op` is: nothing keeps the tool out of it. None for a Manual NC entry, which cuts
+/// One red line for each part body and fixture body of `setup` that is not in the design (deleted, or
+/// back under another name), whatever `op` is: nothing keeps the tool out of it. None for a fixture `op`
+/// ignores anyway, nor for a Manual NC entry, which cuts
 /// nothing, nor where no toolpath was made, which says why itself.
-fn parts_gone(st: &ModelState, setup: &Setup, op: &Operation, made: &Toolpath) -> Vec<Finding> {
+fn bodies_gone(st: &ModelState, setup: &Setup, op: &Operation, made: &Toolpath) -> Vec<Finding> {
     if solidcraft_doc::manufacture::is_manual_nc(op) || made.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
         return Vec::new();
     }
@@ -2640,7 +2641,14 @@ fn parts_gone(st: &ModelState, setup: &Setup, op: &Operation, made: &Toolpath) -
         let why = format!("{name}, a part body of this setup, is no longer in the design, so the tool was not kept out of it");
         Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.clone(), why } }
     };
-    gone.into_iter().map(line).collect()
+    let said = |name: &String| made.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == name));
+    let left_out = |name: &String| op.fixtures_ignored.contains(name) || setup.part_bodies.contains(name);
+    let fixtures: BTreeSet<&String> = setup.fixture_bodies.iter().filter(|n| st.body(n).is_none() && !left_out(n) && !said(n)).collect();
+    let fixture = |name: &String| {
+        let reason = "it is no longer in the design".to_string();
+        Finding { at: [0.0; 3], kind: FindingKind::FixtureUnchecked { fixture: name.clone(), reason } }
+    };
+    gone.into_iter().map(line).chain(fixtures.into_iter().map(fixture)).collect()
 }
 
 /// How many heights a sloped or curved stretch of a picked body is read at between two of its
@@ -6371,7 +6379,7 @@ fn make_and_keep(
     let raw = if bodies_read.is_none() {
         used.extend(super::manufacture_heights::bodies_read(op));
         used.extend(setup.stock.bodies());
-        let gone = parts_gone(st, setup, op, &raw);
+        let gone = bodies_gone(st, setup, op, &raw);
         if unresolved.is_empty() && gone.is_empty() {
             raw
         } else {

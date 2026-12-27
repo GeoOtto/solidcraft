@@ -4516,6 +4516,20 @@ fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_igno
     let found = blocked(&mut s);
     assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
+    // Renamed, it is still ignored.
+    run(&mut s, "body.rename", json!({"body": "Clamp", "name": "Strap"}));
+    assert_eq!(s.doc.manufacture.setups[0].operations[0].fixtures_ignored, ["Strap"]);
+    let found = blocked(&mut s);
+    assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Strap is ignored"))), "{found:?}");
+    // Gone from the design, it is a red line, but not where it is ignored anyway.
+    let gone = |found: &[Finding]| {
+        let of = |f: &&Finding| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, reason } if fixture == "Strap" && reason.contains("no body of that name"));
+        found.iter().filter(of).count()
+    };
+    run(&mut s, "solid.remove", json!({"bodies": ["Strap"]}));
+    assert_eq!(gone(&blocked(&mut s)), 0);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "fixtures_ignored": []}));
+    assert_eq!(gone(&blocked(&mut s)), 1);
 }
 
 /// A renamed body stays the setup's part, with the same toolpath and the same pick, and undo brings
