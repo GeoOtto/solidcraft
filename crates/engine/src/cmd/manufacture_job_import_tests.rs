@@ -1098,7 +1098,7 @@ fn imported_3d_finishes_keep_their_faces_slopes_and_boundary() {
                 "typed",
                 "em",
                 moves.clone(),
-                block("parallel3d", json!({"angle": 90, "direction": "both", "picks": {"boundary": held(false, "inside")}})),
+                block("parallel3d", json!({"angle": 90, "cusp": 0.02, "direction": "both", "picks": {"boundary": held(false, "inside")}})),
                 None,
             ),
             ("walls", "em", moves.clone(), block("contour3d", json!({"slope_from": 50, "spiral": true})), None),
@@ -1125,12 +1125,13 @@ fn imported_3d_finishes_keep_their_faces_slopes_and_boundary() {
     assert!((width(&boundary) - 40.0).abs() < 1e-6 && !gaps.contains("pass angle") && gaps.contains("cut direction"), "{gaps}");
     let (Strategy::Parallel3d { faces, angle, boundary, boundary_by, direction, .. }, gaps) = of("typed") else { panic!() };
     assert_eq!((faces.len(), degrees(angle), boundary_by, direction), (0, 90.0, BoundaryBy::Center, CutDirection::Both));
-    assert!((width(&boundary) - 30.0).abs() < 1e-6 && !gaps.contains("cut direction"), "{gaps}");
+    assert!((width(&boundary) - 30.0).abs() < 1e-6 && !gaps.contains("cut direction") && gaps.contains("ridge height"), "{gaps}");
     let (Strategy::Contour3d { slope, slope_to, spiral, boundary, .. }, gaps) = of("walls") else { panic!() };
     assert_eq!((degrees(slope), degrees(slope_to), spiral, boundary), (50.0, 90.0, true, Boundary3d::Stock));
     assert!(gaps.contains("boundary") && !gaps.contains("step-over"), "{gaps}");
-    let (Strategy::SteepShallow3d { slope, slope_from, cusp, shallow_angle, .. }, _) = of("both") else { panic!() };
+    let (Strategy::SteepShallow3d { slope, slope_from, cusp, shallow_angle, .. }, gaps) = of("both") else { panic!() };
     assert_eq!((degrees(slope), degrees(slope_from), cusp, shallow_angle), (45.0, 5.0, Some(0.01), None));
+    assert!(gaps.contains("straight shallow rows and their angle") && !gaps.contains("ridge height"), "{gaps}");
 }
 
 /// A blend comes in with its faces and the curves it ran between, switched off as a flow is. A
@@ -1233,6 +1234,38 @@ fn an_imported_contour_keeps_its_passes_and_finds_an_edge_given_as_points() {
     assert_eq!(["passes", "full", "stock"].map(again), [false, false, true]);
     assert_eq!(["passes", "full", "stock"].map(|n| gaps(n).contains("take the stock into account")), [true, false, false], "{}", gaps("passes"));
     assert!(!gaps("passes").contains("not on this model") && gaps("bowed").contains("1 of 4 picked curves"), "{} {}", gaps("passes"), gaps("bowed"));
+}
+
+/// Which way a contour cut is read beside its edge: a way in and out far longer than the edge, one
+/// that turns back on itself too, doesn't make it one cut both ways.
+#[test]
+fn long_ways_in_and_out_of_a_short_edge_do_not_read_as_cutting_both_ways() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    // A tongue 6 mm wide at the plate's end.
+    for y in [0, 23] {
+        run(&mut s, "solid.box", json!({"length": 10, "width": 17, "height": 20, "corner": [50, y, 0], "operation": "cut", "targets": ["Part"]}));
+    }
+    let edge = json!([{"kind": "line", "from": [60, 17, 20], "to": [60, 23, 20]}]);
+    let through = |points: &[[f64; 2]]| {
+        let mut moves = vec![mv("rapid", [points[0][0], points[0][1], 30.0], 0.0)];
+        moves.extend(points.iter().map(|p| mv("linear", [p[0], p[1], 10.0], 600.0)));
+        Value::Array(moves)
+    };
+    let straight = through(&[[65.0, 63.0], [65.0, -23.0]]);
+    let back = through(&[[72.0, 30.0], [72.0, 44.0], [65.0, 44.0], [65.0, -4.0], [72.0, -4.0], [72.0, 10.0]]);
+    let there_and_back = through(&[[65.0, 63.0], [65.0, -23.0], [65.0, 63.0]]);
+    editable_of(
+        &mut s,
+        vec![
+            ("straight", "em", straight, contour_block(20.0, 10.0, edge.clone()), None),
+            ("back", "em", back, contour_block(20.0, 10.0, edge.clone()), None),
+            ("both", "em", there_and_back, contour_block(20.0, 10.0, edge), None),
+        ],
+    );
+    let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+    let both = |name: &str| ops.iter().find(|o| o.name == format!("{name} name")).unwrap().both_ways;
+    assert_eq!(["straight", "back", "both"].map(both), [false, false, true]);
 }
 
 /// A trace follows the part's own edges, and a sketch made of the lines that are none.

@@ -1,6 +1,6 @@
 //! An imported trace: its picks found on the part's edges, and a sketch made of the rest.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use solidcraft_cam_import::PickCurve;
 use solidcraft_doc::ModelState;
@@ -8,7 +8,7 @@ use solidcraft_doc::manufacture::model::{Move, Operation, Passes, Setup, SketchC
 use solidcraft_kernel_api::{Vec2, Vec3};
 use solidcraft_sketch::{CurveKind, Sketch, SketchError};
 
-use super::{CutPlaces, ELSEWHERE, MATCH_TOL, ONLY_PART, P, SIDE_TOL, TOO_BIG, distance, len, match_edges, samples, sub, vec3};
+use super::{CutPlaces, ELSEWHERE, MATCH_TOL, ONLY_PART, P, SIDE_TOL, TOO_BIG, distance, edges_of_each, len, samples, sub, vec3};
 use crate::cmd::manufacture_toolpath::Frame;
 
 /// Cuts times lines looked at, at most.
@@ -51,12 +51,12 @@ pub(super) fn trace(
         runs_on_lines(&frame, tool, &CutPlaces::of(moves, tool, Some(low))?, picks, &points, most)?;
     }
     let (mut curves, mut drawn) = (Vec::new(), Vec::new());
-    for pick in picks {
-        let (found, unmatched) = match_edges(st, &setup.part_bodies, std::slice::from_ref(pick));
-        if unmatched > 0 || found.is_empty() {
+    let mut held = HashSet::new();
+    for (pick, found) in picks.iter().zip(edges_of_each(st, &setup.part_bodies, picks)) {
+        if found.is_empty() {
             drawn.push(pick);
         } else {
-            curves.extend(found.into_iter().filter(|e| !curves.contains(e)).collect::<Vec<_>>());
+            curves.extend(found.into_iter().filter(|e| held.insert(e.clone())));
         }
     }
     let sketch = if drawn.is_empty() { None } else { Some(sketch_of(&frame, &drawn, most)?) };

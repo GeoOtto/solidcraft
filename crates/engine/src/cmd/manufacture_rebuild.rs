@@ -420,6 +420,60 @@ fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<
     (refs, covered.iter().filter(|c| !c.iter().all(|h| *h)).count())
 }
 
+/// The edges of `bodies` that lie on each one of `picks`, where they cover it from end to end; none
+/// where they don't. Each edge is read once, however many picks there are.
+fn edges_of_each(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> Vec<Vec<String>> {
+    let points: Vec<Vec<P>> = picks.iter().map(samples).collect();
+    let boxes: Vec<(P, P)> = picks.iter().zip(&points).map(|(c, p)| box_of(c, p)).collect();
+    let mut found = vec![Vec::new(); picks.len()];
+    let mut covered: Vec<Vec<bool>> = points.iter().map(|p| vec![false; p.len()]).collect();
+    for name in bodies {
+        let Some(b) = st.body(name) else { continue };
+        let names = solidcraft_doc::naming::edge_names(b);
+        let mut on: Vec<Vec<usize>> = vec![Vec::new(); picks.len()];
+        for e in 0..b.body.edge_count() {
+            let Some(curve) = b.body.edge_curve(e) else { continue };
+            let [t0, t1] = curve.interval();
+            let n = CURVE_SAMPLES - 1;
+            let Some(read) = (0..=n).map(|i| curve.point(t0 + (t1 - t0) * i as f64 / n as f64).map(of)).collect::<Option<Vec<P>>>() else { continue };
+            for (k, c) in picks.iter().enumerate() {
+                let (lo, hi) = boxes[k];
+                if read.iter().all(|q| (0..3).all(|i| (lo[i]..=hi[i]).contains(&q[i])) && distance(*q, c) <= MATCH_TOL) {
+                    on[k].push(e);
+                }
+            }
+        }
+        for (k, on) in on.iter().enumerate().filter(|(_, on)| !on.is_empty()) {
+            found[k].extend(on.iter().filter_map(|e| names.get(*e)).map(|n| format_geometry_ref(name, n)));
+            if let Ok(near) = b.body.closest_to_points(&[], on, &points[k]) {
+                for (hit, n) in covered[k].iter_mut().zip(near) {
+                    *hit |= n.is_some_and(|n| n.distance <= MATCH_TOL);
+                }
+            }
+        }
+    }
+    for (found, covered) in found.iter_mut().zip(covered) {
+        if !covered.into_iter().all(|h| h) {
+            found.clear();
+        }
+    }
+    found
+}
+
+/// The box round pick `c`, whose samples are `points`, with room for [`MATCH_TOL`].
+fn box_of(c: &PickCurve, points: &[P]) -> (P, P) {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in points {
+        lo = std::array::from_fn(|i| lo[i].min(p[i]));
+        hi = std::array::from_fn(|i| hi[i].max(p[i]));
+    }
+    if let PickCurve::Arc { from, center, .. } = *c {
+        let r = len(sub(from, center));
+        (lo, hi) = (center.map(|v| v - r), center.map(|v| v + r));
+    }
+    (lo.map(|v| v - 2.0 * MATCH_TOL), hi.map(|v| v + 2.0 * MATCH_TOL))
+}
+
 /// One closed loop of a contour as the engine cuts it ([`manufacture_toolpath::edge_loops`]):
 /// lines and arcs in the operation's XY plane.
 struct LoopShape {
@@ -538,7 +592,7 @@ fn cut_way(frame: &manufacture_toolpath::Frame, picks: &[PickCurve], tool: &Tool
     let [mut climb, mut conventional] = [0.0; 2];
     for w in points.windows(2) {
         let run = sub(w[1], w[0]);
-        let flat = run[0].hypot(run[1]);
+        let flat = run[0].det_hypot(run[1]);
         // Two places further apart than a step have a rapid between them.
         if flat < MATCH_TOL || len(run) > radius * (1.0 + 1e-6) {
             continue;
@@ -552,7 +606,7 @@ fn cut_way(frame: &manufacture_toolpath::Frame, picks: &[PickCurve], tool: &Tool
             let long = dx * dx + dy * dy;
             let along = if long > 0.0 { (((x - seg[0][0]) * dx + (y - seg[0][1]) * dy) / long).clamp(0.0, 1.0) } else { 0.0 };
             let (vx, vy) = (seg[0][0] + along * dx - x, seg[0][1] + along * dy - y);
-            let d = vx.hypot(vy);
+            let d = vx.det_hypot(vy);
             if d > 0.2 * radius && (tx * vx + ty * vy).abs() < 0.2 * d {
                 let side = &mut near[usize::from(tx * vy - ty * vx < 0.0)];
                 *side = side.min(d);
@@ -2255,6 +2309,12 @@ pub(super) fn rebuild(
                 Default::default()
             });
             let [slope_from, slope_to] = r.slopes;
+            if r.kind == RebuildKind::Parallel3d && r.cusp.is_some() {
+                gaps.push("its rows were set by the ridge height they leave, and Millmold's Parallel goes by step-over: check it".into());
+            }
+            if r.kind == RebuildKind::SteepShallow3d && r.angle.is_none() {
+                defaults.push("straight shallow rows and their angle");
+            }
             match r.kind {
                 RebuildKind::Parallel3d => Strategy::Parallel3d {
                     faces,
@@ -2442,7 +2502,7 @@ fn rows_along(moves: &[Move]) -> Option<f64> {
     let mut whole = 0.0;
     for w in moves.windows(2).filter(|w| !matches!(w[1].kind, MoveKind::Rapid)) {
         let (dx, dy) = (w[1].to[0] - w[0].to[0], w[1].to[1] - w[0].to[1]);
-        let run = dx.hypot(dy);
+        let run = dx.det_hypot(dy);
         if !run.is_finite() || run < MATCH_TOL {
             continue;
         }
@@ -2459,7 +2519,7 @@ fn rows_along(moves: &[Move]) -> Option<f64> {
             [sum[0] + s[0], sum[1] + s[1]]
         })
     };
-    let size = |v: &[f64; 2]| v[0].hypot(v[1]);
+    let size = |v: &[f64; 2]| v[0].det_hypot(v[1]);
     let best = (0..SLOTS).map(about).max_by(|a, b| size(a).total_cmp(&size(b)))?;
     (size(&best) > 0.5 * whole).then(|| (0.5 * best[1].det_atan2(best[0])).rem_euclid(PI))
 }

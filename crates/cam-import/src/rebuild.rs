@@ -687,8 +687,10 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
     if r.kind == RebuildKind::Chamfer2d && chamfer_width.is_none() {
         return Err("its chamfer gives no chamfer_width".into());
     }
-    if [r.slope_from, r.slope_to, r.steep_angle].iter().flatten().any(|d| !(0.0..=90.0).contains(d)) {
-        return Err("its slope limits must be 0 to 90 degrees".into());
+    for (what, degrees) in [("slope limits", r.slope_from), ("slope limits", r.slope_to), ("steep angle", r.steep_angle)] {
+        if degrees.is_some_and(|d| !(0.0..=90.0).contains(&d)) {
+            return Err(format!("its {what} must be 0 to 90 degrees"));
+        }
     }
     let slope_limits = r.slope_from.is_some_and(|d| d > 0.0) || r.slope_to.is_some_and(|d| d < 90.0);
     let slopes = [r.slope_from.unwrap_or(0.0).to_radians(), r.slope_to.unwrap_or(90.0).to_radians()];
