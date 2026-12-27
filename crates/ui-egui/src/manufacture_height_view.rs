@@ -134,7 +134,7 @@ const START_POINTS: f32 = 3.0;
 
 /// A height a drag snaps to.
 #[derive(Clone, Debug, PartialEq)]
-struct Snap {
+pub(crate) struct Snap {
     /// mm along the tool axis.
     z: f64,
     /// What it is, as the view names it.
@@ -183,7 +183,7 @@ pub(crate) fn drag_settled() -> bool {
 /// Where a dragged value lands: on a snap height within [`SNAP_POINTS`] of it, else rounded to the
 /// finest step of the design's unit that is at least [`STEP_POINTS`] long on the screen. `per_mm`
 /// is screen points per mm along the tool axis. Which of `snaps` it landed on comes with it.
-fn settle(raw: f64, per_mm: f64, snaps: &[Snap], inch: bool) -> (f64, Option<usize>) {
+pub(crate) fn settle(raw: f64, per_mm: f64, snaps: &[Snap], inch: bool) -> (f64, Option<usize>) {
     if !(per_mm.is_finite() && per_mm > 0.0) {
         return (raw, None);
     }

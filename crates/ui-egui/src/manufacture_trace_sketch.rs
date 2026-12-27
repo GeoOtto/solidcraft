@@ -67,9 +67,14 @@ fn curves(st: &ModelState, sketch: u64, id: Option<&str>) -> Vec<Sel> {
     solved.sketch.curves.iter().filter(|c| wanted(c)).map(|c| Sel::ExternalSketchCurve { sketch, id: c.id.clone() }).collect()
 }
 
+/// Whether the form takes sketch lines: a trace follows them, a sketch boundary stays in them.
+fn follows(form: &OperationForm) -> bool {
+    form.strategy == StrategyChoice::Trace || crate::manufacture_boundary_form::sketched(form)
+}
+
 /// Builds the rows again when the design or the picks changed.
 pub(crate) fn refresh(app: &SolveApp, form: &mut OperationForm) {
-    if form.strategy != StrategyChoice::Trace {
+    if !follows(form) {
         if form.sketch_rows.built_from.is_some() {
             form.sketch_rows = Rows::default();
         }
@@ -102,7 +107,7 @@ pub(crate) fn refresh(app: &SolveApp, form: &mut OperationForm) {
 /// Takes the sketch curves among what was clicked into a Trace, or out when picked already. Whether
 /// that was all that was clicked.
 pub(crate) fn take(app: &SolveApp, form: &mut OperationForm) -> bool {
-    if form.strategy != StrategyChoice::Trace {
+    if !follows(form) {
         return false;
     }
     let mut others = false;

@@ -869,12 +869,11 @@ pub struct OperationForm {
     pub blend_band: String,
     /// Where the tool's centre may go: 0 the part's outline grown by a tool width (a new
     /// operation's choice, George 2026-12-08), 1 the stock outline, 2 the silhouette of
-    /// `boundary_faces`, 3 a drawn region read back (kept as saved; the form draws none yet).
+    /// `boundary_faces`, 3 all the way around, 4 a drawn region read back (kept as saved), and from 5
+    /// the ones of `manufacture_boundary_form`.
     pub boundary: usize,
     pub boundary_faces: Vec<String>,
     pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
-    /// The box, circle, chain or sketch a saved operation is held in (choice 4), kept as saved.
-    pub boundary_picks: Option<Boundary3d>,
     /// What a drawn boundary holds: the tool's center, or where it touches the part.
     pub boundary_by: BoundaryBy,
     /// The slopes a 3D finish cuts, from flat: a 3D contour starts at its steep angle instead.
@@ -882,6 +881,8 @@ pub struct OperationForm {
     pub slope_to: String,
     /// Steep and Shallow: how the passes over the shallow areas run.
     pub shallow_passes: ShallowPasses,
+    /// The box, circle, chain or sketch the tool stays in, when `boundary` is one of those.
+    pub(crate) limit: crate::manufacture_boundary_form::Limit,
     pub groups: Vec<GroupForm>,
     /// Probing: the type (index into [`PROBE_KINDS`]), the overtravel and clearance (lengths),
     /// the feed (per minute, as the other feeds), and whether the stock box is measured.
@@ -1031,13 +1032,15 @@ pub struct Filled {
     pub rough_passes: Option<String>,
     /// A new trace's depth below its line.
     pub axial_offset: Option<String>,
+    /// The Offset of a box, circle, chain or sketch boundary.
+    pub limit_offset: Option<String>,
 }
 
 /// The boxes that follow a source as they stood before the rows were drawn
 /// ([`OperationForm::keep_typed`]).
 struct Followers {
     of: (String, StrategyChoice),
-    held: [Option<String>; 24],
+    held: [Option<String>; 25],
 }
 
 /// What the picked flat faces say of where a pocket or 2D adaptive starts, mm in the form's frame.
@@ -1090,7 +1093,7 @@ fn refill(field: &mut String, last: &mut Option<String>, value: String) {
 /// Put `value` in `field` when the field is blank or still holds what the form put there last
 /// (George, 2026-12-17: "Nothing should default to be blank"); a typed value stays. While someone
 /// is `typing`, a blank field is left blank: it may be the one being typed in.
-fn drive(field: &mut String, last: &mut Option<String>, value: String, typing: bool) {
+pub(crate) fn drive(field: &mut String, last: &mut Option<String>, value: String, typing: bool) {
     if (field.trim().is_empty() && !typing) || last.as_deref() == Some(field.as_str()) {
         field.clone_from(&value);
         *last = Some(value);
@@ -1420,11 +1423,11 @@ impl OperationForm {
             boundary: 0,
             boundary_faces: Vec::new(),
             boundary_region: None,
-            boundary_picks: None,
             boundary_by: BoundaryBy::Contact,
             slope_from: "0 deg".into(),
             slope_to: "90 deg".into(),
             shallow_passes: ShallowPasses::Straight,
+            limit: Default::default(),
             groups: Vec::new(),
             probe_kind: if strategy == StrategyChoice::ProbeGeometry { SIZE_KIND } else { 0 },
             probe_kind_picked: None,
@@ -2033,9 +2036,8 @@ impl OperationForm {
             Boundary3d::Faces { faces } => (2, faces.clone(), None),
             Boundary3d::Around => (3, Vec::new(), None),
             Boundary3d::Region { loops } => (4, Vec::new(), Some(loops.clone())),
-            Boundary3d::Box { .. } | Boundary3d::Circle { .. } | Boundary3d::Chain { .. } | Boundary3d::Sketch { .. } => (4, Vec::new(), None),
+            made => (crate::manufacture_boundary_form::read_saved(doc, self, made).unwrap_or(0), Vec::new(), None),
         };
-        self.boundary_picks = (self.boundary == 4 && self.boundary_region.is_none()).then(|| boundary.clone());
         self.groups = surfaces
             .iter()
             .map(|g| {
@@ -2468,7 +2470,7 @@ impl OperationForm {
     }
 
     /// Every box that follows a source, with what it holds and what the form last put in it.
-    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 24] {
+    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 25] {
         let spacing = if self.is_adaptive() { &self.optimal_load } else { &self.stepover };
         let [rpm, cutting, plunge, stepdown, across] = &mut self.shop_filled;
         let f = &mut self.filled;
@@ -2497,6 +2499,7 @@ impl OperationForm {
             (&self.teeth_per_step, &mut f.teeth_per_step),
             (&self.rough_passes, &mut f.rough_passes),
             (&self.axial_offset, &mut f.axial_offset),
+            (&self.limit.offset, &mut f.limit_offset),
         ]
     }
 
@@ -2535,6 +2538,7 @@ impl OperationForm {
             drive(&mut self.radial_stock, &mut self.filled.radial_stock, shown(leaves), typing);
             drive(&mut self.axial_stock, &mut self.filled.axial_stock, shown(leaves), typing);
         }
+        crate::manufacture_boundary_form::follow_offset(doc, self, typing);
         self.take_clear(doc, typing);
         if let Some(top) = self.top_by_stock(doc) {
             drive(&mut self.top, &mut self.filled.top, shown(top), typing);
@@ -3642,13 +3646,13 @@ impl OperationForm {
         };
         let tolerance = len(&self.tolerance, tr!("ui.cam_op_tolerance"))?;
         let boundary = match (self.boundary, &self.boundary_region) {
-            _ if self.boundary >= 4 && self.boundary_picks.is_some() => self.boundary_picks.clone().unwrap_or_default(),
             (2, _) if self.boundary_faces.is_empty() => return Err(tr!("ui.cam_op_need_boundary_faces").to_string()),
             (2, _) => Boundary3d::Faces { faces: self.boundary_faces.clone() },
             (3, _) => Boundary3d::Around,
             (4, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
             (1, _) => Boundary3d::Stock,
-            _ => Boundary3d::Part,
+            (0, _) => Boundary3d::Part,
+            _ => crate::manufacture_boundary_form::boundary(doc, self)?,
         };
         let mut surfaces = Vec::new();
         for (i, g) in self.groups.iter().enumerate() {
@@ -5004,6 +5008,7 @@ pub(crate) fn show(
     refresh_under(app, Some(ui.ctx()), form);
     my_defaults::tip_by_holes(&app.session.doc, form);
     refresh_shown(app, form);
+    crate::manufacture_boundary_form::refresh(app, Some(ui.ctx()), form);
     crate::frame_watch::step(app, "toolpath form: picks shown");
     let alone_now = ui.input(|i| i.modifiers.alt);
     preview_hover(app, form, alone_now);
@@ -5015,7 +5020,10 @@ pub(crate) fn show(
     refresh_starting_tabs(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
-    if matches!(form.pick_into, PickInto::Height(_) | PickInto::PassAngle | PickInto::DrillFace | PickInto::FaceOutline | PickInto::Tabs) {
+    if matches!(
+        form.pick_into,
+        PickInto::Height(_) | PickInto::PassAngle | PickInto::DrillFace | PickInto::FaceOutline | PickInto::Limit | PickInto::Tabs
+    ) {
         crate::manufacture_toolpath_view::hide_while_picking(ui.ctx());
     }
     if form.choosing != Choosing::No {
@@ -5207,6 +5215,9 @@ pub enum PickInto {
     /// The flat faces, or the edges of a loop, a face's passes stop at, until Done. The toolpaths are
     /// hidden meanwhile: a face's passes lie over all of them.
     FaceOutline,
+    /// The faces, bodies, edges or sketch lines a box, circle, chain or sketch boundary goes by,
+    /// until Done. The toolpaths are hidden meanwhile.
+    Limit,
     /// Where a contour's holding tabs stand, until Done. The toolpaths are hidden meanwhile.
     Tabs,
 }
@@ -5216,6 +5227,7 @@ fn wanted(form: &OperationForm) -> Geometry {
     match form.pick_into {
         PickInto::Geometry => form.strategy.geometry(),
         PickInto::BlendCurve(_) => Geometry::Curve,
+        PickInto::Limit if crate::manufacture_boundary_form::picks_edges(form) => Geometry::Curve,
         PickInto::FaceOutline => Geometry::Floors,
         _ => Geometry::Surfaces,
     }
@@ -5310,7 +5322,13 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
         // The view's own click takes these (`manufacture_probe_pick::view`): the part under the
         // stock is not what was meant.
         PickInto::Geometry if form.strategy == StrategyChoice::Probe && !form.probe_on.on_part() => {}
-        PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_) | PickInto::FaceOutline => {
+        PickInto::Limit if crate::manufacture_boundary_form::picks_bodies(form) => crate::manufacture_boundary_form::toggle_bodies(app, form),
+        PickInto::Limit if crate::manufacture_boundary_form::sketched(form) => {
+            if !crate::manufacture_trace_sketch::take(app, form) {
+                form.note = Some(tr!("ui.cam_op_limit_sketch_only").to_string());
+            }
+        }
+        PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_) | PickInto::FaceOutline | PickInto::Limit => {
             if form.pick_into != PickInto::Geometry || !crate::manufacture_trace_sketch::take(app, form) {
                 toggle_picks(app, form, alone || form.single_edges);
             }
@@ -5621,6 +5639,7 @@ fn picking_into(form: &OperationForm) -> &[String] {
         PickInto::Group(i) => form.groups.get(i).map_or(&[], |g| &g.faces),
         PickInto::BlendCurve(i) => form.blend_curves.get(i).map_or(&[], Vec::as_slice),
         PickInto::FaceOutline => &form.face_outline,
+        PickInto::Limit => crate::manufacture_boundary_form::picks(form),
         _ => &form.geometry,
     }
 }
@@ -5665,6 +5684,12 @@ fn expand_click(
             // A trace may climb; every other edge operation cuts at one height.
             let level = form.strategy != StrategyChoice::Trace;
             (edges_of(body, edge_chain(st, session, setup, plane, body, *index, level).edges, *point), None, None)
+        }
+        // A boundary's chain closes: the whole loop at one height when the edge has one.
+        Sel::Edge { body, index, point } if form.pick_into == PickInto::Limit && want == Geometry::Curve && !alone => {
+            let level = edge_chain(st, session, setup, plane, body, *index, true).edges;
+            let edges = if level.len() > 1 { level } else { smooth_chain(st, session, setup, plane, body, *index) };
+            (edges_of(body, edges, *point), None, None)
         }
         // A curve may climb: the smooth chain through the edge.
         Sel::Edge { body, index, point } if want == Geometry::Curve && !alone => {
@@ -6711,8 +6736,10 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
         Some(crate::viewport::Hit::Edge { body, index, point, .. }) => Some(Sel::Edge { body: body.clone(), index: *index, point: *point }),
         _ => None,
     };
-    let picking =
-        matches!(form.pick_into, PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_) | PickInto::FaceOutline);
+    let picking = matches!(
+        form.pick_into,
+        PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_) | PickInto::FaceOutline | PickInto::Limit
+    );
     let (Some(item), Ok(st)) = (item.filter(|_| picking && form.kept_kind.is_none()), app.session.world_state()) else {
         form.hover_pick = (String::new(), Vec::new());
         form.hover_out = false;
@@ -6739,7 +6766,7 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
         form.geometry,
         form.boundary_faces,
         form.blend_curves,
-        form.face_outline
+        (&form.face_outline, form.boundary, crate::manufacture_boundary_form::picks(form))
     );
     if form.hover_pick.0 == key {
         return;
@@ -6842,7 +6869,7 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
             .rows
             .iter()
             .flat_map(|r| r.sels.iter().cloned())
-            .chain(f.shown.curves.iter().chain(&f.shown.outline).cloned())
+            .chain(f.shown.curves.iter().chain(&f.shown.outline).chain(&f.limit.lit).cloned())
             .chain(sketched)
             .filter(|s| !f.hover_pick.1.iter().any(|h| same_pick(h, s)))
             .collect(),
@@ -6851,7 +6878,7 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
             .rows
             .iter()
             .flat_map(|r| r.sels.iter().cloned())
-            .chain(f.shown.curves.iter().chain(&f.shown.outline).cloned())
+            .chain(f.shown.curves.iter().chain(&f.shown.outline).chain(&f.limit.lit).cloned())
             .chain(sketched)
             .chain(f.hover_pick.1.iter().cloned())
             .collect(),
@@ -6907,6 +6934,10 @@ fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, wan
             None => return,
         },
         PickInto::FaceOutline => &mut form.face_outline,
+        PickInto::Limit => match form.limit.picks_mut(form.boundary) {
+            Some(list) => list,
+            None => return,
+        },
         _ => &mut form.geometry,
     };
     if want == Geometry::Surface {
@@ -7921,7 +7952,9 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         // Faces by colour (pick by colour, George 2026-12-07): for every face list.
         // A contour's or 2D chamfer's colour takes the loops of its walls (selection plan, step 2).
         let walls = geometry == Geometry::Edges && matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer);
-        let takes_faces = (form.pick_into != PickInto::Geometry && !matches!(form.pick_into, PickInto::BlendCurve(_)))
+        let takes_faces = (form.pick_into != PickInto::Geometry
+            && !matches!(form.pick_into, PickInto::BlendCurve(_))
+            && (form.pick_into != PickInto::Limit || crate::manufacture_boundary_form::picks_faces(form)))
             || walls
             || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
         if takes_faces
@@ -9529,23 +9562,12 @@ fn lines_3d(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off: &[
     let mut press = Press::None;
     // Flow and Blend run on the picked faces and nowhere else: they are the boundary.
     if !matches!(form.strategy, StrategyChoice::Flow | StrategyChoice::Blend) {
-        let mut boundaries =
-            vec![tr!("ui.cam_op_boundary_part"), tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces"), tr!("ui.cam_op_boundary_around")];
-        if form.boundary_region.is_some() {
-            boundaries.push(tr!("ui.cam_op_boundary_region"));
-        }
-        if let Some(picks) = &form.boundary_picks {
-            boundaries.push(match picks {
-                Boundary3d::Circle { .. } => tr!("ui.circle"),
-                Boundary3d::Chain { .. } => tr!("ui.chain"),
-                Boundary3d::Sketch { .. } => tr!("ui.sketch"),
-                _ => tr!("ui.cam_op_boundary_box"),
-            });
-        }
+        let choices = crate::manufacture_boundary_form::choices(form);
         // "The part outline (plus a tool width)": the line says it short, the list in full.
-        let now = boundaries.get(form.boundary).copied().unwrap_or_default().split(['(', '\u{FF08}']).next().unwrap_or_default().trim();
+        let now = choices.iter().find(|(is, _)| *is == form.boundary).map_or("", |(_, words)| words);
+        let now = now.split(['(', '\u{FF08}']).next().unwrap_or_default().trim();
         if fold_line(ui, "boundary", tr!("ui.cam_op_boundary"), now) {
-            boundary_rows(ui, form, &boundaries, &mut press);
+            boundary_rows(doc, ui, form, &choices, &mut press);
         }
     }
     let groups = if form.groups.is_empty() { on_off(false).to_string() } else { form.groups.len().to_string() };
@@ -9590,18 +9612,18 @@ fn lines_3d(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off: &[
 }
 
 /// Which outline the tool stays in, and the faces that make it.
-fn boundary_rows(ui: &mut egui::Ui, form: &mut OperationForm, boundaries: &[&str], press: &mut Press) {
+fn boundary_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, choices: &[(usize, &str)], press: &mut Press) {
     let before = form.boundary;
-    tip(ui, tr!("ui.cam_op_tip_boundary"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_boundary"), "cam_op_boundary", &mut form.boundary, boundaries));
-    if form.boundary != before && form.pick_into == PickInto::Boundary {
-        *press = Press::PickInto(PickInto::Geometry);
+    let words: Vec<&str> = choices.iter().map(|(_, words)| *words).collect();
+    let mut at = choices.iter().position(|(is, _)| *is == before).unwrap_or(0);
+    tip(ui, tr!("ui.cam_op_tip_boundary"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_boundary"), "cam_op_boundary", &mut at, &words));
+    form.boundary = choices.get(at).map_or(before, |(is, _)| *is);
+    let fresh = form.boundary != before;
+    if fresh && matches!(form.pick_into, PickInto::Boundary | PickInto::Limit) {
+        form.pick_into = PickInto::Geometry;
     }
-    let held = matches!(form.strategy, StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Contour3d);
-    if held && form.boundary == 4 {
-        let names = [tr!("ui.cam_op_limit_contact"), tr!("ui.cam_op_limit_center")];
-        let mut at = usize::from(form.boundary_by == BoundaryBy::Center);
-        tip(ui, tr!("ui.cam_op_tip_limit_by"), |ui| whole_choice_row(ui, tr!("ui.cam_op_limit_by"), "cam_op_limit_by", &mut at, &names));
-        form.boundary_by = if at == 1 { BoundaryBy::Center } else { BoundaryBy::Contact };
+    if crate::manufacture_boundary_form::made(form) {
+        crate::manufacture_boundary_form::rows(doc, ui, form, fresh);
     }
     if form.boundary == 2 {
         let count = form.boundary_faces.len().to_string();
@@ -9614,6 +9636,13 @@ fn boundary_rows(ui: &mut egui::Ui, form: &mut OperationForm, boundaries: &[&str
         } else if action(ui, "cam_op_boundary_pick", tr!("ui.cam_op_pick_faces"), tr!("ui.cam_op_tip_pick_faces")) {
             *press = Press::PickInto(PickInto::Boundary);
         }
+    }
+    let held = matches!(form.strategy, StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Contour3d);
+    if held && (form.boundary == 4 || crate::manufacture_boundary_form::made(form)) {
+        let names = [tr!("ui.cam_op_limit_contact"), tr!("ui.cam_op_limit_center")];
+        let mut at = usize::from(form.boundary_by == BoundaryBy::Center);
+        tip(ui, tr!("ui.cam_op_tip_limit_by"), |ui| whole_choice_row(ui, tr!("ui.cam_op_limit_by"), "cam_op_limit_by", &mut at, &names));
+        form.boundary_by = if at == 1 { BoundaryBy::Center } else { BoundaryBy::Contact };
     }
 }
 

@@ -175,7 +175,7 @@ pub(crate) fn dragging_in_view(app: &SolveApp) -> bool {
         Some(Form::Setup(f)) => f.stock.drag.is_some() || f.workholding.table_drag.is_some() || f.workholding.build.sliding.is_some(),
         _ => false,
     };
-    of_form || crate::manufacture_height_view::dragging()
+    of_form || crate::manufacture_height_view::dragging() || crate::manufacture_boundary_view::dragging()
 }
 
 /// Open the window on the design (or bring it back if it is open).

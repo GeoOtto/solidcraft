@@ -511,6 +511,81 @@ fn a_bore_and_a_trace_save_and_read_back() {
     assert_eq!(back.geometry, edges);
 }
 
+/// The boundaries made from picks: what a new one starts with, that its offset goes with the tool
+/// until somebody types it, and that each is saved and read back as it was.
+#[test]
+fn a_box_a_circle_a_chain_and_a_sketch_are_saved_and_read_back() {
+    use crate::manufacture_boundary_form::{BOX, CHAIN, CIRCLE, SKETCH};
+    let (mut app, setup) = job();
+    let edges: Vec<String> = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &level_edges(&app, &setup)[..1], Geometry::Edges).refs
+    };
+    let face = refs_from_selection(&wcs(&app, &app.session.world_state().unwrap(), &setup), &[top(&app)], Geometry::Surfaces).refs;
+    run(&mut app, "sketch.create", json!({"plane": {"origin": [0, 0, 20], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "Limit"}));
+    run(&mut app, "sketch.line", json!({"points": [[2, 2], [30, 2], [30, 20], [2, 2]]}));
+    run(&mut app, "sketch.finish", json!({}));
+    let sketch = app.session.world_state().unwrap().sketches.last().unwrap().feature;
+    let p = program(&mut app);
+    let through = |app: &mut SolveApp, form: &OperationForm| {
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        let op = run(app, id, params.clone())["operation"].as_str().unwrap().to_string();
+        let p = program(app);
+        (params["kind"].to_string(), OperationForm::edit(&app.session.doc, &p, &op).unwrap())
+    };
+    for choice in [StrategyChoice::Parallel, StrategyChoice::Adaptive3d] {
+        // A box round the part starts a tool's diameter and the stock left past it, on all sides.
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        form.boundary = BOX;
+        form.radial_stock = "1 mm".into();
+        form.drive_defaults(&app.session.doc);
+        assert_eq!(form.limit.offset, "11 mm");
+        form.radial_stock = "2 mm".into();
+        form.drive_defaults(&app.session.doc);
+        assert!(form.limit.sides.iter().all(|s| s == "12 mm"), "it goes with the stock to leave: {:?}", form.limit.sides);
+        let (_, back) = through(&mut app, &form);
+        assert_eq!((back.boundary, back.limit.offset.as_str(), back.limit.around), (BOX, "12 mm", 0));
+        // One side of its own: Offset is blank, and it stays through a save and another tool's reach.
+        form.limit.set_side(1, "3 mm".into());
+        assert!(form.limit.offset.is_empty() && form.limit.differ());
+        form.radial_stock = "4 mm".into();
+        form.drive_defaults(&app.session.doc);
+        (form.limit.around, form.limit.faces) = (1, face.clone());
+        let (_, back) = through(&mut app, &form);
+        assert_eq!(back.limit.sides, ["12 mm", "3 mm", "12 mm", "12 mm"]);
+        assert_eq!((back.limit.offset.as_str(), back.limit.around, &back.limit.faces), ("", 1, &face));
+        // Nothing picked is said, not saved as something else.
+        form.limit.faces.clear();
+        assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_limit_faces"));
+
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        form.boundary = CIRCLE;
+        form.limit.around = 2;
+        assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_limit_bodies"));
+        form.limit.bodies = vec!["Part".into()];
+        form.limit.offset = "-1.5 mm".into();
+        let (_, back) = through(&mut app, &form);
+        assert_eq!((back.boundary, back.limit.offset.as_str(), back.limit.bodies.as_slice()), (CIRCLE, "-1.5 mm", ["Part".to_string()].as_slice()));
+
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        form.boundary = CHAIN;
+        form.drive_defaults(&app.session.doc);
+        assert_eq!(form.limit.offset, "0 mm", "a chain is drawn where the limit is meant to be");
+        assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_limit_chain"));
+        form.limit.edges = edges.clone();
+        let (_, back) = through(&mut app, &form);
+        assert_eq!((back.boundary, &back.limit.edges, back.limit.offset.as_str()), (CHAIN, &edges, "0 mm"));
+
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        form.boundary = SKETCH;
+        form.drive_defaults(&app.session.doc);
+        assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_limit_sketch"));
+        form.trace_sketch = vec![solidcraft_engine::doc::manufacture::model::SketchCurves { sketch, curves: Vec::new() }];
+        let (kind, back) = through(&mut app, &form);
+        assert_eq!((back.boundary, &back.trace_sketch), (SKETCH, &form.trace_sketch), "{kind}");
+    }
+}
+
 /// The 3D finishes' slopes, what limits them in a drawn boundary, how the shallow passes run, and an
 /// adaptive's way between passes: what a new form starts with, saved and read back.
 #[test]

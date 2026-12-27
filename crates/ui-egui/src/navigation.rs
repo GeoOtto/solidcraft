@@ -1351,6 +1351,7 @@ fn handle_input(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::
                 || crate::manufacture_engrave_view::owns_pointer(app, &proj, p)
                 || crate::manufacture_saw_cut_view::owns_pointer(app, &proj, p)
                 || crate::manufacture_height_view::owns_pointer(app, &proj, p)
+                || crate::manufacture_boundary_view::owns_pointer(app, &proj, p)
                 || crate::manufacture_table_view::owns_pointer(app, &proj, p)
                 || crate::manufacture_fixture_build::owns_pointer(app, &proj, p)
         };
