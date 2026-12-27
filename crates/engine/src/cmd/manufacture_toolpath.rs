@@ -60,6 +60,7 @@ use super::manufacture_true_shape as true_shape;
 use super::CommandSpec;
 use super::manufacture_fixture_files::{Stamps, stamps_now};
 use super::manufacture_generate_order::Order;
+use super::manufacture_looks::{Looks, looks_of};
 use super::manufacture_same_part::{Picks, same_part};
 use crate::params::bad;
 use crate::schema::manufacture_toolpath::*;
@@ -207,7 +208,7 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 fn scale(a: [f64; 3], k: f64) -> [f64; 3] {
     [a[0] * k, a[1] * k, a[2] * k]
 }
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -220,7 +221,7 @@ fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let l = len(a);
     (l.is_finite() && l > 1e-12).then(|| scale(a, 1.0 / l))
 }
-fn arr(v: Vec3) -> [f64; 3] {
+pub(super) fn arr(v: Vec3) -> [f64; 3] {
     [v.x, v.y, v.z]
 }
 
@@ -3069,10 +3070,15 @@ fn prisms_read(
         }
         let Some(bx) = boxes.get(face) else { return Err(format!("body {:?}: face {face} has no box", b.name)) };
         let (min, max) = box_in(frame, bx);
+        let way = looks_of(&b.body, face, surface.as_ref(), frame, min, max);
+        // A free-form wall along the tool axis is held by the end sections, as an upright plane is.
+        if way == Looks::Upright {
+            continue;
+        }
         let (z0, z1) = (min[2].max(lo), max[2].min(hi));
         levels.extend([z0, z1]);
         sloped.push((z0, z1, rectangle(min, max)));
-        looks.push((Looks::of(&b.body, face, surface.as_ref(), frame.z), min, max));
+        looks.push((way, min, max));
     }
     let ends = levels.clone();
     levels.append(&mut outside);
@@ -3193,38 +3199,6 @@ fn prisms_read(
     Ok(out)
 }
 
-/// Which way a slanted face looks along the tool axis, all over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Looks {
-    Up,
-    Down,
-    /// Both ways (a round face), or it can't be told.
-    Either,
-}
-
-impl Looks {
-    /// How `face` of `body`, lying on `surface`, looks along `up`.
-    fn of(body: &solidcraft_kernel::Body, face: usize, surface: Option<&FaceSurface>, up: [f64; 3]) -> Looks {
-        let along = match surface {
-            Some(FaceSurface::Plane { normal, .. }) => Some(dot(arr(normal.vec()), up)),
-            // A cone's own normal leans back from the way it opens, all round by its half angle:
-            // one way along `up` while its axis leans less than that. A free-form face that is only
-            // nearly a cone has no side of its own to go by.
-            Some(FaceSurface::Cone { axis, half_angle, .. }) if solidcraft_kernel::face_surface(body, face).is_some() => {
-                let opens = dot(arr(axis.vec()), up);
-                let steady = opens.abs() > half_angle.det_cos() + 1e-6;
-                body.face_sense(face).filter(|_| steady).map(|out| if out { -opens } else { opens })
-            }
-            _ => None,
-        };
-        match along {
-            Some(a) if a > 1e-9 => Looks::Up,
-            Some(a) if a < -1e-9 => Looks::Down,
-            _ => Looks::Either,
-        }
-    }
-}
-
 /// The lowest and highest corner in `frame` of a box in the world.
 fn box_in(frame: &Frame, bx: &cad_geom::Aabb3) -> ([f64; 3], [f64; 3]) {
     let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -3338,7 +3312,8 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
     let mut levels: Vec<f64> = edges.map(|(lo, hi)| vec![lo, hi]).unwrap_or_default();
     let mut sloped: Vec<(f64, f64)> = Vec::new();
     for face in 0..b.body.face_count() {
-        match true_shape::face_surface(&b.body, face) {
+        let surface = true_shape::face_surface(&b.body, face);
+        match surface {
             Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
                 levels.push(frame.height(point));
                 continue;
@@ -3351,17 +3326,12 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
             _ => {}
         }
         let Some(bx) = boxes.get(face) else { return Err(format!("body {:?}: face {face} has no box", b.name)) };
-        let heights = (0..8).map(|c| {
-            let corner = [
-                if c & 1 == 0 { bx.min.x } else { bx.max.x },
-                if c & 2 == 0 { bx.min.y } else { bx.max.y },
-                if c & 4 == 0 { bx.min.z } else { bx.max.z },
-            ];
-            frame.point_in(corner)[2]
-        });
-        if let Some((lo, hi)) = span(heights) {
-            sloped.push((lo, hi));
+        let (min, max) = box_in(frame, bx);
+        // A free-form wall along the tool axis is the same at every height, as an upright plane is.
+        if surface.is_none() && looks_of(&b.body, face, None, frame, min, max) == Looks::Upright {
+            continue;
         }
+        sloped.push((min[2], max[2]));
     }
     // A sloped face's box is grown by the body's tolerance, so one that opens in a flat face
     // reaches that far past it, where there is nothing of the body or only what goes on. A section

@@ -23,8 +23,8 @@
 //! strategies cut as before and name each fixture as [`FindingKind::FixtureUnchecked`], so Post
 //! holds the program for its own check.
 
-use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use cad_values::Region2;
 use solidcraft_cam_model::{Finding, FindingKind, FixtureAvoid, Passes, Tool, ToolKind};
@@ -559,7 +559,13 @@ pub struct KeepOut<'a> {
     axial: f64,
     /// Fixtures already named in a [`FindingKind::FixtureBlocked`] finding (one per fixture).
     named: BTreeSet<String>,
+    /// The picked part's sections as they were grown ([`KeepOut::own_at`]).
+    own_grown: Mutex<OwnGrown>,
 }
+
+/// Sections of the picked part grown, by the section's place in [`Fixtures::own_part`] and how far (its
+/// bits), each with whether some of it could not be: every depth of a toolpath asks for the same ones.
+type OwnGrown = BTreeMap<(usize, u64), Arc<(Vec<Vec<Region2>>, bool)>>;
 
 impl<'a> KeepOut<'a> {
     /// The keep-out of `tool` among `fixtures`, for `passes` as [`KeepOut::lift`] raises them.
@@ -575,6 +581,7 @@ impl<'a> KeepOut<'a> {
             margin: avoid.radial,
             axial: avoid.axial,
             named: BTreeSet::new(),
+            own_grown: Mutex::default(),
         }
     }
 
@@ -594,6 +601,7 @@ impl<'a> KeepOut<'a> {
             margin: avoid.radial,
             axial: avoid.axial,
             named: BTreeSet::new(),
+            own_grown: Mutex::default(),
         }
     }
 
@@ -608,6 +616,7 @@ impl<'a> KeepOut<'a> {
             margin: 0.0,
             axial: 0.0,
             named: BTreeSet::new(),
+            own_grown: Mutex::default(),
         }
     }
 
@@ -826,8 +835,9 @@ impl<'a> KeepOut<'a> {
     /// its material grown by the tool's radius at that height over the tip, a touch not counted,
     /// so a bull nose still runs in the fillet it is there to cut.
     fn own_at<K: Regions>(&self, kernel: &K, z: f64, edges: Option<f64>, out: &mut Vec<(String, Vec<Region2>)>) -> Result<(), ToolpathError> {
-        // The material by how far it is grown, so alike radii are grown once.
-        let mut by_radius: Vec<(&str, f64, Vec<Vec<Region2>>)> = Vec::new();
+        // Each section is grown by itself, and each only once: joining a free-form wall's sections first
+        // took two seconds at every depth.
+        let mut met: Vec<(&OwnSection, f64)> = Vec::new();
         // Stock left on is the wall's own business; a cut past the wall on purpose is let through.
         let past = self.fixtures.past_own_part();
         // The edges a chamfer's cut is at: those at the height it is given (nothing stands
@@ -842,7 +852,7 @@ impl<'a> KeepOut<'a> {
                 .unwrap_or(f64::INFINITY),
             None => levels.filter(|o| *o >= z - PART_TOUCH).fold(f64::INFINITY, f64::min),
         };
-        for s in own {
+        for (at_place, s) in own.iter().enumerate() {
             // No higher than a touch over the chamfered edges is the face they bound, not a wall over
             // them: a curved face's box a hair over a flat top has it read there (Verify Vera).
             if s.top <= z + PART_TOUCH || s.over.is_some_and(|o| o != at || s.top <= o + PART_TOUCH) {
@@ -853,18 +863,31 @@ impl<'a> KeepOut<'a> {
             if by <= 0.0 {
                 continue;
             }
-            match by_radius.iter_mut().find(|(n, g, _)| *n == s.name && (*g - by).abs() < 1e-9) {
-                Some((_, _, all)) => {
-                    let new: Vec<Region2> = s.regions.iter().filter(|r| !all.iter().any(|a| a.contains(r))).cloned().collect();
-                    join_or_keep(kernel, all, new);
-                }
-                None => by_radius.push((&s.name, by, vec![s.regions.clone()])),
+            // Stacked stretches are often alike.
+            if met.iter().any(|(m, g)| *g == by && m.name == s.name && m.regions == s.regions) {
+                continue;
             }
-        }
-        for (name, by, regions) in by_radius {
-            self.add_grown(kernel, name, regions, by, out)?;
+            met.push((s, by));
+            let grown = self.own_section(kernel, at_place, s, by)?;
+            if grown.1 && !self.fixtures.not_kept(&s.name) {
+                return Err(ToolpathError::Kernel(format!("the outline of {} could not be grown", s.name)));
+            }
+            out.extend(grown.0.iter().map(|k| (s.name.clone(), k.clone())));
         }
         Ok(())
+    }
+
+    /// `s`, the `place`th of the picked part's sections, grown by `by`.
+    fn own_section<K: Regions>(&self, kernel: &K, place: usize, s: &OwnSection, by: f64) -> Result<Arc<(Vec<Vec<Region2>>, bool)>, ToolpathError> {
+        let key = (place, by.to_bits());
+        if let Some(had) = self.own_grown.lock().ok().and_then(|kept| kept.get(&key).cloned()) {
+            return Ok(had);
+        }
+        let grown = Arc::new(grown_apart(kernel, vec![resolve::kept_out(s.regions.clone())], by)?);
+        if let Ok(mut kept) = self.own_grown.lock() {
+            kept.insert(key, grown.clone());
+        }
+        Ok(grown)
     }
 
     /// The other part bodies' share of `K(z)`, added to `out`: each body's prisms standing in a

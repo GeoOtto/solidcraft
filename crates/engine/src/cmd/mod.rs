@@ -354,6 +354,7 @@ pub mod manufacture_jaw_versions;
 mod manufacture_job;
 mod manufacture_job_import;
 pub mod manufacture_joint_point;
+mod manufacture_looks;
 mod manufacture_machine_check;
 mod manufacture_machines;
 mod manufacture_materials;
