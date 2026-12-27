@@ -2334,7 +2334,7 @@ fn clear_around<K: Regions>(
 }
 
 /// What a face says when its tool comes down with stock under it: three of [`over_stock`], then its
-/// rings. Of its two ways the one that says none of these is taken ([`face::quicker`]).
+/// rings. Of its two ways the one that says none of these is taken.
 const DOWN_ON_STOCK: [&str; 4] = [
     "The picked face is smaller than the stock: passes end {} short of the stock's edge, so the tool comes down on top of it unless it is already cut away there. A face mill can't do that",
     "The picked face is smaller than the stock: passes end only {} past the stock, less than half the tool, so the tool comes down with its edge over it unless it is already cut away there",

@@ -1695,11 +1695,11 @@ pub const DEFAULT_DRILL_FEED_HEIGHT: f64 = 2.5;
 
 impl Strategy {
     /// A 2D contour's cut of only `picks`, all on `on`; `None` for any other strategy. On the line
-    /// there is one pass with no stock to leave: nothing to step toward and no wall.
+    /// there is one pass with no stock to leave, nothing to step toward and no wall; it repeats as the others do.
     #[must_use]
     pub fn contour_on(&self, on: Side, picks: Vec<String>) -> Option<Strategy> {
         let mut one = self.clone();
-        let Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, spring_pass, sides, .. } = &mut one else { return None };
+        let Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, sides, .. } = &mut one else { return None };
         *edges = picks;
         *side = on;
         sides.clear();
@@ -1707,7 +1707,6 @@ impl Strategy {
             passes.radial_stock_to_leave = 0.0;
             *stepovers = 1;
             *finish_passes = 0;
-            *spring_pass = false;
         }
         Some(one)
     }
