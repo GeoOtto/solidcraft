@@ -942,6 +942,64 @@ fn a_rebuilt_flow_waits_for_a_compare_before_it_takes_over() {
     assert!(c["within_tolerance"] == false && c["leaves"].as_f64().unwrap() > 0.5, "{c}");
 }
 
+/// A blend comes in with its faces and the curves it ran between, switched off as a flow is. A
+/// step-over measured at the tool's tip is the one on the faces that takes as many passes.
+#[test]
+fn an_imported_blend_keeps_its_curves_and_its_number_of_passes() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let blend = |s: &Session, name: &str| {
+        let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+        let op = ops.iter().find(|o| o.name == format!("{name} name")).unwrap().clone();
+        let imported = op.imported.unwrap();
+        assert!(op.suppressed && imported.waits, "{name}");
+        let OperationKind::ThreeAxis(Strategy::Blend3d { faces, passes, curves, extension, .. }) = op.kind else { panic!("{:?}", op.kind) };
+        (faces.len(), passes.stepover, curves, extension, imported.gaps.join(" | "))
+    };
+    // A 20 mm bar on its side, cut lengthwise with a 10 mm ball.
+    let mut s = Session::default();
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 10, "height": 60, "base": [0, 20, 10], "axis": [1, 0, 0], "operation": "new", "body_name": "Part"}),
+    );
+    let mut moves = vec![mv("rapid", [0.0, 20.0, 30.0], 0.0)];
+    for (i, a) in [-0.4f64, -0.2, 0.0, 0.2, 0.4].into_iter().enumerate() {
+        let ends = if i % 2 == 0 { [0.0, 60.0] } else { [60.0, 0.0] };
+        moves.extend(ends.map(|x| mv("linear", [x, 20.0 + 15.0 * a.sin(), 5.0 + 15.0 * a.cos()], 600.0)));
+    }
+    let block = |at: Value| json!({"kind": "blend3d", "top": 20, "bottom": 10, "stepover": 3, "stepover_at": at, "extension": 1, "tolerance": 0.01, "picks": {"faces": [{"samples": [[30, 17, 10.0 + 91f64.sqrt()]]}]}});
+    let names = ["tip", "face", "unsaid"];
+    let dir = plate_job(names.iter().map(|n| (*n, "em", json!(moves), block(if *n == "unsaid" { Value::Null } else { json!(n) }))).collect());
+    let file = dir.path().join("job.json");
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    job["tools"][0]["kind"] = json!("ball_end_mill");
+    job["tools"][0]["corner_radius"] = json!(5.0);
+    std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
+    brought_in(&mut s, dir.path(), &names.map(|n| (n.to_string(), None)));
+    let [tip, face, unsaid] = names.map(|n| blend(&s, n));
+    assert!((tip.1 - 2.0).abs() < 0.05 && tip.4.contains("measured at the tool's tip") && tip.4.contains("for as many passes"), "{tip:?}");
+    assert!(face.1 == 3.0 && !face.4.contains("step-over"), "{face:?}");
+    assert!(unsaid.1 == 3.0 && unsaid.4.contains("doesn't say if its step-over"), "{unsaid:?}");
+    assert!((face.0, face.3) == (1, 1.0) && face.2.is_none() && face.4.contains("from the outline of its faces"), "{face:?}");
+
+    // Between two edges of the plate's pocket floor.
+    let (mut s, _) = plate();
+    let side = |y: f64| json!([{"kind": "line", "from": [10, y, 15], "to": [30, y, 15]}]);
+    let cut = round(15.0, 15.0, 25.0, 25.0, 15.0);
+    let between = |curves: Value| json!({"kind": "blend3d", "top": 20, "bottom": 15, "stepover": 2, "stepover_at": "face", "picks": {"faces": [{"samples": [[20, 20, 15], [12, 28, 15]]}], "curves": curves}});
+    editable_of(
+        &mut s,
+        vec![
+            ("two", "em", cut.clone(), between(json!([side(10.0), side(30.0)])), None),
+            ("three", "em", cut.clone(), between(json!([side(10.0), side(20.0), side(30.0)])), Some("runs through 3 picked curves")),
+            ("loose", "em", cut, between(json!([side(10.0), side(25.0)])), Some("curves that are not edges of this model")),
+        ],
+    );
+    let two = blend(&s, "two");
+    let curves = two.2.unwrap();
+    assert!(curves.start.len() == 1 && curves.end.len() == 1 && curves.start != curves.end, "{curves:?}");
+}
+
 /// A contour keeps its own passes, and an edge given as points is found like any other.
 #[test]
 fn an_imported_contour_keeps_its_passes_and_finds_an_edge_given_as_points() {

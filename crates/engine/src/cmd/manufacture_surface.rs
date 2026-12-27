@@ -1054,11 +1054,8 @@ fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String],
 /// Which of `faces`' own lines the feed moves of `moves` (in `frame`) follow, for a tool of
 /// `radius`; `None` when they run along neither, or along one on some faces and the other on others.
 pub(super) fn flow_lines(st: &ModelState, setup: &Setup, frame: &Frame, faces: &[String], radius: f64, moves: &[Move]) -> Option<FlowLines> {
-    /// A long finish is read at this many moves, spread evenly over it.
-    const READ: usize = 4000;
     let frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).ok()?;
-    let cuts: Vec<[[f64; 3]; 2]> = moves.windows(2).filter(|w| !matches!(w[1].kind, MoveKind::Rapid)).map(|w| [w[0].to, w[1].to]).collect();
-    let cuts: Vec<_> = cuts.iter().step_by(cuts.len().div_ceil(READ).max(1)).copied().collect();
+    let cuts = some_cuts(moves);
     let runs = solidcraft_cam_par::map(faces.len(), |i| {
         let (b, face) = locate(st, &setup.part_bodies, faces.get(i)?, RefKind::Face).ok()?;
         let part = Part3d::read_face(b.body.record().faces.get(face)?, &frame)?;
@@ -1078,6 +1075,36 @@ pub(super) fn flow_lines(st: &ModelState, setup: &Setup, frame: &Frame, faces: &
         found = Some(along);
     }
     found
+}
+
+/// How far apart passes stand on `faces` for each mm between the tips of `tool`, over the feed moves
+/// of `moves` (in `frame`): the mean of it. `None` when they ran over none of the faces.
+pub(super) fn face_for_tip(st: &ModelState, setup: &Setup, frame: &Frame, faces: &[String], tool: &Tool, moves: &[Move]) -> Option<f64> {
+    let frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).ok()?;
+    let radius = tool.diameter / 2.0;
+    let corner = match tool.kind {
+        ToolKind::BallEndMill => radius,
+        ToolKind::BullNoseEndMill => tool.corner_radius.clamp(0.0, radius),
+        _ => 0.0,
+    };
+    let cuts = some_cuts(moves);
+    let runs = solidcraft_cam_par::map(faces.len(), |i| {
+        let (b, face) = locate(st, &setup.part_bodies, faces.get(i)?, RefKind::Face).ok()?;
+        let record = b.body.record();
+        let outward = flow::outward_faces(&[record]).get(face).copied().unwrap_or(true);
+        let part = Part3d::read_face(record.faces.get(face)?, &frame)?;
+        Some(flow::face_for_tip(&part, FlowFace { face: 0, outward }, &cuts, (corner, radius - corner), radius))
+    });
+    let [sum, run] = runs.into_iter().flatten().fold([0.0; 2], |all, one| [all[0] + one[0], all[1] + one[1]]);
+    (run > 0.0).then(|| sum / run)
+}
+
+/// The feed moves of `moves`, each its two ends: a long finish is read at some of them, spread
+/// evenly over it.
+fn some_cuts(moves: &[Move]) -> Vec<[[f64; 3]; 2]> {
+    const READ: usize = 4000;
+    let cuts: Vec<[[f64; 3]; 2]> = moves.windows(2).filter(|w| !matches!(w[1].kind, MoveKind::Rapid)).map(|w| [w[0].to, w[1].to]).collect();
+    cuts.iter().step_by(cuts.len().div_ceil(READ).max(1)).copied().collect()
 }
 
 /// How low the tip of a tool with a ball or corner radius `radius` goes to touch the whole of each

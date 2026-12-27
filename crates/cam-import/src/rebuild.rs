@@ -60,10 +60,22 @@ pub enum RebuildKind {
     Adaptive2d,
     /// Passes that follow the picked faces' own lines.
     Flow3d,
+    /// Passes over the picked faces, from one curve along their edges to another.
+    Blend3d,
     /// Roughing down in levels, each cleared as `Adaptive2d` is.
     Adaptive3d,
     /// The tool's tip along the picked lines, edges of the part or not.
     Trace,
+}
+
+/// Where a step-over is measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepoverAt {
+    /// Between the tool's tips.
+    Tip,
+    /// On the faces.
+    Face,
 }
 
 /// Which way the tool stands to its boundary's curves.
@@ -212,6 +224,8 @@ pub struct Rebuild {
     pub heights_from: HeightSources,
     pub stepdown: Option<f64>,
     pub stepover: Option<f64>,
+    /// Where a blend's is measured.
+    pub stepover_at: Option<StepoverAt>,
     /// How wide an adaptive's cut is held.
     pub optimal_load: Option<f64>,
     /// An adaptive cuts only what the toolpaths before it left.
@@ -256,6 +270,8 @@ pub struct Rebuild {
     /// The source's own setting names and values, shown on the sheet; never decide.
     pub source_settings: serde_json::Map<String, serde_json::Value>,
     pub edges: Vec<PickCurve>,
+    /// The curves a blend runs between, in its order, each the picks it is made of.
+    pub curves: Vec<Vec<PickCurve>>,
     /// Each face picked, as the points sampled on it.
     pub faces: Vec<Vec<Vec3>>,
     pub holes: Vec<PickHole>,
@@ -282,6 +298,7 @@ struct RebuildIn {
     heights_from: HeightsFromIn,
     stepdown: Option<f64>,
     stepover: Option<f64>,
+    stepover_at: Option<StepoverAt>,
     optimal_load: Option<f64>,
     #[serde(default)]
     rest: bool,
@@ -365,6 +382,8 @@ struct HeightFromIn {
 struct PicksIn {
     #[serde(default)]
     edges: Vec<CurveIn>,
+    #[serde(default)]
+    curves: Vec<Vec<CurveIn>>,
     #[serde(default)]
     faces: Vec<FaceIn>,
     #[serde(default)]
@@ -650,6 +669,9 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
     if picks.hole_faces.len() > MAX_PICKS || r.extensions.len() > MAX_PICKS {
         return Err(format!("it holds more than {MAX_PICKS} hole faces or extensions"));
     }
+    if picks.curves.iter().any(Vec::is_empty) || picks.curves.iter().map(Vec::len).sum::<usize>() > MAX_PICKS {
+        return Err(format!("the curves it runs between are up to {MAX_PICKS} picks, and none is empty"));
+    }
     // Both are only checked: `holes` and the moves say the same.
     for f in picks.hole_faces {
         samples(f, k)?;
@@ -659,6 +681,8 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         length("extension", Some(e.by), k, Sign::Any)?;
     }
     let edges = picks.edges.into_iter().map(|c| curve(c, k)).collect::<Result<Vec<_>, _>>()?;
+    let curves =
+        picks.curves.into_iter().map(|run| run.into_iter().map(|c| curve(c, k)).collect::<Result<Vec<_>, _>>()).collect::<Result<Vec<_>, _>>()?;
     let mut faces = Vec::with_capacity(picks.faces.len());
     for f in picks.faces {
         faces.push(samples(f, k)?);
@@ -684,6 +708,7 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         },
         stepdown: length("step-down", r.stepdown, k, Sign::Positive)?,
         stepover: length("step-over", r.stepover, k, Sign::Positive)?,
+        stepover_at: r.stepover_at,
         optimal_load: length("optimal load", r.optimal_load, k, Sign::Positive)?,
         rest: r.rest,
         wall_stock: length("wall stock to leave", r.wall_stock, k, Sign::Any)?,
@@ -710,6 +735,7 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         gaps: r.gaps,
         source_settings: r.source_settings,
         edges,
+        curves,
         faces,
         holes,
         boundary: picks.boundary.map(|b| boundary(b, k)).transpose()?,

@@ -426,6 +426,23 @@ fn a_flow_block_reads_its_spacing_and_the_limits_millmold_lacks() {
 }
 
 #[test]
+fn a_blend_block_reads_its_curves_and_where_its_spacing_is_measured() {
+    use solidcraft_cam_import::StepoverAt;
+    let read = |block: Value| {
+        let mut o = op("o1", "em", "moves/o1.json");
+        o["rebuild"] = block;
+        only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap().rebuild
+    };
+    let line = |y: f64| json!([{ "kind": "line", "from": [0, y, 0], "to": [1, y, 0] }]);
+    let r = read(json!({ "kind": "blend3d", "stepover": 0.1, "stepover_at": "tip", "picks": { "curves": [line(0.0), line(2.0)] } })).unwrap();
+    assert_eq!((r.curves.len(), r.stepover_at), (2, Some(StepoverAt::Tip)));
+    assert!((r.curves[1][0].ends()[1][1] - 50.8).abs() < 1e-9, "{:?}", r.curves);
+    let r = read(json!({ "kind": "blend3d" })).unwrap();
+    assert!(r.curves.is_empty() && r.stepover_at.is_none());
+    assert!(read(json!({ "kind": "blend3d", "picks": { "curves": [line(0.0), []] } })).is_none());
+}
+
+#[test]
 fn a_contour_block_reads_its_passes_and_curves_given_as_points() {
     use solidcraft_cam_import::PickCurve;
     let read = |block: Value| {

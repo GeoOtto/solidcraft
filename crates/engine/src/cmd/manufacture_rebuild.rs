@@ -11,14 +11,14 @@
 use std::collections::HashMap;
 
 use cad_geom::det::DetMath;
-use solidcraft_cam_import::{Boundary, BoundaryTool, HeightLevel, HeightSource, PickCurve, PickHole, Rebuild, RebuildKind, SurfaceMode};
+use solidcraft_cam_import::{Boundary, BoundaryTool, HeightLevel, HeightSource, PickCurve, PickHole, Rebuild, RebuildKind, StepoverAt, SurfaceMode};
 use solidcraft_cam_surface::region::{MAX_REGION_LINES, area2, check_region, inside};
 use solidcraft_cam_toolpath::{chamfer, offset, resolve};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, FaceDirection, FlowLines, HeightFrom, HeightRefs, HoleChamfer, Leads, LoopSide, Move,
-    MoveKind, Operation, OperationKind, Passes, ResolvedHeights, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tool, ToolKind, Wcs,
-    WorkOffset, operation,
+    BlendCurves, Boundary3d, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, FaceDirection, FlowLines, HeightFrom, HeightRefs, HoleChamfer, Leads,
+    LoopSide, Move, MoveKind, Operation, OperationKind, Passes, ResolvedHeights, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tool,
+    ToolKind, Wcs, WorkOffset, operation,
 };
 use solidcraft_kernel::{BoolOp, FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -1689,7 +1689,7 @@ pub(super) fn rebuild(
     // The rebuilt cut must not go deeper than the original did (Verify Vera, #338): it stays the
     // imported toolpath then. One that stops short leaves metal, and says how much.
     // A 3D one stays on the part's faces, whatever its bottom, and a compare holds it to its original.
-    if !matches!(r.kind, RebuildKind::Drill | RebuildKind::Flow3d | RebuildKind::Adaptive3d) {
+    if !matches!(r.kind, RebuildKind::Drill | RebuildKind::Flow3d | RebuildKind::Blend3d | RebuildKind::Adaptive3d) {
         let floor = bottom + r.floor_stock.unwrap_or(0.0);
         if floor < low - MATCH_TOL {
             return Err(format!("it would cut {} below the original's deepest cut", mm(low - floor)));
@@ -1699,7 +1699,7 @@ pub(super) fn rebuild(
         }
     }
     // One of those may be switched on without a compare, so a bottom under the original's is said.
-    if matches!(r.kind, RebuildKind::Flow3d | RebuildKind::Adaptive3d) {
+    if matches!(r.kind, RebuildKind::Flow3d | RebuildKind::Blend3d | RebuildKind::Adaptive3d) {
         let floor = bottom + r.floor_stock.unwrap_or(0.0);
         if floor < low - MATCH_TOL {
             gaps.push(format!("its bottom is {} below the original's deepest cut", mm(low - floor)));
@@ -1719,7 +1719,7 @@ pub(super) fn rebuild(
         // A contour's is left alone (0), so it is held to the flutes and never read as typed.
         RebuildKind::Contour2d => preset.and_then(|p| p.stepdown).unwrap_or(0.0),
         // One layer.
-        RebuildKind::Flow3d => full_depth,
+        RebuildKind::Flow3d | RebuildKind::Blend3d => full_depth,
         RebuildKind::Face | RebuildKind::Trace => preset.and_then(|p| p.stepdown).unwrap_or(full_depth),
         _ => preset.and_then(|p| p.stepdown).unwrap_or(d * 0.5),
     };
@@ -1729,14 +1729,14 @@ pub(super) fn rebuild(
         top,
         bottom,
         stepdown: match r.kind {
-            RebuildKind::Flow3d => stepdown_default,
+            RebuildKind::Flow3d | RebuildKind::Blend3d => stepdown_default,
             _ => take(r.stepdown, "step-down", stepdown_default),
         },
         stepover: match r.kind {
             // An adaptive's width of cut is its optimal load.
             RebuildKind::Adaptive2d | RebuildKind::Adaptive3d => load,
             // Spaced by its scallop height.
-            RebuildKind::Flow3d if r.cusp.is_some() => r.stepover.unwrap_or(load),
+            RebuildKind::Flow3d | RebuildKind::Blend3d if r.cusp.is_some() => r.stepover.unwrap_or(load),
             _ => take(r.stepover, "step-over", load),
         },
         radial_stock_to_leave: take(r.wall_stock, "wall stock to leave", 0.0),
@@ -1759,7 +1759,7 @@ pub(super) fn rebuild(
     if let Some(f) = r.heights.feed_height {
         gaps.push(format!("its feed height ({} above the top) was left out: Millmold feeds down from the retract height", mm(f)));
     }
-    if matches!(r.kind, RebuildKind::Flow3d | RebuildKind::Adaptive3d) {
+    if matches!(r.kind, RebuildKind::Flow3d | RebuildKind::Blend3d | RebuildKind::Adaptive3d) {
         for (held, by) in [(r.slope_limits, "a range of slopes"), (r.layers, "several layers")] {
             if held {
                 return Err(format!("it is held to {by} in the other program, which Millmold doesn't have for it yet"));
@@ -1950,6 +1950,76 @@ pub(super) fn rebuild(
                 direction: Default::default(),
             }
         }
+        RebuildKind::Blend3d => {
+            let (faces, _, unmatched) = match_faces(st, bodies, &r.faces);
+            if faces.is_empty() {
+                return Err(if r.faces.is_empty() {
+                    "the job gave no picked faces for its blend"
+                } else {
+                    "none of its picked faces are on this model"
+                }
+                .into());
+            }
+            if unmatched > 0 {
+                gaps.push(format!("{unmatched} of {} picked faces are not all on this model", r.faces.len()));
+            }
+            let curves = match r.curves.as_slice() {
+                [] => {
+                    gaps.push(
+                        "its passes stepped in from the outline of its faces: here they go from one edge of the faces to the opposite one".into(),
+                    );
+                    None
+                }
+                [start, end] => {
+                    let [start, end] = [start, end].map(|run| match_edges(st, bodies, run));
+                    if start.1 + end.1 > 0 {
+                        return Err("it runs between curves that are not edges of this model".into());
+                    }
+                    Some(BlendCurves { start: start.0, end: end.0 })
+                }
+                more => return Err(format!("it runs through {} picked curves, and Millmold's Blend runs from one to another", more.len())),
+            };
+            if let (Some(at_tip), None) = (r.stepover, r.cusp) {
+                match r.stepover_at {
+                    Some(StepoverAt::Face) => {}
+                    Some(StepoverAt::Tip) => {
+                        let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
+                        match super::manufacture_surface::face_for_tip(st, setup, &frame, &faces, tool, moves) {
+                            Some(k) => {
+                                passes.stepover = at_tip * k;
+                                if (passes.stepover - at_tip).abs() > MATCH_TOL {
+                                    gaps.push(format!(
+                                        "its step-over of {} was measured at the tool's tip: here it is {} on the faces, for as many passes",
+                                        mm(at_tip),
+                                        mm(passes.stepover)
+                                    ));
+                                }
+                            }
+                            None => gaps.push("its step-over was measured at the tool's tip: here the same number is measured on the faces".into()),
+                        }
+                    }
+                    None => {
+                        gaps.push("the job doesn't say if its step-over is measured at the tool's tip or on the faces: on the faces was taken".into())
+                    }
+                }
+            }
+            defaults.push("cut direction");
+            Strategy::Blend3d {
+                faces,
+                passes,
+                extension: r.extension.unwrap_or(0.0),
+                curves,
+                order: Default::default(),
+                turned: false,
+                cusp: r.cusp,
+                tolerance: r.tolerance.unwrap_or_else(|| {
+                    defaults.push("tolerance");
+                    operation::finish_tolerance()
+                }),
+                surfaces: Vec::new(),
+                direction: Default::default(),
+            }
+        }
         RebuildKind::Adaptive3d => {
             let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
             let tolerance = r.tolerance.unwrap_or_else(|| {
@@ -2099,7 +2169,8 @@ pub(super) fn rebuild(
             Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom: false, bottom_face: None, feed_height: None }
         }
     };
-    let waits = left_over || (matches!(strategy, Strategy::Flow3d { .. } | Strategy::Adaptive3d { .. }) && !moves.is_empty());
+    let waits =
+        left_over || (matches!(strategy, Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::Adaptive3d { .. }) && !moves.is_empty());
     Ok(Rebuilt { waits, sketch, ..finish(original, strategy, gaps, &defaults)? })
 }
 

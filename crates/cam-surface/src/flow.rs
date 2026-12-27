@@ -636,6 +636,77 @@ pub fn runs_along(part: &Part3d, face: FlowFace, cuts: &[[[f64; 3]; 2]], reach: 
     run
 }
 
+/// How far apart passes stand on `face`, for each mm between their tips, where `cuts` (feed moves
+/// of the tip, each its two ends) ran over it: the sum over the cuts, each by its length, and the
+/// length summed. The tool has a round end of radius `corner` round a flat one of radius `flat`. A
+/// cut counts where its middle is within `reach` of where the tip stands on the face.
+pub fn face_for_tip(part: &Part3d, face: FlowFace, cuts: &[[[f64; 3]; 2]], (corner, flat): (f64, f64), reach: f64) -> [f64; 2] {
+    const PLACES: usize = 24;
+    /// Past this the tip all but stands still as the touch moves on, or the other way round.
+    const MOST: f64 = 20.0;
+    /// So short a step of the face or the tip says nothing.
+    const LEAST: f64 = 1e-9;
+    let Some(view) = FaceView::of(part, face) else { return [0.0; 2] };
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let unit = |d: [f64; 3]| Some(len(d)).filter(|l| l.is_finite() && *l > LEAST).map(|l| [d[0] / l, d[1] / l, d[2] / l]);
+    let [u0, v0, u1, v1] = view.rect;
+    // A hair inside the face's own ends, where it still has a way it faces.
+    let share = |half: usize| (half as f64 / (2 * PLACES) as f64).clamp(EDGE_NUDGE, 1.0 - EDGE_NUDGE);
+    // Where it is touched, the way it faces there, and where the tip then stands.
+    let stand = |i: usize, j: usize| {
+        let on = view.at(u0 + (u1 - u0) * share(i), v0 + (v1 - v0) * share(j))?;
+        let n = on.n.filter(|n| n[2] >= -1e-9)?;
+        let out = unit([n[0], n[1], 0.0]).unwrap_or_default();
+        let tip = [0, 1, 2].map(|k| on.p[k] + corner * n[k] + flat * out[k]);
+        Some((on.p, n, [tip[0], tip[1], tip[2] - corner]))
+    };
+    let mut spots = Vec::with_capacity(PLACES * PLACES);
+    for i in 0..PLACES {
+        for j in 0..PLACES {
+            // The middle of a square of the face, and the steps from side to side of it.
+            let (i, j) = (2 * i + 1, 2 * j + 1);
+            if view.trim.is_some_and(|t| crate::trim::winding(t, u0 + (u1 - u0) * share(i), v0 + (v1 - v0) * share(j)) == Some(0)) {
+                continue;
+            }
+            let Some((_, n, tip)) = stand(i, j) else { continue };
+            let across = |a: usize, b: usize, c: usize, d: usize| {
+                let (from, to) = (stand(a, b)?, stand(c, d)?);
+                Some((sub(to.0, from.0), sub(to.2, from.2)))
+            };
+            let (Some(u), Some(v)) = (across(i - 1, j, i + 1, j), across(i, j - 1, i, j + 1)) else { continue };
+            spots.push((tip, n, [u.0, v.0], [u.1, v.1]));
+        }
+    }
+    let mut sum = [0.0; 2];
+    for [a, b] in cuts {
+        let run = len(sub(*b, *a));
+        let Some(way) = unit(sub(*b, *a)) else { continue };
+        let middle = [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]));
+        let near = spots.iter().map(|s| (len(sub(s.0, middle)), s)).min_by(|x, y| x.0.total_cmp(&y.0));
+        let Some((_, (_, n, [pu, pv], [tu, tv]))) = near.filter(|(d, _)| *d <= reach) else { continue };
+        // On its way down to the face or off it.
+        if dot(*n, way).abs() > 0.5 {
+            continue;
+        }
+        // A mm across the pass on the face, as steps along its own two ways, and the tip's step for it.
+        let Some(side) = unit(cross(*n, way)) else { continue };
+        let (uu, uv, vv, us, vs) = (dot(*pu, *pu), dot(*pu, *pv), dot(*pv, *pv), dot(*pu, side), dot(*pv, side));
+        let square = uu * vv - uv * uv;
+        if square.is_nan() || square <= 1e-9 * uu * vv {
+            continue;
+        }
+        let (by_u, by_v) = ((us * vv - vs * uv) / square, (vs * uu - us * uv) / square);
+        let step = [0, 1, 2].map(|k| by_u * tu[k] + by_v * tv[k]);
+        let past = dot(step, way);
+        let apart = len(sub(step, way.map(|w| w * past)));
+        if apart.is_finite() && (1.0 / MOST..=MOST).contains(&apart) {
+            sum = [sum[0] + run / apart, sum[1] + run];
+        }
+    }
+    sum
+}
+
 #[derive(Default)]
 struct Notes {
     undercut: bool,

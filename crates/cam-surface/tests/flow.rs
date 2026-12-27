@@ -5,8 +5,8 @@ use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, MoveKind, Tool, T
 use solidcraft_cam_par::with_threads;
 use solidcraft_cam_surface::facets::Facets;
 use solidcraft_cam_surface::flow::{
-    Cutters, Flow, FlowAlong, FlowFace, HELD_NOTE, MAX_LINES_PER_FACE, SHORT, STOPS_NOTE, UNDERCUT_NOTE, cutter_of, flow, lines_on, lowest_tip,
-    outward_faces,
+    Cutters, Flow, FlowAlong, FlowFace, HELD_NOTE, MAX_LINES_PER_FACE, SHORT, STOPS_NOTE, UNDERCUT_NOTE, cutter_of, face_for_tip, flow, lines_on,
+    lowest_tip, outward_faces,
 };
 use solidcraft_cam_surface::{Frame, Offset, Part3d, Stack, Stop};
 use solidcraft_kernel_api::record::brep::Surface;
@@ -678,4 +678,37 @@ fn an_extension_stops_at_a_neighbor_that_nearly_meets_and_runs_on_over_an_open_g
         }
         assert_eq!(seen, 1);
     }
+}
+
+/// Passes along a round bar stand further apart at the tips of a ball than where it touches; round
+/// the bar, on a flat, and with a flat end they stand as far apart at both.
+#[test]
+fn passes_stand_closer_on_a_round_bar_than_the_tips_of_a_ball() {
+    let bar = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 10.0, 60.0));
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let record = bar.record();
+    let round = record.faces.iter().position(|f| matches!(f.surface, Surface::Cylinder { .. })).unwrap();
+    let part = Part3d::read_face(&record.faces[round], &frame).unwrap();
+    let face = FlowFace { face: 0, outward: outward_faces(&[record])[round] };
+    // Where the tip of a tool with a round end `corner` and a flat one `flat` stands, `a` round from the top.
+    let tip = |x: f64, a: f64, corner: f64, flat: f64| [x, (10.0 + corner) * a.sin() + flat * a.sin().signum(), (10.0 + corner) * a.cos() - corner];
+    let angles = [-0.6f64, -0.4, -0.2, 0.2, 0.4, 0.6];
+    let mean = |cuts: Vec<[[f64; 3]; 2]>, corner: f64, flat: f64| {
+        let [sum, run] = face_for_tip(&part, face, &cuts, (corner, flat), corner + flat);
+        assert!(run > 0.0);
+        sum / run
+    };
+    let along = |corner, flat| angles.iter().map(|a| [tip(20.0, *a, corner, flat), tip(40.0, *a, corner, flat)]).collect();
+    let across = |corner, flat| angles.iter().map(|a| [tip(30.0, *a, corner, flat), tip(30.0, a + 0.02, corner, flat)]).collect();
+    for (cuts, corner, flat, wanted) in [
+        (along(5.0, 0.0), 5.0, 0.0, 10.0 / 15.0),
+        (along(1.0, 4.0), 1.0, 4.0, 10.0 / 11.0),
+        (across(5.0, 0.0), 5.0, 0.0, 1.0),
+        (along(0.0, 5.0), 0.0, 5.0, 1.0),
+    ] {
+        let k = mean(cuts, corner, flat);
+        assert!((k - wanted).abs() < 0.01, "{corner} {flat}: {k} against {wanted}");
+    }
+    // Nowhere near the bar: nothing is said.
+    assert_eq!(face_for_tip(&part, face, &[[[0.0, 90.0, 0.0], [9.0, 90.0, 0.0]]], (5.0, 0.0), 5.0), [0.0; 2]);
 }
