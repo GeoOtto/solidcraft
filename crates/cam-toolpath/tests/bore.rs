@@ -1114,10 +1114,6 @@ fn a_cone_is_cut_to_its_wall_and_never_past_it() {
     }
 }
 
-/// A cone beside a round hole in one compensated operation: the hole's wall ring is compensated,
-/// the cone is cut to the same moves as Computer's and named at its place, so the post and a probe
-/// that corrects the tool know.
-
 /// The default pitch on a 1/4 ball and a 45 degree wall: 2 sqrt(.001 (.25 - .001)) = .03156 in
 /// down the slope, .0223 in down Z.
 #[test]

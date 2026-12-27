@@ -548,6 +548,56 @@ fn a_rebuilt_face_stays_locked_with_something_standing_above_it() {
     }
 }
 
+/// A face's passes run the way its original's did.
+#[test]
+fn a_rebuilt_face_runs_the_way_its_original_did() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    use solidcraft_doc::manufacture::model::FaceDirection;
+    let (mut s, _) = plate();
+    let block = || json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7});
+    let mut along_y = vec![mv("rapid", [-2.0, -6.0, 30.0], 0.0), mv("linear", [-2.0, -6.0, 20.0], 200.0)];
+    for i in 0..=10 {
+        let x = -2.0 + 6.4 * f64::from(i);
+        let (from, to) = if i % 2 == 0 { (-6.0, 46.0) } else { (46.0, -6.0) };
+        along_y.extend([mv("linear", [x, from, 20.0], 600.0), mv("linear", [x, to, 20.0], 600.0)]);
+    }
+    editable_of(&mut s, vec![("x", "em", faced(-2.0, 42.0), block(), None), ("y", "em", Value::Array(along_y), block(), None)]);
+    let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+    for (name, way) in [("x name", FaceDirection::AlongX), ("y name", FaceDirection::AlongY)] {
+        let op = ops.iter().find(|o| o.name == name).unwrap();
+        let OperationKind::ThreeAxis(Strategy::Face { direction, .. }) = &op.kind else { panic!("{:?}", op.kind) };
+        assert_eq!(*direction, way, "{name}");
+    }
+}
+
+/// An original that also cut where its picks don't say, as a pattern's copies do, stays locked:
+/// rebuilt it would cut the picked place alone.
+#[test]
+fn a_toolpath_with_copies_its_picks_do_not_name_stays_locked() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    // The part 200 long, with the plate's pocket again 130 further on.
+    run(&mut s, "solid.box", json!({"length": 141, "width": 40, "height": 20, "corner": [59, 0, 0], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 5, "corner": [140, 10, 15], "operation": "cut", "targets": ["Part"]}));
+    let one = || round(15.0, 15.0, 25.0, 25.0, 15.0);
+    let both = || joined(&[one(), round(145.0, 15.0, 155.0, 25.0, 15.0)]);
+    let floor = |x: f64| json!({"samples": [[x, 20, 15]]});
+    let pocket = |faces: Vec<Value>| json!({"kind": "pocket2d", "top": 20, "bottom": 15, "picks": {"faces": faces}});
+    let near = (10.0, 10.0, 30.0, 30.0, 15.0);
+    let far = (140.0, 10.0, 160.0, 30.0, 15.0);
+    let copies = Some("copies in a pattern");
+    editable_of(
+        &mut s,
+        vec![
+            ("one", "em", one(), pocket(vec![floor(20.0)]), None),
+            ("a copy", "em", both(), pocket(vec![floor(20.0)]), copies),
+            ("both", "em", both(), pocket(vec![floor(20.0), floor(150.0)]), None),
+            ("contour copy", "em", both(), contour_block(20.0, 15.0, rectangles(&[near])), copies),
+            ("both contours", "em", both(), contour_block(20.0, 15.0, rectangles(&[near, far])), None),
+        ],
+    );
+}
+
 /// One face, `block`, in a setup held by the body "Clamp".
 fn clamped(s: &mut Session, moves: Value, block: Value, why: Option<&str>) {
     let dir = plate_job(vec![("clamped", "em", moves, block)]);
@@ -663,7 +713,9 @@ fn an_imported_adaptive_keeps_its_floor_load_and_rest() {
         vec![
             ("own", "em", whole.clone(), block(json!({"optimal_load": 1.5, "stepover": 4, "rest": true})), None),
             ("default", "em", whole, block(json!({})), None),
-            ("corner", "em", corner, block(json!({"optimal_load": 1.5})), Some("only part of its picked floor")),
+            ("corner", "em", corner.clone(), block(json!({"optimal_load": 1.5})), Some("only part of its picked floor")),
+            // Only what was left there: a compare says whether that is all that held it.
+            ("left over", "em", corner, block(json!({"optimal_load": 1.5, "rest": true})), None),
         ],
     );
     let ops = &s.doc.manufacture.setups.last().unwrap().operations;
@@ -673,12 +725,66 @@ fn an_imported_adaptive_keeps_its_floor_load_and_rest() {
     };
     assert_eq!((faces, *optimal_load, *rest, *from_outside), (&vec![floor_face(&s)], 1.5, true, false));
     assert_eq!((passes.top, passes.bottom, passes.radial_stock_to_leave), (20.0, 15.0, 0.25));
+    let waits = |name: &str| (of(name).suppressed, of(name).imported.as_ref().unwrap().waits);
+    assert_eq!((waits("own"), waits("left over")), ((false, false), (true, true)));
     let said = |name: &str| of(name).imported.as_ref().unwrap().gaps.join("; ");
     assert!(!said("own").contains("optimal load") && !said("own").contains("step-over"), "{}", said("own"));
     let OperationKind::ThreeAxis(Strategy::Adaptive2d { optimal_load, rest, .. }) = &of("default").kind else { panic!("{:?}", of("default").kind) };
     // The 10 mm end mill has no step-over of its own.
     assert_eq!((*optimal_load, *rest), (4.0, false));
     assert!(said("default").contains("optimal load") && !said("default").contains("step-over"), "{}", said("default"));
+}
+
+/// A 2D adaptive or a pocket picked by edge loops clears inside them or round them, as its original
+/// did, and stays locked where the original did both or only part of it.
+#[test]
+fn an_adaptive_picked_by_its_edges_clears_the_side_its_original_did() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    run(&mut s, "solid.box", json!({"length": 30, "width": 30, "height": 5, "corner": [10, 5, 15], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 5, "corner": [23, 18, 15], "operation": "join", "targets": ["Part"]}));
+    let block = |kind: &str, bottom: f64, edges: Value| json!({"kind": kind, "top": 20, "bottom": bottom, "picks": {"edges": edges}});
+    let part = || rectangle(0.0, 0.0, 60.0, 40.0, 20.0);
+    let pocket = || rectangle(10.0, 5.0, 40.0, 35.0, 20.0);
+    let with_island = || rectangles(&[(10.0, 5.0, 40.0, 35.0, 20.0), (23.0, 18.0, 27.0, 22.0, 20.0)]);
+    let around = |z: f64| round(-5.0, -5.0, 65.0, 45.0, z);
+    let walls = || round(15.0, 10.0, 35.0, 30.0, 15.0);
+    let inside = || joined(&[walls(), round(18.0, 13.0, 32.0, 27.0, 15.0)]);
+    editable_of(
+        &mut s,
+        vec![
+            ("inside", "em", inside(), block("adaptive2d", 15.0, pocket()), None),
+            ("island", "em", inside(), block("adaptive2d", 15.0, with_island()), None),
+            ("pocket", "em", inside(), block("pocket2d", 15.0, pocket()), None),
+            ("a strip", "em", walls(), block("adaptive2d", 15.0, pocket()), Some("only part of the area inside")),
+            ("round", "em", around(5.0), block("adaptive2d", 5.0, part()), None),
+            ("three sides", "em", round_until(5.0, 5.0, 30.0), block("adaptive2d", 5.0, part()), Some("only part of the stock round")),
+            ("both", "em", joined(&[around(15.0), inside()]), block("adaptive2d", 15.0, pocket()), Some("inside its picked edges and outside")),
+            ("pocket round", "em", around(5.0), block("pocket2d", 5.0, part()), Some("only clears inside them")),
+        ],
+    );
+    let id_of = |s: &Session, name: &str| {
+        let op = s.doc.manufacture.setups.last().unwrap().operations.iter().find(|o| o.name == format!("{name} name")).unwrap();
+        let OperationKind::ThreeAxis(Strategy::Adaptive2d { faces, from_outside, .. }) = &op.kind else { panic!("{:?}", op.kind) };
+        (op.id.clone(), faces.len(), *from_outside)
+    };
+    assert_eq!((id_of(&s, "inside").1, id_of(&s, "inside").2), (1, false));
+    assert_eq!((id_of(&s, "island").1, id_of(&s, "island").2), (1, false));
+    let (id, picks, outside) = id_of(&s, "round");
+    assert_eq!((picks, outside), (1, true));
+    // It clears the stock and stays off the part.
+    run(&mut s, "cam.operation.generate", json!({"operation": id}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": id}));
+    let low: Vec<[f64; 3]> = t["toolpath"]["moves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| std::array::from_fn(|i| m["to"][i].as_f64().unwrap()))
+        .filter(|p: &[f64; 3]| p[2] < 19.9)
+        .collect();
+    assert!(!low.is_empty(), "{t}");
+    let past = |v: f64, end: f64| (-v).max(v - end).max(0.0);
+    assert!(low.iter().all(|p| past(p[0], 60.0).powi(2) + past(p[1], 40.0).powi(2) > 4.99f64.powi(2)), "{low:?}");
 }
 
 /// A top or a bottom off a face by an exported number's rounding is that face's height, and one
@@ -930,6 +1036,14 @@ fn a_rebuilt_3d_adaptive_keeps_its_boundary_and_the_faces_it_keeps_off() {
             ),
             ("bitten", "em", cut.clone(), block(json!({"chains": [around, rectangle(0.0, 10.0, 8.0, 30.0, 20.0)]}), json!({})), None),
             ("beside", "em", cut.clone(), block(json!({"chains": [pocket, rectangle(30.0, 10.0, 50.0, 30.0, 20.0)]}), json!({})), None),
+            (
+                "corner",
+                "em",
+                cut.clone(),
+                block(json!({"chains": [pocket, rectangle(30.0, 30.0, 50.0, 38.0, 20.0)]}), json!({})),
+                Some("touch at a corner"),
+            ),
+            ("partly", "em", cut.clone(), block(json!({"chains": [pocket, rectangle(30.0, 20.0, 50.0, 38.0, 20.0)]}), json!({})), None),
             ("steep only", "em", cut, block(inside(json!([pocket])), json!({"slope_from": 30})), Some("range of slopes")),
         ],
     );
@@ -973,7 +1087,9 @@ fn a_rebuilt_3d_adaptive_keeps_its_boundary_and_the_faces_it_keeps_off() {
     assert_eq!(read(&s, "ring").1, [[-1.0, -1.0, 61.0, 41.0], [41.0, 16.0, 49.0, 24.0]]);
     assert_eq!(read(&s, "touching").1, [[5.0, 5.0, 35.0, 35.0]]);
     // Loops that share an edge: the space between them, and two side by side as one.
-    for (name, held, area) in [("bitten", [0.0, 0.0, 60.0, 40.0], 2240.0), ("beside", [10.0, 10.0, 50.0, 30.0], 800.0)] {
+    for (name, held, area) in
+        [("bitten", [0.0, 0.0, 60.0, 40.0], 2240.0), ("beside", [10.0, 10.0, 50.0, 30.0], 800.0), ("partly", [10.0, 10.0, 50.0, 38.0], 760.0)]
+    {
         assert_eq!(read(&s, name).1, [held], "{name}");
         let ops = &s.doc.manufacture.setups.last().unwrap().operations;
         let op = ops.iter().find(|o| o.name == format!("{name} name")).unwrap();
@@ -1896,6 +2012,7 @@ fn a_rebuilt_drill_leaves_out_a_hole_its_original_never_drilled() {
             ("one", "dr", json!([from(), cycle(20.0, 10.0)]), drill_job(&[first, second]), None),
             ("one shallow", "dr", json!([from(), cycle(20.0, 10.0), cycle(32.0, 9.9)]), drill_job(&[first, second]), None),
             ("by size", "dr", json!([from(), cycle(20.0, 10.0), cycle(32.0, 10.0)]), by_size, None),
+            ("a copy", "dr", json!([from(), cycle(20.0, 10.0), cycle(32.0, 10.0)]), drill_job(&[first]), Some("copies in a pattern")),
             ("none", "dr", json!([from(), cycle(20.0, 9.9)]), drill_job(&[first]), Some("none of its picked holes")),
             // Straight down as a feed move, not a cycle.
             ("fed", "dr", json!([mv("rapid", [45.0, 20.0, 22.0], 0.0), mv("linear", [45.0, 20.0, 10.0], 150.0)]), drill_job(&[first]), None),
