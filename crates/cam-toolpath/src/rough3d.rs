@@ -319,7 +319,7 @@ fn quicker(a: &[Move], b: &[Move], feeds: &Feeds) -> bool {
 }
 
 /// What is said where the new passes gave `why` instead of a level.
-fn steered_note(why: &ToolpathError) -> &'static str {
+pub(crate) fn steered_note(why: &ToolpathError) -> &'static str {
     match why {
         ToolpathError::NoGeometry | ToolpathError::ToolDoesNotFit | ToolpathError::TooNarrow { .. } | ToolpathError::NoEntry { .. } => {
             STEERED_LEVELS_NOTE

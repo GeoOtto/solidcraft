@@ -855,7 +855,7 @@ pub struct OperationForm {
     pub step_up: bool,
     pub fine_stepdown: String,
     pub flats: bool,
-    /// 3D Adaptive: the trial switch, cut by the new passes. Off on every new toolpath.
+    /// 2D and 3D Adaptive: the trial switch, cut by the new passes. Off on every new toolpath.
     pub new_passes: bool,
     /// Steep and Shallow: spiral down the steep walls.
     pub spiral: bool,
@@ -1712,7 +1712,7 @@ impl OperationForm {
                 self.geometry = faces.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, rest } => {
+            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, rest, new_passes } => {
                 self.geometry = faces.clone();
                 self.rest = *rest;
                 self.read_passes(doc, passes);
@@ -1720,6 +1720,7 @@ impl OperationForm {
                 self.from_outside = *from_outside;
                 self.from_outside_set = true;
                 self.heavy_bite = HEAVY_BITES.iter().position(|h| h == heavy_bite).unwrap_or(0);
+                self.new_passes = *new_passes;
             }
             Strategy::Bore { holes, internal, passes, pitch, radial_passes, finishing_passes, spring_pass, direction, break_through } => {
                 self.geometry = holes.clone();
@@ -3216,6 +3217,7 @@ impl OperationForm {
                 from_outside: self.clears_outside(doc),
                 heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
                 rest: self.rest,
+                new_passes: self.new_passes,
             },
             StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
             StrategyChoice::Bore => {
@@ -8727,14 +8729,19 @@ fn single_rows(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
                     ui_kit::choice_row(ui, tr!("ui.cam_op_heavy_bite"), "cam_op_heavy_bite", &mut form.heavy_bite, &bites)
                 })
             });
+            new_passes_row(ui, form);
         }
         StrategyChoice::Adaptive3d => {
             tolerance_row(doc, ui, form, &off);
-            // A trial: no default of its own, so no toolpath is on it unless it was ticked there.
-            tip(ui, tr!("ui.cam_op_tip_new_passes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_new_passes"), &mut form.new_passes));
+            new_passes_row(ui, form);
         }
         _ => {}
     }
+}
+
+/// A trial: no default of its own, so no toolpath is on it unless it was ticked there.
+fn new_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    tip(ui, tr!("ui.cam_op_tip_new_passes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_new_passes"), &mut form.new_passes));
 }
 
 fn tolerance_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, String)]) {

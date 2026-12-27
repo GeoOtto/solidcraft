@@ -1624,7 +1624,7 @@ fn made<K: Regions>(
             }
             moves
         }
-        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, .. } => {
+        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, new_passes, .. } => {
             // INTERFACES: the helix diameter is read only with a ramp angle (without one the
             // entry plunges), so only then is it checked.
             if let Some(d) = passes.helix_diameter
@@ -1638,6 +1638,7 @@ fn made<K: Regions>(
             // George 2026-12-16 ("cut like Fusion", his card): passes grown from the entry, not
             // blended loops.
             let style = match heavy_bite {
+                _ if *new_passes && !feeds.both_ways => adaptive::FrontStyle::Steered,
                 HeavyBite::SlowFeed => adaptive::FrontStyle::Sharp,
                 HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
             };

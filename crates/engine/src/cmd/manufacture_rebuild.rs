@@ -1663,7 +1663,15 @@ pub(super) fn rebuild(
                     defaults.push("optimal load");
                     load
                 });
-                Strategy::Adaptive2d { faces, passes, optimal_load, from_outside: false, heavy_bite: Default::default(), rest: r.rest }
+                Strategy::Adaptive2d {
+                    faces,
+                    passes,
+                    optimal_load,
+                    from_outside: false,
+                    heavy_bite: Default::default(),
+                    rest: r.rest,
+                    new_passes: false,
+                }
             } else {
                 defaults.push("leads");
                 Strategy::Pocket2d { faces, passes, rest: false }

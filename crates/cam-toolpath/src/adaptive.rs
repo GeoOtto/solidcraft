@@ -222,6 +222,9 @@ pub enum FrontStyle {
     Sharp,
     Rounded,
     Blend,
+    /// The trial switch: no fronts, the tool is steered by the stock left standing
+    /// ([`crate::steer`]). Where that can't cut a level, it is cut as `Sharp`.
+    Steered,
 }
 
 /// The corner radius of [`FrontStyle::Blend`]'s loops as a share of the tool diameter (George
@@ -2437,7 +2440,7 @@ fn piece_plan_rounding<K: Regions>(
 /// The most side load [`plan`] takes, as a multiple of the tool radius: George's .600 in on a .75 in
 /// tool. Only the [`FrontStyle::Sharp`] passes are checked for posts, so the others keep to the radius.
 pub fn most_load(style: FrontStyle) -> f64 {
-    if style == FrontStyle::Sharp { MOST_LOAD } else { 1.0 }
+    if matches!(style, FrontStyle::Sharp | FrontStyle::Steered) { MOST_LOAD } else { 1.0 }
 }
 
 /// See [`most_load`].
@@ -4453,6 +4456,9 @@ pub fn adaptive_with<K: Regions>(
     style: FrontStyle,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    if style == FrontStyle::Steered {
+        return crate::rest::adaptive_levels(kernel, regions, cutter, passes, ae, feeds, style, None, None, None, stop);
+    }
     check_passes(passes)?;
     let helix = match (passes.ramp_angle, passes.helix_diameter) {
         (Some(_), Some(d)) => Some((d - 2.0 * cutter.radius) / 2.0),

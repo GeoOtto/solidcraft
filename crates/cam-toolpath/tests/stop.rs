@@ -309,6 +309,7 @@ fn adaptive_hears_stop() {
         from_outside,
         heavy_bite: HeavyBite::default(),
         rest: false,
+        new_passes: false,
     };
     both("adaptive", st(false), &mill(), &of_regions());
     both("adaptive from outside", st(true), &mill(), &of_regions());

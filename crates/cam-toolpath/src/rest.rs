@@ -102,6 +102,8 @@ pub(crate) fn adaptive_levels<K: Regions>(
     let mut findings = Vec::new();
     let mut z_above = passes.top.max(top);
     let mut from = passes.top;
+    let mut steered = (style == FrontStyle::Steered).then(Steered::default);
+    let style = if steered.is_some() { FrontStyle::Sharp } else { style };
     for (i, &z) in levels.iter().enumerate() {
         stop.check()?;
         let section = match remaining {
@@ -144,22 +146,26 @@ pub(crate) fn adaptive_levels<K: Regions>(
             None => None,
         };
         let material = section.as_deref().or(stock.map(|st| st.outline));
+        let air = air.as_deref().filter(|a| !a.is_empty());
         let none = |_: f64| {};
-        let level = adaptive::clear_level_air(
-            kernel,
-            Area::ToolCentre(&area),
-            material,
-            cutter,
-            z,
-            ae,
-            feeds,
-            &entry,
-            style,
-            stop,
-            &none,
-            adaptive::spreader(),
-            air.as_deref().filter(|a| !a.is_empty()),
-        );
+        let level = match steered.as_mut().map(|s| s.level(kernel, &area, material, cutter, z, ae, feeds, &entry, stop, air)).transpose()? {
+            Some(Some(level)) => Ok(level),
+            _ => adaptive::clear_level_air(
+                kernel,
+                Area::ToolCentre(&area),
+                material,
+                cutter,
+                z,
+                ae,
+                feeds,
+                &entry,
+                style,
+                stop,
+                &none,
+                adaptive::spreader(),
+                air,
+            ),
+        };
         match level {
             Ok((level, found)) => {
                 let whole = !found.iter().any(|f| matches!(f.kind, FindingKind::NoEntry { .. }));
@@ -176,7 +182,60 @@ pub(crate) fn adaptive_levels<K: Regions>(
             Err(e) => return Err(e),
         }
     }
+    findings.extend(steered.and_then(|s| s.given_up).map(|(at, why)| Finding { at, kind: FindingKind::note(why, &[at[2]]) }));
     Ok((moves, findings))
+}
+
+/// The levels [`crate::steer`] cuts of one operation (the trial switch).
+#[derive(Default)]
+struct Steered {
+    /// The passes of the level before, with what they were laid for: most levels are alike.
+    laid: Option<(LaidFor, crate::steer::Laid)>,
+    /// Where a level was first left to today's passes, and what is said of it.
+    given_up: Option<([f64; 3], &'static str)>,
+}
+
+/// The tool centres, the stock, and the air a level was laid for.
+type LaidFor = (Vec<Region2>, Option<Vec<Region2>>, Option<Vec<Region2>>);
+
+impl Steered {
+    /// The level `z`, or `None` where today's passes are to cut it.
+    #[allow(clippy::too_many_arguments)]
+    fn level<K: Regions>(
+        &mut self,
+        kernel: &K,
+        area: &[Region2],
+        material: Option<&[Region2]>,
+        cutter: Cutter,
+        z: f64,
+        ae: f64,
+        feeds: &Feeds,
+        entry: &Entry,
+        stop: Stop,
+        air: Option<&[Region2]>,
+    ) -> Result<Option<(Vec<Move>, Vec<Finding>)>, ToolpathError> {
+        let alike = self.laid.as_ref().is_some_and(|((a, m, b), _)| a == area && m.as_deref() == material && b.as_deref() == air);
+        if !alike {
+            // Not known, stock stands wherever the tool reaches.
+            let everywhere = match material {
+                Some(_) => Vec::new(),
+                None => adaptive::grow(kernel, area, cutter.radius, stop)?,
+            };
+            let stands = material.unwrap_or(&everywhere);
+            let laid = crate::steer::laid(kernel, area, stands, cutter, ae, feeds, entry, stop, air.unwrap_or(&[]), &|_| {});
+            self.laid = match laid {
+                Ok(laid) => Some(((area.to_vec(), material.map(<[Region2]>::to_vec), air.map(<[Region2]>::to_vec)), laid)),
+                Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+                Err(why) => {
+                    log::warn!("the new Adaptive passes made nothing at height {z:.4} mm: {why}");
+                    let at = area.first().and_then(|r| r.outer.segs.first()).map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]);
+                    self.given_up.get_or_insert((at, crate::rough3d::steered_note(&why)));
+                    None
+                }
+            };
+        }
+        Ok(self.laid.as_ref().map(|(_, laid)| laid.at(z, feeds, entry).0).map(|c| (c.moves, c.findings)))
+    }
 }
 
 /// The stock a level is entered beside ([`adaptive_levels`] from outside the stock): its outline

@@ -351,6 +351,10 @@ pub enum Strategy {
         /// it.
         #[serde(default)]
         rest: bool,
+        /// The trial switch, as 3D Adaptive's: the passes are steered by the stock left standing. Off,
+        /// and not written, unless ticked.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_passes: bool,
     },
     Slot {
         edges: Vec<String>,
