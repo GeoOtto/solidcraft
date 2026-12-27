@@ -25,6 +25,9 @@ const MAX_FEED: f64 = 100_000.0;
 /// followed.
 const MAX_TOLERANCE: f64 = 1.016;
 
+/// The highest op number a design's first setup may start with.
+pub const MAX_FIRST_OP: u32 = 990;
+
 /// What a new operation starts with. A field left out of a record reads as its built-in value,
 /// as the file read does, so a script written before a field was added is not refused (Verify
 /// Vera, on #569).
@@ -88,6 +91,9 @@ pub struct ShopDefaults {
     pub finish_tolerance: f64,
     /// A new thread mill's radial passes (1).
     pub thread_radial_passes: u32,
+    /// The op number a design's first setup starts with; the next ones go on in tens (50, the main
+    /// machining op).
+    pub first_op: u32,
 }
 
 impl Default for ShopDefaults {
@@ -121,6 +127,7 @@ impl Default for ShopDefaults {
             rough_tolerance: solidcraft_cam_model::operation::rough_tolerance(),
             finish_tolerance: solidcraft_cam_model::operation::finish_tolerance(),
             thread_radial_passes: 1,
+            first_op: 50,
         }
     }
 }
@@ -191,6 +198,9 @@ impl ShopDefaults {
         if self.heavy_bite > 1 {
             bad.push(Bad { field: "heavy_bite", why: format!("{} is not 0 (slow the feed) or 1 (keep the bite even)", self.heavy_bite) });
         }
+        if !(1..=MAX_FIRST_OP).contains(&self.first_op) {
+            bad.push(Bad { field: "first_op", why: format!("{} is outside 1 to {MAX_FIRST_OP}", self.first_op) });
+        }
         if !(1..=20).contains(&self.bore_finish_turns) {
             bad.push(Bad { field: "bore_finish_turns", why: format!("{} is outside 1 to 20", self.bore_finish_turns) });
         }
@@ -254,6 +264,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
     take("rigid_tap", &mut |v| v.as_bool().map(|x| d.rigid_tap = x).is_some());
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
     take("heavy_bite", &mut |v| v.as_u64().and_then(|x| u8::try_from(x).ok()).map(|x| d.heavy_bite = x).is_some());
+    take("first_op", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.first_op = x).is_some());
     take("bore_finish_turns", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.bore_finish_turns = x).is_some());
     take("thread_radial_passes", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.thread_radial_passes = x).is_some());
     for b in d.problems() {
@@ -293,6 +304,7 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         rigid_tap,
         heavy_bite,
         bore_finish_turns,
+        first_op,
         spring_pass,
         steep_angle,
         probe_clearance,

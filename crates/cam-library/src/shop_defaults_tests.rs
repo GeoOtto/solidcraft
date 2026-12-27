@@ -10,6 +10,7 @@ fn the_built_in_values_are_what_the_forms_used_and_pass_their_limits() {
     assert_eq!((d.engrave_height, d.engrave_depth, d.engrave_clearance, d.engrave_feed, d.engrave_plunge), (3.175, 0.127, 2.54, 381.0, 254.0));
     assert_eq!((d.drill_dwell, d.rigid_tap, d.heavy_bite, d.bore_finish_turns, d.spring_pass), (0.0, true, 0, 1, false));
     assert_eq!((d.stock_round_to, d.tenon_height, d.parallels_height), (0.0, 0.080 * 25.4, 0.0));
+    assert_eq!(d.first_op, 50);
     assert_eq!(d.lead_radius_of_diameter, 0.25);
     assert_eq!((d.rough_tolerance, d.finish_tolerance, d.thread_radial_passes), (0.004 * 25.4, 0.0004 * 25.4, 1));
     assert!(d.problems().is_empty(), "{:?}", d.problems());
@@ -37,6 +38,8 @@ fn values_outside_their_limits_are_never_written_or_seeded() {
         ShopDefaults { ramp_angle: 0.0, ..ShopDefaults::default() },
         ShopDefaults { steep_angle: 90.0, ..ShopDefaults::default() },
         ShopDefaults { bore_finish_turns: 0, ..ShopDefaults::default() },
+        ShopDefaults { first_op: 0, ..ShopDefaults::default() },
+        ShopDefaults { first_op: 1000, ..ShopDefaults::default() },
         ShopDefaults { heavy_bite: 2, ..ShopDefaults::default() },
         ShopDefaults { stock_round_to: -1.0, ..ShopDefaults::default() },
         ShopDefaults { tenon_height: 0.0, ..ShopDefaults::default() },

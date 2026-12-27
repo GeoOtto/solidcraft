@@ -7,7 +7,7 @@
 use super::*;
 use crate::length_input;
 use crate::manufacture_my_defaults::{self as my_defaults, Amount, Group};
-use solidcraft_cam_library::shop_defaults::ShopDefaults;
+use solidcraft_cam_library::shop_defaults::{MAX_FIRST_OP, ShopDefaults};
 
 /// The file as read and the values being edited.
 #[derive(Default)]
@@ -244,6 +244,10 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             });
             ui_kit::settings_section(ui, "cam_stock", tr!(app, "prefs.manufacture.stock"), |ui| {
                 ui_kit::settings_form(ui, labels, |ui| {
+                    ui_kit::settings_row_help(ui, tr!(app, "prefs.manufacture.first_op"), tr!(app, "prefs.manufacture.first_op_help"), |ui| {
+                        let response = ui_kit::settings_whole_number(ui, &mut app.prefs_window.cam_defaults.edit.first_op, 1..=MAX_FIRST_OP);
+                        crate::scenario::publish_target("prefs:cam_first_op", response.rect);
+                    });
                     length_row(ui, app, "prefs.manufacture.stock_round_to", "cam_stock_round_to", |d| &mut d.stock_round_to);
                     length_row(ui, app, "prefs.manufacture.tenon_height", "cam_tenon_height", |d| &mut d.tenon_height);
                     length_row(ui, app, "prefs.manufacture.parallels_height", "cam_parallels_height", |d| &mut d.parallels_height);

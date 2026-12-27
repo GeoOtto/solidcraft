@@ -1629,6 +1629,7 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
         stock_round_to: 0.125 * 25.4,
         tenon_height: 0.1 * 25.4,
         parallels_height: 1.5 * 25.4,
+        first_op: 40,
         ..Default::default()
     };
     let folder_text = h.app.preferences.cam_tool_library.clone();
@@ -1637,6 +1638,7 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     forget_shop_defaults();
     let shop = shop_defaults(&mut h.app);
     assert_eq!(shop.as_ref(), Some(&d));
+    assert_eq!([new_op_number(&h.app, None), new_op_number(&h.app, shop.as_ref())], ["50", "40"]);
     let mut f = new_setup_form(&h.app, &prog).seeded(&h.app.session.doc, shop.clone());
     assert_eq!((f.stock.round_to.as_str(), f.stock.tenon_height.as_str()), ("0.125 in", "0.1 in"));
     f.machine = Some(String::new());

@@ -241,7 +241,8 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
         "cam.setup.create" | "cam.setup.from_template" => {
             let p = program(app);
             let shop = setup_defaults(app);
-            let mut form = new_setup_form(app, &p).seeded(&app.session.doc, shop);
+            let op_number = new_op_number(app, shop.as_ref());
+            let mut form = SetupForm { op_number, ..new_setup_form(app, &p).seeded(&app.session.doc, shop) };
             if id == "cam.setup.from_template" {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
             }
@@ -677,6 +678,13 @@ fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<
     (bodies, setups)
 }
 
+/// The op number a new setup starts with. The first setup's comes from the shop defaults, the
+/// built-in one when the shop has no file.
+fn new_op_number(app: &SolveApp, shop: Option<&solidcraft_cam_library::shop_defaults::ShopDefaults>) -> String {
+    let first = shop.map_or_else(|| solidcraft_cam_library::shop_defaults::ShopDefaults::default().first_op, |d| d.first_op);
+    solidcraft_engine::cmd::manufacture_output::next_op_number(&app.session, first).to_string()
+}
+
 pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, None);
     // A fixture that is a component of the design is never taken for the part.
@@ -691,7 +699,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
         shop_reach: Default::default(),
         left_read: crate::manufacture_operation_form::PartRead::default(),
         name: String::new(),
-        op_number: solidcraft_engine::cmd::manufacture_output::next_op_number(&app.session).to_string(),
+        op_number: new_op_number(app, None),
         // "G54" for the first setup.
         offset: offset_text(&last["wcs"]["offset"]),
         offset_place: String::new(),

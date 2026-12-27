@@ -608,17 +608,18 @@ fn a_new_setup_starts_at_op_50_and_goes_on_from_the_last_one() {
     let mut s = Session::default();
     s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20})).unwrap();
     let add = |s: &mut Session, params: Value| s.execute("cam.setup.create", &params).unwrap();
-    assert_eq!(next_op_number(&s), 50);
+    assert_eq!(next_op_number(&s, 50), 50);
+    assert_eq!(next_op_number(&s, 10), 10, "a shop that starts at 10");
     add(&mut s, json!({"op_number": 40}));
-    assert_eq!(next_op_number(&s), 50, "after a pre-op comes the main op");
+    assert_eq!(next_op_number(&s, 50), 50, "after a pre-op comes the main op");
     add(&mut s, json!({"op_number": 50}));
-    assert_eq!(next_op_number(&s), 60);
+    assert_eq!(next_op_number(&s, 50), 60);
     // A number typed in between goes on at the next ten, and one in the name counts too.
     add(&mut s, json!({"name": "OP65 back"}));
-    assert_eq!(next_op_number(&s), 70);
+    assert_eq!(next_op_number(&s, 50), 70);
     // A pre-op made last does not give the main op's number twice.
     add(&mut s, json!({"op_number": 45}));
-    assert_eq!(next_op_number(&s), 60);
+    assert_eq!(next_op_number(&s, 50), 60);
 }
 
 /// With a Work Order loaded its own op numbers come first.
@@ -628,13 +629,13 @@ fn a_new_setup_takes_the_work_orders_op_numbers() {
     s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20})).unwrap();
     let plan = |op: u32| solidcraft_cam_sheet::PlannedMachine { op: Some(op), resource: "VF-2SS".into() };
     s.cam_job.machines = vec![plan(75), plan(40), plan(50)];
-    assert_eq!(next_op_number(&s), 40);
+    assert_eq!(next_op_number(&s, 50), 40);
     s.cam_job.op_number = Some(50);
-    assert_eq!(next_op_number(&s), 50, "the op the Work Order was opened on");
+    assert_eq!(next_op_number(&s, 50), 50, "the op the Work Order was opened on");
     s.execute("cam.setup.create", &json!({"op_number": 50})).unwrap();
-    assert_eq!(next_op_number(&s), 75);
+    assert_eq!(next_op_number(&s, 50), 75);
     s.execute("cam.setup.create", &json!({"op_number": 75})).unwrap();
-    assert_eq!(next_op_number(&s), 80);
+    assert_eq!(next_op_number(&s, 50), 80);
 }
 
 #[test]
@@ -2612,7 +2613,7 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
         "chamfer_tip_offset": 1.0, "chamfer_cusp": 0.05, "drill_feed_above": 9.0, "drill_dwell": 2.0, "rigid_tap": false, "heavy_bite": 1, "bore_finish_turns": 3,
         "spring_pass": true, "steep_angle": 45.0, "probe_clearance": 9.0, "engrave_height": 6.0, "engrave_depth": 0.5,
         "engrave_clearance": 5.0, "engrave_feed": 900.0, "engrave_plunge": 500.0, "stock_round_to": 3.0,
-        "tenon_height": 4.0, "parallels_height": 25.0, "lead_radius_of_diameter": 0.4, "rough_tolerance": 0.2,
+        "tenon_height": 4.0, "parallels_height": 25.0, "first_op": 10, "lead_radius_of_diameter": 0.4, "rough_tolerance": 0.2,
         "finish_tolerance": 0.02, "thread_radial_passes": 2
     });
     let (mut s, _, _) = session_with_setup("OP20");
