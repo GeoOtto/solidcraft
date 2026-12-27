@@ -9296,6 +9296,53 @@ fn loosened(text: &str, by: f64) -> String {
     out
 }
 
+/// The floor of a step along a block's side is cleared on an imported part whose corners miss by a
+/// hair, so that none of them lies truly in the floor's plane: from outside the stock or not.
+#[test]
+fn a_step_floor_on_a_loosely_fitted_part_is_cleared() {
+    let mut exact = Session::default();
+    run(&mut exact, "solid.box", json!({"length": 90, "width": 70, "height": 30, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    let cut = json!({"length": 110, "width": 34, "height": 20, "corner": [-10, -10, 21], "operation": "cut", "targets": ["Part"]});
+    run(&mut exact, "solid.box", cut);
+    let text = {
+        let st = exact.world_state().unwrap();
+        solidcraft_kernel::step_export(&[&st.body("Part").unwrap().body], "look-alike").unwrap()
+    };
+    for by in [0.0, 2e-6, 1e-5, 1e-4] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Part.step");
+        std::fs::write(&path, loosened(&text, by)).unwrap();
+        let mut s = Session::default();
+        run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let around = json!({"side": 2.0, "top": 0.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let floor = {
+            let st = s.world_state().unwrap();
+            let b = st.body("Part").unwrap();
+            let names = solidcraft_doc::naming::face_names(b);
+            let at = |i: &usize| {
+                matches!(solidcraft_kernel::face_surface(&b.body, *i),
+                    Some(solidcraft_kernel::FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - 21.0).abs() < 0.01)
+            };
+            format_geometry_ref("Part", &names[(0..names.len()).find(at).unwrap()])
+        };
+        for from_outside in [false, true] {
+            let mut passes = passes(30.0, 21.0);
+            passes["stepdown"] = json!(20.0);
+            let kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [floor], "optimal_load": 2.5, "from_outside": from_outside, "passes": passes});
+            let op = add_op(&mut s, &setup, kind);
+            let found = findings_of(&mut s, &op);
+            let case = format!("loose {by}, from outside {from_outside}");
+            assert!(!found.iter().any(|(k, _)| k == "pick_left_out" || k == "not_made"), "{case}: {found:?}");
+            let cut = cuts_at(&mut s, &op, 21.0);
+            assert!(cut.iter().any(|p| (p[1] - 19.0).abs() < 0.05), "{case}: the wall is not reached, {} cuts", cut.len());
+            run(&mut s, "cam.operation.delete", json!({"operation": op}));
+        }
+    }
+}
+
 /// A slot open at both ends in an imported part, drawn exactly and with corners that miss by a hair:
 /// a contour of its walls' two foot edges runs past both ends on every pass, and never comes down on
 /// the floor inside. So with walls leaning a hair either way, and with the slot askew in the setup,
