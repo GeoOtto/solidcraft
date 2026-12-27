@@ -343,8 +343,8 @@ fn a_toolpath_longer_than_its_machine_travels_says_so() {
         let mut on = |machine: &str| {
             if !machine.is_empty() {
                 run(&mut s, "cam.machine.add", json!({"machine": machine}));
+                run(&mut s, "cam.setup.update", json!({"setup": setup, "machine": machine}));
             }
-            run(&mut s, "cam.setup.update", json!({"setup": setup, "machine": machine}));
             run(&mut s, "cam.operation.generate", json!({"setup": setup}));
             let shown = shown_toolpaths(&s);
             assert_eq!(shown.len(), 1);
