@@ -5676,6 +5676,35 @@ fn a_lift_up_past_stock_beside_the_neck_says_how_far_in_it_is_not_only_how_tall(
 }
 
 #[test]
+fn a_shank_rubbing_a_wall_on_a_feed_move_says_how_far_in_it_is_not_only_how_tall() {
+    // A 10 shank over 8 flutes 5 long, along the plate's side with its flutes 3 off the wall's
+    // face at the start and 0.4 into it at the end: the shank is 1.4 into it, 5 tall.
+    let mut wide = tool(ToolKind::FlatEndMill, 8.0, 0.0, 5.0, 40.0, 10.0);
+    wide.shoulder_length = 5.0;
+    let along =
+        |to: f64| named("along", vec![rapid([50.0, -20.0, 5.0]), rapid([50.0, -20.0, -10.0]), line([10.0, -7.0, -10.0]), line([90.0, to, -10.0])]);
+    let up = |to: f64| {
+        let ops = [(along(to), wide.clone())];
+        let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+        let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+        let options = ProcessOptions { cell: Some(0.2), model: StockModel::Centre, ..ProcessOptions::default() };
+        let p = process::run(&[run], &[], &options, &|| false).unwrap();
+        let events = p.operation("op1", "along").unwrap().report.as_ref().unwrap().events.clone();
+        let sure = sure_in_a_plate(plate(), 0.2, &ops).into_iter().flat_map(|(_, e)| e).collect::<Vec<_>>();
+        [events, sure].map(|e| e.into_iter().filter(|e| e.kind == EventKind::StockCollision { part: ToolPart::Shank }).collect::<Vec<_>>())
+    };
+    let [seen, sure] = up(-3.6);
+    let ([seen], [sure]) = (&seen[..], &sure[..]) else { panic!("{seen:?} {sure:?}") };
+    assert!(near(seen.depth, 5.0, 0.1) && near(sure.depth, 5.0, 0.1), "{seen:?} {sure:?}");
+    assert!(seen.aside.is_some_and(|a| near(a.by, 1.4, 0.2) && !a.at_least), "{seen:?}");
+    assert!(sure.aside.is_some_and(|a| a.by > 1.15 && a.by <= 1.4 + 1e-9 && a.at_least), "{sure:?}");
+    // Its center in the plate: there is no side to be in from.
+    let [seen, sure] = up(3.0);
+    let ([seen], [sure]) = (&seen[..], &sure[..]) else { panic!("{seen:?} {sure:?}") };
+    assert!(seen.aside.is_none() && sure.aside.is_none() && near(seen.depth, 5.0, 0.1), "{seen:?} {sure:?}");
+}
+
+#[test]
 fn a_tool_back_in_its_own_cut_or_just_touching_is_no_sure_hit() {
     let tool = flat(10.0);
     for cell in [0.3, 0.7, 1.5] {

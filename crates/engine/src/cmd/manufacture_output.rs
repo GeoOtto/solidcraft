@@ -250,13 +250,15 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
     // one the tool came in by.
     let at_least =
         !e.went_in && matches!(e.kind, K::Gouge | K::PartCollision { .. } | K::FixtureCollision { .. }) || e.aside.is_some_and(|a| a.at_least);
-    // Up out of its cut past stock standing beside it: how far in from its side is how deep the
-    // tool is. How tall the stock stands is said as that: "the flutes, 0.3 in deep" was a ball a
-    // few thousandths wider than its neck going up past stock .3 tall.
+    // Past stock standing beside it: how far in from its side is how deep the tool is. How tall the
+    // stock stands is said as that: "the flutes, 0.3 in deep" was a ball a few thousandths wider
+    // than its neck going up past stock .3 tall.
     let depth = e.aside.map_or(e.depth, |a| a.by);
-    let what = match e.aside {
-        Some(_) => format!("{what} coming up through the side of stock {} tall", length_words(e.depth, units)),
-        None => what,
+    let tall = || format!("the side of stock {} tall", length_words(e.depth, units));
+    let what = match (e.aside, e.kind) {
+        (Some(_), K::StockCollision { part: p }) => format!("{} rubs {} on a feed move", part(p), tall()),
+        (Some(_), _) => format!("{what} through {}", tall()),
+        (None, _) => what,
     };
     // How far: into material, or past a travel limit (a rotary's in degrees, from radians).
     let amount = match e.kind {

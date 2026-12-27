@@ -294,6 +294,19 @@ impl Cutter {
         Some(Cutter { tool: self.tool.clone(), pieces, bottom: BottomOnce::default(), flute_length: self.flute_length })
     }
 
+    /// Its `part` alone, `by` less all round and as long as it was; `None` when nothing is left of
+    /// it, and for a round piece, which has no side to be less at.
+    pub(crate) fn part_narrowed(&self, part: ToolPart, by: f64) -> Option<Cutter> {
+        let mut pieces = Vec::new();
+        for (_, piece) in self.pieces.iter().filter(|(p, _)| *p == part) {
+            let Piece::Frustum { h0, h1, r0, r1 } = *piece else { return None };
+            if r0.max(r1) > by {
+                pieces.push((part, Piece::Frustum { h0, h1, r0: (r0 - by).max(0.0), r1: (r1 - by).max(0.0) }));
+            }
+        }
+        (!pieces.is_empty()).then(|| Cutter { tool: self.tool.clone(), pieces, bottom: BottomOnce::default(), flute_length: self.flute_length })
+    }
+
     /// The machine's spindle `rings` alone, where they stand over `tool`: their face on the top of
     /// its holder.
     ///

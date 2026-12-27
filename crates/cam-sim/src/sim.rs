@@ -97,11 +97,12 @@ pub struct SimEvent {
     /// it is from the nearest face.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub went_in: bool,
-    /// Of a part of the tool that came up into stock on a rapid lift straight out of its cut: how
-    /// far in from that part's side the stock reaches. There `depth` is how much of the stock's
-    /// height the part goes through, which says nothing of how far it is into it: a ball wider than
-    /// its neck by a hair goes up past the whole height of what the neck stood beside. `None` where
-    /// it isn't known, and where the stock reaches the tool's center.
+    /// Of a part of the tool that came up into stock on a rapid lift straight out of its cut, and
+    /// of the shank or holder in stock on any move: how far in from that part's side the stock
+    /// reaches, at the move's deepest place. There `depth` is how much of the stock's height the
+    /// part goes through, which says nothing of how far it is into it: a ball wider than its neck
+    /// by a hair goes up past the whole height of what the neck stood beside. `None` where it isn't
+    /// known, and where the stock reaches the tool's center.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aside: Option<Aside>,
 }
@@ -197,16 +198,16 @@ impl Events {
     }
 }
 
-/// How far in from the side of `column`, which meets the stock standing on `foot` along `axis`, the
-/// stock reaches: the most it can be narrowed all round and still meet some, to a quarter of a
-/// cell. Infinite where the stock reaches its center.
-fn aside(strip: &mut Strip<'_>, column: &Cutter, foot: Vec3, axis: Vec3) -> f64 {
-    let fine = strip.cell() / 4.0;
-    // A column this wide has a line of the stock in it wherever it stands.
-    let least = strip.cell() * std::f64::consts::FRAC_1_SQRT_2 + 1e-6;
-    let mut meets = |by: f64| column.narrowed(by).is_some_and(|c| strip.overlap(&c, foot, axis, |_| true, None, None).is_some());
-    let (mut met, mut clear) = (0.0, column.max_radius(|_| true) - least);
-    if !(fine > 0.0 && clear > 0.0) || meets(clear) {
+/// How far in from its side the stock reaches into a part of the tool, `radius` wide: the most it
+/// can be made less all round and still `meets` some, looked for from `from` up, to a quarter of a
+/// `cell`. `sure`: never more than there is, else never less. Infinite where the stock reaches its
+/// center.
+fn aside(cell: f64, radius: f64, from: f64, sure: bool, mut meets: impl FnMut(f64) -> bool) -> f64 {
+    let fine = cell / 4.0;
+    // A part this wide has a line of the stock in it wherever it stands.
+    let least = cell * std::f64::consts::FRAC_1_SQRT_2 + 1e-6;
+    let (mut met, mut clear) = (from, radius - least);
+    if !(fine > 0.0 && clear > met) || meets(clear) {
         return f64::INFINITY;
     }
     while clear - met > fine {
@@ -217,7 +218,7 @@ fn aside(strip: &mut Strip<'_>, column: &Cutter, foot: Vec3, axis: Vec3) -> f64 
             clear = mid;
         }
     }
-    met
+    if sure { met } else { clear }
 }
 
 /// Whether move `m` of `toolpath` is a rapid.
@@ -450,6 +451,8 @@ pub(crate) fn simulate_asked(
     // column alone, and a pose's overlap is the deepest of its columns' and so of the strips'.
     // A shank no wider than the cut may be counted as only brushing its own skin.
     let cut_radius = cutter.max_radius(|k| k == ToolPart::Flutes);
+    let cell = stock.cell();
+    let radii = PARTS.map(|q| cutter.max_radius(|k| k == q));
     let narrow: Vec<bool> = PARTS.iter().map(|&q| cutter.max_radius(|k| k == q) <= cut_radius + 1e-9).collect();
     // Where a cut has been, against the setup's first stock: this run's columns as they are at
     // each pose, a strip's own and the few rows past its edges ([`OwnCuts`]).
@@ -541,7 +544,13 @@ pub(crate) fn simulate_asked(
                     };
                     let p = PARTS.iter().position(|q| q == part).unwrap_or(PARTS.len() - 1);
                     // A hit within the erosion says no length sideways, so it isn't looked for.
-                    let aside = if within { 0.0 } else { aside(strip, column, foot, span.axis_from) };
+                    let aside = if within {
+                        0.0
+                    } else {
+                        let meets =
+                            |by: f64| column.narrowed(by).is_some_and(|c| strip.overlap(&c, foot, span.axis_from, |_| true, None, None).is_some());
+                        aside(cell, column.max_radius(|_| true), 0.0, asked.is_some(), meets)
+                    };
                     found
                         .entry((span.move_index, true, p))
                         .and_modify(|h| {
@@ -603,15 +612,34 @@ pub(crate) fn simulate_asked(
                                 Some(o) if within => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
                                 _ => Skin::default(),
                             };
+                            let key = (span.move_index, span.rapid, p);
+                            // Only what reaches further in than the move's poses so far is looked for.
+                            let so_far = found.get(&key).map_or(0.0, |h| h.aside);
+                            let aside = if part == ToolPart::Flutes {
+                                f64::INFINITY
+                            } else if within || so_far == f64::INFINITY {
+                                so_far
+                            } else {
+                                let mut meets = |by: f64| {
+                                    let less = cutter.part_narrowed(part, by);
+                                    less.is_some_and(|c| strip.overlap(&c, pose.tip, pose.axis, |_| true, None, None).is_some())
+                                };
+                                if so_far > 0.0 && !meets(so_far) {
+                                    so_far
+                                } else {
+                                    aside(cell, radii.get(p).copied().unwrap_or(0.0), so_far, asked.is_some(), meets)
+                                }
+                            };
                             found
-                                .entry((span.move_index, span.rapid, p))
+                                .entry(key)
                                 .and_modify(|h| {
                                     h.depth = h.depth.max(depth);
                                     h.within &= within;
                                     h.own |= own;
                                     h.skin.and(skin);
+                                    h.aside = h.aside.max(aside);
                                 })
-                                .or_insert(Hit { first: (k, i), depth, within, own, skin, aside: f64::INFINITY });
+                                .or_insert(Hit { first: (k, i), depth, within, own, skin, aside });
                         }
                     }
                 }
@@ -894,8 +922,8 @@ struct Hit {
     /// At every pose, every column the part met lay within the skin band of a column a cut had
     /// lowered (see [`SimEvent::in_cut_skin`]).
     skin: Skin,
-    /// How far in from its side the stock reaches into a part that came straight up
-    /// ([`SimEvent::aside`]); infinite where that isn't known.
+    /// How far in from its side the stock reaches into the part ([`SimEvent::aside`]); infinite
+    /// where that isn't known.
     aside: f64,
 }
 

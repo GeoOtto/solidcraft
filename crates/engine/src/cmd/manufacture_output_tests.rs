@@ -2240,10 +2240,13 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     let beside =
         |by, at_least| SimEvent { aside: Some(cam_sim::Aside { by, at_least }), ..ev(EventKind::RapidIntoStock { part: ToolPart::Flutes }, 7.62) };
     let rapid = issue_of("op", "F", &beside(0.2286, false), DisplayUnits::Inches);
-    assert_eq!(rapid.message, "RAPID through stock: F, move 5, the flutes coming up through the side of stock 0.3000 in tall, 0.0090 in deep");
+    assert_eq!(rapid.message, "RAPID through stock: F, move 5, the flutes through the side of stock 0.3000 in tall, 0.0090 in deep");
     assert!(rapid.depth == Some(0.2286) && !rapid.at_least && rapid.rapid, "{rapid:?}");
     let sure = issue_of("op", "F", &beside(0.2286, true), DisplayUnits::Inches);
     assert!(sure.message.ends_with("0.3000 in tall, at least 0.0090 in deep") && sure.at_least, "{}", sure.message);
+    let rub = SimEvent { kind: EventKind::StockCollision { part: ToolPart::Shank }, ..beside(0.2286, false) };
+    let rub = issue_of("op", "F", &rub, DisplayUnits::Inches);
+    assert_eq!(rub.message, "F, move 5: the shank rubs the side of stock 0.3000 in tall on a feed move, 0.0090 in deep");
     let b = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'B', value: 2.1 }, 0.0349), DisplayUnits::Inches);
     assert!(b.message.contains("(120.321°)") && b.message.ends_with(", 2.000° over"), "{}", b.message);
     let x = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'X', value: 508.0 }, 2.54), DisplayUnits::Inches);
