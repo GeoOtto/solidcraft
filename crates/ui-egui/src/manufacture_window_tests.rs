@@ -1336,11 +1336,11 @@ fn a_rows_second_line_shortens_the_kind_and_never_the_time() {
             crate::manufacture_tree_row::toolpath(ui, &row, &mut true);
         });
         out.textures_delta.clear();
-        let texts = out.shapes.iter().filter_map(|c| match &c.shape {
+        let mut texts = out.shapes.iter().filter_map(|c| match &c.shape {
             egui::Shape::Text(t) if t.galley.job.text.starts_with("T3") => Some((t.galley.job.text.clone(), t.galley.elided)),
             _ => None,
         });
-        texts.last().expect("a second line")
+        texts.next_back().expect("a second line")
     };
     assert_eq!(second_line(300.0), ("T3 · 3D Adaptive · 3:21".to_string(), false));
     let (narrow, cut) = second_line(170.0);
