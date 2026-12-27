@@ -1278,6 +1278,52 @@ fn outline_at(frame: &Frame, b: &ModelBody, z: f64) -> Vec<Region2> {
     resolve::section_regions(&Solidcore, &b.body, &plane).ok().or_else(|| section_joins(frame, b, z).find_map(joined)).unwrap_or_default()
 }
 
+/// Why an edge that climbs is left out of a contour.
+const NO_UPRIGHT_WALL: &str =
+    "is not level and no upright wall runs along it, so it can't be followed as seen from above: pick a level edge of the same wall";
+
+/// Of the bodies with a pick among `edges` that climbs: the heights to look at for the wall their
+/// picks run along, clear under the lowest of them and clear over the highest. Seen down the tool
+/// axis an edge of an upright wall lies on the wall's own outline, level or not.
+fn climbing(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> Vec<(String, [f64; 2])> {
+    let mut out: Vec<(String, [f64; 2], bool)> = Vec::new();
+    for reference in edges {
+        let Ok((b, index)) = locate(st, bodies, reference, RefKind::Edge) else { continue };
+        let all = b.edge_points();
+        let Some((lo, hi)) = all.get(index).and_then(|(_, pts)| span(pts.iter().map(|p| frame.height(*p)))) else { continue };
+        let climbs = hi - lo > LOOSE_LEVEL;
+        match out.iter_mut().find(|(name, ..)| *name == b.name) {
+            Some((_, at, any)) => (*at, *any) = ([at[0].min(lo), at[1].max(hi)], *any || climbs),
+            None => out.push((b.name.clone(), [lo, hi], climbs)),
+        }
+    }
+    out.retain(|(.., any)| *any);
+    out.into_iter().map(|(name, at, _)| (name, at)).collect()
+}
+
+/// The heights to look for the upright wall along an edge from `lo` to `hi` of `b`, one of `climbing`'s
+/// bodies: under and over all its picks, so that those round one wall are read as one loop, then under and
+/// over the edge itself. None for a body whose picks are all level.
+fn beside_climbing(b: &ModelBody, climbing: &[(String, [f64; 2])], lo: f64, hi: f64) -> Vec<f64> {
+    let Some((_, [low, high])) = climbing.iter().find(|(name, _)| *name == b.name) else { return Vec::new() };
+    let step = 3.0 * CHAIN_PROBE.max(section_clearance(b));
+    let mut at = vec![low - step, high + step];
+    if hi - lo > LOOSE_LEVEL {
+        at.extend([lo - step, hi + step].into_iter().filter(|z| *z != low - step && *z != high + step));
+    }
+    at
+}
+
+/// [`outline_at`] read once for each body and height, however many picks ask.
+fn outline_once(had: &mut Vec<(String, u64, Vec<Region2>)>, frame: &Frame, b: &ModelBody, z: f64) -> Vec<Region2> {
+    if let Some((.., regions)) = had.iter().find(|(name, at, _)| *name == b.name && *at == z.to_bits()) {
+        return regions.clone();
+    }
+    let regions = outline_at(frame, b, z);
+    had.push((b.name.clone(), z.to_bits(), regions.clone()));
+    regions
+}
+
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String], any_level: bool) -> std::result::Result<EdgeLoops, String> {
     use solidcraft_math::prelude::*;
     let mut found = EdgeLoops {
@@ -1294,17 +1340,20 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
     };
     let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
     let mut measured: Vec<(String, usize)> = Vec::new();
-    for reference in edges {
+    let climbing = if any_level { climbing(st, bodies, frame, edges) } else { Vec::new() };
+    let mut outlines = Vec::new();
+    'picks: for reference in edges {
         let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
         let all = b.edge_points();
         let (faces, pts) =
             all.get(index).ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
         let (lo, hi) = span(pts.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the edge has no points"))?;
-        if hi - lo > LOOSE_LEVEL {
+        let climbs = hi - lo > LOOSE_LEVEL;
+        if climbs && !any_level {
             return Err(format!("`{reference}` is not level: a 2D contour follows edges at right angles to the tool axis"));
         }
         let level = level_face(frame, b, faces);
-        let z = level.map(|(_, z)| z).filter(|z| (z - lo).abs() < LOOSE_LEVEL && (z - hi).abs() < LOOSE_LEVEL).unwrap_or((lo + hi) / 2.0);
+        let mut z = level.map(|(_, z)| z).filter(|z| (z - lo).abs() < LOOSE_LEVEL && (z - hi).abs() < LOOSE_LEVEL).unwrap_or((lo + hi) / 2.0);
         let local: Vec<Vec2> = pts
             .iter()
             .map(|p| {
@@ -1318,7 +1367,32 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
         // The loops to look in: the flat face's own outline, or for an edge under a modelled
         // chamfer, the part's section at the edge's height (the wall's outline there), then a
         // hair below it should the section through the edge itself not be read.
+        let holds = |regions: &[Region2]| {
+            let mut loops = regions.iter().flat_map(|r| std::iter::once(&r.outer).chain(&r.holes));
+            loops.any(|lp| on_loop(&Region2 { outer: lp.clone(), holes: Vec::new() }))
+        };
+        // A straight edge is read as its two ends, and one over the part can have both on the outline.
+        let middle = if let [p, q] = local[..] { vec![(p + q) * 0.5] } else { Vec::new() };
+        let along_wall = |regions: &[Region2]| {
+            let mut loops = regions.iter().flat_map(|r| std::iter::once(&r.outer).chain(&r.holes));
+            loops.any(|lp| {
+                let alone = Region2 { outer: lp.clone(), holes: Vec::new() };
+                on_loop(&alone) && (edge_on_loop(&alone, &middle, tol) || edge_on_loop(&alone, &middle, CHAIN_PROBE))
+            })
+        };
         let (face, regions, loop_top, modelled): (Option<usize>, Vec<Region2>, f64, f64) = 'read: {
+            for at in beside_climbing(b, &climbing, lo, hi) {
+                let regions = outline_once(&mut outlines, frame, b, at);
+                if along_wall(&regions) {
+                    z = at;
+                    break 'read (None, regions, at, 0.0);
+                }
+            }
+            if climbs {
+                let why = format!("`{reference}` {NO_UPRIGHT_WALL}");
+                found.findings.push(Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick: reference.clone(), why } });
+                continue 'picks;
+            }
             match level {
                 Some((face, _)) => (Some(face), resolve::lines_and_arcs(face_outlines(frame, b, face, z)?, resolve::TRUE_SHAPE), z, 0.0),
                 None => {
@@ -1331,9 +1405,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                     let step = 1e-3_f64.max(section_clearance(b));
                     for at in [z, z - step, z + step] {
                         regions = outline_at(frame, b, at);
-                        if regions.iter().any(|r| {
-                            std::iter::once(&r.outer).chain(r.holes.iter()).any(|lp| on_loop(&Region2 { outer: lp.clone(), holes: Vec::new() }))
-                        }) {
+                        if holds(&regions) {
                             break;
                         }
                     }
@@ -1404,6 +1476,9 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
     }
     // Every pick left out leaves nothing to cut: said once, in shop words.
     if found.loops.is_empty() && !edges.is_empty() {
+        if let Some(FindingKind::PickLeftOut { why, .. }) = found.findings.first().map(|f| &f.kind) {
+            return Err(why.clone());
+        }
         return Err("the edges don't join into a closed loop (spline edges can't be used here yet): pick the edges round a flat face".into());
     }
     Ok(found)
@@ -1588,15 +1663,15 @@ fn edge_chains_read(
     // it encloses (on the left of its segments), its height, and the edges picked on it.
     let mut loops: Vec<((String, usize, u64, usize, usize), Region2, f64, Vec<ChainPick>)> = Vec::new();
     let near = |a: Vec2, b: Vec2| a.dist(b) < 1e-6;
+    let climbing = climbing(st, bodies, frame, edges);
+    let mut outlines = Vec::new();
     for reference in edges {
         let found = (|| -> std::result::Result<(), String> {
             let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
             let all = b.edge_points();
             let (faces, pts) = all.get(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
             let (lo, hi) = span(pts.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the edge has no points"))?;
-            if hi - lo > LOOSE_LEVEL {
-                return Err(format!("`{reference}` is not level: a 2D contour follows edges at right angles to the tool axis"));
-            }
+            let climbs = hi - lo > LOOSE_LEVEL;
             let local: Vec<Vec2> = pts
                 .iter()
                 .map(|p| {
@@ -1608,6 +1683,7 @@ fn edge_chains_read(
                 return Err(format!("`{reference}`: the edge has no points"));
             };
             let exact = level_edge(frame, b, index, reference).ok();
+            let exact = exact.or_else(|| climbs.then(|| resolve::line_or_arc(&local, resolve::TRUE_SHAPE)).flatten());
             // The outlines the edge may run along, each with how far off them it may lie: the
             // flat face's it borders, else the part's own section at the edge's height, or just
             // below or above it where the kernel can't read one through the edge itself. So any
@@ -1620,15 +1696,21 @@ fn edge_chains_read(
             let read_before = || loops.iter().find(|l| l.0.0 == b.name && level(&l.2)).map(|l| l.2);
             let z = flat.map(|(_, z)| z).filter(level).or_else(read_before).unwrap_or((lo + hi) / 2.0);
             let step = CHAIN_PROBE.max(section_clearance(b));
-            for attempt in 0..4 {
-                let (regions, tol) = match attempt {
-                    0 => {
-                        let Some((face, _)) = flat else { continue };
-                        (face_outlines(frame, b, face, z)?, 1e-6)
+            let beside = beside_climbing(b, &climbing, lo, hi);
+            for attempt in 0..4 + beside.len() {
+                let (regions, tol, z) = match attempt.checked_sub(beside.len()) {
+                    None => {
+                        let Some(at) = beside.get(attempt) else { continue };
+                        (outline_once(&mut outlines, frame, b, *at), 2.0 * step, *at)
                     }
-                    n => {
+                    Some(_) if climbs => break,
+                    Some(0) => {
+                        let Some((face, _)) = flat else { continue };
+                        (face_outlines(frame, b, face, z)?, 1e-6, z)
+                    }
+                    Some(n) => {
                         let (at, tol) = [(z, 1e-6), (z - step, 2.0 * step), (z + step, 2.0 * step)][n - 1];
-                        (outline_at(frame, b, at), tol)
+                        (outline_at(frame, b, at), tol, z)
                     }
                 };
                 for (ri, region) in regions.iter().enumerate() {
@@ -1646,7 +1728,7 @@ fn edge_chains_read(
                             cut_at_picks(&segs, std::slice::from_ref(&pick)).iter().any(|g| pick.covers(g)).then_some(pick)
                         });
                         let Some(pick) = along else { continue };
-                        let read_at = if attempt == 0 { flat.map_or(usize::MAX, |(f, _)| f) } else { usize::MAX - attempt };
+                        let read_at = if attempt == beside.len() { flat.map_or(usize::MAX, |(f, _)| f) } else { usize::MAX - attempt };
                         let key = (b.name.clone(), read_at, z.to_bits(), ri, li);
                         match loops.iter_mut().find(|l| l.0 == key) {
                             Some(l) => l.3.push(pick),
@@ -1658,6 +1740,9 @@ fn edge_chains_read(
                         return Ok(());
                     }
                 }
+            }
+            if climbs {
+                return Err(format!("`{reference}` {NO_UPRIGHT_WALL}"));
             }
             Err(format!("`{reference}`: no closed outline of lines and arcs runs through the edge"))
         })();

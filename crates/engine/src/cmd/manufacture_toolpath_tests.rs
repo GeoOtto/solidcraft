@@ -9787,3 +9787,86 @@ fn a_face_on_a_step_says_where_its_passes_run_into_the_wall_behind_it() {
     assert!(low[0][0] > 59.99 && low[0][2] < 10.01, "{low:?}");
     assert_eq!(walls(&mut s, 40.0), Vec::<[f64; 3]>::new());
 }
+
+/// Edges round a slanted top climb with it. Seen down the tool axis they lie on the upright walls under
+/// them, so a contour picked on them cuts what one picked at the walls' foot does, and one of them alone
+/// is an open contour along its own wall. An edge between two slants has no wall: left out in red.
+#[test]
+fn a_contour_of_climbing_edges_follows_the_walls_under_them() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    let low = |s: &mut Session, body: &str, normal: [f64; 3]| -> String {
+        let halves = run(s, "solid.split_body", json!({"body": body, "plane": {"origin": [30, 20, 14], "normal": normal}}))["bodies"].clone();
+        let halves: Vec<String> = serde_json::from_value(halves).unwrap();
+        halves.into_iter().find(|n| !edges_at(s, n, 0.0).is_empty()).unwrap()
+    };
+    let part = low(&mut s, "Part", [0.2, 0.0, 1.0]);
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [part], "stock_around": around}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    // The edges with a height range that `wanted` takes.
+    let edges = |s: &Session, body: &str, wanted: &dyn Fn(f64, f64) -> bool| -> Vec<String> {
+        let st = s.world_state().unwrap();
+        let b = st.body(body).unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let range = |p: &[solidcraft_kernel_api::Vec3]| p.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| (lo.min(q.z), hi.max(q.z)));
+        let all = b.body.edge_faces_and_points();
+        let mine = all.iter().enumerate().filter(|(_, (_, p))| {
+            let (lo, hi) = range(&p[..]);
+            wanted(lo, hi)
+        });
+        mine.map(|(i, _)| format_geometry_ref(body, &names[i])).collect()
+    };
+    let top = edges(&s, &part, &|lo, _| lo > 1.0);
+    let climbing = edges(&s, &part, &|lo, hi| lo > 1.0 && hi - lo > 1.0);
+    assert_eq!((top.len(), climbing.len()), (4, 2));
+    let contour = |edges: &[String], open: bool| json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "side": "outside", "open_chain": open, "passes": passes(21.0, 0.0)});
+    let cuts = |s: &mut Session, kind: Value| -> Vec<[f64; 3]> {
+        let op = add_op(s, &setup, kind);
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        let m = moves_of(s, &op);
+        m.iter().filter(|m| m.kind != MoveKind::Rapid && m.to[2] < 1e-6).map(|m| m.to.map(|v| (v * 1e4).round() / 1e4)).collect()
+    };
+    let bottom = on_body(&part, &edges_at(&s, &part, 0.0));
+    let foot = cuts(&mut s, contour(&bottom, false));
+    assert!(foot.len() > 4, "{foot:?}");
+    // The same way round, from whichever long side it starts on.
+    let round = |m: Vec<[f64; 3]>| {
+        let mut sides: Vec<[[f64; 3]; 2]> =
+            m.windows(2).map(|w| [w[0], w[1]]).filter(|[a, b]| a[1] != b[1] || (a[1] != -5.0 && a[1] != 45.0)).collect();
+        sides.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        sides
+    };
+    let foot = round(foot);
+    assert_eq!(round(cuts(&mut s, contour(&top, false))), foot);
+    assert_eq!(round(cuts(&mut s, contour(&climbing[..1], false))), foot);
+    let along = cuts(&mut s, contour(&climbing[..1], true));
+    let y = along[0][1];
+    assert!([-5.0, 45.0].contains(&y) && along.iter().all(|p| p[1] == y), "{along:?}");
+
+    let roof = low(&mut s, &part, [0.0, 0.3, 1.0]);
+    let ridge = edges(&s, &roof, &|lo, hi| lo > 1.0 && hi - lo > 1.0);
+    let st = s.world_state().unwrap();
+    let names = solidcraft_doc::naming::edge_names(st.body(&roof).unwrap());
+    let inside = |p: &[solidcraft_kernel_api::Vec3]| {
+        let mid = p.iter().fold([0.0; 2], |m, q| [m[0] + q.x / p.len() as f64, m[1] + q.y / p.len() as f64]);
+        mid[0] > 1.0 && mid[0] < 59.0 && mid[1] > 1.0 && mid[1] < 39.0
+    };
+    let over: Vec<String> = st
+        .body(&roof)
+        .unwrap()
+        .body
+        .edge_faces_and_points()
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, p))| inside(&p[..]))
+        .map(|(i, _)| format_geometry_ref(&roof, &names[i]))
+        .collect();
+    let ridge: Vec<String> = ridge.into_iter().filter(|e| over.contains(e)).collect();
+    assert_eq!(ridge.len(), 1, "{ridge:?}");
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": [roof]}));
+    let op = add_op(&mut s, &setup, contour(&ridge, false));
+    let said = run(&mut s, "cam.operation.generate", json!({"operation": op})).to_string();
+    assert!(said.contains("no upright wall runs along it"), "{said}");
+}
