@@ -2732,6 +2732,94 @@ fn wear_comp_stays_on_down_a_bore_s_helix_and_goes_off_level_at_the_bottom() {
 }
 
 #[test]
+fn a_thread_mill_s_wear_comp_may_come_on_over_a_straight_of_020() {
+    // A thread mill has no room for .100 in a drilled hole; an end mill still needs it.
+    let post = |kind, straight: f64| {
+        let mut moves = comped_bore(true, true);
+        for m in &mut moves {
+            if (m.to[0] - 25.4).abs() < 1.0e-9 {
+                m.to[0] = (1.5 - straight) * 25.4;
+            }
+        }
+        let mut tools = tools();
+        let em = tools.iter_mut().find(|t| t.id == "em").unwrap_or_else(|| panic!("no em"));
+        em.kind = kind;
+        let mut s = setup(54);
+        s.operations = vec![operation("Contour", Compensation::Wear)];
+        run_setup(&vf2(), &s, &tools, &[path("Contour", "em", 5000.0, moves)], PostOptions::default(), Some(&TestTable))
+    };
+    let text = post(ToolKind::ThreadMill, 0.02).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G01 G41 D1 X1.5 Y1."]);
+    assert!(matches!(post(ToolKind::ThreadMill, 0.019), Err(PostError::Toolpath(_, why)) if why.contains("lead-in")));
+    assert!(matches!(post(ToolKind::FlatEndMill, 0.02), Err(PostError::Toolpath(_, why)) if why.contains("lead-in")));
+}
+
+/// One compensated orbit of `r` (in) up a hole at (1, 1) as a thread mill makes it, climb for a
+/// right-hand thread: on over a straight of `r`, a lead arc of half of it, once round rising .05,
+/// and the same off, back to the hole's center and up.
+fn comped_thread(r: f64) -> Vec<Move> {
+    use solidcraft_cam_model::CompSide;
+    let (half, z0, z1) = (r / 2.0, -0.5, -0.45);
+    let round = |x: f64, y: f64, z: f64, c: f64| arc(p(1.0 + x, 1.0 + y, z), p(1.0 + c, 1.0, z0), UP, true, 10.0);
+    vec![
+        rapid(p(1.0, 1.0, 1.0)),
+        rapid(p(1.0, 1.0, 0.1)),
+        line(p(1.0, 1.0, z0), 10.0),
+        line(p(1.0 - half, 1.0 - half, z0), 10.0),
+        mark(Some(CompSide::Left)),
+        line(p(1.0 + half, 1.0 - half, z0), 10.0),
+        round(r, 0.0, z0, half),
+        round(-r, 0.0, (z0 + z1) / 2.0, 0.0),
+        round(r, 0.0, z1, 0.0),
+        round(half, half, z1, half),
+        mark(None),
+        line(p(1.0 - half, 1.0 + half, z1), 10.0),
+        line(p(1.0, 1.0, z1), 10.0),
+        rapid(p(1.0, 1.0, 1.0)),
+    ]
+}
+
+fn thread_mill_tools() -> Vec<Tool> {
+    let mut tools = probe_tools();
+    let em = tools.iter_mut().find(|t| t.id == "em").unwrap_or_else(|| panic!("no em"));
+    em.kind = ToolKind::ThreadMill;
+    tools
+}
+
+#[test]
+fn a_probe_corrects_a_thread_mill_no_more_than_its_tightest_lead_arc() {
+    use solidcraft_cam_model::{ProbeCycle, ProbeUpdate};
+    let post = |orbits: &[f64], limit: f64, null_band: f64| {
+        let mut s = setup(54);
+        s.operations = vec![operation("Check", Compensation::Computer)];
+        let at = p(2.0, 1.0, -0.25);
+        let update = ProbeUpdate::ToolOffset { tool: "em".into(), null_band: null_band * IN, limit: limit * IN };
+        let check = vec![rapid(p(2.0, 1.0, 1.0)), guarded(at), probe_updating(at, ProbeCycle::Bore { diameter: 0.75 * IN }, update)];
+        let mut paths = vec![probe_path("Check", check)];
+        for (i, r) in orbits.iter().enumerate() {
+            let id = format!("Thread {i}");
+            s.operations.push(operation(&id, Compensation::Wear));
+            paths.push(path(&id, "em", 5000.0, comped_thread(*r)));
+        }
+        run_warned(&vf2(), &s, &thread_mill_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let held = |warnings: &[crate::PostWarning]| warnings.iter().filter(|w| w.text.contains("tightest thread")).count();
+    // The smaller of two threads decides: an orbit of .040 has lead arcs of .020.
+    let (text, warnings) = post(&[0.07, 0.04], 0.05, 0.0);
+    assert_block(&text, &["G65 P9814 D0.75 Q0.4 T1. V0. U0.02"]);
+    assert!(text.contains("GT0.02]#3000=4(TOOL CORRECTION OVER LIMIT)"), "{text}");
+    assert_eq!(held(&warnings), 1, "{warnings:?}");
+    // The form's own .010 fits down to the smallest orbit that gets G41.
+    let (text, warnings) = post(&[0.07, 0.02], 0.01, 0.0);
+    assert_block(&text, &["G65 P9814 D0.75 Q0.4 T1. V0. U0.01"]);
+    assert_eq!(held(&warnings), 0, "{warnings:?}");
+    // No room past the null band: the size is only checked.
+    let (text, warnings) = post(&[0.04], 0.05, 0.02);
+    assert!(!text.contains(" T1. V"), "{text}");
+    assert_eq!(held(&warnings), 1, "{warnings:?}");
+}
+
+#[test]
 fn compensation_goes_down_only_on_an_arc_and_never_under_control_or_on_a_lead() {
     let why = |comp, moves: Vec<Move>, profile: Option<Vec<Move>>| {
         let mut tp = path("Contour", "em", 5000.0, moves);

@@ -526,6 +526,8 @@ pub mod comp_notes {
     pub const OPEN_CHAIN: &str =
         "Cutter comp isn't built for edges cut from end to end (Open chain) yet: they are cut without comp (no G41/G42), as Computer";
     pub const CONE: &str = "Cutter comp at the control can't size a cone: this one is cut without comp (no G41/G42), as Computer";
+    /// Not one of the reasons above: the wear a compensated thread has room for.
+    pub const WEAR_ROOM: &str = "Keep this tool's wear under {}: that is all the room the tool has going on to the tightest thread here";
     pub(super) const ALL: [&str; 8] = [NO_ROOM, ON_EDGE, LIFTED, NOT_BUILT, CHAMFER_CONTROL, TIGHT_CORNER, OPEN_CHAIN, CONE];
 }
 

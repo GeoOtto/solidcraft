@@ -105,7 +105,7 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
         return Err(PostError::SeveralPrograms(runs.len()));
     }
     let (corrections, held) = tool_corrections(job);
-    let (text, mut warnings) = with_checks_only(job, &held, |job| post_one(job, None, &Carry::default()))?;
+    let (text, mut warnings) = with_held_corrections(job, &held, |job| post_one(job, None, &Carry::default()))?;
     warnings.extend(corrections);
     Ok((text, warnings))
 }
@@ -122,7 +122,7 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
 /// end which to put back before the next program; the post does not guess any other procedure.
 pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError> {
     let (corrections, held) = tool_corrections(job);
-    let mut programs = with_checks_only(job, &held, |job| post_programs_with(job, post_one))?;
+    let mut programs = with_held_corrections(job, &held, |job| post_programs_with(job, post_one))?;
     // Over the whole job: the cut before the probe and the finish after it may be in different
     // programs. Each lands on the program its probe is in, the first when that isn't told apart.
     // Haas only: the Mazak post leaves every probing operation out.
@@ -180,7 +180,7 @@ enum FollowsD {
 /// a finish that doesn't use D never sees it. With it, the probe operations whose correction no
 /// later cut would use: they check the size and write nothing to the tool (Vera, 2026-12-23), or
 /// D would carry it into the next job.
-fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>) {
+fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<(String, Held)>) {
     let all: Vec<(&crate::PostSetup<'_>, &Toolpath)> =
         job.setups.iter().flat_map(|s| s.toolpaths.iter().map(move |tp| (s, tp))).filter(|(_, tp)| !has_no_moves(tp)).collect();
     let corrects = |tp: &Toolpath| {
@@ -230,8 +230,29 @@ fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>)
                 "doesn't correct {t}: no cut by {t} after it uses cutter comp at the control ({}: {how}), so the correction would do nothing now and stay in D{d} for the next job. The size is only checked",
                 names(&ignoring)
             ));
-            held.push(tp.operation.clone());
+            held.push((tp.operation.clone(), Held::CheckOnly));
             continue;
+        }
+        // A thread's lead arcs are tight, and a correction past one has no room to come on. The
+        // limit is on the whole size, so at half of it the tool moves half as far as the arc allows.
+        if let Some(room) = tightest_thread_lead(&all, tool)
+            && let Some((limit, null_band)) = correction_limit(tp)
+            && limit > room + STOCK_LEFT_SAME
+        {
+            if room <= null_band {
+                warn(format!(
+                    "doesn't correct {t}: the tightest thread {t} cuts has room for {} of correction, no more than the probe's null band. The size is only checked",
+                    length(room)
+                ));
+                held.push((tp.operation.clone(), Held::CheckOnly));
+                continue;
+            }
+            warn(format!(
+                "stops at a correction over {}, not the {} typed: the tightest thread {t} cuts has no room for more",
+                length(room),
+                length(limit)
+            ));
+            held.push((tp.operation.clone(), Held::Limit(room)));
         }
         warn(format!(
             "corrects {t}'s diameter offset D{d} at the machine: single-block the first run and check that D{d} moves the right way and by the right amount. The probe's own setup decides whether it writes a radius or a diameter, in wear or geometry, and that isn't confirmed for this machine"
@@ -299,9 +320,44 @@ fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>)
     (out, held)
 }
 
-/// Posts `job` with the corrections of the probe operations named in `held` turned into checks of
-/// the size, to the correction's own limit.
-fn with_checks_only<T>(job: &PostJob<'_>, held: &[String], post: impl FnOnce(&PostJob<'_>) -> T) -> T {
+/// What is posted in place of a probe operation's own correction.
+#[derive(Clone, Copy, Debug)]
+enum Held {
+    /// A check of the size, to the correction's own limit.
+    CheckOnly,
+    /// The correction, with this limit (mm).
+    Limit(f64),
+}
+
+/// The limit and the null band (mm) of the correction the probe operation makes.
+fn correction_limit(tp: &Toolpath) -> Option<(f64, f64)> {
+    tp.moves.iter().find_map(|m| match &m.kind {
+        MoveKind::Probe { update: ProbeUpdate::ToolOffset { limit, null_band, .. }, .. } => Some((*limit, *null_band)),
+        _ => None,
+    })
+}
+
+/// The radius (mm) of the tightest arc next to a compensation lead in the threads `tool` cuts, or
+/// `None` when it isn't a thread mill or has no compensation.
+fn tightest_thread_lead(all: &[(&crate::PostSetup<'_>, &Toolpath)], tool: &Tool) -> Option<f64> {
+    if tool.kind != ToolKind::ThreadMill {
+        return None;
+    }
+    let arcs = all.iter().filter(|(_, tp)| tp.tool == tool.id).flat_map(|(_, tp)| {
+        let spans = solidcraft_cam_model::compensation_spans(&tp.moves).unwrap_or_default();
+        spans.into_iter().flat_map(|span| {
+            let inside = tp.moves.get(span.lead_in..span.lead_out).unwrap_or_default();
+            inside.iter().filter_map(|m| match &m.kind {
+                MoveKind::Arc { center, .. } => Some((m.to[0] - center[0]).hypot(m.to[1] - center[1])),
+                _ => None,
+            })
+        })
+    });
+    arcs.reduce(f64::min)
+}
+
+/// Posts `job` with the corrections of the probe operations named in `held` as it says.
+fn with_held_corrections<T>(job: &PostJob<'_>, held: &[(String, Held)], post: impl FnOnce(&PostJob<'_>) -> T) -> T {
     if held.is_empty() {
         return post(job);
     }
@@ -310,12 +366,16 @@ fn with_checks_only<T>(job: &PostJob<'_>, held: &[String], post: impl FnOnce(&Po
         .iter()
         .map(|s| {
             let mut paths = s.toolpaths.to_vec();
-            for tp in paths.iter_mut().filter(|tp| held.contains(&tp.operation)) {
+            for tp in &mut paths {
+                let Some((_, as_held)) = held.iter().find(|(id, _)| *id == tp.operation) else { continue };
                 for m in &mut tp.moves {
                     if let MoveKind::Probe { update, .. } = &mut m.kind
                         && let ProbeUpdate::ToolOffset { limit, .. } = update
                     {
-                        *update = ProbeUpdate::CheckSize { tolerance: *limit };
+                        match as_held {
+                            Held::CheckOnly => *update = ProbeUpdate::CheckSize { tolerance: *limit },
+                            Held::Limit(held) => *limit = *held,
+                        }
                     }
                 }
             }
@@ -335,7 +395,7 @@ fn with_checks_only<T>(job: &PostJob<'_>, held: &[String], post: impl FnOnce(&Po
     })
 }
 
-/// Two stock amounts closer than this (mm) are the same: a value typed in inches comes back a
+/// Two lengths closer than this (mm) are the same: a value typed in inches comes back a
 /// rounding away.
 const STOCK_LEFT_SAME: f64 = 1.0e-3;
 
@@ -1968,6 +2028,7 @@ impl<'a> Haas<'a> {
         }
         let lead_min = match comp {
             Compensation::Control => radius + COMP_LEAD_MIN,
+            _ if tool.kind == ToolKind::ThreadMill => THREAD_COMP_LEAD_MIN,
             _ => COMP_LEAD_MIN,
         };
         let up = Vec3::new(0.0, 0.0, 1.0);
@@ -3514,6 +3575,10 @@ fn check_profile_offset(moves: &[Move], profile: &[Move], spans: &[CompSpan], ra
 /// The shortest straight lead on which the control turns compensation on or off, beyond the tool
 /// radius for Control (cam-plan "Plan - Cutter compensation": 0.1 in), mm.
 pub(crate) const COMP_LEAD_MIN: f64 = 2.54;
+
+/// The same for a thread mill under Wear, which has no room for more in a drilled hole (.020 in,
+/// mm). [`tool_corrections`] holds what a probe may add to its offset under its lead arcs.
+pub(crate) const THREAD_COMP_LEAD_MIN: f64 = 0.508;
 
 /// How far a Control profile point may be from where the tool radius puts it, mm.
 const PROFILE_TOLERANCE: f64 = 1.0e-3;

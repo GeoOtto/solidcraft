@@ -771,3 +771,33 @@ fn a_rotary_lost_on_a_line_not_read_is_known_again_once_it_is_sent_home() {
     assert!(!on(6).unknown.contains(&'B') && !on(6).unknown.contains(&'C'), "{:?}", on(6));
     assert_eq!((on(6).target.b, on(6).target.c), (Some(0.0), Some(0.0)));
 }
+
+/// Threads of two starts under Wear read back to the toolpath's moves, and `G40` stands before
+/// every move that leaves the hole.
+#[test]
+fn a_compensated_thread_reads_back_and_g40_stands_before_every_lift() {
+    use solidcraft_cam_model::Compensation;
+    let mut moves = super::comped_thread(0.04);
+    moves.extend(super::comped_thread(0.04).into_iter().skip(1));
+    let mut tp = path("Contour", "em", 5000.0, moves);
+    let mut s = super::setup(54);
+    s.operations = vec![super::operation("Contour", Compensation::Wear)];
+    let (text, _) =
+        super::run_warned(&vf2(), &s, &super::thread_mill_tools(), std::slice::from_ref(&tp), crate::PostOptions::default(), None).unwrap();
+    let mut on = false;
+    let mut seen = 0;
+    for line in text.lines() {
+        if line.contains("G41") {
+            assert!(!on, "{text}");
+            (on, seen) = (true, seen + 1);
+        } else if line.contains("G01 G40") {
+            on = false;
+        }
+        assert!(!(on && line.starts_with("G00")), "a rapid under G41: {line}\n{text}");
+    }
+    assert!(!on && seen == 2, "{text}");
+    tp.operation = "Contour name".into();
+    let r = crate::haas::read_back_posted(&text, &vf2(), &[("Contour name", Compensation::Wear)]);
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
+    round_trip(&r, &tp);
+}

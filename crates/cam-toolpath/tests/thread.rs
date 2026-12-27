@@ -3,9 +3,10 @@
 //! values are worked from the plan (`cam-plan/Plan - Thread milling (2026-12-06).md`) in each
 //! comment.
 
-use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind};
+use solidcraft_cam_model::{CompSide, Coolant, FindingKind, Move, MoveKind, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, comp_notes};
 use solidcraft_cam_toolpath::thread::{
-    INTERNAL_DEPTH_PER_PITCH, LEAD_CLEARANCE, Run, ThreadHeights, ThreadSpec, orbit, pass_radius, runs, step_slots, step_slots_up, thread_mill,
+    EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH, LEAD_CLEARANCE, Run, ThreadComp, ThreadHeights, ThreadSpec, orbit, pass_radius, runs,
+    step_slots, step_slots_up, thread_mill,
 };
 use solidcraft_cam_toolpath::{Feeds, Stop, ThreadHole, ToolpathError, Vec2};
 use std::f64::consts::TAU;
@@ -127,7 +128,7 @@ fn orbits(moves: &[Move], at: Vec2) -> Vec<Orbit> {
 /// ([`the_feed_at_the_other_place_is_named_once_a_size`]) and the note that a defaulted major was
 /// assumed (most specs here leave the major out; [`a_hole_with_no_major_given_names_the_major_it_assumed`] checks it).
 fn run(holes: &[ThreadHole], s: &ThreadSpec, tool: &Tool) -> (Vec<Move>, Vec<solidcraft_cam_model::Finding>) {
-    let (moves, mut findings) = thread_mill(holes, s, tool, &FEEDS, HEIGHTS, Stop::NEVER).expect("toolpath");
+    let (moves, mut findings) = thread_mill(holes, s, tool, &FEEDS, HEIGHTS, None, Stop::NEVER).expect("toolpath");
     findings.retain(|f| !assumed_major(f) && !feed_said(f));
     (moves, findings)
 }
@@ -146,7 +147,7 @@ fn a_hole_with_no_major_given_names_the_major_it_assumed() {
     // each hole at its top (Verify Vera on #437: a hole modelled at 12 would be cut oversize).
     let holes = [hole(10.4, 12.0), ThreadHole { at: Vec2::new(50.0, 10.0), ..hole(10.4, 12.0) }];
     let s = spec(true, 1.5);
-    let (_, findings) = thread_mill(&holes, &s, &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap();
+    let (_, findings) = thread_mill(&holes, &s, &mill(6.0, 1, None), &FEEDS, HEIGHTS, None, Stop::NEVER).unwrap();
     let notes: Vec<_> = findings.iter().filter(|f| assumed_major(f)).collect();
     assert_eq!(notes.len(), 2, "{findings:?}");
     for (f, h) in notes.iter().zip(&holes) {
@@ -155,8 +156,8 @@ fn a_hole_with_no_major_given_names_the_major_it_assumed() {
     }
     // A major given, or an outside thread (the boss is its major): nothing said.
     let given = ThreadSpec { major_diameter: Some(12.0), ..s };
-    assert!(thread_mill(&holes, &given, &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap().1.iter().all(feed_said));
-    let boss = thread_mill(&[hole(12.0, 12.0)], &spec(false, 1.5), &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap().1;
+    assert!(thread_mill(&holes, &given, &mill(6.0, 1, None), &FEEDS, HEIGHTS, None, Stop::NEVER).unwrap().1.iter().all(feed_said));
+    let boss = thread_mill(&[hole(12.0, 12.0)], &spec(false, 1.5), &mill(6.0, 1, None), &FEEDS, HEIGHTS, None, Stop::NEVER).unwrap().1;
     assert!(!boss.iter().any(assumed_major), "{boss:?}");
 }
 
@@ -396,7 +397,7 @@ fn the_feed_at_the_other_place_is_named_once_a_size() {
     let six = |x: f64| ThreadHole { at: Vec2::new(x, 0.0), top: 0.0, depth: 0.3 * inch, diameter: 0.1065 * inch };
     let holes = [six(0.0), six(inch)];
     let edge = ThreadSpec { major_diameter: Some(major * inch), ..spec(true, inch / 32.0) };
-    let cut = |s: &ThreadSpec| thread_mill(&holes, s, &mill(tool * inch, 1, None), &feeds, HEIGHTS, Stop::NEVER).unwrap();
+    let cut = |s: &ThreadSpec| thread_mill(&holes, s, &mill(tool * inch, 1, None), &feeds, HEIGHTS, None, Stop::NEVER).unwrap();
     let said = |findings: &[solidcraft_cam_model::Finding]| {
         let notes: Vec<_> = findings.iter().filter(|f| feed_said(f)).collect();
         assert_eq!(notes.len(), 1, "two holes of one size: {findings:?}");
@@ -509,47 +510,48 @@ fn what_is_reported_and_what_is_refused() {
     let (_, findings) = run(&[hole(8.4, 20.0)], &spec(true, 1.5), &short);
     assert!(matches!(findings.as_slice(), [f] if f.kind == FindingKind::Unreached));
     // A multi-tooth mill of another pitch would cut a wrong thread: refused.
-    let e = thread_mill(&[hole(8.4, 10.0)], &spec(true, 1.5), &mill(6.0, 3, Some(1.25)), &FEEDS, HEIGHTS, Stop::NEVER).unwrap_err();
+    let e = thread_mill(&[hole(8.4, 10.0)], &spec(true, 1.5), &mill(6.0, 3, Some(1.25)), &FEEDS, HEIGHTS, None, Stop::NEVER).unwrap_err();
     assert!(matches!(e, ToolpathError::ToothPitch { .. }));
     // More teeth a step than the tool has, and an end mill, are refused.
     let mut s = spec(true, 1.5);
     s.teeth_per_step = Some(4);
-    let e = thread_mill(&[hole(8.4, 10.0)], &s, &mill(6.0, 3, Some(1.5)), &FEEDS, HEIGHTS, Stop::NEVER).unwrap_err();
+    let e = thread_mill(&[hole(8.4, 10.0)], &s, &mill(6.0, 3, Some(1.5)), &FEEDS, HEIGHTS, None, Stop::NEVER).unwrap_err();
     assert!(matches!(e, ToolpathError::Parameter { .. }));
     let mut end_mill = mill(6.0, 1, None);
     end_mill.kind = ToolKind::FlatEndMill;
-    let e = thread_mill(&[hole(8.4, 10.0)], &spec(true, 1.5), &end_mill, &FEEDS, HEIGHTS, Stop::NEVER).unwrap_err();
+    let e = thread_mill(&[hole(8.4, 10.0)], &spec(true, 1.5), &end_mill, &FEEDS, HEIGHTS, None, Stop::NEVER).unwrap_err();
     assert!(matches!(e, ToolpathError::NotAThreadMill { .. }));
     // A 55° (Whitworth) mill with the 60° default depth is refused; given a depth, it cuts.
     let mut whitworth = mill(6.0, 1, None);
     whitworth.profile_angle = Some(55f64.to_radians());
-    let e = thread_mill(&[hole(8.4, 10.0)], &spec(true, 1.5), &whitworth, &FEEDS, HEIGHTS, Stop::NEVER).unwrap_err();
+    let e = thread_mill(&[hole(8.4, 10.0)], &spec(true, 1.5), &whitworth, &FEEDS, HEIGHTS, None, Stop::NEVER).unwrap_err();
     assert!(matches!(e, ToolpathError::ProfileAngle { degrees, .. } if (degrees - 55.0).abs() < 1e-9));
     let mut s = spec(true, 1.5);
     s.thread_depth = Some(0.96);
-    assert!(thread_mill(&[hole(8.4, 10.0)], &s, &whitworth, &FEEDS, HEIGHTS, Stop::NEVER).is_ok());
+    assert!(thread_mill(&[hole(8.4, 10.0)], &s, &whitworth, &FEEDS, HEIGHTS, None, Stop::NEVER).is_ok());
     // Within half a degree of 60 is a 60° mill.
     whitworth.profile_angle = Some(60.4f64.to_radians());
-    assert!(thread_mill(&[hole(8.4, 10.0)], &spec(true, 1.5), &whitworth, &FEEDS, HEIGHTS, Stop::NEVER).is_ok());
+    assert!(thread_mill(&[hole(8.4, 10.0)], &spec(true, 1.5), &whitworth, &FEEDS, HEIGHTS, None, Stop::NEVER).is_ok());
 }
 
 #[test]
 fn hostile_values_never_panic() {
     for x in [f64::NAN, f64::INFINITY, -1.0, 0.0, 1e300, 1e-300] {
         let mut s = spec(true, x);
-        let _ = thread_mill(&[hole(x, x)], &s, &mill(x, 1, None), &FEEDS, HEIGHTS, Stop::NEVER);
+        let _ = thread_mill(&[hole(x, x)], &s, &mill(x, 1, None), &FEEDS, HEIGHTS, None, Stop::NEVER);
         s.pitch = 1.5;
         s.major_diameter = Some(x);
         s.thread_depth = Some(x);
         s.top = Some(x);
         s.bottom = Some(-x);
-        let _ = thread_mill(&[hole(8.4, 10.0)], &s, &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER);
+        let _ = thread_mill(&[hole(8.4, 10.0)], &s, &mill(6.0, 1, None), &FEEDS, HEIGHTS, None, Stop::NEVER);
         let _ = thread_mill(
             &[hole(8.4, 10.0)],
             &spec(false, 1.5),
             &mill(6.0, 1, None),
             &FEEDS,
             ThreadHeights { retract_above: x, clearance: x },
+            Some(ThreadComp { without: &[] }),
             Stop::NEVER,
         );
     }
@@ -566,4 +568,165 @@ fn a_one_tooth_mill_cuts_each_start_in_one_helix() {
     assert!((o[0].sweep - 7.0 * TAU).abs() < 1e-9 && (o[0].z_to - o[0].z_from - 7.0 * 1.5).abs() < 1e-9);
     let leads = moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { center, .. } if (center[0] - h.at.x).abs() > 1e-9)).count();
     assert_eq!(leads, 2);
+}
+
+/// The moves between compensation going on and off, with where the tool was when it went on.
+fn compensated(moves: &[Move]) -> Vec<(CompSide, [f64; 3], Vec<Move>)> {
+    let (mut runs, mut on, mut pos) = (Vec::new(), None, [0.0; 3]);
+    for m in moves {
+        match (&m.kind, on.take()) {
+            (MoveKind::Compensation { side: Some(side) }, None) => on = Some((*side, pos, Vec::new())),
+            (MoveKind::Compensation { side: None }, Some(run)) => runs.push(run),
+            (MoveKind::Compensation { .. }, open) => panic!("on twice or off twice: {open:?}"),
+            (_, Some((side, from, mut cut))) => {
+                cut.push(m.clone());
+                on = Some((side, from, cut));
+            }
+            (_, None) => {}
+        }
+        pos = m.to;
+    }
+    assert!(on.is_none(), "it never goes off");
+    runs
+}
+
+#[test]
+fn wear_goes_on_over_a_level_straight_for_the_orbits_that_size_the_thread() {
+    // Two radial passes and a spring pass: the first pass is as without compensation, the other
+    // two carry it. The orbits themselves don't move.
+    let h = hole(8.4, 6.0);
+    let mut s = spec(true, 1.5);
+    s.radial_passes = 2;
+    s.spring_pass = true;
+    let tool = mill(6.0, 1, None);
+    let cut = |s: &ThreadSpec| thread_mill(&[h], s, &tool, &FEEDS, HEIGHTS, Some(ThreadComp { without: &[] }), Stop::NEVER).unwrap();
+    let (moves, found) = cut(&s);
+    assert!(!found.iter().any(|f| f.kind == FindingKind::note(comp_notes::NO_ROOM, &[])), "{found:?}");
+    let (plain, _) = run(&[h], &s, &tool);
+    let (a, b) = (orbits(&moves, h.at), orbits(&plain, h.at));
+    assert_eq!(a.len(), b.len());
+    assert!(a.iter().zip(&b).all(|(a, b)| (a.r - b.r).abs() < 1e-12 && (a.z_to - b.z_to).abs() < 1e-12 && (a.sweep - b.sweep).abs() < 1e-12));
+    let full = 4.2 + INTERNAL_DEPTH_PER_PITCH * 1.5 - 3.0;
+    let runs = compensated(&moves);
+    assert_eq!(runs.len(), 2);
+    for (side, from, run) in &runs {
+        assert_eq!(*side, CompSide::Left, "a climb cut inside, right-hand cutter");
+        // On along a level straight as long as the orbit's radius, square to the lead arc's start.
+        let on = &run[0];
+        assert!(matches!(on.kind, MoveKind::Linear) && on.to[2] == from[2], "{on:?}");
+        let d = [on.to[0] - from[0], on.to[1] - from[1]];
+        assert!((d[0].hypot(d[1]) - full).abs() < 1e-9, "{d:?}");
+        let MoveKind::Arc { center, .. } = run[1].kind else { panic!("{:?}", run[1]) };
+        assert!((d[0] * (center[0] - on.to[0]) + d[1] * (center[1] - on.to[1])).abs() < 1e-9, "the arc doesn't go on from the straight");
+        assert!(matches!(run.last().unwrap().kind, MoveKind::Arc { .. }), "off only after the arc off");
+        // Everything stays inside the finished orbit.
+        assert!((from[0] - h.at.x).hypot(from[1] - h.at.y) < full);
+    }
+    // It goes off over a level straight too.
+    for i in moves.iter().enumerate().filter(|(_, m)| matches!(m.kind, MoveKind::Compensation { side: None })).map(|(i, _)| i) {
+        assert!(matches!(moves[i + 1].kind, MoveKind::Linear) && moves[i + 1].to[2] == moves[i - 1].to[2]);
+    }
+    s.direction = ThreadDirection::Conventional;
+    assert!(compensated(&cut(&s).0).iter().all(|(side, ..)| *side == CompSide::Right));
+}
+
+#[test]
+fn wear_outside_comes_on_clear_of_the_boss() {
+    let h = hole(20.0, 6.0);
+    let tool = mill(12.0, 1, None);
+    let s = spec(false, 2.0);
+    let cut = |without: &[ThreadHole]| thread_mill(&[h], &s, &tool, &FEEDS, HEIGHTS, Some(ThreadComp { without }), Stop::NEVER).unwrap();
+    let (moves, found) = cut(&[]);
+    // The lead arc is half the orbit (10 - .6134 * 2 + 6), more than .100 in, and the straight is
+    // as long.
+    assert!((wear_room(&found) - (16.0 - EXTERNAL_DEPTH_PER_PITCH * 2.0) / 2.0).abs() < 1e-9);
+    let runs = compensated(&moves);
+    assert_eq!(runs.len(), 1);
+    let (side, from, run) = &runs[0];
+    assert_eq!(*side, CompSide::Left);
+    assert!(((run[0].to[0] - from[0]).hypot(run[0].to[1] - from[1]) - wear_room(&found)).abs() < 1e-9);
+    assert!((from[0] - h.at.x).hypot(from[1] - h.at.y) > 10.0 + 6.0, "over the boss: {from:?}");
+    // With a fixture where those leads go: the moves of no compensation, and it is said.
+    let (moves, found) = cut(&[h]);
+    assert_eq!(moves, run_plain(&h, &s, &tool));
+    assert!(found.iter().any(|f| f.kind == FindingKind::note(comp_notes::NO_ROOM, &[])));
+}
+
+fn run_plain(h: &ThreadHole, s: &ThreadSpec, tool: &Tool) -> Vec<Move> {
+    run(std::slice::from_ref(h), s, tool).0
+}
+
+#[test]
+fn an_orbit_too_small_for_the_straight_is_cut_without_wear_and_named() {
+    // An 8.4 mm hole with an 8 mm mill: the orbit is .2 + .5413 * .5 = .47 mm, under .508.
+    let h = hole(8.4, 4.0);
+    let s = spec(true, 0.5);
+    let tool = mill(8.0, 1, None);
+    let (moves, found) = thread_mill(&[h], &s, &tool, &FEEDS, HEIGHTS, Some(ThreadComp { without: &[] }), Stop::NEVER).unwrap();
+    assert_eq!(moves, run_plain(&h, &s, &tool));
+    assert!(found.iter().any(|f| f.kind == FindingKind::note(comp_notes::NO_ROOM, &[])));
+}
+
+/// How much wear the toolpath says it has room for.
+fn wear_room(found: &[solidcraft_cam_model::Finding]) -> f64 {
+    let rooms: Vec<f64> = found
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text == comp_notes::WEAR_ROOM => Some(lengths[0]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rooms.len(), 1, "said once: {found:?}");
+    rooms[0]
+}
+
+#[test]
+fn the_smallest_thread_says_how_much_wear_there_is_room_for() {
+    // Orbits of 1.2 + .8120 and .7 + .8120 mm: the lead arc of the smaller is half of it.
+    let holes = [hole(8.4, 6.0), ThreadHole { at: Vec2::new(60.0, 10.0), ..hole(7.4, 6.0) }];
+    let (_, found) =
+        thread_mill(&holes, &spec(true, 1.5), &mill(6.0, 1, None), &FEEDS, HEIGHTS, Some(ThreadComp { without: &[] }), Stop::NEVER).unwrap();
+    assert!((wear_room(&found) - (0.7 + INTERNAL_DEPTH_PER_PITCH * 1.5) / 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn wear_goes_off_before_every_lift_for_each_start_hand_and_side() {
+    let wear = Some(ThreadComp { without: &[] });
+    for (internal, hand, starts, direction, teeth) in [
+        (true, ThreadHand::Right, 2, ThreadDirection::Climb, 1),
+        (true, ThreadHand::Left, 1, ThreadDirection::Climb, 1),
+        (true, ThreadHand::Left, 2, ThreadDirection::Conventional, 3),
+        (false, ThreadHand::Right, 2, ThreadDirection::Climb, 3),
+        (false, ThreadHand::Left, 1, ThreadDirection::Conventional, 1),
+        (false, ThreadHand::Left, 2, ThreadDirection::Climb, 1),
+    ] {
+        let mut s = spec(internal, 1.5);
+        (s.hand, s.starts, s.direction, s.spring_pass) = (hand, starts, direction, true);
+        let what = format!("{internal} {hand:?} {starts} {direction:?} {teeth}");
+        let h = if internal { hole(16.0, 12.0) } else { hole(20.0, 12.0) };
+        let tool = mill(10.0, teeth, (teeth > 1).then_some(1.5));
+        let (moves, found) = thread_mill(&[h], &s, &tool, &FEEDS, HEIGHTS, wear, Stop::NEVER).unwrap();
+        let spans = solidcraft_cam_model::compensation_spans(&moves).unwrap_or_else(|e| panic!("{what}: {e}"));
+        // Every pass here is at full depth.
+        assert_eq!(spans.len(), orbits(&moves, h.at).len(), "{what}");
+        assert!(!spans.is_empty(), "{what}");
+        let side = if direction == ThreadDirection::Climb { CompSide::Left } else { CompSide::Right };
+        let room = wear_room(&found);
+        for (got, from, run) in compensated(&moves) {
+            assert_eq!(got, side, "{what}");
+            // The level straight is at least as long as the lead arc is round, and Z changes only
+            // on arcs until compensation is off.
+            assert!((run[0].to[0] - from[0]).hypot(run[0].to[1] - from[1]) >= room - 1e-9, "{what}");
+            let mut z = from[2];
+            for m in &run {
+                assert!(matches!(m.kind, MoveKind::Arc { .. }) || (matches!(m.kind, MoveKind::Linear) && m.to[2] == z), "{what}: {m:?}");
+                z = m.to[2];
+            }
+            // The lead arcs turn toward the side the tool is on, so wear tightens them.
+            for i in [1, run.len() - 1] {
+                let MoveKind::Arc { ccw, .. } = run[i].kind else { panic!("{what}: {:?}", run[i]) };
+                assert_eq!(ccw, side == CompSide::Left, "{what}");
+            }
+        }
+    }
 }

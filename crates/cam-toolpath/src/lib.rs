@@ -1821,16 +1821,35 @@ fn made<K: Regions>(
             let clearance = stock_top + drill::DEFAULT_CLEARANCE_ABOVE;
             let clearance = fixtures.map_or(clearance, |fx| fixtures::KeepOut::clearance_over(fx, clearance));
             let heights = thread::ThreadHeights { retract_above: drill::DEFAULT_RETRACT_ABOVE, clearance };
-            let mill = |holes: &[thread::ThreadHole]| thread::thread_mill(holes, &spec, tool, &feeds, heights, stop);
+            // Control's part edge isn't worked out for a helix, so it is cut as Computer and named.
+            comp_placed = matches!(op.compensation, Compensation::Wear | Compensation::InverseWear);
+            let mill = |holes: &[thread::ThreadHole], without: &[thread::ThreadHole]| {
+                thread::thread_mill(holes, &spec, tool, &feeds, heights, comp_placed.then_some(thread::ThreadComp { without }), stop)
+            };
+            // The bosses with room beside the fixtures for the thread but not for its compensation
+            // leads: cut without them and named, never left out for them.
+            let mut without = Vec::new();
             let kept = match fixtures {
                 Some(fx) => {
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
-                    let way = |h: &thread::ThreadHole| Ok(HoleWay::of(&mill(std::slice::from_ref(h))?.0, h.at, h.top));
-                    if *internal {
-                        holes_cut_among(kernel, &geometry.threads, way, &keep, &parts, &mut findings, stop)?
-                    } else {
-                        holes_clear_of(kernel, &geometry.threads, way, &keep, &mut findings, stop)?
+                    let clear = |holes: &[thread::ThreadHole], without: &[thread::ThreadHole], findings: &mut Vec<Finding>| {
+                        let way = |h: &thread::ThreadHole| Ok(HoleWay::of(&mill(std::slice::from_ref(h), without)?.0, h.at, h.top));
+                        if *internal {
+                            holes_cut_among(kernel, holes, way, &keep, &parts, findings, stop)
+                        } else {
+                            holes_clear_of(kernel, holes, way, &keep, findings, stop)
+                        }
+                    };
+                    // Inside, the leads stay in the hole.
+                    if comp_placed && !*internal {
+                        for h in &geometry.threads {
+                            let one = std::slice::from_ref(h);
+                            if clear(one, &[], &mut Vec::new())?.is_empty() && !clear(one, one, &mut Vec::new())?.is_empty() {
+                                without.push(*h);
+                            }
+                        }
                     }
+                    clear(&geometry.threads, &without, &mut findings)?
                 }
                 None => geometry.threads.clone(),
             };
@@ -1839,7 +1858,7 @@ fn made<K: Regions>(
             if kept.is_empty() && !geometry.threads.is_empty() {
                 Vec::new()
             } else {
-                let (moves, found) = mill(&kept)?;
+                let (moves, found) = mill(&kept, &without)?;
                 findings.extend(found);
                 moves
             }
