@@ -65,8 +65,8 @@ pub use process::{
     snapshot_growth, spindle_comes_below, spindle_comes_down_to, sure_hits, sure_hits_closer,
 };
 pub use sim::{
-    Aside, EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, Unsure, check_part, check_part_cancellable, check_part_on_cores,
-    check_part_with_cuts, deepest_place, simulate,
+    Aside, EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, Unlisted, Unsure, check_part, check_part_cancellable,
+    check_part_on_cores, check_part_with_cuts, deepest_place, simulate,
 };
 pub use solid::ClosedMesh;
 pub use stock::{Against, DexelStock, StockMesh};

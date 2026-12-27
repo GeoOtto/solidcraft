@@ -590,10 +590,19 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             ));
         }
         // Red, not a plain note: the ones not listed may be real hits (Verify Vera, 2026-12-23).
-        if report.truncated {
-            out.unchecked
-                .push(format!("{name}: more than {} places where the tool may meet the stock, and the rest are not listed", report.events.len()));
-        }
+        // Only a list's end that is all skin of cuts already made is none: the note above has those.
+        let in_skin = |e: &cam_sim::SimEvent| e.within_erosion && (e.in_cut_skin || (earlier_known && e.in_earlier_cut_skin));
+        let skin = if earlier_known { report.unlisted.in_any_cut_skin } else { report.unlisted.in_cut_skin };
+        let hits: Vec<_> = report
+            .events
+            .iter()
+            .filter(|e| !in_skin(e))
+            .map(|e| {
+                let proven = sure.iter().find(|h| h.move_index == e.move_index && h.kind == e.kind);
+                (e.move_index, proven.map(cam_sim::SimEvent::how_deep).or_else(|| (!in_doubt(e, edge)).then(|| e.how_deep())))
+            })
+            .collect();
+        out.unchecked.extend(unlisted_line(&name, &hits, report.unlisted.all - skin.min(report.unlisted.all), edge, units));
         // Moves the simulation could not follow: not checked against the stock.
         let left_out = super::manufacture_part_check::left_out_words(&report.left_out);
         out.unchecked.extend(left_out.into_iter().map(|w| format!("{name}, against the stock: {w}")));
@@ -680,6 +689,29 @@ pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, bool)], more: bool, e
         first + 1,
         length_words(edge, units)
     ))
+}
+
+/// What is said of one operation whose list of places in the stock was full, `rest` of them left
+/// out: how many there are, and how deep the worst is and on which move. `hits` are the listed ones,
+/// each its move and how deep it is, `None` where that is no deeper than the check can measure;
+/// the deepest of all is always among them ([`cam_sim::SimReport::events`]). `None` with none left
+/// out.
+pub(crate) fn unlisted_line(name: &str, hits: &[(usize, Option<f64>)], rest: usize, edge: f64, units: impl Into<SheetUnits>) -> Option<String> {
+    let units = units.into();
+    if rest == 0 {
+        return None;
+    }
+    let Some((first, _)) = hits.first() else {
+        return Some(format!("{name}: {rest} places where the tool may meet the stock are not listed, and how deep they are is not known"));
+    };
+    let deepest = hits.iter().filter_map(|(m, d)| Some((m, (*d)?))).reduce(|a, b| if b.1 > a.1 { b } else { a });
+    let worst = match deepest {
+        Some((m, d)) => format!("the deepest is {} deep, at move {}", length_words(d, units), m + 1),
+        None => {
+            format!("none is further in than the stock check can measure (about {}), the first is at move {}", length_words(edge, units), first + 1)
+        }
+    };
+    Some(format!("{name}: {} places where the tool may meet the stock, {rest} of them not listed; {worst}", hits.len() + rest))
 }
 
 /// `lines`, one operation's "may touch" issues in move order, as one issue: the first move's,

@@ -2639,6 +2639,23 @@ fn stretches_not_checked_on_the_machine_fold_into_one_line_for_each_operation() 
 }
 
 #[test]
+fn a_list_of_stock_hits_cut_short_says_how_many_how_deep_the_worst_is_and_where() {
+    use crate::cmd::manufacture_stock_check::unlisted_line;
+    let line = |hits: &[(usize, Option<f64>)], rest| unlisted_line("F", hits, rest, 0.254, DisplayUnits::Inches);
+    assert_eq!(line(&[(4, Some(0.508))], 0), None);
+    assert_eq!(
+        line(&[(4, None), (9, Some(0.508)), (20, Some(2.54)), (31, Some(1.27))], 300).unwrap(),
+        "F: 304 places where the tool may meet the stock, 300 of them not listed; the deepest is 0.1000 in deep, at move 21"
+    );
+    assert_eq!(
+        line(&[(4, None), (9, None)], 1).unwrap(),
+        "F: 3 places where the tool may meet the stock, 1 of them not listed; none is further in than the stock check can measure (about 0.0100 in), the first is at move 5"
+    );
+    // Never nothing said of what is left out.
+    assert!(line(&[], 7).unwrap().contains("7 places where the tool may meet the stock are not listed"));
+}
+
+#[test]
 fn moves_reaching_only_the_stock_checks_thin_layer_are_one_plain_note() {
     // Iggy (2026-12-19): 102936's Steep and Shallow still warned "may touch" on 1000 moves at
     // about 0.333 mm, all in the thin layer the stock check keeps along cuts already made. That

@@ -6120,6 +6120,8 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
     assert!(one.truncated && one.events.len() == 1000, "{} events", one.events.len());
     let plain: Vec<&SimEvent> = one.events.iter().filter(|e| !e.within_erosion).collect();
     assert!(plain.len() == 1 && plain[0].move_index == last && near(plain[0].depth, 6.0, 1e-6), "{plain:?}");
+    // What is left out is all skin of its own cut, and is said to be.
+    assert!(one.unlisted.all > 100 && one.unlisted.in_cut_skin == one.unlisted.all, "{:?}", one.unlisted);
     for cores in [4, 8] {
         assert_eq!(run(cores), one, "{cores} cores");
     }
@@ -6142,6 +6144,7 @@ fn a_shallow_rapid_is_listed_however_many_deeper_rubs_there_are() {
     let options = SimOptions { max_events: 3, ..SimOptions::default() };
     let r = simulate(&t, &short, &mut stock, &options).unwrap();
     assert!(r.truncated && r.events.len() == 3, "{:?}", r.events);
+    assert!(r.unlisted.all > 1000 && r.unlisted.in_any_cut_skin == 0, "{:?}", r.unlisted);
     let clip = r.events.iter().find(|e| e.move_index == last);
     assert!(clip.is_some_and(|e| matches!(e.kind, EventKind::RapidIntoStock { .. }) && e.depth < 1.0), "{:?}", r.events);
 }

@@ -174,10 +174,12 @@ impl Events {
     /// holder rubbing stock; a plain hit before one within the erosion, and one in a cut's skin,
     /// which is no hit, last of all. Among like ones the deepest, then the earliest (Verify Vera,
     /// 2026-12-23: a thousand rubs must never crowd out a rapid through stock).
-    fn listed(self, cap: usize, rapid: &dyn Fn(usize) -> bool) -> (Vec<SimEvent>, bool) {
+    ///
+    /// So of each kind, plain and light apart, the deepest ([`SimEvent::how_deep`]) is always listed.
+    fn listed(self, cap: usize, rapid: &dyn Fn(usize) -> bool) -> (Vec<SimEvent>, Unlisted) {
         let mut events: Vec<SimEvent> = self.found.into_values().collect();
         if events.len() <= cap {
-            return (events, false);
+            return (events, Unlisted::default());
         }
         events.sort_by(|a, b| {
             let light = |e: &SimEvent| {
@@ -185,17 +187,20 @@ impl Events {
                 let rub = matches!(e.kind, EventKind::StockCollision { .. });
                 (e.in_cut_skin, !on_rapid, rub, e.within_erosion)
             };
-            light(a).cmp(&light(b)).then(b.depth.total_cmp(&a.depth)).then(a.order().cmp(&b.order()))
+            light(a).cmp(&light(b)).then(b.how_deep().total_cmp(&a.how_deep())).then(a.order().cmp(&b.order()))
         });
         // The first of each kind, plain and light apart, ahead of the rest (a stable sort).
         let mut kinds = std::collections::BTreeSet::new();
         let mut ranked: Vec<(bool, SimEvent)> =
-            events.into_iter().map(|e| (!kinds.insert((e.kind.key(), e.within_erosion, e.in_cut_skin)), e)).collect();
+            events.into_iter().map(|e| (!kinds.insert((e.kind.key(), e.within_erosion, e.in_cut_skin, e.in_earlier_cut_skin)), e)).collect();
         ranked.sort_by_key(|(more, _)| *more);
-        ranked.truncate(cap);
+        let rest = ranked.split_off(cap.min(ranked.len()));
+        let count = |of: fn(&SimEvent) -> bool| rest.iter().filter(|(_, e)| of(e)).count();
+        let unlisted =
+            Unlisted { all: rest.len(), in_cut_skin: count(|e| e.in_cut_skin), in_any_cut_skin: count(|e| e.in_cut_skin || e.in_earlier_cut_skin) };
         let mut events: Vec<SimEvent> = ranked.into_iter().map(|(_, e)| e).collect();
         events.sort_by_key(SimEvent::order);
-        (events, true)
+        (events, unlisted)
     }
 }
 
@@ -228,6 +233,11 @@ fn on_rapid(toolpath: &Toolpath, m: usize) -> bool {
 }
 
 impl SimEvent {
+    /// How far in the tool is: from the side where that is known ([`SimEvent::aside`]), else `depth`.
+    #[must_use]
+    pub fn how_deep(&self) -> f64 {
+        self.aside.map_or(self.depth, |a| a.by)
+    }
     /// Where it stands in a report: by move, then by kind.
     fn order(&self) -> (usize, (u8, u8)) {
         (self.move_index, self.kind.key())
@@ -254,6 +264,25 @@ impl Default for SimOptions {
     }
 }
 
+/// How many events a report's list leaves out ([`SimReport::events`]), and how many of those only
+/// meet the skin the check itself keeps along a cut, which is no hit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unlisted {
+    pub all: usize,
+    /// Those of [`SimEvent::in_cut_skin`].
+    pub in_cut_skin: usize,
+    /// Those and the ones of [`SimEvent::in_earlier_cut_skin`].
+    pub in_any_cut_skin: usize,
+}
+
+impl Unlisted {
+    /// Whether every event is listed.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        self.all == 0
+    }
+}
+
 /// What [`simulate`] found.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SimReport {
@@ -262,6 +291,9 @@ pub struct SimReport {
     pub events: Vec<SimEvent>,
     /// Whether more events were found than `max_events`.
     pub truncated: bool,
+    /// What `events` leaves out when it is `truncated`.
+    #[serde(default, skip_serializing_if = "Unlisted::is_none")]
+    pub unlisted: Unlisted,
     /// Moves that could not be followed, in move order: nothing they did was cut or checked, so
     /// each must be shown as a problem, never as clear. The run went on past them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -700,11 +732,11 @@ pub(crate) fn simulate_asked(
         let aside = aside.map(|by| Aside { by: by + asked.map_or(0.0, |a| a.inside), at_least: asked.is_some() }).filter(|a| a.by < hit.depth);
         events.add_within(&pose, kind, hit.depth, hit.within, hit.skin, aside);
     }
-    let (events, truncated) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
+    let (events, unlisted) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
     // A skin kept all round lies over an earlier cut's floor too.
     let cone = crate::plunge::cone(stock.cell());
     let plunges = plunged.iter().filter_map(|(k, met)| crate::plunge::found(spans.get(*k)?, *met, floor_skin, cone)).collect();
-    Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes, plunges })
+    Ok(SimReport { removed_volume: removed, events, truncated: !unlisted.is_none(), unlisted, left_out, skin_brushes, plunges })
 }
 
 /// Whether what a tool met is the skin of a cut this setup made, and of one made since the first
@@ -3001,9 +3033,18 @@ impl PartPlan {
             }
         }
         let unsure = deepest.map(|deepest| Unsure { places, deepest });
-        let (events, truncated) = events.listed(self.cap, &|m| on_rapid(toolpath, m));
+        let (events, unlisted) = events.listed(self.cap, &|m| on_rapid(toolpath, m));
         let left_out = merged(self.left_out.clone(), unanswered);
-        PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, looks_ended, cancelled, left_out, unsure }
+        PartReport {
+            events,
+            truncated: !unlisted.is_none(),
+            min_clearance: clearance,
+            cells_searched: cells,
+            looks_ended,
+            cancelled,
+            left_out,
+            unsure,
+        }
     }
 }
 
