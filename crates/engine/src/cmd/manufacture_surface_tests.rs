@@ -2767,3 +2767,36 @@ fn a_holder_stays_off_the_part_where_the_body_in_its_place_is_lower() {
     let near = nearest(20.0, 15.0);
     assert!((19.9..24.0).contains(&near), "{near}");
 }
+
+/// Two toolpaths alike but for the body they machine, made in one go: each has the heights of its own.
+#[test]
+fn toolpaths_alike_but_for_their_model_are_each_made_on_their_own() {
+    let mut s = Session::default();
+    for (name, height) in [("Part", 10), ("High", 14)] {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": 80, "width": 40, "height": height, "corner": [0, 0, 0], "operation": "new", "body_name": name}),
+        );
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let stock = json!({"kind": "box", "min": [0, 0, 0], "max": [80, 40, 16]});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
+    let kind = json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "angle": 0.0, "tolerance": 0.05,
+        "passes": {"top": 16.0, "bottom": 9.0, "stepdown": 2.5, "stepover": 4.0, "radial_stock_to_leave": 0.0,
+                   "axial_stock_to_leave": 0.0, "clearance_height": 30.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0}});
+    let ops = [0, 1, 2].map(|_| add_op(&mut s, &setup, kind.clone()));
+    run(&mut s, "cam.operation.update", json!({"operation": ops[1], "model": {"set": {"bodies": ["High"], "in_place": true}}}));
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    // The lowest cut over the plate.
+    let mut height = |op: &str| {
+        let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
+        let moves: Vec<Move> = serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap();
+        let over = |m: &&Move| m.kind == MoveKind::Linear && (0.0..=80.0).contains(&m.to[0]) && (0.0..=40.0).contains(&m.to[1]);
+        moves.iter().filter(over).map(|m| m.to[2]).fold(f64::INFINITY, f64::min)
+    };
+    for (op, z) in ops.iter().zip([10.0, 14.0, 10.0]) {
+        let at = height(op);
+        assert!((at - z).abs() < 0.06, "{at} against {z}");
+    }
+}
