@@ -1675,20 +1675,25 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
     }
     let id = op.id.clone();
-    // Saving an operation again is the programmer's look at it after the setup turned or moved.
+    // Saving an operation again is the programmer's look at it after the setup turned or moved: its
+    // own form gives its cut every time, and a call that names only the operation is that look. A
+    // tool, a feed or the coolant given alone, as to several at once, is not.
+    let looked = r.kind.is_some() || p.as_object().is_some_and(|given| given.len() == 1);
     let flagged = s.doc.manufacture.setups[si]
         .findings
         .iter()
         .any(|f| matches!(f, model::SetupFinding::OperationsNotFollowed { operations, .. } if operations.contains(&id)));
     let leaving = left_for(CMD, s, si, oi, &r.leave_on)?;
-    if op == before && !flagged && leaving.is_empty() {
+    if op == before && !(flagged && looked) && leaving.is_empty() {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
     let setup = &mut manufacture(s).setups[si];
     leaving.into_iter().for_each(|(i, o)| setup.operations[i] = o);
     setup.operations[oi] = op;
     super::manufacture_import_compare::takes_over(setup, oi);
-    setup.operation_checked(&id);
+    if looked {
+        setup.operation_checked(&id);
+    }
     Ok(json!({ "operation": id }))
 }
 

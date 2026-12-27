@@ -220,6 +220,7 @@ mod manufacture_boundary_form;
 mod manufacture_boundary_view;
 mod manufacture_casting_form;
 mod manufacture_chamfer_holes;
+mod manufacture_change_several;
 mod manufacture_check_reads;
 mod manufacture_clear_heights;
 mod manufacture_comp;

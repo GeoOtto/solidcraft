@@ -1,0 +1,213 @@
+use super::*;
+use crate::Services;
+use solidcraft_engine::doc::manufacture::model::Coolant;
+
+fn run(app: &mut SolveApp, id: &str, p: Value) -> Value {
+    app.run(id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+}
+
+fn tool(id: &str, number: u32, kind: &str, diameter: f64, rpm: f64) -> Value {
+    json!({
+        "id": id, "number": number, "length_offset": number, "diameter_offset": number,
+        "kind": kind, "description": id, "vendor": null, "product_id": null,
+        "diameter": diameter, "corner_radius": 0.0, "tip_angle": (kind == "drill").then_some(2.0595), "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": diameter,
+        "flutes": 3, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null,
+        "presets": [{
+            "name": "Start", "material": "", "spindle_rpm": rpm, "ramp_spindle_rpm": null,
+            "cutting_feed": 2000.0, "entry_feed": 1000.0, "exit_feed": 2000.0, "ramp_feed": 800.0,
+            "plunge_feed": 500.0, "feed_per_tooth": null, "stepdown": null, "stepover": null, "coolant": "flood"
+        }]
+    })
+}
+
+/// Two facing toolpaths and a drill, picked together: the app and their ids.
+fn picked() -> (SolveApp, Vec<String>) {
+    let mut app = SolveApp::new(Session::default(), Services::default());
+    run(&mut app, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    let tools =
+        [tool("em10", 3, "flat_end_mill", 10.0, 9000.0), tool("em8", 5, "flat_end_mill", 8.0, 12000.0), tool("dr5", 11, "drill", 5.0, 3000.0)];
+    run(&mut app, "cam.tools.add", json!({"tools": tools}));
+    let setup = run(&mut app, "cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))["setup"].clone();
+    let passes = json!({"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0});
+    let face = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+    let drill = json!({"kind": "three_axis", "strategy": "drill", "holes": ["part::hole"], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let ops = [("em10", &face, 8000.0), ("em10", &face, 9000.0), ("dr5", &drill, 3000.0)].map(|(tool, kind, rpm)| {
+        let p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": rpm, "cutting_feed": 1500.0, "plunge_feed": 300.0});
+        run(&mut app, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+    });
+    (app, ops.to_vec())
+}
+
+fn ops_of(app: &SolveApp, ids: &[String]) -> Vec<Operation> {
+    ids.iter().map(|id| find(&app.session.doc, id).unwrap()).collect()
+}
+
+fn typed(set: impl Fn(&mut Typed)) -> Typed {
+    let mut t = Typed::default();
+    set(&mut t);
+    t
+}
+
+#[test]
+fn nothing_typed_changes_nothing() {
+    let (app, ops) = picked();
+    let out = outcome(&app.session, &ops, &Typed::default(), "");
+    assert!(out.steps.is_empty(), "{:?}", out.steps);
+    assert_eq!((out.after.len(), out.error), (3, None));
+}
+
+#[test]
+fn a_tool_goes_only_to_the_toolpaths_it_fits_and_one_undo_takes_it_all_back() {
+    let (mut app, ops) = picked();
+    let before = ops_of(&app, &ops);
+    let out = outcome(
+        &app.session,
+        &ops,
+        &typed(|t| (t.tool, t.coolant) = (Some("em8".into()), COOLANTS.iter().position(|c| *c != before[0].coolant))),
+        "",
+    );
+    assert_eq!(out.error, None);
+    // The drill keeps its own tool and the form says why; the others don't.
+    let keeps: Vec<bool> = out.after.iter().map(|a| a.keeps.is_some()).collect();
+    assert_eq!(keeps, [false, false, true]);
+    app.run_as_one(&out.steps).unwrap();
+    let after = ops_of(&app, &ops);
+    let tools: Vec<&str> = after.iter().map(|o| o.tool.as_str()).collect();
+    assert_eq!(tools, ["em8", "em8", "dr5"]);
+    // Its speed and feed stay with it; coolant isn't the tool's, so that changes on all three.
+    assert_eq!((after[2].spindle_rpm, after[2].plunge_feed), (before[2].spindle_rpm, before[2].plunge_feed));
+    assert!(after.iter().zip(&before).all(|(a, b)| a.coolant != b.coolant));
+    // What the form promised is what was saved.
+    assert_eq!(out.after.iter().map(|a| a.op.clone()).collect::<Vec<_>>(), after);
+    run(&mut app, "edit.undo", json!({}));
+    assert_eq!(ops_of(&app, &ops), before);
+}
+
+#[test]
+fn a_surface_speed_and_a_feed_per_tooth_go_by_each_ones_own_tool() {
+    let (mut app, ops) = picked();
+    let out = outcome(&app.session, &ops, &typed(|t| t.surface = Some("100".into())), "");
+    app.run_as_one(&out.steps).unwrap();
+    let rpm: Vec<f64> = ops_of(&app, &ops).iter().map(|o| o.spindle_rpm).collect();
+    // 100 m/min over pi times 10 mm, and over pi times 5 mm.
+    assert_eq!(rpm, [3183.0, 3183.0, 6366.0]);
+    let out = outcome(&app.session, &ops[..2], &typed(|t| (t.rpm, t.chip) = (Some("5000".into()), Some("0.05".into()))), "");
+    app.run_as_one(&out.steps).unwrap();
+    for o in &ops_of(&app, &ops)[..2] {
+        // 5000 turns, 3 teeth, .05 mm each.
+        assert!((o.cutting_feed - 750.0).abs() < 1e-6 && o.spindle_rpm == 5000.0, "{} {}", o.cutting_feed, o.spindle_rpm);
+    }
+}
+
+#[test]
+fn a_feed_typed_for_a_drill_is_its_plunge_feed() {
+    let (mut app, ops) = picked();
+    let before = ops_of(&app, &ops);
+    let out = outcome(&app.session, &ops, &typed(|t| t.feed = Some("600".into())), "");
+    app.run_as_one(&out.steps).unwrap();
+    let after = ops_of(&app, &ops);
+    assert_eq!([after[0].cutting_feed, after[1].cutting_feed, after[2].plunge_feed], [600.0; 3]);
+    assert_eq!([after[0].plunge_feed, after[2].cutting_feed], [before[0].plunge_feed, before[2].cutting_feed]);
+}
+
+#[test]
+fn a_box_that_cant_be_read_says_so_and_never_panics() {
+    let (app, ops) = picked();
+    for bad in ["abc", "-5", "0", "1/0", "1e999", "", "  "] {
+        for t in [typed(|t| t.rpm = Some(bad.into())), typed(|t| t.surface = Some(bad.into())), typed(|t| t.feed = Some(bad.into()))] {
+            let out = outcome(&app.session, &ops, &t, "");
+            assert!(out.error.is_some() && out.after.len() == 3, "{bad:?}: {:?}", out.steps);
+        }
+    }
+}
+
+#[test]
+fn a_toolpath_deleted_meanwhile_leaves_the_form() {
+    let (mut app, ops) = picked();
+    run(&mut app, "cam.operation.delete", json!({"operation": ops[0]}));
+    let f = ChangeForm::new(ops.clone()).kept(&app.session.doc).unwrap();
+    assert_eq!(f.ops, ops[1..]);
+    assert!(ChangeForm::new(vec![ops[0].clone()]).kept(&app.session.doc).is_none());
+}
+
+/// The form in the window: it names the toolpath that keeps its tool, and Enter saves the rest.
+#[test]
+fn the_form_says_what_keeps_its_tool_and_enter_saves() {
+    use crate::manufacture_window::Form;
+    let (app, ops) = picked();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    let mut form = ChangeForm::new(ops.clone());
+    form.typed = typed(|t| (t.tool, t.rpm) = (Some("em8".into()), Some("7000".into())));
+    h.app.manufacture.as_mut().expect("window open").form = Some(Form::Change(Box::new(form)));
+    h.frames(4);
+    let drill = find(&h.app.session.doc, &ops[2]).unwrap();
+    let keeps = format!("{} {}", drill.name, tr!("ui.cam_several_keeps", tool = "T11"));
+    assert!(h.widget(&keeps).is_some(), "{keeps}");
+    let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    // With no box in hand it is the form the pointer is over that Enter saves.
+    let area = match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+        Some(Form::Change(f)) => f.area.expect("drawn"),
+        _ => panic!("the form is open"),
+    };
+    h.frame_with(vec![key(true)]);
+    h.frame_with(vec![key(false)]);
+    assert!(h.app.manufacture.as_ref().is_some_and(|w| w.form.is_some()), "Enter elsewhere is not the form's");
+    h.frame_with(vec![egui::Event::PointerMoved(egui::pos2(area.center().x, area.top() + 10.0))]);
+    h.frame_with(vec![key(true)]);
+    h.frame_with(vec![key(false)]);
+    h.frames(2);
+    assert!(h.app.manufacture.as_ref().is_some_and(|w| w.form.is_none()), "{:?}", h.app.manufacture.as_ref().map(|w| &w.error));
+    let after = ops_of(&h.app, &ops);
+    assert_eq!(after.iter().map(|o| (o.tool.as_str(), o.spindle_rpm)).collect::<Vec<_>>(), [("em8", 7000.0), ("em8", 7000.0), ("dr5", 3000.0)]);
+}
+
+/// A tool with no speeds of its own brings none, and the toolpath's line says it goes on with those
+/// it had; one with speeds typed beside the tool has nothing to say.
+#[test]
+fn a_tool_without_speeds_leaves_the_ones_they_had_and_says_so() {
+    let (mut app, ops) = picked();
+    let mut bare = tool("em6", 6, "flat_end_mill", 6.0, 0.0);
+    bare["presets"] = json!([]);
+    run(&mut app, "cam.tools.add", json!({"tools": [bare]}));
+    let before = ops_of(&app, &ops);
+    let old = |t: &Typed| outcome(&app.session, &ops, t, "").after.iter().map(|a| a.old_speeds).collect::<Vec<_>>();
+    assert_eq!(old(&typed(|t| t.tool = Some("em6".into()))), [true, true, false]);
+    assert_eq!(old(&typed(|t| t.tool = Some("em8".into()))), [false; 3]);
+    assert_eq!(old(&typed(|t| (t.tool, t.rpm) = (Some("em6".into()), Some("5000".into())))), [false; 3]);
+    let out = outcome(&app.session, &ops, &typed(|t| t.tool = Some("em6".into())), "");
+    app.run_as_one(&out.steps).unwrap();
+    let after = ops_of(&app, &ops);
+    assert_eq!((after[0].tool.as_str(), after[0].spindle_rpm, after[0].cutting_feed), ("em6", before[0].spindle_rpm, before[0].cutting_feed));
+}
+
+/// Several changed at once is no look at each one's heights: the setup's warning goes on naming
+/// those that kept their numbers when it turned, until each is saved from its own form.
+#[test]
+fn the_warning_that_toolpaths_did_not_follow_the_setup_stays() {
+    use solidcraft_engine::doc::manufacture::model::SetupFinding;
+    let (mut app, ops) = picked();
+    let setup = app.session.doc.manufacture.setups[0].id.clone();
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "wcs": {"z_axis": [0, 0, -1], "x_axis": [1, 0, 0]}}));
+    let named = |app: &SolveApp| -> Vec<String> {
+        let of = |f: &SetupFinding| if let SetupFinding::OperationsNotFollowed { operations, .. } = f { operations.clone() } else { Vec::new() };
+        app.session.doc.manufacture.setups[0].findings.iter().flat_map(of).collect()
+    };
+    let was = named(&app);
+    assert!(ops[..2].iter().all(|op| was.contains(op)), "{was:?}");
+    let coolant = COOLANTS.iter().position(|c| *c == Coolant::Mist);
+    let out = outcome(&app.session, &ops, &typed(|t| (t.tool, t.coolant) = (Some("em8".into()), coolant)), "");
+    assert_eq!(out.error, None);
+    app.run_as_one(&out.steps).unwrap();
+    assert_eq!(ops_of(&app, &ops)[0].coolant, Coolant::Mist);
+    assert_eq!(named(&app), was);
+    let program = run(&mut app, "cam.program", json!({}))["program"].take();
+    let form = OperationForm::edit(&app.session.doc, &program, &ops[0]).unwrap();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    assert_eq!(named(&app), was.into_iter().filter(|op| *op != ops[0]).collect::<Vec<_>>());
+}

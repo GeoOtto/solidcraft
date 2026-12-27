@@ -102,6 +102,8 @@ pub enum Form {
     Manual(Box<crate::manufacture_manual_form::ManualForm>),
     /// A setup's saved NC program: what Post writes, under which name and where.
     Program(Box<crate::manufacture_nc_program::ProgramForm>),
+    /// The tool, speeds, feeds and coolant of several picked toolpaths.
+    Change(Box<crate::manufacture_change_several::ChangeForm>),
 }
 
 /// The open window.
@@ -1215,6 +1217,7 @@ pub(crate) fn form_title(app: &SolveApp) -> String {
         Some(Form::Fixtures(_)) => tr!("ui.cam.fixlib_heading").to_string(),
         Some(Form::Manual(_)) => tr!("cmd.cam.operation.manual_nc").to_string(),
         Some(Form::Program(_)) => tr!("ui.cam.nc.title").to_string(),
+        Some(Form::Change(f)) => f.title(),
         _ => tr!("ui.cam.operation_title").to_string(),
     }
 }
@@ -1263,6 +1266,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_open_forms::settle(app, &mut w);
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
+    let mut together = None;
     let error = w.error.clone();
     // How far an operation's toolpath has got, why it could not be made, or what to check on it.
     // A setup's line says what is missing. Either form's list opens beside it, never in it.
@@ -1331,6 +1335,9 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
                         (run, w.nc_pressed) = (Some(p.run), Some((p.post_as, p.post)));
                     }
                 }
+                Some(Form::Change(mut f)) => {
+                    w.form = crate::manufacture_change_several::show(app, ui, &mut f, &mut together, &mut w.error).then_some(Form::Change(f))
+                }
                 None => {}
             })
         });
@@ -1345,6 +1352,12 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
         Some(Then::Show) => crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Draft),
         Some(Then::Nothing) | None => {}
+    }
+    if let Some(steps) = together {
+        match app.run_as_one(&steps) {
+            Ok(()) => w.form = None,
+            Err(e) => w.error = Some(e),
+        }
     }
     if w.form.is_none() {
         w.error = None;
@@ -1576,6 +1589,7 @@ pub(crate) fn keep_form(doc: &solidcraft_engine::doc::Document, form: Form) -> O
             let kept = f.editing.as_deref().is_none_or(|id| doc.manufacture.nc_programs.iter().any(|p| p.id == id));
             (kept && has(&f.setup)).then_some(Form::Program(f))
         }
+        Form::Change(f) => f.kept(doc).map(|f| Form::Change(Box::new(f))),
     }
 }
 
@@ -2084,6 +2098,7 @@ pub(crate) fn several_menu(picked: &[String], setup: &str, first: &str, suppress
             ui_kit::Item::action("cam:generate", &counted(tr!("ui.cam.generate")), "cam_generate"),
             run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": one, "also": also, "dependents": true })),
         ),
+        (ui_kit::Item::action("cam:change", &counted(tr!("ui.cam_several_menu")), "edit"), SeveralAction::Change),
         // One playback runs through the setup, so it starts at the first of them.
         (
             ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "cam_simulate"),
@@ -2107,6 +2122,8 @@ pub(crate) enum SeveralAction {
     Row(RowAction),
     /// Show or hide all their toolpaths.
     Eyes(bool),
+    /// Open the form that changes them together.
+    Change,
 }
 
 /// The row's menu, when it is open: what was picked in it. `menu` is only asked for then.
@@ -2598,6 +2615,9 @@ fn program_view(
                     Some(SeveralAction::Eyes(shown)) => {
                         let ops: Vec<&str> = together.iter().map(String::as_str).collect();
                         crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, shown);
+                    }
+                    Some(SeveralAction::Change) => {
+                        w.open_form(Form::Change(Box::new(crate::manufacture_change_several::ChangeForm::new(together.clone()))));
                     }
                     None => {}
                 }

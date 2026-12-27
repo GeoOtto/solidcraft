@@ -803,6 +803,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
         menu.into_iter().map(|(_, a)| a).collect::<Vec<_>>(),
         [
             row(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({"operation": ops[1], "also": also, "dependents": true})),
+            SeveralAction::Change,
             SeveralAction::Row(RowAction::Simulate { setup, operation: Some(ops[1].clone()) }),
             SeveralAction::Eyes(true),
             row("cam.operation.update", json!({"operation": ops[1], "also": also, "suppressed": true})),

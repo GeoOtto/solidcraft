@@ -421,7 +421,7 @@ const CYCLES: [&str; 5] = ["drill", "peck", "chip_break", "tap", "bore"];
 /// tool runs closer to the edge than its radius, so the control can't work the path out).
 const COMPENSATIONS: [Compensation; 4] = [Compensation::Computer, Compensation::Wear, Compensation::InverseWear, Compensation::Control];
 /// The coolant choices, in the Coolant list's order.
-const COOLANTS: [Coolant; 6] = [Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air, Coolant::AirThroughTool];
+pub(crate) const COOLANTS: [Coolant; 6] = [Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air, Coolant::AirThroughTool];
 /// What 2D adaptive does where a cut would bite harder than its load, in the list's order.
 const HEAVY_BITES: [HeavyBite; 2] = [HeavyBite::SlowFeed, HeavyBite::EvenBite];
 /// A thread's hands and a thread mill's directions, in their lists' order.
@@ -5088,18 +5088,21 @@ pub(crate) enum EnterDoes {
 /// Enter saves only from the form's own fields, or with nothing focused and the pointer over
 /// the form (Bench Ben, 2026-12-07); `focus` is the widget that had the keyboard as the last
 /// frame ended (a text box gives it up as it takes Enter). Never while a list is open.
-fn enter_does(ui: &egui::Ui, form: &OperationForm, focus: Option<egui::Id>) -> EnterDoes {
-    let Some(area) = form.area else { return EnterDoes::Nothing };
+/// `area` and `hole_boxes` are where the form and its hole size boxes were last drawn.
+pub(crate) fn enter_does(ui: &egui::Ui, area: Option<egui::Rect>, hole_boxes: Option<egui::Rect>, focus: Option<egui::Id>) -> EnterDoes {
+    let Some(area) = area else { return EnterDoes::Nothing };
     if egui::Popup::is_any_open(ui.ctx()) {
         return EnterDoes::Nothing;
     }
     match focus {
-        Some(id) => match ui.ctx().read_response(id) {
-            Some(r) if r.layer_id == ui.layer_id() && area.contains(r.rect.center()) => {
-                if form.hole_boxes.is_some_and(|b| b.contains(r.rect.center())) { EnterDoes::HoleRange } else { EnterDoes::Save }
+        Some(id) => {
+            match ui.ctx().read_response(id) {
+                Some(r) if r.layer_id == ui.layer_id() && area.contains(r.rect.center()) => {
+                    if hole_boxes.is_some_and(|b| b.contains(r.rect.center())) { EnterDoes::HoleRange } else { EnterDoes::Save }
+                }
+                _ => EnterDoes::Nothing,
             }
-            _ => EnterDoes::Nothing,
-        },
+        }
         None if ui.rect_contains_pointer(area) => EnterDoes::Save,
         None => EnterDoes::Nothing,
     }
@@ -5197,7 +5200,7 @@ pub(crate) fn show(
     }
     crate::frame_watch::step(app, "toolpath form: its rows");
     my_defaults::act(&app.session.doc, form, &mut app.preferences.cam_my_defaults);
-    let does = enter_does(ui, form, focus);
+    let does = enter_does(ui, form.area, form.hole_boxes, focus);
     let enter = does != EnterDoes::Nothing && enter_pressed(ui);
     if enter && does == EnterDoes::HoleRange && matches!(press, Press::None) {
         press = Press::DiameterRange;
@@ -9611,7 +9614,7 @@ fn dwells(form: &OperationForm) -> bool {
     form.strategy == StrategyChoice::Drill && !matches!(CYCLES.get(form.cycle).copied(), Some("peck" | "chip_break" | "tap"))
 }
 
-fn coolants() -> [&'static str; 6] {
+pub(crate) fn coolants() -> [&'static str; 6] {
     [
         tr!("ui.cam_op_coolant_off"),
         tr!("ui.cam_op_coolant_flood"),

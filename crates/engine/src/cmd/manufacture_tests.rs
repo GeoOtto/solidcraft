@@ -987,6 +987,10 @@ fn moving_zero_keeps_the_operations_where_they_were_and_a_turn_goes_through_with
     let findings = program(&mut s)["setups"][0]["findings"].clone();
     assert_eq!(findings[0]["kind"], json!("operations_not_followed"), "{findings}");
     assert_eq!(findings[0]["operations"], json!([op]), "{findings}");
+    // Its speed or coolant changed is no look at its heights: the warning stays.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "coolant": "mist", "spindle_rpm": 4321.0}));
+    assert!(s.execute("cam.operation.update", &json!({"operation": op, "coolant": "mist"})).is_err(), "the coolant it has");
+    assert_eq!(program(&mut s)["setups"][0]["findings"][0]["operations"], json!([op]));
     run(&mut s, "cam.operation.update", json!({"operation": op}));
     assert_eq!(program(&mut s)["setups"][0]["findings"], Value::Null);
     assert!(s.execute("cam.operation.update", &json!({"operation": op})).is_err(), "nothing to change once looked at");
