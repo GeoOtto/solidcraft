@@ -42,6 +42,10 @@ pub struct Operation {
     /// along a wall still climbs. The load and feed are the climb ones.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub both_ways: bool,
+    /// 2D and 3D Adaptive: the feed while the tool cuts nothing, mm/min, as typed: slower than the
+    /// cut too. `None`: worked out from the cutting feed, so it follows a change of that feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_feed: Option<f64>,
     /// Hand edits of the generated toolpath, applied in order after every generation
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

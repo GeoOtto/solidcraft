@@ -1861,6 +1861,63 @@ fn the_light_cuts_line_wraps_in_a_narrow_panel() {
     assert!(narrow.x <= 180.0 && narrow.y > wide.y, "{wide:?} {narrow:?}");
 }
 
+/// An Adaptive's feed when not cutting follows the cutting feed until a number is typed; emptied and
+/// left, it is worked out again. A typed one is saved, and stays when the cutting feed changes.
+#[test]
+fn the_feed_when_not_cutting_can_be_typed() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let floor = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+    for choice in [StrategyChoice::Adaptive, StrategyChoice::Adaptive3d] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        (form.geometry, form.bottom, form.cutting_feed) = (floor.clone(), ".5".into(), "40".into());
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+        let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+            let (mut run, mut error) = (None, None);
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                show(&mut app, ui, &p, form, &mut run, &mut error);
+            });
+            out.textures_delta.clear();
+        };
+        let feed: StepAndCusp = |f| (&mut f.free_feed, &mut f.cutting_feed);
+        frame(&mut form, vec![]);
+        frame(&mut form, vec![]);
+        assert_eq!((form.free_feed.as_str(), form.free_feed_typed), ("120", false), "three times the cut");
+        type_over(&mut frame, &mut form, feed, false, "77");
+        assert_eq!((form.free_feed.as_str(), form.free_feed_typed), ("77", true));
+        form.cutting_feed = "30".into();
+        frame(&mut form, vec![]);
+        assert_eq!(form.free_feed, "77", "a typed one stays");
+        let mut saved = form.clone();
+        type_over(&mut frame, &mut form, feed, false, "");
+        assert_eq!(form.free_feed, "", "empty while the cursor is in it");
+        // On to the next box, which then has the cursor.
+        let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut form, vec![tab(true), tab(false)]);
+        frame(&mut form, vec![]);
+        frame(&mut form, vec![]);
+        // Going from box to box may round the feed it follows.
+        let three = 3.0 * form.cutting_feed.parse::<f64>().unwrap();
+        assert!(!form.free_feed_typed && (form.free_feed.parse::<f64>().unwrap() - three).abs() < 0.2, "worked out again: {}", form.free_feed);
+        assert_eq!(form.draft(&app.session.doc, &p).unwrap().1.free_feed, None);
+
+        assert_eq!(saved.draft(&app.session.doc, &p).unwrap().1.free_feed.map(f64::round), Some(1956.0));
+        let (id, params) = saved.command(&app.session.doc).unwrap();
+        let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+        let now = program(&mut app);
+        saved = OperationForm::edit(&app.session.doc, &now, &op).unwrap();
+        assert_eq!((saved.free_feed.as_str(), saved.free_feed_typed), ("77", true), "kept when it is opened again");
+        saved.free_feed_typed = false;
+        let (id, params) = saved.command(&app.session.doc).unwrap();
+        run(&mut app, id, params);
+        let now = program(&mut app);
+        assert!(!OperationForm::edit(&app.session.doc, &now, &op).unwrap().free_feed_typed);
+    }
+}
+
 #[test]
 fn an_adaptives_light_cuts_speed_up_until_unticked_and_both_ways_is_kept() {
     let (mut app, setup) = job();

@@ -24,7 +24,7 @@ use solidcraft_cam_smooth::{Arc, Fitted, Guard, fit_run};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
-use crate::adaptive::{Cleared, Entry, FEED_UP_MAX, link_feed, sample_spacing, slow_factor, slow_tolerance};
+use crate::adaptive::{Cleared, Entry, FEED_UP_MAX, sample_spacing, slow_factor, slow_tolerance};
 use crate::build::{Path, v3};
 use crate::engagement::{SegGrid, engagement_by_spans, side_cut_angle};
 use crate::geom2::{TOL, check_regions};
@@ -2493,7 +2493,7 @@ pub fn laid<K: Regions>(
     let Some(mut best) = ways.next().transpose()?.flatten() else { return Err(ToolpathError::NoGeometry) };
     // The same whatever height asks: a lift goes up and down by twice the tool's diameter.
     let lift = Entry { from: ae, retract_height: 4.0 * cutter.radius, clearance_height: 4.0 * cutter.radius, ..*entry };
-    let took_by = |l: &Laid| time(&l.at(0.0, feeds, &lift).0.moves, feeds.cutting);
+    let took_by = |l: &Laid| time(&l.at(0.0, feeds, &lift).0.moves, feeds);
     let mut took = took_by(&best);
     for (way, worth) in ways.zip([WORTH_IT, WORTH_FULL_WIDTH]) {
         match way {
@@ -2513,14 +2513,15 @@ pub fn laid<K: Regions>(
 /// How long `moves` take against each other, for picking between ways: links, and what is run over
 /// with no bite, always twice as fast as the cut, rapids five times. So the feeds typed on a
 /// toolpath do not change which way is taken.
-fn time(moves: &[Move], cutting: f64) -> f64 {
+fn time(moves: &[Move], feeds: &Feeds) -> f64 {
     let mut from: Option<[f64; 3]> = None;
     let mut out = 0.0;
-    let idle = link_feed(cutting) / cutting;
+    let cutting = feeds.cutting;
+    let idle = feeds.link_feed() / cutting;
     for m in moves {
         let feed = match m.feed / cutting {
             _ if m.kind == MoveKind::Rapid => 5.0,
-            f if (f - idle).abs() < 1e-9 && f > 1.0 || m.role == MoveRole::Link => 2.0,
+            f if (f - idle).abs() < 1e-9 && f != 1.0 || m.role == MoveRole::Link => 2.0,
             f => f,
         };
         if let Some(from) = from
@@ -2820,7 +2821,7 @@ fn cleared<K: Regions>(
     for (_, segs) in &mut cut {
         segs.retain(|s| s.length() > SHORTEST);
     }
-    let link = link_feed(feeds.cutting);
+    let link = feeds.link_feed();
     let idle = link / feeds.cutting;
     let mut told = Told::default();
     let mut slowed: Vec<Vec<(f64, f64, f64)>> = Vec::with_capacity(cut.len());
@@ -2917,7 +2918,7 @@ fn cleared<K: Regions>(
 impl Laid {
     /// The moves at the height `z`, coming down into it as `entry` says.
     pub fn at(&self, z: f64, feeds: &Feeds, entry: &Entry) -> (Cleared, Told) {
-        let link = link_feed(feeds.cutting);
+        let link = feeds.link_feed();
         let mut path = Path::new(*feeds);
         for ((run, segs), slowed) in self.cut.iter().zip(&self.slowed) {
             if run.link {
@@ -3167,6 +3168,7 @@ mod tests {
             feed_plane: None,
             light_cuts: 1.0,
             both_ways: false,
+            link: None,
         };
         let entry = Entry { from: 1.0, ramp_angle: Some(0.05), helix_diameter: None, retract_height: 5.0, clearance_height: 10.0, radial_stock: 0.0 };
         let l = |w: f64, h: f64, x: f64, y: f64| {
@@ -3269,6 +3271,7 @@ mod tests {
             coolant: solidcraft_cam_model::Coolant::Flood,
             feed_plane: None,
             both_ways: false,
+            link: None,
             light_cuts: 1.0,
         };
         let entry = Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };

@@ -796,6 +796,10 @@ pub struct OperationForm {
     pub speed_up_light_cuts: bool,
     /// Adaptive: the open passes cut climb and conventional in turn.
     pub both_ways: bool,
+    /// An Adaptive's feed when not cutting, in the design's unit per minute.
+    pub free_feed: String,
+    /// Whether `free_feed` was typed (or is the shop's default); else it follows the cutting feed.
+    pub free_feed_typed: bool,
     /// 2D adaptive: clear round the picked top from outside the stock, once `from_outside_set`
     /// (ticked or unticked by hand, or read from a saved operation); until then the picks and the
     /// bottom say ([`OperationForm::clears_outside`]).
@@ -969,7 +973,7 @@ pub struct OperationForm {
     /// What the feed boxes were at which speed, for [`OperationForm::follow_speed`].
     speed_base: Option<SpeedBase>,
     /// The exact values behind the rounded boxes, in the order of [`SpeedBox`].
-    exact: [Option<ExactSpeed>; 4],
+    exact: [Option<ExactSpeed>; 5],
 }
 
 /// The feeds as the form filled them and the speed they go with, so a typed speed moves them
@@ -1128,6 +1132,7 @@ pub(crate) enum SpeedBox {
     CuttingFeed,
     PlungeFeed,
     ProbeFeed,
+    FreeFeed,
 }
 
 impl SpeedBox {
@@ -1351,6 +1356,8 @@ impl OperationForm {
             heavy_bite: 0,
             speed_up_light_cuts: true,
             both_ways: false,
+            free_feed: String::new(),
+            free_feed_typed: false,
             from_outside: false,
             from_outside_set: false,
             picked_flats: None,
@@ -1514,6 +1521,10 @@ impl OperationForm {
             self.put_speed(doc, SpeedBox::CuttingFeed, d.engrave_feed);
             self.put_speed(doc, SpeedBox::PlungeFeed, d.engrave_plunge);
         }
+        self.free_feed_typed = d.free_feed > 0.0;
+        if self.free_feed_typed {
+            self.put_speed(doc, SpeedBox::FreeFeed, d.free_feed);
+        }
         self.shop = Some(d);
         self
     }
@@ -1590,6 +1601,10 @@ impl OperationForm {
         form.put_speed(doc, SpeedBox::Rpm, o.spindle_rpm);
         form.put_speed(doc, SpeedBox::CuttingFeed, o.cutting_feed);
         form.put_speed(doc, SpeedBox::PlungeFeed, o.plunge_feed);
+        form.free_feed_typed = o.free_feed.is_some();
+        if let Some(feed) = o.free_feed {
+            form.put_speed(doc, SpeedBox::FreeFeed, feed);
+        }
         form.coolant = COOLANTS.iter().position(|c| *c == o.coolant).unwrap_or(0);
         form.compensation = COMPENSATIONS.iter().position(|c| *c == o.compensation).unwrap_or(0);
         let strategy = match &o.kind {
@@ -2121,12 +2136,23 @@ impl OperationForm {
         }
     }
 
+    /// Show the feed when not cutting that the cutting feed works out to, unless one was typed.
+    fn follow_cutting_feed(&mut self, doc: &Document) {
+        if !self.free_feed_typed
+            && let Ok(cutting) = self.read_speed(doc, SpeedBox::CuttingFeed)
+            && cutting.is_finite()
+        {
+            self.put_speed(doc, SpeedBox::FreeFeed, solidcraft_engine::cmd::manufacture_toolpath::link_feed(cutting));
+        }
+    }
+
     fn speed_text(&self, which: SpeedBox) -> &String {
         match which {
             SpeedBox::Rpm => &self.spindle_rpm,
             SpeedBox::CuttingFeed => &self.cutting_feed,
             SpeedBox::PlungeFeed => &self.plunge_feed,
             SpeedBox::ProbeFeed => &self.probe_feed,
+            SpeedBox::FreeFeed => &self.free_feed,
         }
     }
 
@@ -2138,6 +2164,7 @@ impl OperationForm {
             SpeedBox::CuttingFeed => (&mut self.cutting_feed, &mut self.exact[1]),
             SpeedBox::PlungeFeed => (&mut self.plunge_feed, &mut self.exact[2]),
             SpeedBox::ProbeFeed => (&mut self.probe_feed, &mut self.exact[3]),
+            SpeedBox::FreeFeed => (&mut self.free_feed, &mut self.exact[4]),
         };
         slot.clone_from(&text);
         *exact = Some(ExactSpeed { unit: length_input::unit(doc).to_string(), text, value });
@@ -2147,12 +2174,13 @@ impl OperationForm {
     /// else as typed.
     pub(crate) fn read_speed(&self, doc: &Document, which: SpeedBox) -> solidcraft_engine::doc::Result<f64> {
         let text = self.speed_text(which);
-        let [rpm, cutting, plunge, probe] = &self.exact;
+        let [rpm, cutting, plunge, probe, free] = &self.exact;
         let (exact, kind) = match which {
             SpeedBox::Rpm => (rpm, ValueKind::Unitless),
             SpeedBox::CuttingFeed => (cutting, ValueKind::Length),
             SpeedBox::PlungeFeed => (plunge, ValueKind::Length),
             SpeedBox::ProbeFeed => (probe, ValueKind::Length),
+            SpeedBox::FreeFeed => (free, ValueKind::Length),
         };
         match exact {
             Some(e) if e.text == text.trim() && (which == SpeedBox::Rpm || e.unit == length_input::unit(doc)) => Ok(e.value),
@@ -3798,6 +3826,12 @@ impl OperationForm {
                 o.insert(key.into(), x.clone());
             }
         }
+        // 0 asks the command to work it out, which a saved operation says by having none.
+        match p.get("free_feed") {
+            Some(x) if x.as_f64() != Some(0.0) => o.insert("free_feed".into(), x.clone()),
+            Some(_) => o.remove("free_feed"),
+            None => None,
+        };
         if let Some(set) = p.pointer("/fixture_avoid/set") {
             o.insert("fixture_avoid".into(), set.clone());
         }
@@ -4032,6 +4066,10 @@ impl OperationForm {
         {
             o.insert("speed_up_light_cuts".into(), json!(self.speed_up_light_cuts));
             o.insert("both_ways".into(), json!(self.both_ways));
+            // 0: worked out from the cutting feed, so it follows it.
+            let typed = self.free_feed_typed && !self.free_feed.trim().is_empty();
+            let free = if typed { feed(SpeedBox::FreeFeed, tr!("ui.cam_op_free_feed").to_string())? } else { 0.0 };
+            o.insert("free_feed".into(), json!(free));
         }
         if self.keeps_off_fixtures()
             && let Some(set) = self.own_clearance(doc)?
@@ -8823,12 +8861,35 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
         });
     }
     if form.strategy.speeds_up_light_cuts() {
+        free_feed_row(doc, ui, form, minute);
         let text = form.light_cuts_text(doc);
         my_defaults::row(doc, ui, form, Own::LightCuts, |ui, form| {
             tip(ui, tr!("ui.cam_op_tip_light_cuts"), |ui| light_cuts_row(ui, &text, &mut form.speed_up_light_cuts))
         });
     }
     coolant_row(ui, form);
+}
+
+/// The feed when not cutting: always a number, worked out from the cutting feed until one is typed.
+fn free_feed_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, minute: &str) {
+    form.follow_cutting_feed(doc);
+    let help = if form.free_feed_typed { tr!("ui.cam_op_tip_free_feed_typed") } else { tr!("ui.cam_op_tip_free_feed") };
+    let label = tr!("ui.cam_op_free_feed_unit", unit = length_input::unit(doc));
+    // Typed from the first key on, or the next frame puts the worked out feed back over it.
+    // Emptied, it stays empty while the cursor is in it, then gives the worked out one.
+    let before = form.free_feed.clone();
+    let typing = crate::manufacture_page::typed_in(ui, |ui| {
+        tip(ui, help, |ui| {
+            ui_kit::boxes_row(ui, tr!("ui.cam_op_row_free_feed"), &[minute], |ui, _| {
+                let hint = layout::empty_word(doc, form);
+                ui_kit::marked_expr_row(ui, &label, &mut form.free_feed, hint, None);
+            })
+        })
+    });
+    form.free_feed_typed |= form.free_feed != before;
+    if form.free_feed.trim().is_empty() && !typing {
+        form.free_feed_typed = false;
+    }
 }
 
 /// Whether the drilling waits at the bottom: a tap and the pecking cycles don't.

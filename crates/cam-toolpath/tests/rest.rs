@@ -23,6 +23,7 @@ const FEEDS: Feeds = Feeds {
     feed_plane: None,
     light_cuts: 1.5,
     both_ways: false,
+    link: None,
 };
 const R: f64 = 5.0;
 

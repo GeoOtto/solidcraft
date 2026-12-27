@@ -4971,12 +4971,12 @@ fn cut_worked<K: Regions>(
     let t = slow_start();
     let limit = side_cut_angle(ae, cutter.radius);
     let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> =
-        pieces.iter().zip(measured).map(|(p, m)| slow_stretches(p, m, limit, link_feed(feeds.cutting) / feeds.cutting, feeds.light_cuts)).collect();
+        pieces.iter().zip(measured).map(|(p, m)| slow_stretches(p, m, limit, feeds.link_feed() / feeds.cutting, feeds.light_cuts)).collect();
     let none: Vec<(f64, f64, f64)> = Vec::new();
     let slow_of = |pi: usize, k: usize, c: usize| slow.get(pi).and_then(|p| p.get(k)).and_then(|f| f.get(c)).unwrap_or(&none);
     let mut path = Path::new(*feeds);
     // Links over floor already cut run faster than the cut (George 2026-12-22, beside Fusion).
-    let link_feeds = Feeds { cutting: link_feed(feeds.cutting), ..*feeds };
+    let link_feeds = Feeds { cutting: feeds.link_feed(), ..*feeds };
     let reach = |from: Option<[f64; 3]>, to: Vec2, z: f64| {
         let d = from.map_or(0.0, |p| Vec2::new(p[0], p[1]).dist(to));
         stay_down_reach(d, passes.retract_height - z, &link_feeds, cutter.radius)
@@ -5941,7 +5941,7 @@ pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64, clear: f64,
             let worst = run[m.saturating_sub(1)..=m].iter().map(|s| s.angle).fold(0.0, f64::max);
             let factor = if worst > limit + slow_tolerance(limit) {
                 slow_factor(limit, worst)
-            } else if m > 0 && worst <= 1e-9 && clear > FEED_UP_MAX {
+            } else if m > 0 && worst <= 1e-9 && (clear > FEED_UP_MAX || clear < 1.0) {
                 clear
             } else if worst < limit && worst < std::f64::consts::FRAC_PI_2 {
                 // A light cut goes faster, so the chip stays as thick as at the
@@ -6719,6 +6719,7 @@ mod tests {
             feed_plane: None,
             light_cuts: 1.5,
             both_ways: false,
+            link: None,
         };
         let passes = Passes {
             top: 0.0,
@@ -6792,6 +6793,7 @@ mod tests {
                 feed_plane: None,
                 light_cuts: 1.5,
                 both_ways,
+                link: None,
             };
             crate::pocket::REFUSE_LINKS.with(|c| c.set(refuse));
             let cutter = Cutter { radius: r, centre_cutting: None, corner: 0.0 };

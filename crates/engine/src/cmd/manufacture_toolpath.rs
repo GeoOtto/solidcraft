@@ -18,7 +18,7 @@
 //! hole is named by its cylindrical wall face.
 
 /// How many times the cutting feed an adaptive's light cuts run at the most.
-pub use solidcraft_cam_toolpath::adaptive::FEED_UP_MAX as LIGHT_CUTS_UP_TO;
+pub use solidcraft_cam_toolpath::adaptive::{FEED_UP_MAX as LIGHT_CUTS_UP_TO, link_feed};
 pub use solidcraft_cam_toolpath::{FLUTE_SLACK, floor_over, flute_passes};
 use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::BTreeMap;
@@ -5493,6 +5493,7 @@ pub(crate) fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) 
         feeds_filled: Vec::new(),
         speed_up_light_cuts: true,
         both_ways: false,
+        free_feed: None,
         kind: kind.clone(),
         suppressed: false,
         fixture_avoid: None,

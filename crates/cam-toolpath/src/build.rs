@@ -385,6 +385,7 @@ mod tests {
             feed_plane: None,
             light_cuts: 1.0,
             both_ways: false,
+            link: None,
         };
         let mut path = Path::new(feeds);
         path.segs_at_slowed(&segs, 0.0, &slow);

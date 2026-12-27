@@ -18,6 +18,7 @@ const FEEDS: Feeds = Feeds {
     feed_plane: None,
     light_cuts: 1.5,
     both_ways: false,
+    link: None,
 };
 const AT: Vec2 = Vec2 { x: 30.0, y: -12.0 };
 

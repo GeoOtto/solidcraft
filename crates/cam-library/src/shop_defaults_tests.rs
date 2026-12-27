@@ -8,6 +8,7 @@ fn the_built_in_values_are_what_the_forms_used_and_pass_their_limits() {
     assert_eq!((d.clearance_above, d.retract_above), (0.4 * 25.4, 0.2 * 25.4));
     assert_eq!((d.ramp_angle, d.steep_angle, d.finish_stepover), (3.0, 30.0, 0.254));
     assert_eq!((d.engrave_height, d.engrave_depth, d.engrave_clearance, d.engrave_feed, d.engrave_plunge), (3.175, 0.127, 2.54, 381.0, 254.0));
+    assert_eq!(d.free_feed, 0.0);
     assert_eq!((d.drill_dwell, d.rigid_tap, d.heavy_bite, d.bore_finish_turns, d.spring_pass), (0.0, true, 0, 1, false));
     assert_eq!((d.stock_round_to, d.tenon_height, d.parallels_height), (0.0, 0.080 * 25.4, 0.0));
     assert_eq!(d.first_op, 50);

@@ -222,6 +222,9 @@ pub struct Feeds {
     /// every one (George, 2026-12-23: "sometimes i will run them both ways"). A pass along a wall
     /// still climbs.
     pub both_ways: bool,
+    /// An adaptive's feed while the tool cuts nothing, when it was typed: the operation's
+    /// `free_feed`. `None`: worked out from the cutting feed ([`Feeds::link_feed`]).
+    pub link: Option<f64>,
 }
 
 /// The feed height when an operation sets none (mm above the top): 0.2 in.
@@ -237,6 +240,12 @@ pub fn feed_plane(passes: &Passes, material_top: Option<f64>) -> Option<f64> {
 }
 
 impl Feeds {
+    /// The feed of an adaptive's links over cut floor: as typed, else [`adaptive::link_feed`] of
+    /// the cutting feed.
+    pub fn link_feed(&self) -> f64 {
+        self.link.unwrap_or_else(|| adaptive::link_feed(self.cutting))
+    }
+
     /// The operation's feeds, or the tool preset it names.
     pub fn of(op: &Operation, tool: &Tool) -> Result<Feeds, ToolpathError> {
         let mut feeds = match op.preset {
@@ -249,6 +258,7 @@ impl Feeds {
                 feed_plane: None,
                 light_cuts: 1.0,
                 both_ways: false,
+                link: None,
             },
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
@@ -261,6 +271,7 @@ impl Feeds {
                     feed_plane: None,
                     light_cuts: 1.0,
                     both_ways: false,
+                    link: None,
                 }
             }
         };
@@ -268,9 +279,14 @@ impl Feeds {
             feeds.light_cuts = adaptive::FEED_UP_MAX;
         }
         feeds.both_ways = op.both_ways;
-        for (name, v) in
-            [("spindle speed", feeds.spindle_rpm), ("cutting feed", feeds.cutting), ("plunge feed", feeds.plunge), ("ramp feed", feeds.ramp)]
-        {
+        feeds.link = op.free_feed;
+        for (name, v) in [
+            ("spindle speed", feeds.spindle_rpm),
+            ("cutting feed", feeds.cutting),
+            ("plunge feed", feeds.plunge),
+            ("ramp feed", feeds.ramp),
+            ("feed when not cutting", feeds.link_feed()),
+        ] {
             if !(v.is_finite() && v > 0.0) {
                 return Err(ToolpathError::Parameter { name, value: v });
             }

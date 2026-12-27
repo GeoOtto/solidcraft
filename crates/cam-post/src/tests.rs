@@ -1987,6 +1987,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         imported: None,
         speed_up_light_cuts: true,
         both_ways: false,
+        free_feed: None,
     }
 }
 

@@ -893,7 +893,7 @@ pub fn rough_outside<K: Regions + Sync>(
         None => Stop::NEVER,
     };
     let corner = stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius - p.flat).fold(0.0, f64::max);
-    crate::landing::land_fast(&mut got.moves, cutter.radius, corner, feeds.plunge, crate::adaptive::link_feed(feeds.cutting), stop)?;
+    crate::landing::land_fast(&mut got.moves, cutter.radius, corner, feeds.plunge, feeds.link_feed(), stop)?;
     // With no ramp set too: the tool comes down in the air or in a hole where it finds one, and a
     // place where it found none is said.
     let known = remaining.or(outside.map(|o| o.standing.unwrap_or(o.stock)));
@@ -3378,6 +3378,7 @@ mod tests {
             feed_plane: None,
             light_cuts: 1.0,
             both_ways: false,
+            link: None,
         };
         // Half round about 25, `y`, 8 out, its lowest point 8 under that.
         let feed = |y: f64| {
@@ -3540,6 +3541,7 @@ mod tests {
             feed_plane: None,
             light_cuts: 1.5,
             both_ways: false,
+            link: None,
         }
     }
 

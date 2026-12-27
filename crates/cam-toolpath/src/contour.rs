@@ -1582,6 +1582,7 @@ mod tests {
             feed_plane: None,
             light_cuts: 1.0,
             both_ways: false,
+            link: None,
         }
     }
 

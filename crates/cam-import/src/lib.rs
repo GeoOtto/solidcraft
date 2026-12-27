@@ -930,6 +930,7 @@ fn operation(
         imported: None,
         speed_up_light_cuts: true,
         both_ways: false,
+        free_feed: None,
     };
     let on_setup_part = op.settings.get("own_model").and_then(serde_json::Value::as_str) == Some("none");
     let rebuild = match op.rebuild.map(|r| rebuild::read(r, k)) {

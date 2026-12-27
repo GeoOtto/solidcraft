@@ -76,6 +76,8 @@ pub struct ShopDefaults {
     pub engrave_feed: f64,
     /// Engraving plunge feed (10 in/min).
     pub engrave_plunge: f64,
+    /// An Adaptive's feed when not cutting, mm/min; 0 works it out from the cutting feed.
+    pub free_feed: f64,
     /// A new setup's relative stock sizes are rounded up to a whole this; 0: not rounded.
     pub stock_round_to: f64,
     /// A new dovetail stock's tenon height (0.080 in, George 2026-12-06).
@@ -120,6 +122,7 @@ impl Default for ShopDefaults {
             engrave_clearance: 2.54,
             engrave_feed: 381.0,
             engrave_plunge: 254.0,
+            free_feed: 0.0,
             stock_round_to: 0.0,
             tenon_height: 0.080 * 25.4,
             parallels_height: 0.0,
@@ -186,6 +189,7 @@ impl ShopDefaults {
         check("engrave_clearance", self.engrave_clearance, 0.0, true, MAX_LENGTH);
         check("engrave_feed", self.engrave_feed, 0.0, true, MAX_FEED);
         check("engrave_plunge", self.engrave_plunge, 0.0, true, MAX_FEED);
+        check("free_feed", self.free_feed, 0.0, false, MAX_FEED);
         check("stock_round_to", self.stock_round_to, 0.0, false, MAX_LENGTH);
         check("tenon_height", self.tenon_height, 0.0, true, MAX_LENGTH);
         check("parallels_height", self.parallels_height, 0.0, false, MAX_LENGTH);
@@ -254,6 +258,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         engrave_clearance,
         engrave_feed,
         engrave_plunge,
+        free_feed,
         stock_round_to,
         tenon_height,
         parallels_height,
@@ -313,6 +318,7 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         engrave_clearance,
         engrave_feed,
         engrave_plunge,
+        free_feed,
         stock_round_to,
         tenon_height,
         parallels_height,

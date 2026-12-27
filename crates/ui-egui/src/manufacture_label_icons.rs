@@ -157,6 +157,8 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_spindle", "spin"),
     ("ui.cam_op_cutting_feed_unit", "drive"),
     ("ui.cam_op_plunge_feed_unit", "presspull"),
+    ("ui.cam_op_row_free_feed", "drive"),
+    ("ui.cam_op_free_feed_unit", "drive"),
     ("ui.cam_op_probe_feed_unit", "cam_probe"),
     ("ui.cam_op_coolant", "dots"),
     ("ui.cam_op_compensation", "offset_symmetric"),
