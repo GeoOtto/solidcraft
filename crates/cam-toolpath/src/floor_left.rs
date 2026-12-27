@@ -25,6 +25,8 @@ const LEVEL: f64 = 0.01;
 const ROOM: f64 = 0.5;
 /// Most floor heights the stock is read over.
 const MOST_FLOORS: usize = 64;
+/// How many of the places left high the whole tool is stood on at once.
+const ASKED_AT_ONCE: usize = 64;
 
 /// A flat floor left high.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,18 +68,36 @@ pub fn floor_left<K: Regions>(
     };
     let flag = stop.flag();
     let halted = || flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
-    let quiet = flag.map_or(Stop::NEVER, Stop::on);
     // The height the tool stands at on a flat floor there, between the operation's heights.
     let stands = |p: Vec2| -> Result<Option<f64>, Rough3dError> {
         if !inside(p) {
             return Ok(None);
         }
+        let quiet = flag.map_or(Stop::NEVER, Stop::on);
         let d = part.drop(stack, p.x, p.y, LEVEL, quiet)?;
         let Some(z) = d.z.filter(|z| z.is_finite() && *z < s.top && *z >= s.bottom - LEVEL && d.settled && d.by == Part::Flutes) else {
             return Ok(None);
         };
         for q in near(p) {
             if !inside(q) || part.drop(stack, q.x, q.y, LEVEL, quiet)?.z.is_none_or(|o| (o - z).abs() > LEVEL) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(z))
+    };
+    // The same for the cutter alone, which stands at that height wherever the whole tool does, and no
+    // higher to any side: standing a wide holder on a deep part costs many times that, so it is asked
+    // only of the places found left high.
+    let cutter = stack.only(Part::Flutes);
+    let may_stand = |p: Vec2| -> Result<Option<f64>, Rough3dError> {
+        if !inside(p) || !near(p).into_iter().all(inside) {
+            return Ok(None);
+        }
+        let quiet = flag.map_or(Stop::NEVER, Stop::on);
+        let d = part.drop(&cutter, p.x, p.y, LEVEL, quiet)?;
+        let Some(z) = d.z.filter(|z| z.is_finite() && *z < s.top && *z >= s.bottom - LEVEL) else { return Ok(None) };
+        for q in near(p) {
+            if part.drop(&cutter, q.x, q.y, LEVEL, quiet)?.z.is_some_and(|o| o > z + LEVEL) {
                 return Ok(None);
             }
         }
@@ -94,10 +114,14 @@ pub fn floor_left<K: Regions>(
     let mut open: Vec<(Vec2, f64, f64)> = Vec::new();
     // Which of them each place of the grid is, so a move is held against those near it alone.
     let mut grid: Vec<Option<usize>> = vec![None; nx * ny];
-    for cell in 0..nx * ny {
+    let place = |cell: usize| {
         let at = |i: usize, n: usize, a: f64, b: f64| a + (b - a) * (i as f64 + 0.5) / n as f64;
-        let p = Vec2::new(at(cell % nx, nx, lo[0], hi[0]), at(cell / nx, ny, lo[1], hi[1]));
-        let Some(z) = stands(p)? else { continue };
+        Vec2::new(at(cell % nx, nx, lo[0], hi[0]), at(cell / nx, ny, lo[1], hi[1]))
+    };
+    let heights = solidcraft_cam_par::try_map(nx * ny, |cell| may_stand(place(cell)))?;
+    for (cell, z) in heights.into_iter().enumerate() {
+        let Some(z) = z else { continue };
+        let p = place(cell);
         let k = match read.iter().position(|(h, _)| (h - z).abs() <= LEVEL) {
             Some(k) => k,
             None if read.len() < MOST_FLOORS => {
@@ -152,6 +176,19 @@ pub fn floor_left<K: Regions>(
             }
         }
     }
-    let left = open.into_iter().filter(|(_, z, lowest)| *lowest > high(*z)).map(|(p, z, lowest)| FloorLeft { at: [p.x, p.y, z], left: lowest - z });
-    Ok(left.fold(None, |worst: Option<FloorLeft>, f| if worst.is_none_or(|w| f.left > w.left) { Some(f) } else { worst }))
+    let mut left: Vec<FloorLeft> = open
+        .into_iter()
+        .filter(|(_, z, lowest)| *lowest > high(*z))
+        .map(|(p, z, lowest)| FloorLeft { at: [p.x, p.y, z], left: lowest - z })
+        .collect();
+    // The most left first, the first found of two alike.
+    left.sort_by(|a, b| b.left.total_cmp(&a.left));
+    // Where the holder has no room none of them may be one, so they are asked some at a time on every core.
+    for some in left.chunks(ASKED_AT_ONCE) {
+        let found = solidcraft_cam_par::try_map(some.len(), |i| some.get(i).map_or(Ok(None), |f| stands(Vec2::new(f.at[0], f.at[1]))))?;
+        if let Some((f, _)) = some.iter().zip(found).find(|(_, z)| z.is_some()) {
+            return Ok(Some(*f));
+        }
+    }
+    Ok(None)
 }
