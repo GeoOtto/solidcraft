@@ -5090,6 +5090,33 @@ fn a_retract_out_of_its_own_cut_asks_the_part_only_for_the_column_above_the_tool
     assert_eq!(said.min_clearance, plain.min_clearance);
 }
 
+/// A part whose first few distances can't be measured.
+struct AnswersLate {
+    part: SaysMisses,
+    refusals: std::sync::atomic::AtomicUsize,
+}
+
+impl AnswersLate {
+    fn refuses(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let left = self.refusals.load(Relaxed);
+        self.refusals.store(left.saturating_sub(1), Relaxed);
+        left > 0
+    }
+}
+
+impl Obstacle for AnswersLate {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        if self.refuses() { Err(ObstacleError::Failed("the kernel did not answer".into())) } else { self.part.signed_distance(p) }
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.part.bounds()
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        self.part.misses_cylinder(base, axis, h0, h1, radius)
+    }
+}
+
 #[test]
 fn a_lift_out_of_a_cut_too_deep_is_said_once_whatever_is_over_the_flutes() {
     // A drill under a holder with a groove in it, so the whole tool does not widen all the way up.
@@ -5122,6 +5149,20 @@ fn a_lift_out_of_a_cut_too_deep_is_said_once_whatever_is_over_the_flutes() {
     let shelf = BoxSolid { min: Vec3::new(29.0, 0.0, 30.0), max: Vec3::new(50.0, 30.0, 35.0) };
     let found = hits(vec![rapid([10.0, 15.0, 20.0]), line([25.0, 15.0, 20.0]), rapid(at(60.0))], &necked, &SaysMisses(shelf));
     assert!(found.iter().any(|h| h.0 == 2 && !h.1), "{found:?}");
+    // Where the part has no answer for any of the cut's deep poses, the hit is told on the way up.
+    let mut told_by_the_lift = 0;
+    for refusals in 1..200 {
+        let part = AnswersLate { part: SaysMisses(block()), refusals: std::sync::atomic::AtomicUsize::new(refusals) };
+        let moves = vec![rapid(at(40.0)), line(at(19.5)), rapid(at(40.0))];
+        let r = solidcraft_cam_par::with_threads(1, || check_part(&path(moves), &held, Some(&part), None, &opts)).unwrap();
+        let hit = |m: usize| r.events.iter().any(|e| e.move_index == m);
+        if r.left_out.iter().any(|l| l.move_index == 2) {
+            break;
+        }
+        assert!(hit(1) || hit(2), "{refusals}: {:?}", r.events);
+        told_by_the_lift += usize::from(!hit(1));
+    }
+    assert!(told_by_the_lift > 0);
 }
 
 #[test]

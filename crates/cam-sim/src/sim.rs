@@ -2187,6 +2187,8 @@ pub(crate) struct PartPlan {
     /// out of a cut whose flutes were looked at: the column the flutes' top sweeps (foot, length,
     /// radius). Below it the flutes go nowhere they did not stand as the cut ended.
     flutes_up: Vec<Option<(Vec3, f64, f64)>>,
+    /// The moves of the cuts each lift of `flutes_up` leaves, by the lift's own move.
+    cuts_under: BTreeMap<usize, BTreeSet<usize>>,
     /// Each span with how many steps it is checked in (its poses are one more).
     pub(crate) spans: Vec<(Span, usize)>,
     left_out: Vec<MoveLeftOut>,
@@ -2205,6 +2207,10 @@ struct Found {
     doubted: BTreeSet<(usize, usize)>,
     /// What those hit with every such place taken as in it.
     unsure: Events,
+    /// Hits on the way up that are the cut's under the lift, sure and in doubt: told only where
+    /// that cut was not answered for.
+    cuts_own: Events,
+    cuts_own_unsure: Events,
     /// What it took ([`work`]).
     work: u64,
     /// For a move and a kind of event, the most a pose looked at for it can be in, where that is all
@@ -2256,13 +2262,18 @@ impl PartPlan {
         let flutes = cutter.pieces().iter().filter(|(k, _)| *k == ToolPart::Flutes).map(|(_, p)| p.h_range().1).fold(0.0, f64::max);
         let flutes_wide = cutter.max_radius(|k| k == ToolPart::Flutes);
         let mut flutes_up: Vec<Option<(Vec3, f64, f64)>> = Vec::with_capacity(spans.len());
-        let mut cut_seen = false;
+        let mut cuts_under: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        let mut cut_seen = None;
         for ((span, _), lift) in spans.iter().zip(&lifts) {
             if !*lift {
-                cut_seen = !span.rapid && (options.flutes_on_feeds || !cut_moves.get(span.move_index).copied().unwrap_or(false));
+                let seen = !span.rapid && (options.flutes_on_feeds || !cut_moves.get(span.move_index).copied().unwrap_or(false));
+                cut_seen = seen.then_some(span.move_index);
             }
-            let up = *lift && cut_seen && cutter.flutes_widen();
-            flutes_up.push(up.then(|| (span.from + Vec3::Z * flutes, span.to.z - span.from.z, flutes_wide)));
+            let under = cut_seen.filter(|_| *lift && cutter.flutes_widen());
+            if let Some(cut) = under {
+                cuts_under.entry(span.move_index).or_default().insert(cut);
+            }
+            flutes_up.push(under.map(|_| (span.from + Vec3::Z * flutes, span.to.z - span.from.z, flutes_wide)));
         }
         Ok(PartPlan {
             cutter,
@@ -2282,6 +2293,7 @@ impl PartPlan {
             climbs,
             lifts,
             flutes_up,
+            cuts_under,
             spans,
             left_out,
         })
@@ -2720,6 +2732,7 @@ impl PartPlan {
             found.hunt.ended = found.hunt.ended.saturating_add(more.hunt.ended);
             found.cancelled = more.cancelled;
             found.unsure = more.events;
+            found.cuts_own_unsure = more.cuts_own;
             found.work = found.work.saturating_add(more.work);
             for (m, why) in more.unanswered {
                 found.unanswered.entry(m).or_insert(why);
@@ -2769,6 +2782,8 @@ impl PartPlan {
                 a.next = first + if a.ask == 0 { a.next.saturating_sub(done) } else { 0 };
             }
             done = last + 1;
+            // The flutes on this way up are in the part only where the cut under it left them.
+            let mut as_the_cut_ended = false;
             for i in first..=last {
                 if posed.is_multiple_of(CANCEL_EVERY_POSES) && cancel() {
                     found.cancelled = true;
@@ -2796,8 +2811,9 @@ impl PartPlan {
                     // (Iggy 2026-12-20: what of our own cutting moves is still searched).
                     let proved =
                         flutes_left_out && !span.rapid && (self.whole_tool_proved || (*part_kind == ToolPart::Shank && self.shank_in_flutes));
+                    let told = as_the_cut_ended && *part_kind == ToolPart::Flutes;
                     let seen = if *part_kind == ToolPart::Flutes { to_flutes.or(part) } else { part };
-                    if let Some(obstacle) = seen.filter(|_| !(flutes_left_out && grow) && !proved && !climb_clear) {
+                    if let Some(obstacle) = seen.filter(|_| !(flutes_left_out && grow) && !proved && !climb_clear && !told) {
                         // Up out of its own cut the flutes start as deep in the part as that cut
                         // was asked to go (stock below nothing), and are no deeper there: an
                         // engraving with a tool narrower somewhere up its holder, which no one
@@ -2921,8 +2937,11 @@ impl PartPlan {
                             *c = c.min(d);
                         }
                         // A lift with the flutes in the part where the cut under it left them is that
-                        // cut's hit, said once.
-                        if d < -tol && !(lifts && self.only_as_the_cut_ended(obstacle, k)) {
+                        // cut's hit, said once, and further up they are no deeper.
+                        if d < -tol && lifts && self.only_as_the_cut_ended(obstacle, k) {
+                            as_the_cut_ended = true;
+                            found.cuts_own.add(&pose, kind, -d);
+                        } else if d < -tol {
                             found.events.add(&pose, kind, -d);
                             // The poses after a move's first hit need only be no deeper: looked at
                             // together again, however long none before it was clear.
@@ -3062,6 +3081,7 @@ impl PartPlan {
         let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
         let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
         let mut unsure = Events::default();
+        let (mut cuts_own, mut cuts_own_unsure) = (Events::default(), Events::default());
         let (mut cells, mut looks_ended) = (0u64, 0u64);
         let mut cancelled = false;
         for run in runs {
@@ -3069,6 +3089,8 @@ impl PartPlan {
             looks_ended = looks_ended.saturating_add(run.hunt.ended);
             events.take(run.events);
             unsure.take(run.unsure);
+            cuts_own.take(run.cuts_own);
+            cuts_own_unsure.take(run.cuts_own_unsure);
             for (m, d) in run.clearance {
                 if let Some(c) = clearance.get_mut(m) {
                     *c = Some(c.map_or(d, |v: f64| v.min(d)));
@@ -3080,6 +3102,13 @@ impl PartPlan {
             if run.cancelled {
                 cancelled = true;
                 break;
+            }
+        }
+        // Where the cut under a lift has no answer, its hit is told on the lift: nothing else tells it.
+        let untold = |e: &SimEvent| self.cuts_under.get(&e.move_index).is_some_and(|cuts| cuts.iter().any(|m| unanswered.contains_key(m)));
+        for (all, own) in [(&mut events, cuts_own), (&mut unsure, cuts_own_unsure)] {
+            for e in own.found.into_values().filter(untold) {
+                all.put(e);
             }
         }
         // A sure hit of the same kind on the move that is as deep, to what a depth is measured to,
