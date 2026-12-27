@@ -631,7 +631,8 @@ fn the_machines_spindle_in_the_stock_collides_on_feeds_and_rapids_wherever_it_re
     assert!(near(spindle.round.length(), 170.0, 1e-12));
     let run = |moves: Vec<Move>, spindle: Option<&crate::head::Head>| {
         let options = SimOptions::default();
-        let r = crate::sim::simulate_asked(&path(moves), &held, &mut block(), &options, crate::sim::Erosion::default(), None, None, spindle);
+        let r =
+            crate::sim::simulate_asked(&path(moves), &held, &mut block(), &options, crate::sim::Erosion::default(), None, None, spindle, &|| false);
         r.unwrap()
     };
     let hits = |r: &SimReport| {
@@ -662,8 +663,18 @@ fn the_machines_spindle_in_the_stock_collides_on_feeds_and_rapids_wherever_it_re
     moves.extend((0..50).map(|k| rapid([130.0, 20.0, -56.0 - f64::from(k % 2)])));
     let list = |t: &Tool| {
         let options = SimOptions { max_events: 5, ..SimOptions::default() };
-        crate::sim::simulate_asked(&path(moves.clone()), t, &mut block(), &options, crate::sim::Erosion::default(), None, None, Some(&spindle))
-            .unwrap()
+        crate::sim::simulate_asked(
+            &path(moves.clone()),
+            t,
+            &mut block(),
+            &options,
+            crate::sim::Erosion::default(),
+            None,
+            None,
+            Some(&spindle),
+            &|| false,
+        )
+        .unwrap()
     };
     let (guessed, known) = (list(&bare), list(&held));
     assert!(matches!(hits(&guessed)[..], [e] if e.move_index == 1 && near(e.depth, 10.0, 1e-9)) && !guessed.truncated, "{:?}", guessed.events);
@@ -796,7 +807,17 @@ fn a_spindle_beside_a_tool_in_from_the_side_is_only_low_where_it_comes_past_the_
         let low = spans.iter().any(|s| head.reaches(s, block));
         // And the check itself agrees: nothing is found where it says nothing can be.
         let mut stock = DexelStock::boxed([block.0.x, block.0.y, block.0.z], [block.1.x, block.1.y, block.1.z], 0.5).unwrap();
-        let r = crate::sim::simulate_asked(&t, &cutting, &mut stock, &SimOptions::default(), crate::sim::Erosion::default(), None, None, Some(&head));
+        let r = crate::sim::simulate_asked(
+            &t,
+            &cutting,
+            &mut stock,
+            &SimOptions::default(),
+            crate::sim::Erosion::default(),
+            None,
+            None,
+            Some(&head),
+            &|| false,
+        );
         let hit = r.unwrap().events.iter().any(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Spindle }));
         assert!(low || !hit);
         // Against a fixture there: a hair out of it is still asked, 2 mm out is not.
@@ -1855,14 +1876,26 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     let mut boxed = s.clone();
     boxed.stock = SetupStockKind::Box { min: [-20.0, -20.0, 0.0], max: [20.0, 20.0, 30.0], tenon: None };
     let runs_boxed = [SetupRun { setup: &boxed, operations: runs[0].operations.clone() }];
-    let calls = std::cell::Cell::new(0);
-    let p = process::run(&runs_boxed, &[], &opts, &|| {
-        calls.set(calls.get() + 1);
-        calls.get() > 2
-    })
-    .unwrap();
-    assert!(!p.complete);
-    assert!(p.after("op1", "a").is_some() && p.after("op1", "b").is_none());
+    let whole = process::run(&runs_boxed, &[], &opts, &|| false).unwrap();
+    let mut one_done = 0;
+    for n in 0.. {
+        let calls = std::cell::Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() > n
+        };
+        let p = process::run(&runs_boxed, &[], &opts, &stop).unwrap();
+        if p.complete {
+            break;
+        }
+        // Stopped inside a toolpath or between two, no stock cut part way is ever given.
+        assert!(p.after("op1", "b").is_none(), "stopped at {n}");
+        if let Some(a) = p.after("op1", "a") {
+            assert!(a == whole.after("op1", "a").unwrap(), "stopped at {n}");
+            one_done += 1;
+        }
+    }
+    assert!(one_done > 0);
     // A stock of several bodies is found by all their names, never by the first alone.
     let mut several = s.clone();
     several.stock = SetupStockKind::Body { body: "bar".into(), also: vec!["tab".into()] };
@@ -4765,6 +4798,36 @@ fn another_feed_or_speed_is_the_same_cut_and_anything_a_run_reads_is_not() {
 }
 
 #[test]
+fn a_stop_is_heard_inside_a_long_toolpath() {
+    use std::time::{Duration, Instant};
+    // One toolpath that goes over a plate again and again, a little lower each time: seconds of work.
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 100.0, 20.0], tenon: None });
+    let mut moves = vec![rapid([-10.0, 0.0, 30.0]), line([-10.0, 0.0, 20.0])];
+    for lap in 0..400 {
+        for row in 0..50 {
+            let (y, z) = (2.0 * f64::from(row), 20.0 - 0.04 * f64::from(lap + 1));
+            let (from, to) = if row % 2 == 0 { (-10.0, 110.0) } else { (110.0, -10.0) };
+            moves.extend([line([from, y, z]), line([to, y, z])]);
+        }
+    }
+    let long = path(moves);
+    let tool = flat(10.0);
+    let runs = [SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &long, tool: &tool }] }];
+    let opts = ProcessOptions { cell: Some(0.25), model: StockModel::Conservative, ..ProcessOptions::default() };
+    for cores in [1, 4] {
+        let begun = Instant::now();
+        let after = Duration::from_millis(300);
+        let p = solidcraft_cam_par::with_threads(cores, || run_ends(&runs, &[], &opts, &|| begun.elapsed() > after)).unwrap();
+        let took = begun.elapsed();
+        assert!(!p.complete && p.stopped_inside, "{cores} cores: it was done in {took:?}");
+        // Nothing it cut part way is given as the setup's stock.
+        assert!(p.setups[0].operations.is_empty());
+        assert!((p.after_setup("op1").unwrap().volume() - 200_000.0).abs() < 2_000.0);
+        assert!(took < after + Duration::from_secs(1), "{cores} cores: {took:?}");
+    }
+}
+
+#[test]
 fn a_run_going_on_from_any_start_of_the_job_ends_as_the_whole_run() {
     use solidcraft_cam_par::with_threads;
     let (setups, paths) = three_setups();
@@ -4773,21 +4836,38 @@ fn a_run_going_on_from_any_start_of_the_job_ends_as_the_whole_run() {
     let runs = runs_of(&setups, &paths, &tool, [2, 0, 2]);
     let whole = run_ends(&runs, &[], &opts, &|| false).unwrap();
     // A start made by stopping the run after its n-th look at the stop: every place it can stop
-    // (before a setup, between two operations, before the first), then going on from there.
-    let mut stops = 0;
-    for n in 0.. {
-        let asked = std::sync::atomic::AtomicUsize::new(0);
-        let prior = run_ends(&runs, &[], &opts, &|| asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= n).unwrap();
-        if prior.complete {
+    // (before a setup, between two operations, before the first), then going on from there. One
+    // stopped inside a toolpath is refused: its stock is cut part way.
+    // While a toolpath is cut the stop is looked at by the clock, so the n-th look isn't at the
+    // same place each time: gone through again until every place was met.
+    let (mut places, mut inside) = (std::collections::BTreeSet::new(), 0);
+    for _ in 0..50 {
+        for n in 0.. {
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let stop = || asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= n;
+            let prior = run_ends(&runs, &[], &opts, &stop).unwrap();
+            if prior.complete {
+                break;
+            }
+            if prior.stopped_inside {
+                inside += 1;
+                assert!(run_from(&prior, &runs, &[], &opts, &|| false).is_err(), "stopped at {n}");
+                continue;
+            }
+            if !places.insert((prior.setups.len(), prior.setups.last().map_or(0, |s| s.operations.len()))) {
+                continue;
+            }
+            for cores in [1, 4] {
+                let rest = with_threads(cores, || run_from(&prior, &runs, &[], &opts, &|| false)).unwrap();
+                assert!(rest == whole, "stopped at {n}, {cores} cores: another answer");
+            }
+        }
+        if places.len() >= 6 {
             break;
         }
-        stops += 1;
-        for cores in [1, 4] {
-            let rest = with_threads(cores, || run_from(&prior, &runs, &[], &opts, &|| false)).unwrap();
-            assert!(rest == whole, "stopped at {n}, {cores} cores: another answer");
-        }
     }
-    assert!(stops >= 6, "{stops}");
+    // Before any setup, before and between OP10's two, after it, and the same in the third.
+    assert!(places.len() >= 6 && inside >= 4, "{places:?}, {inside}");
     // A start made from fewer operations: OP10 whole, then OP20's first slot only.
     let short = runs_of(&setups, &paths, &tool, [2, 0, 1]);
     let prior = run_ends(&short, &[], &opts, &|| false).unwrap();
@@ -4890,6 +4970,7 @@ fn a_hit_within_the_erosion_is_a_cuts_skin_only_where_a_cut_has_been() {
             &SimOptions::default(),
             erode,
             origin.map(|stock| crate::stock::First { stock, padded: 0.0, certain: None, shaped: false }),
+            &|| false,
         )
         .unwrap()
     };
@@ -6094,6 +6175,7 @@ fn a_faced_top_is_no_cut_skin_ten_millimetres_down() {
         &SimOptions::default(),
         erode,
         Some(crate::stock::First { stock: &first, padded: 0.0, certain: None, shaped: false }),
+        &|| false,
     )
     .unwrap();
     let hit = r.events.iter().find(|e| e.move_index == down).unwrap_or_else(|| panic!("{:?}", r.events));
@@ -6125,6 +6207,7 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
                 &SimOptions::default(),
                 erode,
                 Some(crate::stock::First { stock: &first, padded: 0.0, certain: None, shaped: false }),
+                &|| false,
             )
         })
         .unwrap()

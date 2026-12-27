@@ -349,25 +349,33 @@ fn watched<D: Send>(_threads: usize, work: &(impl Fn() -> D + Sync), poll: &mut 
 }
 
 /// `f(k, chunk)` for each `size`-long chunk of `data` (the last may be shorter), results in chunk
-/// order: for work that changes its own stretch of one long array, as the strips of a stock.
-pub fn map_chunks_mut<T: Send, R: Send>(data: &mut [T], size: usize, f: impl Fn(usize, &mut [T]) -> R + Sync) -> Vec<R> {
+/// order: for work that changes its own stretch of one long array, as the strips of a stock. The
+/// calling thread keeps watch with `poll` as in [`try_map_polled`], on one core too: a chunk can be
+/// seconds of work. In the browser `poll` is called before each chunk instead.
+pub fn map_chunks_mut<T: Send, R: Send>(data: &mut [T], size: usize, poll: &mut dyn FnMut(), f: impl Fn(usize, &mut [T]) -> R + Sync) -> Vec<R> {
     let size = size.max(1);
     let n = data.len().div_ceil(size);
-    let threads = threads().min(n);
-    if threads <= 1 {
-        return data.chunks_mut(size).enumerate().map(|(k, c)| f(k, c)).collect();
+    if n == 0 {
+        return Vec::new();
+    }
+    if cfg!(target_arch = "wasm32") {
+        let one = |(k, c)| {
+            poll();
+            f(k, c)
+        };
+        return data.chunks_mut(size).enumerate().map(one).collect();
     }
     let chunks = Mutex::new(data.chunks_mut(size).enumerate());
     let work = || {
         let mut done: Vec<(usize, R)> = Vec::new();
-        loop {
-            // A poisoned lock means another worker panicked while taking a chunk: stop here, the
-            // panic is raised again once the threads are joined.
-            let Some((k, chunk)) = chunks.lock().ok().and_then(|mut it| it.next()) else { return done };
+        // A poisoned lock means another worker panicked while taking a chunk: stop here, the panic
+        // is raised again once the threads are joined.
+        while let Some((k, chunk)) = chunks.lock().ok().and_then(|mut it| it.next()) {
             done.push((k, f(k, chunk)));
         }
+        done
     };
-    let mut got: Vec<(usize, R)> = spread(threads, &work, work).into_iter().flatten().collect();
+    let mut got: Vec<(usize, R)> = watched(threads().min(n), &work, poll).into_iter().flatten().collect();
     got.sort_by_key(|(k, _)| *k);
     got.into_iter().map(|(_, r)| r).collect()
 }
@@ -490,6 +498,29 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_is_heard_inside_one_chunk_on_any_core_count() {
+        for t in [1, 2, 4] {
+            // One chunk that runs until it hears the stop the calling thread asks for.
+            let (stop, mut asked) = (std::sync::atomic::AtomicBool::new(false), 0);
+            let mut ask = || {
+                asked += 1;
+                stop.store(asked >= 3, Ordering::Relaxed);
+            };
+            let mut one = [0_u8; 3];
+            let heard = with_threads(t, || {
+                map_chunks_mut(&mut one, 3, &mut ask, |_, _| {
+                    let begun = std::time::Instant::now();
+                    while !stop.load(Ordering::Relaxed) && begun.elapsed().as_secs() < 20 {
+                        std::thread::yield_now();
+                    }
+                    stop.load(Ordering::Relaxed)
+                })
+            });
+            assert_eq!(heard, [true], "{t} threads");
+        }
+    }
+
+    #[test]
     fn one_core_is_left_for_the_window() {
         assert_eq!([1, 2, 3, 4, 16].map(for_work), [1, 2, 2, 3, 15]);
         assert_eq!(for_work(0), 1);
@@ -552,7 +583,7 @@ mod tests {
         for t in [1, 2, 8] {
             let mut data: Vec<u32> = (0..1003).collect();
             let sums = with_threads(t, || {
-                map_chunks_mut(&mut data, 100, |k, c| {
+                map_chunks_mut(&mut data, 100, &mut || {}, |k, c| {
                     c.iter_mut().for_each(|v| *v += 1);
                     (k, c.len())
                 })

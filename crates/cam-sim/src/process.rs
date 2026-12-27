@@ -379,6 +379,10 @@ pub struct ProcessEnds {
     /// False when the run was cancelled: the setups and operations listed are those finished,
     /// and the last setup's `end` is its stock after the last operation listed.
     pub complete: bool,
+    /// The run was stopped inside a toolpath: the last setup's `end` is then the stock it began
+    /// with, whatever operations are listed, and [`run_from`] can't go on from it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped_inside: bool,
     /// As [`ProcessStock::not_run`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_run: Vec<SetupNotRun>,
@@ -1083,7 +1087,11 @@ fn sure_hits_in(
             break;
         }
         let moves = asked.get(&op.toolpath.operation).unwrap_or(&none);
-        let run = simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }), None);
+        let run =
+            simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }), None, cancel);
+        if matches!(run, Err(SimError::Stopped)) {
+            return Ok(None);
+        }
         let Ok(report) = run else { break };
         // A move that could not be followed cut nothing here: what comes after it may meet
         // material that move takes away.
@@ -1248,6 +1256,9 @@ enum Resume {
 
 fn resume_point(prior: &ProcessEnds, setups: &[SetupRun<'_>]) -> Result<Resume, SimError> {
     let not_prefix = |why: String| SimError::Option { name: "prior", why: format!("is not a start of this job: {why}") };
+    if prior.stopped_inside {
+        return Err(not_prefix("it was stopped inside a toolpath".into()));
+    }
     let mut next = 0;
     let mut covered_not_run = 0;
     for (i, s) in setups.iter().enumerate() {
@@ -1385,6 +1396,7 @@ fn run_core(
                 ends.complete = false;
                 return Ok(ends);
             }
+            let mut stopped = false;
             let report = into_stock(op.toolpath, &s.setup.wcs, &current.frame)
                 .and_then(|tp| {
                     let cell = match options.model {
@@ -1403,9 +1415,19 @@ fn run_core(
                     let padded = padding(&s.setup.stock, options.model, current.dexels.cell());
                     let origin = origin.map(|stock| First { stock, padded, certain: certain.as_ref(), shaped });
                     let spindle = options.spindles.get(&s.setup.id).map(|shape| Head::over(op.tool, shape, op.toolpath, &tp)).transpose()?;
-                    simulate_asked(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin, None, spindle.as_ref())
+                    simulate_asked(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin, None, spindle.as_ref(), cancel)
                 })
-                .map_err(|e| e.to_string());
+                .map_err(|e| {
+                    stopped = matches!(e, SimError::Stopped);
+                    e.to_string()
+                });
+            // Its stock is cut part way: the setup's end stays the one it had, and what the
+            // toolpaths before this one met is still told.
+            if stopped {
+                ends.complete = false;
+                ends.stopped_inside = true;
+                return Ok(ends);
+            }
             if let Some((_, afters)) = kept.as_mut().and_then(|k| k.last_mut()) {
                 afters.push(current.clone());
             }
