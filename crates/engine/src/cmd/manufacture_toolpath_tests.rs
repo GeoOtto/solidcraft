@@ -3672,7 +3672,7 @@ fn a_trace_follows_sketch_lines_and_text() {
         // Another text on the sketch leaves the toolpaths of this one and of the line as they are.
         let alone = add_op(&mut s, &setup, trace(json!([one.1])));
         run(&mut s, "cam.operation.generate", json!({"operation": alone}));
-        let old = |s: &Session| out_of_date_operations(s);
+        let old = |s: &Session| out_of_date(s);
         assert!(!old(&s).contains(&words) && !old(&s).contains(&alone));
         run(&mut s, "sketch.edit", json!({"sketch": marks.name}));
         run(&mut s, "sketch.text", json!({"text": "7", "at": [2, 30], "height": 4}));
