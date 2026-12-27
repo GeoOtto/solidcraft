@@ -3682,7 +3682,16 @@ const FIVE: f64 = 0.127;
 /// A pass at `y`, `z` along X from `x0` to `x1` is clean, and with the tool moved by each of `into`
 /// it gouges. Neither leaves more than `unsure` unsure, nor reads it deeper than
 /// it is by more than the part's edges, stated to `loosely`, stand off its faces.
-fn clean_then_red(name: &str, body: &solidcraft_kernel::Body, d: f64, [x0, x1, y, z]: [f64; 4], into: &[[f64; 2]], unsure: f64, loosely: f64, alone: bool) {
+fn clean_then_red(
+    name: &str,
+    body: &solidcraft_kernel::Body,
+    d: f64,
+    [x0, x1, y, z]: [f64; 4],
+    into: &[[f64; 2]],
+    unsure: f64,
+    loosely: f64,
+    alone: bool,
+) {
     let known = |all: &[(Option<f64>, Option<f64>)]| all.iter().all(|(_, u)| u.is_none_or(|u| u < unsure));
     let clean = gouge_of(body, d, [x0, y, z], [x1, y, z], alone);
     assert!(clean.iter().all(|r| r.0.is_none()) && known(&clean), "{name}: a clear pass is red or unsure, {clean:?}");
@@ -3757,7 +3766,16 @@ fn a_gouge_along_the_line_of_a_loose_corner_stays_red_and_a_clear_pass_there_cle
                     // A file's edges run to the corner where it states it: a tool that is clear of
                     // the part there is further off than it is loose.
                     let clear = if x[0] > 30.0 && loosely > 0.1 { loosely + clear } else { clear };
-                    clean_then_red(&name, &body, 6.0, [x[0], x[1], 12.0 - clear, 10.0 + clear], &[[FIVE + clear, 0.0], [0.0, -FIVE - clear]], unsure, loosely, alone);
+                    clean_then_red(
+                        &name,
+                        &body,
+                        6.0,
+                        [x[0], x[1], 12.0 - clear, 10.0 + clear],
+                        &[[FIVE + clear, 0.0], [0.0, -FIVE - clear]],
+                        unsure,
+                        loosely,
+                        alone,
+                    );
                 }
             }
         }
@@ -3848,7 +3866,10 @@ fn a_face_a_file_states_the_wrong_way_round_makes_no_clear_place_a_hit() {
         let part = PartSolid::new(vec![turned(which)]).unwrap();
         for ((p, told), truly) in asked.iter().zip(part.told_here(&asked).unwrap()).zip(&truly) {
             assert!(told.doubt.is_none() && truly.doubt.is_none(), "face {which:?} turned: {p:?} is told {told:?}");
-            assert!(truly.sure.abs() < 0.0105 || (told.sure < 0.0) == (truly.sure < 0.0), "face {which:?} turned: {p:?} is told {told:?}, truly {truly:?}");
+            assert!(
+                truly.sure.abs() < 0.0105 || (told.sure < 0.0) == (truly.sure < 0.0),
+                "face {which:?} turned: {p:?} is told {told:?}, truly {truly:?}"
+            );
         }
     }
 }

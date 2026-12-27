@@ -1016,7 +1016,13 @@ impl Runs {
         out: &mut PartCheck,
     ) -> bool {
         // The whole tool, on every move: no stock to leave, and the flutes too.
-        let options = PartCheckOptions { radial_stock_to_leave: 0.0, axial_stock_to_leave: 0.0, flutes_on_feeds: true, whole_tool_on_cuts: false, ..options.clone() };
+        let options = PartCheckOptions {
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            flutes_on_feeds: true,
+            whole_tool_on_cuts: false,
+            ..options.clone()
+        };
         let own = toolpath_frame(wcs, t);
         // The toolpath's own frame into the WCS, for moving it by a run's motion.
         let in_wcs = chained(&own, |p| wcs.point_in(p));

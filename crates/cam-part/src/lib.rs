@@ -397,7 +397,18 @@ impl PartSolid {
                 return Err(ObstacleError::Failed(format!("the body's tolerance {tolerance} is not a length")));
             }
             let seams = seams_of(&body, &mut bounds, tolerance);
-            members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi, doubtful: None, loose: OnceLock::new(), said: Mutex::default() });
+            members.push(Member {
+                body,
+                tolerance,
+                faces,
+                bounds,
+                seams,
+                lo: blo,
+                hi: bhi,
+                doubtful: None,
+                loose: OnceLock::new(),
+                said: Mutex::default(),
+            });
         }
         let copies_kept = copies_for(members.iter().map(|m| m.faces.len()).sum(), cores());
         Ok(PartSolid {
