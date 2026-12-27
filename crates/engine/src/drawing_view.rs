@@ -149,6 +149,9 @@ pub struct Shown {
     pub body: String,
     /// It is placed through a reference occurrence ([`solidcraft_doc::Document::reference_occurrences`]).
     pub reference: bool,
+    /// How many of `path`'s occurrences reach a setup's fixture, for a body of one. A view draws it
+    /// only when the view is of the fixture ([`ShownSet::keep`]).
+    pub fixture: Option<usize>,
 }
 
 /// How a view draws its two kinds of part.
@@ -226,9 +229,15 @@ impl ShownSet {
         self.state.bodies.get(shown.index)
     }
 
-    /// The bodies `filter` keeps, in the same order.
+    /// The bodies `filter` keeps, in the same order. A drawing is of the part, so a setup's fixture
+    /// is left out unless the view is of it: its source names the fixture, or what the view itself
+    /// hides leaves nothing else.
     pub fn keep(mut self, filter: &Filter) -> ShownSet {
         self.bodies.retain(|b| filter.keeps(&b.path, &b.body));
+        let of_a_fixture = filter.hides_some() && self.bodies.iter().all(|b| b.fixture.is_some());
+        if !of_a_fixture {
+            self.bodies.retain(|b| filter.names(b));
+        }
         self
     }
 
@@ -248,7 +257,11 @@ impl ShownSet {
 
     /// [`ShownSet::keep`] by `filter`, skipped when it keeps every body.
     fn kept_by(&self, filter: &Filter) -> Cow<'_, ShownSet> {
-        if filter.keeps_all() { Cow::Borrowed(self) } else { Cow::Owned(self.clone().keep(filter)) }
+        if filter.keeps_all() && self.bodies.iter().all(|b| b.fixture.is_none()) {
+            Cow::Borrowed(self)
+        } else {
+            Cow::Owned(self.clone().keep(filter))
+        }
     }
 }
 
@@ -305,6 +318,17 @@ impl<'a> Filter<'a> {
     /// Whether it keeps body `body` placed by `path` ([`Filter::left_out`] finds nothing).
     pub fn keeps(&self, path: &[u64], body: &str) -> bool {
         self.why(path, body).is_none()
+    }
+
+    /// Whether the view itself leaves something out, whatever the design hides.
+    fn hides_some(&self) -> bool {
+        !self.hide.is_empty() || !self.hide_bodies.is_empty()
+    }
+
+    /// Whether `shown` is no fixture, or `source` names the fixture it is of or something in it.
+    fn names(&self, shown: &Shown) -> bool {
+        let Some(from) = shown.fixture else { return true };
+        self.source.as_ref().is_some_and(|set| (from..=shown.path.len()).filter_map(|n| shown.path.get(..n)).any(|head| set.contains(head)))
     }
 
     /// Why it leaves body `body` placed by `path` out, if it does: a `hide` path covering it first,
@@ -811,20 +835,17 @@ pub fn shown(s: &Session) -> std::result::Result<ShownSet, Unmeasured> {
     let mut placed: BTreeMap<String, (Vec<u64>, String)> =
         s.doc.body_frames_with_source(&s.model.state()).into_iter().map(|(name, body, _, path, _)| (name, (path, body))).collect();
     let references = s.doc.reference_occurrences();
-    // A drawing is of the part: the setups' fixtures aren't in it.
     let fixtures = crate::cmd::manufacture_fixture_left_out::fixture_components(&s.doc);
-    let held = |path: &[u64]| path.iter().any(|occ| s.doc.occurrences.iter().any(|o| o.id == *occ && fixtures.contains(&o.component)));
+    let held: HashSet<u64> = s.doc.occurrences.iter().filter(|o| fixtures.contains(&o.component)).map(|o| o.id).collect();
     let bodies: Vec<Shown> = state
         .bodies
         .iter()
         .enumerate()
-        .filter_map(|(index, b)| {
+        .map(|(index, b)| {
             let (path, body) = placed.remove(&b.name).unwrap_or_else(|| (Vec::new(), b.definition_name().to_string()));
-            if !fixtures.is_empty() && held(&path) {
-                return None;
-            }
             let reference = path.iter().any(|occurrence| references.contains(occurrence));
-            Some(Shown { index, path, body, reference })
+            let fixture = path.iter().position(|occurrence| held.contains(occurrence)).map(|at| at + 1);
+            Shown { index, path, body, reference, fixture }
         })
         .collect();
     if bodies.is_empty() {
