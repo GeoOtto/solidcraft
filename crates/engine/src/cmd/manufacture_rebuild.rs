@@ -1535,8 +1535,9 @@ fn open_contour(
         for w in &mut walks {
             w.left = -w.left;
         }
-        if !well(&ran_beside(&walks, tool, cuts, &everywhere)?) {
-            return Err(if ran.along_all { FURTHER_OFF } else { ONLY_PART }.into());
+        let other = ran_beside(&walks, tool, cuts, &everywhere)?;
+        if !well(&other) {
+            return Err(if ran.along_all || other.along_all { FURTHER_OFF } else { ONLY_PART }.into());
         }
         // Over the flat beside them, which a contour set to Inside cuts. Lower it is in the part.
         let inside = over.then(|| chains(Side::Inside, &beside)).transpose()?.filter(|i| i.left_out.is_empty() && !i.chains.is_empty());
