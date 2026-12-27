@@ -1,0 +1,74 @@
+{
+  "en": {
+    "ui.cam_op_face_outline": "Stay inside",
+    "ui.cam_op_face_outline_none": "The whole stock",
+    "ui.cam_op_face_outline_picked": "Picked: {count}",
+    "ui.cam_op_face_outline_picking": "Click flat faces, or an edge of a loop. Click one again to take it out.",
+    "ui.cam_op_pick_metal": "Metal",
+    "ui.cam_op_tip_both_ways_open": "Every other roughing pass comes back along the edge, so the tool doesn't go back for each one. The finishing passes all climb, and a closed loop is cut one way.",
+    "ui.cam_op_tip_face_outline": "Where the passes stop: past the whole stock, or at the outline of the faces or loops you pick. Openings in it are crossed at rapid where the stock is already cut away."
+  },
+  "ar": {
+    "ui.cam_op_face_outline": "البقاء داخل",
+    "ui.cam_op_face_outline_none": "الخامة كلها",
+    "ui.cam_op_face_outline_picked": "المحدد: {count}",
+    "ui.cam_op_face_outline_picking": "انقر أوجهًا مستوية أو حافة من حلقة. انقر مرة أخرى لإزالتها.",
+    "ui.cam_op_pick_metal": "المعدن",
+    "ui.cam_op_tip_both_ways_open": "كل تمريرة تخشين ثانية تعود على امتداد الحافة، فلا ترجع الأداة قبل كل تمريرة. تمريرات التشطيب كلها تسلقية، والحلقة المغلقة تُقطع في اتجاه واحد.",
+    "ui.cam_op_tip_face_outline": "أين تتوقف التمريرات: بعد الخامة كلها، أو عند محيط الأوجه أو الحلقات التي تحددها. تُعبر الفتحات فيه بالحركة السريعة حيث أُزيلت الخامة من قبل."
+  },
+  "de": {
+    "ui.cam_op_face_outline": "Innerhalb von",
+    "ui.cam_op_face_outline_none": "Ganzes Rohteil",
+    "ui.cam_op_face_outline_picked": "Gewählt: {count}",
+    "ui.cam_op_face_outline_picking": "Ebene Flächen oder eine Kante einer Kontur anklicken. Erneut klicken entfernt sie.",
+    "ui.cam_op_pick_metal": "Metall",
+    "ui.cam_op_tip_both_ways_open": "Jede zweite Schruppbahn kommt an der Kante zurück, damit das Werkzeug nicht für jede Bahn zurückfährt. Schlichtbahnen laufen alle im Gleichlauf, und eine geschlossene Kontur wird in einer Richtung geschnitten.",
+    "ui.cam_op_tip_face_outline": "Wo die Bahnen enden: hinter dem ganzen Rohteil oder am Umriss der gewählten Flächen oder Konturen. Öffnungen darin werden im Eilgang überquert, wo das Material schon weg ist."
+  },
+  "he": {
+    "ui.cam_op_face_outline": "להישאר בתוך",
+    "ui.cam_op_face_outline_none": "כל הגלם",
+    "ui.cam_op_face_outline_picked": "נבחרו: {count}",
+    "ui.cam_op_face_outline_picking": "לחצו על פאות שטוחות או על קצה של לולאה. לחיצה נוספת מוציאה.",
+    "ui.cam_op_pick_metal": "מתכת",
+    "ui.cam_op_tip_both_ways_open": "כל מעבר גס שני חוזר לאורך הקצה, כך שהכלי לא חוזר לפני כל מעבר. כל מעברי הגימור מטפסים, ולולאה סגורה נחתכת בכיוון אחד.",
+    "ui.cam_op_tip_face_outline": "היכן המעברים נעצרים: אחרי כל הגלם, או בקו המתאר של הפאות או הלולאות שבחרתם. פתחים בתוכו נחצים בתנועה מהירה היכן שהגלם כבר הוסר."
+  },
+  "ja": {
+    "ui.cam_op_face_outline": "範囲",
+    "ui.cam_op_face_outline_none": "素材全体",
+    "ui.cam_op_face_outline_picked": "選択: {count}",
+    "ui.cam_op_face_outline_picking": "平らな面、またはループのエッジをクリックします。もう一度クリックすると外れます。",
+    "ui.cam_op_pick_metal": "金属側",
+    "ui.cam_op_tip_both_ways_open": "荒加工のパスを一本おきにエッジに沿って戻り、パスごとに戻る動きを減らします。仕上げパスはすべてダウンカットで、閉じたループは一方向に削ります。",
+    "ui.cam_op_tip_face_outline": "パスが止まる位置: 素材全体を越えた所、または選んだ面やループの外形。その中の開口部は、素材がすでに削られていれば早送りで越えます。"
+  },
+  "ko": {
+    "ui.cam_op_face_outline": "안쪽 유지",
+    "ui.cam_op_face_outline_none": "소재 전체",
+    "ui.cam_op_face_outline_picked": "선택: {count}",
+    "ui.cam_op_face_outline_picking": "평평한 면이나 루프의 모서리를 클릭하세요. 다시 클릭하면 빠집니다.",
+    "ui.cam_op_pick_metal": "금속 쪽",
+    "ui.cam_op_tip_both_ways_open": "황삭 패스를 하나 걸러 모서리를 따라 되돌아오며 절삭해 패스마다 되돌아가지 않습니다. 정삭 패스는 모두 하향 절삭이고, 닫힌 루프는 한 방향으로 절삭합니다.",
+    "ui.cam_op_tip_face_outline": "패스가 멈추는 곳: 소재 전체를 지난 곳, 또는 선택한 면이나 루프의 외곽선. 그 안의 구멍은 소재가 이미 깎여 있으면 급속으로 건너갑니다."
+  },
+  "vi": {
+    "ui.cam_op_face_outline": "Giữ bên trong",
+    "ui.cam_op_face_outline_none": "Toàn bộ phôi",
+    "ui.cam_op_face_outline_picked": "Đã chọn: {count}",
+    "ui.cam_op_face_outline_picking": "Nhấp vào các mặt phẳng hoặc một cạnh của vòng. Nhấp lại để bỏ chọn.",
+    "ui.cam_op_pick_metal": "Kim loại",
+    "ui.cam_op_tip_both_ways_open": "Cứ cách một đường phá thô, dao quay lại dọc theo cạnh nên không phải lùi về trước mỗi đường. Các đường tinh đều cắt thuận, và vòng kín được cắt một chiều.",
+    "ui.cam_op_tip_face_outline": "Nơi các đường cắt dừng: qua hết phôi, hoặc tại đường bao của các mặt hay vòng đã chọn. Lỗ hở bên trong được vượt qua bằng chạy nhanh ở nơi phôi đã được cắt bỏ."
+  },
+  "zh": {
+    "ui.cam_op_face_outline": "限制在内",
+    "ui.cam_op_face_outline_none": "整个毛坯",
+    "ui.cam_op_face_outline_picked": "已选: {count}",
+    "ui.cam_op_face_outline_picking": "单击平面或环的一条边。再次单击可取消。",
+    "ui.cam_op_pick_metal": "金属侧",
+    "ui.cam_op_tip_both_ways_open": "粗加工每隔一刀沿边返回切削,刀具不必每刀都退回。精加工刀路全部为顺铣,封闭环只沿一个方向切削。",
+    "ui.cam_op_tip_face_outline": "刀路停止的位置:越过整个毛坯,或停在所选面或环的轮廓处。其中的开口在毛坯已切除处快速越过。"
+  }
+}

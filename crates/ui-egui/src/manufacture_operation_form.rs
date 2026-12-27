@@ -4091,6 +4091,12 @@ impl OperationForm {
             let free = if typed { feed(SpeedBox::FreeFeed, tr!("ui.cam_op_free_feed").to_string())? } else { 0.0 };
             o.insert("free_feed".into(), json!(free));
         }
+        // Its box shows on an open chain alone.
+        if self.strategy == StrategyChoice::Contour
+            && let Some(o) = p.as_object_mut()
+        {
+            o.insert("both_ways".into(), json!(self.both_ways && self.contour_open_chain));
+        }
         if self.keeps_off_fixtures()
             && let Some(set) = self.own_clearance(doc)?
             && let Some(o) = p.as_object_mut()
@@ -4918,7 +4924,7 @@ pub(crate) fn show(
     refresh_starting_tabs(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
-    if matches!(form.pick_into, PickInto::Height(_) | PickInto::PassAngle | PickInto::DrillFace | PickInto::Tabs) {
+    if matches!(form.pick_into, PickInto::Height(_) | PickInto::PassAngle | PickInto::DrillFace | PickInto::FaceOutline | PickInto::Tabs) {
         crate::manufacture_toolpath_view::hide_while_picking(ui.ctx());
     }
     if form.choosing != Choosing::No {
@@ -5107,6 +5113,9 @@ pub enum PickInto {
     PassAngle,
     /// One click on a flat face says how deep a drill goes, then back to the geometry.
     DrillFace,
+    /// The flat faces, or the edges of a loop, a face's passes stop at, until Done. The toolpaths are
+    /// hidden meanwhile: a face's passes lie over all of them.
+    FaceOutline,
     /// Where a contour's holding tabs stand, until Done. The toolpaths are hidden meanwhile.
     Tabs,
 }
@@ -5116,6 +5125,7 @@ fn wanted(form: &OperationForm) -> Geometry {
     match form.pick_into {
         PickInto::Geometry => form.strategy.geometry(),
         PickInto::BlendCurve(_) => Geometry::Curve,
+        PickInto::FaceOutline => Geometry::Floors,
         _ => Geometry::Surfaces,
     }
 }
@@ -5209,7 +5219,7 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
         // The view's own click takes these (`manufacture_probe_pick::view`): the part under the
         // stock is not what was meant.
         PickInto::Geometry if form.strategy == StrategyChoice::Probe && !form.probe_on.on_part() => {}
-        PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_) => {
+        PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_) | PickInto::FaceOutline => {
             if form.pick_into != PickInto::Geometry || !crate::manufacture_trace_sketch::take(app, form) {
                 toggle_picks(app, form, alone || form.single_edges);
             }
@@ -5474,7 +5484,7 @@ fn rims_as_walls(st: &solidcraft_engine::doc::ModelState, app: &SolveApp, form: 
 fn whole_faces(st: &solidcraft_engine::doc::ModelState, form: &OperationForm, items: &[Sel], listed: &[String]) -> Vec<Sel> {
     use solidcraft_engine::doc::naming;
     let into_geometry = form.pick_into == PickInto::Geometry;
-    let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
+    let want = wanted(form);
     let one = want == Geometry::Holes || (into_geometry && form.strategy.is_probe());
     if !one && want != Geometry::Surfaces {
         return items.to_vec();
@@ -5519,6 +5529,7 @@ fn picking_into(form: &OperationForm) -> &[String] {
         PickInto::Boundary => &form.boundary_faces,
         PickInto::Group(i) => form.groups.get(i).map_or(&[], |g| &g.faces),
         PickInto::BlendCurve(i) => form.blend_curves.get(i).map_or(&[], Vec::as_slice),
+        PickInto::FaceOutline => &form.face_outline,
         _ => &form.geometry,
     }
 }
@@ -5573,7 +5584,7 @@ fn expand_click(
         Sel::Edge { body, index, point } if want == Geometry::Floors => {
             let at = Level { session, state: st, setup, plane, walls: false };
             let names = st.body(body).map(solidcraft_engine::doc::naming::edge_names).unwrap_or_default();
-            let picked = |e: &usize| names.get(*e).is_some_and(|n| form.geometry.contains(&format_geometry_ref(body, n)));
+            let picked = |e: &usize| names.get(*e).is_some_and(|n| picking_into(form).contains(&format_geometry_ref(body, n)));
             let edge = opening_loop(&at, body, *index).and_then(|round| round.into_iter().find(picked)).unwrap_or(*index);
             (vec![Sel::Edge { body: body.clone(), index: edge, point: *point }], None, None)
         }
@@ -5708,6 +5719,9 @@ pub(crate) struct Shown {
     /// Blend's start and end curves on the model, and what they were found from.
     curves_from: Option<(std::sync::Arc<solidcraft_engine::doc::ModelState>, [Vec<String>; 2])>,
     pub(crate) curves: Vec<Sel>,
+    /// What a face's passes stay inside of, on the model, and what it was found from.
+    outline_from: Option<(std::sync::Arc<solidcraft_engine::doc::ModelState>, Vec<String>)>,
+    pub(crate) outline: Vec<Sel>,
 }
 
 /// One row of the pick list: what it says, the picks in it (indices into the geometry) and
@@ -5788,6 +5802,26 @@ fn edge_sels<'a>(st: &solidcraft_engine::doc::ModelState, refs: impl Iterator<It
     out
 }
 
+/// What a face's outline is made of, for the view to light: each picked face, and the whole loop of
+/// each picked edge.
+fn outline_sels(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &OperationForm, refs: &[String]) -> Vec<Sel> {
+    use solidcraft_engine::doc::naming;
+    let at = Level { session: &app.session, state: st, setup: &form.setup, plane: form.plane(), walls: false };
+    let point = solidcraft_kernel::api::record::Vec3::new(0.0, 0.0, 0.0);
+    let mut out = Vec::new();
+    for r in refs {
+        let (Some(body), name) = parse_geometry_ref(r) else { continue };
+        let Some(b) = st.body(body) else { continue };
+        if let Some(index) = naming::face_names(b).iter().position(|n| n == name) {
+            out.push(Sel::Face { body: body.to_string(), index, point });
+        } else if let Some(edge) = naming::edge_names(b).iter().position(|n| n == name) {
+            let round = opening_loop(&at, body, edge).unwrap_or_else(|| vec![edge]);
+            out.extend(round.into_iter().map(|index| Sel::Edge { body: body.to_string(), index, point }));
+        }
+    }
+    out
+}
+
 /// Build the pick rows again when the model or the picks changed.
 pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
     crate::manufacture_trace_sketch::refresh(app, form);
@@ -5796,6 +5830,11 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
     if !form.shown.curves_from.as_ref().is_some_and(|(m, c)| std::sync::Arc::ptr_eq(m, &st) && *c == curves) {
         form.shown.curves = edge_sels(&st, curves.iter().flatten());
         form.shown.curves_from = Some((st.clone(), curves));
+    }
+    let outline = if form.strategy == StrategyChoice::Face { form.face_outline.clone() } else { Vec::new() };
+    if !form.shown.outline_from.as_ref().is_some_and(|(m, o)| std::sync::Arc::ptr_eq(m, &st) && *o == outline) {
+        form.shown.outline = outline_sels(app, &st, form, &outline);
+        form.shown.outline_from = Some((st.clone(), outline));
     }
     let edges = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Edges;
     let fresh = form
@@ -5885,7 +5924,7 @@ pub(crate) fn set_open_chain(form: &mut OperationForm, open: bool) {
     }
     if open {
         form.closed_side = Some((form.side, form.sides.clone()));
-        // An open chain is cut on its air side or on the edge, never the metal side.
+        // A loop's Inside is the air in a pocket, so a chain made of one starts on its air side.
         let open = |side: usize| if side == 2 { 2 } else { 0 };
         form.side = open(form.side);
         let base = form.side;
@@ -5935,6 +5974,41 @@ fn face_ends_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, help, |ui| ui_kit::value_row(ui, tr!("ui.cam_op_face_ends"), &text));
     if form.face_ends.is_some() && action(ui, "cam_op_face_ends_cutter", tr!("ui.cam_op_face_ends_cutter"), tr!("ui.cam_op_tip_face_ends_cutter")) {
         form.face_ends = None;
+    }
+}
+
+/// What a face's passes stop at: the whole stock, or the outline of picked faces and loops.
+fn face_outline_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let picking = form.pick_into == PickInto::FaceOutline;
+    let was = usize::from(picking || !form.face_outline.is_empty());
+    let picked = tr!("ui.cam_op_face_outline_picked", count = &form.face_outline.len().to_string());
+    let mut to = was;
+    let mark = ui_kit::RowMark { icon: "select", tip: tr!("ui.cam_op_tip_pick_faces"), button: true };
+    let again = tip(ui, tr!("ui.cam_op_tip_face_outline"), |ui| {
+        let mark = (was == 1 && !picking).then_some(mark);
+        let picked: &str = &picked;
+        ui_kit::marked_choice_row(
+            ui,
+            tr!("ui.cam_op_face_outline"),
+            "cam_op_face_outline",
+            &mut to,
+            &[tr!("ui.cam_op_face_outline_none"), picked],
+            mark,
+        )
+    });
+    if again || to > was {
+        form.pick_into = PickInto::FaceOutline;
+    } else if to < was {
+        form.face_outline.clear();
+        if picking {
+            form.pick_into = PickInto::Geometry;
+        }
+    }
+    if form.pick_into == PickInto::FaceOutline {
+        ui_kit::status_line(ui, tr!("ui.cam_op_face_outline_picking"), ui_kit::StatusTone::Dim);
+        if action(ui, "cam_op_face_outline_done", tr!("ui.cam_op_pick_done"), tr!("ui.cam_op_tip_pick_done")) {
+            form.pick_into = PickInto::Geometry;
+        }
     }
 }
 
@@ -6546,7 +6620,8 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
         Some(crate::viewport::Hit::Edge { body, index, point, .. }) => Some(Sel::Edge { body: body.clone(), index: *index, point: *point }),
         _ => None,
     };
-    let picking = matches!(form.pick_into, PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_));
+    let picking =
+        matches!(form.pick_into, PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_) | PickInto::FaceOutline);
     let (Some(item), Ok(st)) = (item.filter(|_| picking && form.kept_kind.is_none()), app.session.world_state()) else {
         form.hover_pick = (String::new(), Vec::new());
         form.hover_out = false;
@@ -6561,7 +6636,7 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
     // The preview is what a click would pick: keyed on everything that click reads, the
     // design's revision included (Verify Vera on the picking plan).
     let key = format!(
-        "{:p}|{}|{}|{body}|{index}|{edge}|{:?}|{:?}|{:?}|{alone}|{}|{}|{:?}|{:?}|{:?}",
+        "{:p}|{}|{}|{body}|{index}|{edge}|{:?}|{:?}|{:?}|{alone}|{}|{}|{:?}|{:?}|{:?}|{:?}",
         std::sync::Arc::as_ptr(&st),
         app.session.revision,
         form.setup,
@@ -6572,7 +6647,8 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
         form.contour_open_chain && form.open_chain_set,
         form.geometry,
         form.boundary_faces,
-        form.blend_curves
+        form.blend_curves,
+        form.face_outline
     );
     if form.hover_pick.0 == key {
         return;
@@ -6675,7 +6751,7 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
             .rows
             .iter()
             .flat_map(|r| r.sels.iter().cloned())
-            .chain(f.shown.curves.iter().cloned())
+            .chain(f.shown.curves.iter().chain(&f.shown.outline).cloned())
             .chain(sketched)
             .filter(|s| !f.hover_pick.1.iter().any(|h| same_pick(h, s)))
             .collect(),
@@ -6684,7 +6760,7 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
             .rows
             .iter()
             .flat_map(|r| r.sels.iter().cloned())
-            .chain(f.shown.curves.iter().cloned())
+            .chain(f.shown.curves.iter().chain(&f.shown.outline).cloned())
             .chain(sketched)
             .chain(f.hover_pick.1.iter().cloned())
             .collect(),
@@ -6739,6 +6815,7 @@ fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, wan
             Some(c) => c,
             None => return,
         },
+        PickInto::FaceOutline => &mut form.face_outline,
         _ => &mut form.geometry,
     };
     if want == Geometry::Surface {
@@ -7784,10 +7861,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 Some(pick) => {
                     let side = form.side_of(pick);
                     let (names, tips) = side_names(form.contour_open_chain);
-                    // An open chain has two: the air side and on the edge.
-                    let last = names.len() - 1;
-                    let was = if form.contour_open_chain { usize::from(side == 2) } else { side.min(last) };
-                    let mut at = was;
+                    let mut at = side.min(names.len() - 1);
                     let long = row.length.map_or_else(|| row.label.clone(), |mm| short_length(&app.session.doc, mm));
                     let said = format!("{}\n{tips}", row.label);
                     let line = crate::manufacture_rows::picked_with(
@@ -7801,7 +7875,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                     );
                     // A press on the side it is on settles it too: a guessed one asks for a look.
                     if line.chosen {
-                        turned = Some((i, if form.contour_open_chain && at == 1 { 2 } else { at }));
+                        turned = Some((i, at));
                     }
                     line
                 }
@@ -7885,11 +7959,10 @@ fn from_outside_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm)
 }
 
 /// The sides a contour's loop can be on, as its line offers them, and what they mean. An open chain
-/// is cut on its air side or on the edge; the metal side would put the tool in the part (Verify Vera
-/// on #577), so it isn't offered.
+/// has no inside or outside: beside the metal, over it, or on the edge.
 fn side_names(open: bool) -> (Vec<&'static str>, &'static str) {
     if open {
-        (vec![tr!("ui.cam_op_pick_air"), tr!("ui.cam_op_pick_on")], tr!("ui.cam_op_tip_side_open"))
+        (vec![tr!("ui.cam_op_pick_air"), tr!("ui.cam_op_pick_metal"), tr!("ui.cam_op_pick_on")], tr!("ui.cam_op_tip_side_open"))
     } else {
         (vec![tr!("ui.cam_op_pick_out"), tr!("ui.cam_op_pick_in"), tr!("ui.cam_op_pick_on")], tr!("ui.cam_op_tip_side"))
     }
@@ -8259,7 +8332,13 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
                 bore_passes_row(ui, form);
             }
         }
-        S::Face => face_ends_row(doc, ui, form),
+        S::Face => {
+            face_ends_row(doc, ui, form);
+            face_outline_row(ui, form);
+        }
+        S::Contour if form.contour_open_chain => {
+            tip(ui, tr!("ui.cam_op_tip_both_ways_open"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_both_ways"), &mut form.both_ways));
+        }
         _ => {}
     }
     if form.strategy.speeds_up_light_cuts() {

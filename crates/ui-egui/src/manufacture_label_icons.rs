@@ -133,6 +133,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_retract_offset", "measure"),
     ("ui.cam_op_face_height", "offset_face"),
     ("ui.cam_op_face_ends", "cam_face"),
+    ("ui.cam_op_face_outline", "boundary"),
     ("ui.cam_op_depth", "thicken"),
     ("ui.cam_op_probe_depth", "thicken"),
     ("ui.cam_op_probe_depth_value", "measure"),

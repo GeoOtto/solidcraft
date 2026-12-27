@@ -4792,6 +4792,90 @@ fn a_drill_goes_down_to_the_face_that_is_picked() {
     assert!(kind.get("bottom_face").is_none() && kind["to_stock_bottom"] == true, "{kind}");
 }
 
+/// Stay inside on a Face: flat faces and loops are picked until Done, a click on one picked takes it
+/// out, and they are saved, read back and lit. The whole stock lets them go.
+#[test]
+fn a_face_stays_inside_the_outline_that_is_picked() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    let outline = |params: &Value| params["kind"].get("outline").cloned();
+    assert_eq!(outline(&form.command(&app.session.doc).unwrap().1), None, "the whole stock to start with");
+    form.pick_into = PickInto::FaceOutline;
+    let click = |app: &mut SolveApp, form: &mut OperationForm, facing: fn(&Vec3) -> bool| {
+        let flat = |s: &Option<FaceSurface>| matches!(s, Some(FaceSurface::Plane { normal, .. }) if facing(&normal.vec()));
+        let index = faces(app).iter().position(|(_, s)| flat(s)).unwrap();
+        run(app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+        live_pick(app, form, false);
+    };
+    // A wall has no outline to stay inside of, and says so.
+    click(&mut app, &mut form, |n| n.x > 0.9);
+    assert!(form.face_outline.is_empty() && form.note.is_some());
+    click(&mut app, &mut form, |n| n.z > 0.9);
+    assert_eq!((form.face_outline.len(), &form.note, form.pick_into), (1, &None, PickInto::FaceOutline), "until Done");
+    let rim = |q: &Vec3| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6;
+    click_edge(&mut app, rim);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.face_outline.len(), 2);
+    refresh_shown(&app, &mut form);
+    let edges = form.shown.outline.iter().filter(|s| matches!(s, Sel::Edge { .. })).count();
+    assert_eq!((form.shown.outline.len(), edges), (5, 4), "the face, and the loop's four edges");
+    // Another edge of the same loop stands for it.
+    click_edge(&mut app, |q| q.y < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.face_outline.len(), 1);
+    assert!(form.geometry.is_empty());
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(outline(&params), Some(json!(form.face_outline)));
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let read = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((&read.face_outline, read.pick_into), (&form.face_outline, PickInto::Geometry));
+    click(&mut app, &mut form, |n| n.z > 0.9);
+    assert!(form.face_outline.is_empty(), "a second click takes it out");
+}
+
+/// An open edge has three sides, the metal's among them, and a saved one is read as it is. Cut both
+/// ways is offered on an open chain alone and saved with it.
+#[test]
+fn an_open_edge_is_cut_on_the_metals_side_and_both_ways() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    super::choose_pick(&mut form, 1);
+    click_edge(&mut app, |q: &Vec3| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    refresh_shown(&app, &mut form);
+    assert!(form.contour_open_chain && !form.both_ways);
+    assert_eq!((super::side_names(true).0.len(), super::side_names(false).0.len()), (3, 3));
+    form.put_side(0, 1);
+    form.side_set = true;
+    form.both_ways = true;
+    (form.top, form.bottom) = ("20 mm".into(), "10 mm".into());
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!((&params["kind"]["side"], &params["both_ways"]), (&json!(SIDES[1]), &json!(true)), "{params}");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let read = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!((read.side, read.both_ways, read.contour_open_chain) == (1, true, true), "{} {}", read.side, read.both_ways);
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 2400}));
+    crate::manufacture_window::open(&mut h.app);
+    for open in [true, false] {
+        let mut form = read.clone();
+        if !open {
+            set_open_chain(&mut form, false);
+            form.open_chain_set = true;
+        }
+        h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+        h.settle();
+        let shown = solidcraft_ui_registry::rect_of(&format!("dialog:control:{}", tr!("ui.cam_op_both_ways"))).is_some_and(|r| r.is_positive());
+        assert_eq!(shown, open);
+    }
+}
+
 /// A tap sets the Cycle to Tap by itself and picks the holes of its tap drill's size, not those of
 /// its own (home PC, 2026-12-26: an M6 tap stayed on Drill, G81, and took 15 clearance holes and
 /// neither M6 hole). Another tool puts the Cycle back.

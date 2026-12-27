@@ -2383,6 +2383,7 @@ fn the_feed_when_not_cutting_is_worked_out_or_typed() {
         from_outside: false,
         heavy_bite: Default::default(),
         rest: false,
+        new_passes: false,
     };
     let made = |free: Option<f64>| {
         let tp = generate(&K, &setup(), &Operation { free_feed: free, ..op(s.clone()) }, &tool(), &geo).unwrap();
@@ -2413,6 +2414,7 @@ fn a_typed_feed_near_the_cut_s_is_used_where_nothing_is_cut() {
         from_outside: false,
         heavy_bite: Default::default(),
         rest: false,
+        new_passes: false,
     };
     // How far the passes, not their links, run at the feed typed.
     let at_it = |typed: f64| {
