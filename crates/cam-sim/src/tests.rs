@@ -5705,6 +5705,29 @@ fn a_shank_rubbing_a_wall_on_a_feed_move_says_how_far_in_it_is_not_only_how_tall
 }
 
 #[test]
+fn a_holder_set_down_on_a_wide_wall_is_in_by_the_height_and_says_no_side() {
+    // A holder 40 across over a 10 tool 30 long, beside the plate: its rim reaches 12 over the
+    // plate's top and is set down 0.3 into it.
+    let mut t = flat(10.0);
+    t.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 30.0, lower_diameter: 40.0, upper_diameter: 40.0 }],
+    });
+    let ops = [(named("down", vec![rapid([50.0, -8.0, 20.0]), line([50.0, -8.0, -30.3])]), t)];
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+    let options = ProcessOptions { cell: Some(0.2), model: StockModel::Centre, ..ProcessOptions::default() };
+    let p = process::run(&[run], &[], &options, &|| false).unwrap();
+    let seen = p.operation("op1", "down").unwrap().report.as_ref().unwrap().events.clone();
+    let sure = sure_in_a_plate(plate(), 0.2, &ops).into_iter().flat_map(|(_, e)| e).collect::<Vec<_>>();
+    for events in [seen, sure] {
+        let holder: Vec<_> = events.iter().filter(|e| e.kind == EventKind::StockCollision { part: ToolPart::Holder }).collect();
+        assert!(matches!(holder[..], [e] if e.aside.is_none() && near(e.depth, 0.3, 0.03)), "{events:?}");
+    }
+}
+
+#[test]
 fn a_tool_back_in_its_own_cut_or_just_touching_is_no_sure_hit() {
     let tool = flat(10.0);
     for cell in [0.3, 0.7, 1.5] {

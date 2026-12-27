@@ -102,7 +102,8 @@ pub struct SimEvent {
     /// reaches, at the move's deepest place. There `depth` is how much of the stock's height the
     /// part goes through, which says nothing of how far it is into it: a ball wider than its neck
     /// by a hair goes up past the whole height of what the neck stood beside. `None` where it isn't
-    /// known, and where the stock reaches the tool's center.
+    /// known, where the stock reaches the tool's center, and where it is no less than `depth`: a
+    /// holder set down on a wall's top is in by the height, however far the wall reaches under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aside: Option<Aside>,
 }
@@ -696,7 +697,7 @@ pub(crate) fn simulate_asked(
             continue;
         }
         let aside = Some(hit.aside).filter(|a| a.is_finite() && !hit.within);
-        let aside = aside.map(|by| Aside { by: by + asked.map_or(0.0, |a| a.inside), at_least: asked.is_some() });
+        let aside = aside.map(|by| Aside { by: by + asked.map_or(0.0, |a| a.inside), at_least: asked.is_some() }).filter(|a| a.by < hit.depth);
         events.add_within(&pose, kind, hit.depth, hit.within, hit.skin, aside);
     }
     let (events, truncated) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
