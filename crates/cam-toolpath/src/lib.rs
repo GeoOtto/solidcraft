@@ -1086,7 +1086,7 @@ fn made<K: Regions>(
         Strategy::Contour2d { side: Side::Inside | Side::Outside, .. } | Strategy::Chamfer2d { .. } => &geometry.own_part,
         _ => &[],
     };
-    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, own, stock, not_kept: Default::default() };
+    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, own, stock, stop, not_kept: Default::default() };
     let alone = workholding.is_none() && other_parts.is_empty() && own.is_empty();
     let fixtures: Option<&dyn fixtures::Fixtures> = if alone { None } else { Some(&surroundings) };
     // Whether the tool may come down at rapid over a place outside the metal: by the setup's own
@@ -2507,7 +2507,7 @@ fn face_around<K: Regions>(
         // Too thin to face in rings round a fixture: the rows when clear of every fixture, else
         // nothing, with the fixture in the way named (Verify Vera, #209).
         for &z in &levels {
-            for (fixture, k) in keep.at(kernel, z)? {
+            for (fixture, k) in keep.together_at(kernel, z)? {
                 let taken = kernel
                     .region_boolean(&sweep, &k, solidcraft_kernel_api::BoolOp::Intersect, offset::BOOLEAN_TOLERANCE)
                     .map_err(ToolpathError::kernel)?;
@@ -2642,7 +2642,7 @@ fn face_beside<K: Regions>(
     let touching = keep.over_by(fixtures::LESS_STEP.min(keep.kept_over()));
     let mut standing: Vec<(String, [[f64; 2]; 2])> = Vec::new();
     for &z in levels {
-        for (name, k) in touching.at(kernel, z)? {
+        for (name, k) in touching.together_at(kernel, z)? {
             for region in &k {
                 let ([x0, y0], [x1, y1]) = face::regions_bounds(std::slice::from_ref(region))?;
                 standing.push((name.clone(), [[x0 - OFF, y0 - OFF], [x1 + OFF, y1 + OFF]]));

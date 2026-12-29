@@ -412,3 +412,42 @@ fn bore_hears_stop() {
     // Walls that are no round hole: the plate's own outline, ramped down.
     both("bore walls", bores, &mill(), &Geometry { wall_loops: vec![Region2 { holes: vec![], ..plate() }], ..Geometry::default() });
 }
+
+/// Another body of very many outlines beside the cut is grown an outline at a time, and the stop is
+/// looked at between them.
+#[test]
+fn a_stop_is_heard_while_the_outlines_of_another_body_are_grown() {
+    let outline = |k: u32| {
+        let t = f64::from(k) * 1e-3;
+        let mut round: Vec<Vec2> = (0..=300).map(|i| 0.2 * f64::from(i)).map(|y| v(2.6 * IN + t + 0.5 * (0.4 * y + 3.0 * t).sin(), y)).collect();
+        round.extend([v(5.0 * IN, 60.0), v(5.0 * IN, 0.0)]);
+        round.reverse();
+        Region2 { outer: closed(&round), holes: vec![] }
+    };
+    let other = (0..3000_u32)
+        .map(|k| solidcraft_cam_toolpath::probe::Obstacle {
+            kind: solidcraft_cam_toolpath::probe::ObstacleKind::Part,
+            name: "Bracket".into(),
+            regions: vec![outline(k)],
+            bottom: -20.0,
+            top: 5.0,
+        })
+        .collect();
+    let plate = Region2 { outer: closed(&[v(0.0, 0.0), v(2.0 * IN, 0.0), v(2.0 * IN, 2.0 * IN), v(0.0, 2.0 * IN)]), holes: vec![] };
+    let geometry = Geometry { regions: vec![plate], other_parts: other, top: Some(0.0), ..Default::default() };
+    let strategy = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(),
+        side: solidcraft_cam_model::Side::Outside,
+        stepovers: 1,
+        finish_passes: 0,
+        finish_stepover: 0.25,
+        tabs: None,
+        entry: None,
+        open_chain: false,
+        sides: vec![],
+        spring_pass: false,
+        full_passes: false,
+    };
+    longest_wait("contour beside a body of many outlines", strategy, &mill(), &geometry, false);
+}

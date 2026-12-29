@@ -10,7 +10,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::ToolpathError;
-use crate::geom2::angle_on_arc;
+use crate::geom2::{angle_on_arc, seg_meets_seg};
 
 /// A place this near (mm) a side is not sure here: the kernel is asked. Its own margin is some
 /// thousands of times less.
@@ -119,6 +119,32 @@ impl<'a> Places<'a> {
             }
         }
         Places { region, sides, low, band, bands }
+    }
+
+    /// Where `s` meets the region's sides, added to `points`: as [`crate::geom2::seg_meets_seg`]
+    /// tells each of them, but only the sides by `s` are asked.
+    pub(crate) fn meets(&self, s: &Seg2, points: &mut Vec<Vec2>) {
+        let b = s.bounds();
+        let off = 2.0 * crate::offset::BOOLEAN_TOLERANCE;
+        let by =
+            |o: &solidcraft_math::Aabb2| o.min.x <= b.max.x + off && o.max.x >= b.min.x - off && o.min.y <= b.max.y + off && o.max.y >= b.min.y - off;
+        let (from, to) = ((b.min.y - off - self.low) / self.band, (b.max.y + off - self.low) / self.band);
+        if self.bands.is_empty() || !(from.is_finite() && to.is_finite()) {
+            points.extend(self.sides.iter().filter(|(_, o, _)| by(o)).flat_map(|(k, _, _)| seg_meets_seg(s, k)));
+            return;
+        }
+        let last = self.bands.len() - 1;
+        if to < 0.0 || from > last as f64 + 1.0 {
+            return;
+        }
+        // A side in several bands is met once more in each: the same places again.
+        for held in &self.bands[(from.max(0.0) as usize).min(last)..=(to as usize).min(last)] {
+            for (k, o, _) in held.iter().filter_map(|&i| self.sides.get(i as usize)) {
+                if by(o) {
+                    points.extend(seg_meets_seg(s, k));
+                }
+            }
+        }
     }
 
     /// Where `p` lies: as [`Regions::region_place`] says.
@@ -250,5 +276,41 @@ mod tests {
             }
         }
         assert!(seen.len() == 3 && told > 12_741, "{told} told here of {seen:?}");
+    }
+
+    /// A line or arc anywhere over the plate meets it where asking every side says, the ones along
+    /// a side and past its corners too.
+    #[test]
+    fn a_line_meets_a_region_where_every_side_says() {
+        let v = Vec2::new;
+        let mut edge = vec![v(0.0, 0.0), v(30.0, 0.0)];
+        edge.extend((1..40).map(|i| v(30.0 - 2.0 * (0.7 * f64::from(i)).sin().abs(), 0.5 * f64::from(i))));
+        edge.push(v(0.0, 20.0));
+        let region = Region2 { outer: Loop2::polygon(&edge), holes: vec![Loop2::circle(v(8.0, 10.0), 4.0).reversed()] };
+        let places = Places::new(&region);
+        let sorted = |mut of: Vec<Vec2>| {
+            of.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+            of.dedup();
+            of
+        };
+        let mut met = 0;
+        for i in -2..=33 {
+            for j in -3..=23 {
+                let a = v(f64::from(i), f64::from(j));
+                for s in [
+                    Seg2::Line { a, b: a + v(5.0, 0.0) },
+                    Seg2::Line { a, b: a + v(0.0, 7.0) },
+                    Seg2::Line { a, b: a + v(-30.0, 11.0) },
+                    Seg2::Arc { center: a, radius: 3.5, start: 0.4, sweep: 4.0 },
+                ] {
+                    let mut had = Vec::new();
+                    places.meets(&s, &mut had);
+                    let want: Vec<Vec2> = region.loops().flat_map(|l| &l.segs).flat_map(|k| seg_meets_seg(&s, k)).collect();
+                    met += want.len();
+                    assert_eq!(sorted(had), sorted(want), "{s:?}");
+                }
+            }
+        }
+        assert!(met > 1_000, "{met}");
     }
 }

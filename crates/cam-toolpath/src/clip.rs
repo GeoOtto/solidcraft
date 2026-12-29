@@ -87,14 +87,8 @@ pub(crate) fn runs<K: Regions>(
     for s in segs {
         stop.check()?;
         let mut points: Vec<Vec2> = Vec::new();
-        for (_, regions) in keep {
-            for r in regions {
-                for lp in r.loops() {
-                    for k in &lp.segs {
-                        points.extend(seg_meets_seg(s, k));
-                    }
-                }
-            }
+        for r in places.iter().flat_map(|(_, regions)| regions) {
+            r.meets(s, &mut points);
         }
         for piece in split_at_points(s, &points) {
             let len = piece.length();
@@ -173,10 +167,8 @@ pub(crate) fn runs_in_stock<K: Regions>(
     for s in segs {
         stop.check()?;
         let mut points: Vec<Vec2> = Vec::new();
-        for lp in keep.iter().flat_map(|(_, rs)| rs).chain(reach).chain(touch).flat_map(|r| r.loops()) {
-            for k in &lp.segs {
-                points.extend(seg_meets_seg(s, k));
-            }
+        for r in places.iter().flat_map(|(_, rs)| rs).chain(&reach_in).chain(&touch_in) {
+            r.meets(s, &mut points);
         }
         for seg in split_at_points(s, &points) {
             let mid = seg.mid();

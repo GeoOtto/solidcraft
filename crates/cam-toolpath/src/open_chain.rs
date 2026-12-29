@@ -514,8 +514,19 @@ fn run_out(p: Vec2, t: Vec2, away: Option<Vec2>, tool_radius: f64, run: &RunOut<
 /// an imported height is rounded, and .000005 mm under a slot's floor ended the pass at both ends.
 fn clear_of_part(seg: &Seg2, tool_radius: f64, run: &RunOut<'_>) -> bool {
     let reach = (tool_radius - PART_TOUCH).max(TOL);
+    let near = near(seg, reach);
     let mut regions = run.part.iter().filter(|o| o.top > run.floor + PART_TOUCH).flat_map(|o| &o.regions);
-    !regions.any(|r| r.loops().flat_map(|l| &l.segs).any(|s| seg_gap(seg, s) < reach) || stands_in(r, seg.start()))
+    !regions.any(|r| r.loops().flat_map(|l| &l.segs).any(|s| near(s) && seg_gap(seg, s) < reach) || stands_in(r, seg.start()))
+}
+
+/// Whether a side's box comes within `reach` of `seg`'s: only such a side can come that near it.
+fn near(seg: &Seg2, reach: f64) -> impl Fn(&Seg2) -> bool {
+    let b = seg.bounds();
+    let (low, high) = (b.min - Vec2::new(reach, reach), b.max + Vec2::new(reach, reach));
+    move |s| {
+        let o = s.bounds();
+        o.min.x <= high.x && o.max.x >= low.x && o.min.y <= high.y && o.max.y >= low.y
+    }
 }
 
 /// How far (mm) a slanted or imported wall's own box may stick out past the wall.
@@ -545,8 +556,9 @@ fn clear_of_part_but(seg: &Seg2, tool_radius: f64, run: &RunOut<'_>, not: &dyn F
         }
         false
     };
+    let near = near(seg, reach);
     let mut regions = run.part.iter().filter(|o| o.top > run.floor + PART_TOUCH).flat_map(|o| &o.regions);
-    !regions.any(|r| r.loops().flat_map(|l| &l.segs).any(|s| in_the_way(r, s)) || stands_in(r, seg.start()))
+    !regions.any(|r| r.loops().flat_map(|l| &l.segs).any(|s| near(s) && in_the_way(r, s)) || stands_in(r, seg.start()))
 }
 
 /// Whether the metal of `metal` about `p`, a point on its outline, all stands over `floor`: a wall
@@ -556,7 +568,8 @@ fn overhangs(metal: &Region2, floor: &Region2, p: Vec2) -> bool {
     (0..8).all(|k| {
         let a = f64::from(k) * std::f64::consts::FRAC_PI_4 + 0.1;
         let q = p + Vec2::new(a.cos(), a.sin()) * near;
-        !stands_in(metal, q) || stands_in(floor, q) || floor.loops().flat_map(|l| &l.segs).any(|s| s.distance_to(q) < READ_LOOSE)
+        // The metal last: it is the whole part's outline, the floor one pocket's.
+        stands_in(floor, q) || floor.loops().flat_map(|l| &l.segs).any(|s| s.distance_to(q) < READ_LOOSE) || !stands_in(metal, q)
     })
 }
 
@@ -746,6 +759,7 @@ pub fn open_chain_passes<K: Regions>(
         finish.push(stock);
     }
     let levels = depth_levels(passes)?;
+    let mut clock = solidcraft_cam_surface::stage_times::Clock::new("open contour");
     let mut notes = Vec::new();
     let mut rough_paths = Vec::new();
     let mut finish_paths = Vec::new();
@@ -812,11 +826,13 @@ pub fn open_chain_passes<K: Regions>(
     if rough_paths.is_empty() {
         return Ok((Vec::new(), notes));
     }
+    clock.lap("the passes along the edges and their run-outs");
     let fence_at = |z: f64| stop.check().and_then(|()| keep.map(|k| k.at(kernel, z)).transpose());
     let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     // The finishing passes, at as few even depths as the flutes reach.
     let finish_levels = if finish_paths.is_empty() { Vec::new() } else { crate::flute_levels(passes, flutes, cutter.corner)? };
     let finish_fences = finish_levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
+    clock.lap("what is in the way, at every depth");
     let mut path = Path::new(*feeds);
     let mut findings = notes;
     let last = levels.len();
@@ -983,6 +999,8 @@ pub fn open_chain_passes<K: Regions>(
             }
         }
     }
+    clock.lap("the passes cut, with their leads and ways between");
+    clock.report();
     if let Some((cp, _)) = rough_paths.first() {
         let p = cp.segs.first().map(|s| s.start()).unwrap_or_default();
         let without = (no_stock > 0).then(|| contour::passes_without_stock(no_stock, roughing));

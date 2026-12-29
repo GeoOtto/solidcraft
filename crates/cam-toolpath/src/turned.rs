@@ -112,6 +112,9 @@ impl Fixtures for Turned<'_> {
     fn not_kept(&self, name: &str) -> bool {
         self.fixtures.not_kept(name)
     }
+    fn stopped(&self) -> bool {
+        self.fixtures.stopped()
+    }
 }
 
 #[cfg(test)]

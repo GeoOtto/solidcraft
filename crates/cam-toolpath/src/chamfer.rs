@@ -197,14 +197,17 @@ pub fn chamfer_around<K: Regions>(
         return Err(ToolpathError::Parameter { name: "chamfer heights", value: retract });
     }
     let (depth, offset) = chamfer_geometry(width, tip_offset, tip / 2.0, tool.diameter / 2.0, tip_flat(tool))?;
+    let mut clock = solidcraft_cam_surface::stage_times::Clock::new("2D chamfer");
     let mut findings = Vec::new();
     let (paths, centres) = centre_paths(kernel, regions, openings, chains, (offset, width + offset), top, &mut findings, stop)?;
     end_round_notes(chains, past_end(width + offset, offset), top, &mut findings);
+    clock.lap("the passes beside the edges");
     let z = top - depth;
     let fence = match keep {
         Some(k) => k.at_edges(kernel, z, Some(top))?,
         None => Vec::new(),
     };
+    clock.lap("what is in the way");
     let mut blocked = Vec::new();
     let mut path = Path::new(*feeds);
     path.section("chamfer", true);
@@ -260,6 +263,8 @@ pub fn chamfer_around<K: Regions>(
         path.retract_and_enter(p, z, retract, clearance);
         path.segs_at(&segs, z);
     }
+    clock.lap("the leads and the cuts");
+    clock.report();
     for (fixture, length, p) in blocked {
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
     }

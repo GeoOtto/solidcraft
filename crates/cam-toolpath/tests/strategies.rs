@@ -12912,3 +12912,102 @@ fn an_adaptive_on_what_is_left_cuts_little_air_under_a_wide_shank() {
         }
     }
 }
+
+/// Another body whose walls lean and wave, read at many heights, stands against a plate: each of its
+/// outlines is grown once, for every depth and every step of a chamfer mill's cone, and none is
+/// joined to the next. The tool keeps off all of them.
+#[test]
+fn a_free_form_body_beside_the_cut_is_not_joined_up_again_at_every_depth() {
+    let (deep, outlines) = (12.0, 40_u32);
+    let wall = |k: u32| {
+        let t = f64::from(k) / f64::from(outlines);
+        let side = (0..=60).map(|i| {
+            let y = -30.0 + 2.0 * f64::from(i);
+            v(66.0 + 1.5 * t + 0.6 * (0.3 * y + 2.0 * t).sin(), y)
+        });
+        let mut round: Vec<Vec2> = side.collect();
+        round.extend([v(110.0, 90.0), v(110.0, -30.0)]);
+        Region2 { outer: Loop2::polygon(&round.into_iter().rev().collect::<Vec<_>>()), holes: vec![] }
+    };
+    let other: Vec<Obstacle> = (0..outlines)
+        .map(|k| {
+            let at = |k: u32| 6.0 - (deep + 6.0) * f64::from(k) / f64::from(outlines);
+            Obstacle {
+                kind: solidcraft_cam_toolpath::probe::ObstacleKind::Part,
+                name: "Bracket".into(),
+                regions: vec![wall(k)],
+                bottom: at(k + 1),
+                top: at(k),
+            }
+        })
+        .collect();
+    let plate = region(rect(0.0, 0.0, 60.0, 50.0), vec![]);
+    let geo = Geometry { regions: vec![plate], other_parts: other.clone(), top: Some(0.0), ..Default::default() };
+    let cone = Tool { kind: ToolKind::ChamferMill, tip_angle: Some(PI / 2.0), diameter: 9.0, shaft_diameter: 9.0, ..tool() };
+    let edge = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 0.5,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+        open_chain: false,
+    };
+    for (what, strategy, tool) in [("contour", contour_outside(passes(0.0, -deep, 1.0, 4.0)), tool()), ("chamfer", edge, cone)] {
+        let kernel = Refusing { asked: Default::default(), after: usize::MAX, of: 0 };
+        let tp = generate(&kernel, &setup(), &op(strategy), &tool, &geo).unwrap();
+        // Joined up, one depth alone asked for more than one join an outline.
+        let joins = kernel.asked.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(joins < outlines as usize, "{what}: {joins} joins");
+        assert!(tp.moves.iter().any(|m| m.kind != MoveKind::Rapid), "{what}: {:?}", tp.findings);
+        let blocked = |f: &Finding| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Bracket");
+        assert_eq!(tp.findings.iter().any(blocked), what == "contour", "{what}: {:?}", tp.findings);
+        // The flutes at the tip's own height, and the widest of the cone where it is wide.
+        let mut at: Option<[f64; 3]> = None;
+        for m in &tp.moves {
+            if let Some(from) = at.replace(m.to).filter(|p| p[2].min(m.to[2]) < 0.0) {
+                for i in 0..=20 {
+                    let t = f64::from(i) / 20.0;
+                    let p = [0, 1, 2].map(|k| from[k] + (m.to[k] - from[k]) * t);
+                    for o in other.iter().filter(|o| o.top > p[2] + 0.02) {
+                        let up = (o.top - p[2]).max(0.0);
+                        let r = if what == "contour" { tool.diameter / 2.0 } else { up.min(tool.diameter / 2.0) };
+                        let near = o.regions[0].outer.segs.iter().map(|s| s.distance_to(v(p[0], p[1]))).fold(f64::INFINITY, f64::min);
+                        assert!(near > r - 0.05, "{what}: {near} from the bracket at {p:?}, {up} under its top");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A body inside the floor whose outlines, one over the other, lean by less than the kernel tells
+/// apart: a pocket and a face still go round it.
+#[test]
+fn an_area_is_cut_round_a_body_of_outlines_that_are_all_but_alike() {
+    let other: Vec<Obstacle> = (0..24_u32)
+        .map(|k| {
+            let round = |i: u32| v(31.0, 26.0) + Vec2::from_angle(TAU * f64::from(i) / 72.0 + 0.02) * (8.5 + 4e-6 * f64::from(k));
+            let at = |k: u32| 6.0 - 0.7 * f64::from(k);
+            Obstacle {
+                kind: solidcraft_cam_toolpath::probe::ObstacleKind::Part,
+                name: "Bracket".into(),
+                regions: vec![Region2 { outer: Loop2::polygon(&(0..72).map(round).collect::<Vec<_>>()), holes: vec![] }],
+                bottom: at(k + 1),
+                top: at(k),
+            }
+        })
+        .collect();
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 62.0, 52.0), vec![])], other_parts: other, top: Some(0.0), ..Default::default() };
+    let pocket = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -4.0, 4.0, 4.0), rest: false };
+    let face =
+        Strategy::Face { passes: passes(0.0, -2.0, 2.0, 5.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() };
+    for strategy in [pocket, face] {
+        let tp = generate(&K, &setup(), &op(strategy), &tool(), &geo).unwrap();
+        assert!(tp.moves.iter().any(|m| m.kind != MoveKind::Rapid), "{:?}", tp.findings);
+        for m in tp.moves.iter().filter(|m| m.to[2] < -1e-6) {
+            assert!(v(m.to[0], m.to[1]).dist(v(31.0, 26.0)) > 8.5 + 5.0 - 0.05, "{:?}", m.to);
+        }
+    }
+}
