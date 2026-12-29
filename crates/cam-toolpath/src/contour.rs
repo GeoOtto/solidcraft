@@ -286,7 +286,8 @@ pub fn contour_passes_around<K: Regions>(
     let finish: Vec<Option<CentreLoops>> = finish_left.iter().map(|&left| loops_of(left)).collect::<Result<_, _>>()?;
     // How far past each finish pass the roughing cleared (centre to centre): the outermost kept
     // roughing pass's stock less the finish pass's. A finish lead reaches about its radius off
-    // the path, so it is shortened to fit there (Ben, #168).
+    // the path, so it is shortened to fit there, but for one that follows the roughing's own
+    // lead in ([`FenceLog::led_before`]).
     let cleared = rough_left.iter().zip(&rough).filter(|(_, p)| p.is_some()).map(|(l, _)| *l).fold(f64::NEG_INFINITY, f64::max);
     if dropped > 0
         && let (Some(&z), Some(p)) = (levels.last(), edge.loops.first().and_then(|l| l.segs.first()).map(|s| s.start()))
@@ -441,12 +442,17 @@ pub fn contour_passes_around<K: Regions>(
         // Each loop goes all the way down before the next, so the tool goes round and down.
         path.section("finish", true);
         let mut plunged = None;
+        let roughed = FenceLog { led: std::mem::take(&mut log.led), ..Default::default() };
         let depths = crate::flute_levels(passes, flutes, cutter.corner)?;
         let fences = depths.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
         for (left, paths) in finish_left.iter().zip(&finish) {
             let Some(paths) = paths else { continue };
-            let lead = finish_lead(*left);
-            for only in 0..paths.loops.len() {
+            let short = finish_lead(*left);
+            for (only, lp) in paths.loops.iter().enumerate() {
+                // As long as the roughing's own where that one cut the way in for it.
+                let long = if short < passes.lead_radius { start_and_lead(kernel, lp, paths, passes.lead_radius, cutter.radius)?.1 } else { None };
+                let led = long.is_some_and(|(lead_in, _)| roughed.led_before(&lead_in, cutter.radius, &levels));
+                let lead = if led { passes.lead_radius } else { short };
                 let mut z_above = passes.top;
                 for (i, (&z, fence)) in depths.iter().zip(&fences).enumerate() {
                     log.record = i + 1 == depths.len();
@@ -755,7 +761,29 @@ struct FenceLog {
     met: Met,
     /// What a pass cut at its depth, stretch by stretch, less its leads.
     ran: Vec<Vec<Seg2>>,
+    /// The lead-in arcs whole passes came in on, each with its depth.
+    led: Vec<(f64, Seg2)>,
 }
+
+impl FenceLog {
+    /// Whether a roughing pass came in on `lead`'s own arc at every one of `depths`, only farther
+    /// from the wall: a lead starts out toward the wall, so the finish pass's comes down where theirs
+    /// cut, all but [`LEAD_SLIVER`] of the tool.
+    fn led_before(&self, lead: &Seg2, tool_radius: f64, depths: &[f64]) -> bool {
+        let Seg2::Arc { radius: rho, .. } = *lead else { return false };
+        let Some(toward) = lead.start_tangent().normalized() else { return false };
+        let cut_there = |had: &Seg2| {
+            let Seg2::Arc { radius, .. } = *had else { return false };
+            let over = lead.start() - had.start();
+            let (deep, aside) = (over.dot(toward), over.dot(toward.perp()).abs());
+            radius >= rho - TOUCH && deep >= -TOUCH && aside + deep * deep / (2.0 * radius) <= LEAD_SLIVER * tool_radius
+        };
+        depths.iter().all(|z| self.led.iter().any(|(at, had)| at == z && cut_there(had)))
+    }
+}
+
+/// How much of its radius a tool may come down on beside where a lead before it cut.
+const LEAD_SLIVER: f64 = 0.04;
 
 /// What a pass met: whether it left a stretch out for want of stock, and whether it cut any.
 #[derive(Clone, Copy, Default)]
@@ -907,6 +935,7 @@ fn pass_round<K: Regions>(
                 (None, Some((lead_in, lead_out))) => {
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
+                    log.led.push((z, lead_in));
                     crate::tabs::follow(path, &segs, &prof, None);
                     path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
                 }
@@ -938,6 +967,7 @@ fn pass_round<K: Regions>(
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                 }
                 path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
+                log.led.push((z, lead_in));
                 path.segs_at(&segs, z);
                 log.ended = segs.last().and_then(|s| s.end_tangent().normalized()).map(|d| (path.moves.len(), d));
                 path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
@@ -1550,6 +1580,18 @@ mod tests {
     use super::*;
     use solidcraft_cam_model::{Coolant, MoveKind};
     use solidcraft_kernel::backend::Solidcore;
+
+    #[test]
+    fn a_lead_counts_as_cut_only_with_a_roughing_lead_at_every_depth() {
+        let lead = |aside: f64| Seg2::Arc { center: Vec2::new(aside, 0.0), radius: 4.0, start: 0.0, sweep: 1.5 };
+        let log = |led: &[(f64, f64)]| FenceLog { led: led.iter().map(|&(z, aside)| (z, lead(aside))).collect(), ..Default::default() };
+        let depths = [-3.0, -6.0];
+        assert!(log(&[(-3.0, 0.0), (-6.0, 0.0)]).led_before(&lead(0.0), 5.0, &depths));
+        // Two passes at one depth say nothing of the other.
+        assert!(!log(&[(-3.0, 0.0), (-3.0, 0.0)]).led_before(&lead(0.0), 5.0, &depths));
+        // Nor does one that came down somewhere else.
+        assert!(!log(&[(-3.0, 0.0), (-6.0, 3.0)]).led_before(&lead(0.0), 5.0, &depths));
+    }
 
     #[test]
     fn a_pass_is_stepped_into_only_from_the_one_beside_it() {

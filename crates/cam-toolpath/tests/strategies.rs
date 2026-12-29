@@ -6389,16 +6389,13 @@ fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
 }
 
 #[test]
-fn a_finish_lead_fits_in_what_the_roughing_cleared() {
-    // Outside a 40 square, one roughing pass and one finish pass 0.5 in from it, lead radius 5:
-    // The loop starts at a corner (#208), where a quarter lead strays farthest from the path.
-    // the roughing cleared only 0.5 past the finish path, so the finish lead is cut down to fit
-    // and no finish move strays farther than r + 0.5 from the square (Ben, #168).
+fn a_finish_lead_follows_the_roughings_or_fits_in_what_it_cleared() {
+    // Outside a 40 square, one roughing pass and one finish pass beside it, lead radius 5.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
     let r = tool().diameter / 2.0;
-    let contour = |finish_stepover: f64| {
-        let mut p = passes(0.0, -5.0, 5.0, 2.0);
-        p.lead_radius = 5.0;
+    let contour = |finish_stepover: f64, ramp_angle: Option<f64>| {
+        let mut p = passes(0.0, -5.0, 2.5, 2.0);
+        (p.lead_radius, p.ramp_angle) = (5.0, ramp_angle);
         let s = Strategy::Contour2d {
             edges: vec![],
             passes: p,
@@ -6415,24 +6412,38 @@ fn a_finish_lead_fits_in_what_the_roughing_cleared() {
         };
         generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
     };
-    let off = |m: &Move| {
-        let dx = ((m.to[0] - 20.0).abs() - 20.0).max(0.0);
-        let dy = ((m.to[1] - 20.0).abs() - 20.0).max(0.0);
+    let off = |to: [f64; 3]| {
+        let dx = ((to[0] - 20.0).abs() - 20.0).max(0.0);
+        let dy = ((to[1] - 20.0).abs() - 20.0).max(0.0);
         dx.hypot(dy)
     };
-    let tp = contour(0.5);
+    // Where each lead in starts, as the finish section and the depths before it have them.
+    let ins = |tp: &Toolpath| {
+        let start = tp.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
+        let at =
+            |k: usize| tp.moves[k].role == solidcraft_cam_model::MoveRole::LeadIn && tp.moves[k - 1].role != solidcraft_cam_model::MoveRole::LeadIn;
+        let (rough, finish): (Vec<usize>, Vec<usize>) = (1..tp.moves.len()).filter(|k| at(*k)).partition(|k| *k < start);
+        (rough.iter().map(|k| tp.moves[k - 1].to).collect::<Vec<_>>(), finish.iter().map(|k| tp.moves[k - 1].to).collect::<Vec<_>>())
+    };
+    // The roughing came in on its own lead at both depths: the finish comes in on the same arc,
+    // the finish stepover nearer the wall, and starts where that one has cut.
+    for step in [0.0, 0.25, 0.5] {
+        let tp = contour(step, None);
+        let (rough, finish) = ins(&tp);
+        assert_eq!((rough.len(), finish.len()), (2, 1), "{step}");
+        assert!((finish[0][0] - rough[0][0]).hypot(finish[0][1] - rough[0][1]) <= step + 1e-6, "{step}: {rough:?} {finish:?}");
+        assert!(off(finish[0]) >= r + 4.9, "{step}: {finish:?}");
+        assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    }
+    // The roughing came down a ramp: it cleared only 0.5 past the finish path, so the finish lead is
+    // cut down to fit and no finish move strays farther than r + 0.5 from the square. The loop starts
+    // at a corner, where a quarter lead strays farthest from the path.
+    let tp = contour(0.5, Some(3f64.to_radians()));
     let start = tp.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
     let finish: Vec<&Move> = tp.moves[start..].iter().filter(|m| m.to[2] < -5.0 + 1e-9 && !matches!(m.kind, MoveKind::Section { .. })).collect();
     assert!(!finish.is_empty());
-    assert!(finish.iter().all(|m| off(m) <= r + 0.5 + 1e-6), "{:?}", finish.iter().map(|m| off(m)).fold(0.0, f64::max));
+    assert!(finish.iter().all(|m| off(m.to) <= r + 0.5 + 1e-6), "{:?}", finish.iter().map(|m| off(m.to)).fold(0.0, f64::max));
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
-    // No room at all (the finish pass on the roughing pass's own path): it plunges, and says so.
-    let tp = contour(0.0);
-    assert!(
-        tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Finish pass plunges"))),
-        "{:?}",
-        tp.findings
-    );
 }
 
 /// The cutting stretches of a toolpath as (height, xy length) runs: consecutive feed moves at
