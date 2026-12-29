@@ -986,7 +986,12 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         super::manufacture_machines::ensure(CMD, s, m)?;
     }
     let old = &s.doc.manufacture.setups[i];
-    let new_material = (&setup.material, &setup.material_text) != (&old.material, &old.material_text);
+    // The common material the same words name, picked by itself as the form opened, is no new one.
+    let same = old.material.is_none()
+        && setup.material_text == old.material_text
+        && setup.material_text.as_deref().and_then(|t| solidcraft_cam_library::common::common().matching(t)).map(|m| m.id.as_str())
+            == setup.material.as_deref();
+    let new_material = !same && (&setup.material, &setup.material_text) != (&old.material, &old.material_text);
     let reads = new_material || setup.machine != old.machine;
     let (feeds_filled, feeds_kept) = match feeds_folder.filter(|_| reads) {
         Some(folder) => super::manufacture_feeds::after_material(&mut setup, &folder, look, new_material, &s.doc.manufacture),

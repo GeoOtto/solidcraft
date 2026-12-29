@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 pub mod check;
+pub mod common;
 pub mod compare;
 pub mod cusp;
 pub mod feeds;

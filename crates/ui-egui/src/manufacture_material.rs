@@ -1,12 +1,14 @@
 //! The setup form's Material rows (George, 2026-12-06: "if we don't have a material set in the
-//! design properties, we should be able to set it in the setup"). The list comes from the shop's
-//! materials file (`cam.materials`) in the tool library folder; a typed name or ProShop grade that
+//! design properties, we should be able to set it in the setup"). The list (`cam.materials`) is the
+//! shop's materials file in the tool library folder, then the common materials; a typed name or ProShop grade that
 //! matches a material's name or alias picks it. The typed words are kept as the job's own
 //! (`material_text`), so a material the file lacks is still recorded.
 
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
+use solidcraft_cam_library::common;
+use solidcraft_cam_library::materials::Material;
 use solidcraft_engine::Session;
 
 use crate::SolveApp;
@@ -45,12 +47,12 @@ pub struct MaterialFields {
     read_from: Option<String>,
     /// The answer on its way, and since when.
     waiting: Option<(Arc<OnceLock<Read>>, web_time::Instant)>,
-    /// The folder was read and holds no materials file.
-    no_file: bool,
-    /// Why the list is empty or short.
+    /// Why the shop's own materials are missing from the list.
     pub note: Option<String>,
     /// The text the pick last followed, so a hand pick stands until the text changes.
     matched: String,
+    /// The material the text picked.
+    text_pick: Option<String>,
     /// The setup is being edited: both values are sent, and blank clears.
     editing: bool,
 }
@@ -91,32 +93,30 @@ impl MaterialFields {
         self.pick.checked_sub(1).and_then(|i| self.list.get(i)).map(|e| e.id.as_str())
     }
 
-    /// Puts `read` in as the list, keeping the pick (a saved id the file lacks stays, marked).
+    /// Puts `read` in as the list. A saved or hand pick stays: one the shop's file lacks is put in
+    /// by its common name, else marked. Only a pick the text made is made again from the text.
     pub fn set_list(&mut self, read: Vec<Entry>) {
         let picked = self.id().map(str::to_string);
         self.list = read;
         self.pick = 0;
-        if let Some(id) = picked {
-            match self.list.iter().position(|e| e.id == id) {
-                Some(i) => self.pick = i + 1,
-                None => {
-                    self.list.push(Entry { name: id.clone(), id, aliases: Vec::new(), missing: true });
-                    self.pick = self.list.len();
-                }
-            }
-        }
-        // The text picks again against the new list.
-        self.matched.clear();
-        self.follow_text();
+        let Some(id) = picked.filter(|id| self.text_pick.as_deref() != Some(id)) else {
+            self.matched.clear();
+            self.follow_text();
+            return;
+        };
+        self.pick = 1 + self.list.iter().position(|e| e.id == id).unwrap_or_else(|| {
+            let kept = built_in().into_iter().find(|e| e.id == id);
+            self.list.push(kept.unwrap_or_else(|| Entry { name: id.clone(), id, aliases: Vec::new(), missing: true }));
+            self.list.len() - 1
+        });
     }
 
     /// Puts an answer in as the list, with a note when it is short or didn't come.
     fn take(&mut self, answer: Read) {
-        self.no_file = matches!(&answer, Some(Ok(a)) if a["found"] == false);
         let (list, note) = match answer {
             Some(Ok(answer)) => read_answer(&answer),
-            Some(Err(why)) => (Vec::new(), Some(tr!("ui.cam.material_not_read", reason = &why).to_string())),
-            None => (Vec::new(), Some(tr!("ui.cam_shop_feeds_unreachable").to_string())),
+            Some(Err(why)) => (built_in(), Some(tr!("ui.cam.material_not_read", reason = &why).to_string())),
+            None => (built_in(), Some(tr!("ui.cam_shop_feeds_unreachable").to_string())),
         };
         self.set_list(list);
         self.note = note;
@@ -135,18 +135,7 @@ impl MaterialFields {
         let hit = self.list.iter().position(|e| !e.missing && (normalise(&e.name) == want || e.aliases.iter().any(|a| normalise(a) == want)));
         if let Some(i) = hit {
             self.pick = i + 1;
-        }
-    }
-
-    /// Why the list has nothing in it, and what to do, when that is known.
-    fn empty_words(&self) -> Option<String> {
-        if self.waiting.is_some() || self.note.is_some() || !self.list.is_empty() {
-            return None;
-        }
-        match self.read_from.as_deref()? {
-            "" => Some(tr!("ui.cam.material_empty_no_folder").to_string()),
-            folder if self.no_file => Some(tr!("ui.cam.material_empty_no_file", folder = folder).to_string()),
-            folder => Some(tr!("ui.cam.material_empty_file", folder = folder).to_string()),
+            self.text_pick = self.id().map(str::to_string);
         }
     }
 
@@ -162,6 +151,12 @@ impl MaterialFields {
             p.insert("material_text".into(), json!(text));
         }
     }
+}
+
+/// The common materials, for a shop whose folder isn't set or can't be read.
+fn built_in() -> Vec<Entry> {
+    let known = |m: &Material| Entry { id: m.id.clone(), name: m.name.clone(), aliases: m.aliases.clone(), missing: false };
+    common::common().materials.iter().map(known).collect()
 }
 
 /// The list read from the `cam.materials` answer, and a note when something is short.
@@ -180,14 +175,14 @@ pub fn read_answer(answer: &Value) -> (Vec<Entry>, Option<String>) {
         })
         .collect();
     let left_out = answer["problems"].as_array().map_or(0, Vec::len);
-    // A folder with no materials file is not a fault: the form says so where its list would be.
+    // A folder with no materials file is not a fault: the common ones are listed.
     let note = (left_out > 0).then(|| tr!("ui.cam.material_left_out", n = &left_out.to_string()).to_string());
     (list, note)
 }
 
-/// Reads the list again when the library folder changed since it was asked. The folder is on a
-/// shared drive, so with `ctx` it is read beside the window and the rows are typed in meanwhile;
-/// without it (and in the browser) the answer is there at once.
+/// Reads the list again when the library folder changed since it was asked; the common materials are
+/// there from the start. The folder is on a shared drive, so with `ctx` it is read beside the window
+/// and the rows are typed in meanwhile; without it (and in the browser) the answer is there at once.
 pub fn refresh(app: &SolveApp, ctx: Option<&egui::Context>, f: &mut MaterialFields) {
     let folder = app.preferences.cam_tool_library.trim();
     if f.read_from.as_deref() == Some(folder) {
@@ -207,9 +202,11 @@ pub fn refresh(app: &SolveApp, ctx: Option<&egui::Context>, f: &mut MaterialFiel
         return;
     }
     f.read_from = Some(folder.to_owned());
-    (f.waiting, f.note, f.no_file) = (None, None, false);
+    (f.waiting, f.note) = (None, None);
+    if folder.is_empty() || f.list.iter().all(|e| e.missing) {
+        f.set_list(built_in());
+    }
     if folder.is_empty() {
-        f.set_list(Vec::new());
         return;
     }
     let p = json!({ "folder": folder });
@@ -235,6 +232,8 @@ pub fn refresh(app: &SolveApp, ctx: Option<&egui::Context>, f: &mut MaterialFiel
 
 /// Draw the Material rows.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MaterialFields) {
+    // Finds the shop's tool library folder by itself where Preferences names none.
+    let _ = crate::manufacture_tool_shelf::place(app, ui.ctx());
     refresh(app, Some(ui.ctx()), f);
     // While the list is on its way nothing is known to be missing from it.
     let names: Vec<String> = std::iter::once(tr!("ui.cam.material_not_listed").to_string())
@@ -266,26 +265,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MaterialFields) {
     {
         ui_kit::text(ui, &tr!("ui.cam.material_cut_as", group = group), ui_kit::Text::Note("cam_material_cut_as"));
     }
-    if let Some(why) = f.empty_words() {
-        ui_kit::text(ui, &why, ui_kit::Text::Note("cam_material_empty"));
-    }
     if let Some(note) = &f.note {
         ui_kit::text(ui, note, ui_kit::Text::Note("cam_material_note"));
-    }
-    // Once its list is there, the folder is changed in Preferences.
-    if f.list.is_empty()
-        && f.waiting.is_none()
-        && app.services.pick_folder.is_some()
-        && ui_kit::icon_label_button(ui, tr!("ui.cam.material_folder"), "folder", true, false)
-            .on_hover_text(tr!("ui.cam.material_no_folder"))
-            .clicked()
-    {
-        let current = app.preferences.cam_tool_library.clone();
-        app.pick_folder(&current, |app, path| {
-            if let Some(p) = path {
-                app.preferences.cam_tool_library = p;
-            }
-        });
     }
 }
 

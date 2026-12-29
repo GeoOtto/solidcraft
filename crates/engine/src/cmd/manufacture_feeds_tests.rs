@@ -499,6 +499,13 @@ fn a_setup_changed_with_the_folder_away_keeps_the_shops_numbers_for_the_same_mat
             json!({"setup": setup.clone(), "machine": "haas-umc-750", "feeds_folder": folder.clone(), "feeds_folder_away": said}),
         );
         assert_eq!(op(&mut s, &id), shops, "another machine, said: {said}");
+        // The common material the setup's own words name, picked as the form opens, is no other one.
+        run(
+            &mut s,
+            "cam.setup.update",
+            json!({"setup": setup.clone(), "material": "al-6061", "feeds_folder": folder.clone(), "feeds_folder_away": said}),
+        );
+        assert_eq!(op(&mut s, &id), shops, "the same material, said: {said}");
         let r = run(
             &mut s,
             "cam.setup.update",

@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use model::{FeedField, FeedFrom, FeedsSource, FilledFeed, Operation, OperationKind, Setup, Strategy, Tool};
 use serde_json::{Value, json};
+use solidcraft_cam_library::common;
 use solidcraft_cam_library::feeds::preset_for;
 use solidcraft_cam_library::materials::{self, Material, Materials};
 use solidcraft_cam_library::shop_feeds::{self, ChipIs, Given, Query, Suggestion, Table};
@@ -234,7 +235,7 @@ impl Shop {
     /// The setup's material in the materials file: the one chosen, else the one the job's words name.
     fn listed(&self, setup: &Setup) -> Option<(&Material, &Materials)> {
         let all = self.materials.as_ref()?;
-        let chosen = setup.material.as_deref().and_then(|id| all.by_id(id));
+        let chosen = setup.material.as_deref().and_then(|id| common::of_shop(all, id));
         chosen.or_else(|| all.matching(setup.material_text.as_deref()?)).map(|m| (m, all))
     }
 
@@ -258,9 +259,10 @@ impl Shop {
     }
 
     /// The table's group and band for the setup's material: from the job's own words for it, else
-    /// the materials file's name and group for it, else its id.
+    /// the name and group it has in the materials file or the built-in list, else its id.
     fn material(&self, setup: &Setup) -> Option<(String, String)> {
-        let chosen = setup.material.as_deref().and_then(|id| self.materials.as_ref()?.by_id(id));
+        let shops = |id| self.materials.as_ref().and_then(|all| common::of_shop(all, id));
+        let chosen = setup.material.as_deref().and_then(|id| shops(id).or_else(|| common::common().by_id(id)));
         [setup.material_text.as_deref(), chosen.map(|m| m.name.as_str()), chosen.map(|m| m.group.as_str()), setup.material.as_deref()]
             .into_iter()
             .flatten()

@@ -72,24 +72,63 @@ fn a_short_or_missing_file_says_so() {
     assert!(note.is_some(), "a file with a bad material says some were left out");
 }
 
-/// George, 2026-12-24: the list held only "Not in the list" and didn't say why.
+/// George, 2026-12-29: "The material library is still not set up." The common materials are there
+/// with no folder, with one that has no materials file, and with a drive that can't be read.
 #[test]
-fn an_empty_list_says_why_and_a_typed_grade_is_known() {
+fn the_common_materials_are_always_listed_and_picked_by_a_typed_grade() {
     crate::i18n::install();
     let dir = std::env::temp_dir().join(format!("solidcraft-no-materials-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut app = SolveApp::new(Session::default(), crate::Services::default());
-    let mut f = MaterialFields::default();
-    refresh(&app, None, &mut f);
-    assert_eq!(f.empty_words().unwrap(), tr!("ui.cam.material_empty_no_folder").to_string());
-    app.preferences.cam_tool_library = dir.to_string_lossy().into_owned();
-    refresh(&app, None, &mut f);
-    assert!(f.empty_words().is_some_and(|w| w.contains("materials.json") && w.contains(&app.preferences.cam_tool_library)), "{:?}", f.empty_words());
-    f.set_list(list());
-    assert_eq!(f.empty_words(), None);
+    let away = dir.join("not here").to_string_lossy().into_owned();
+    for (folder, noted) in [(String::new(), false), (dir.to_string_lossy().into_owned(), false), (away, true)] {
+        app.preferences.cam_tool_library = folder;
+        let mut f = MaterialFields { text: "Steel 1018".into(), ..Default::default() };
+        refresh(&app, None, &mut f);
+        assert_eq!((f.id(), f.note.is_some()), (Some("st-1018"), noted), "{:?}", app.preferences.cam_tool_library);
+        assert!(f.list.len() > 20 && f.list.iter().all(|e| !e.missing));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
     let group = |t: &str| solidcraft_engine::cmd::manufacture_feeds::material_group(t).map(|(g, _)| g);
     assert_eq!((group("AISI 1020"), group("6061-T6"), group("unobtanium")), (Some("Steel"), Some("Aluminum"), None));
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opening a setup and pressing OK gives back the material it was saved with, whatever its words
+/// name and whichever list came in.
+#[test]
+fn a_saved_material_stays_when_its_form_opens() {
+    let own = |id: &str, name: &str, alias: &str| Entry { id: id.into(), name: name.into(), aliases: vec![alias.into()], missing: false };
+    let shops = || vec![own("shop-61", "61 bar", "6061-T6"), own("shop-ph", "4140 our pre-hard", "4140 ours")];
+    let saved = |id: &str, text: &str, lists: Vec<Vec<Entry>>| {
+        let mut f = edit_fields(&json!({"material": id, "material_text": text}));
+        for list in lists {
+            f.set_list(list);
+            f.follow_text();
+        }
+        let mut p = serde_json::Map::new();
+        f.params(&mut p);
+        (p["material"].as_str().unwrap().to_string(), f.list[f.pick - 1].missing)
+    };
+    // The shop's own, with its drive away: only the common list there.
+    assert_eq!(saved("shop-61", "6061-T6", vec![built_in()]), ("shop-61".into(), true));
+    // The shop's own that the words name less well than a common one does.
+    assert_eq!(saved("shop-ph", "4140", vec![built_in(), shops().into_iter().chain(built_in()).collect()]), ("shop-ph".into(), false));
+    // A common one the shop's file now has under an id of its own.
+    assert_eq!(saved("al-6061", "6061-T6", vec![built_in(), shops()]), ("al-6061".into(), false));
+}
+
+#[test]
+fn a_material_the_text_picked_becomes_the_shops_own_when_its_file_comes_in() {
+    let mut f = MaterialFields { text: "6061-T6".into(), ..Default::default() };
+    f.set_list(built_in());
+    assert_eq!(f.id(), Some("al-6061"));
+    f.set_list(vec![Entry { id: "shop-61".into(), name: "61 bar".into(), aliases: vec!["6061-T6".into()], missing: false }]);
+    assert_eq!((f.id(), f.list.len()), (Some("shop-61"), 1));
+    // One picked by hand stays, by its common name.
+    f.set_list(built_in());
+    f.pick = 1 + f.list.iter().position(|e| e.id == "al-7075").unwrap();
+    f.set_list(list());
+    assert_eq!((f.id(), f.list.last().map(|e| e.name.as_str())), (Some("al-7075"), Some("7075 Aluminum")));
 }
 
 #[test]
@@ -110,7 +149,7 @@ fn the_list_is_read_beside_the_window() {
     app.preferences.cam_tool_library = dir.to_string_lossy().into_owned();
     let mut f = MaterialFields { text: "6061-t6".into(), ..Default::default() };
     refresh(&app, Some(&ctx), &mut f);
-    assert!(f.waiting.is_some() && f.list.is_empty() && f.note.is_none(), "asked, and nothing said yet");
+    assert!(f.waiting.is_some() && f.id() == Some("al-6061") && f.note.is_none(), "asked, with the common materials meanwhile");
     for _ in 0..200 {
         refresh(&app, Some(&ctx), &mut f);
         if f.waiting.is_none() {
