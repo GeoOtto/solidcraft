@@ -112,12 +112,26 @@ impl JobContext {
 
     /// Where a design opened for this job is saved (George, 2026-12-22: "i want files to
     /// automatically save into the correct folder when opened from proshop"): the part's `CAM_Data`
-    /// folder beside the job's `G-Code` sheet folder, and the part's name for the file. `None` when
-    /// the sheet folder is not a part's `G-Code` folder.
+    /// folder beside the job's `G-Code` sheet folder, and the file's name, the part with its revision
+    /// ([`crate::naming::design_name`]). `None` when the sheet folder is not a part's `G-Code` folder.
     pub fn design_save(&self) -> Option<(String, String)> {
         let folder = crate::naming::cam_data_folder(self.sheet_folder.as_deref()?)?;
-        let name = crate::naming::part_for_name(self.sheet_folder.as_deref(), self.part_number.as_deref())?;
-        Some((folder, name))
+        Some((folder, crate::naming::design_name(&self.design_part()?, self.revision.as_deref())))
+    }
+
+    /// Whether a design's file name (without its ending) says it is this job's part at another
+    /// revision than the job's.
+    pub fn is_another_rev(&self, stem: &str) -> bool {
+        self.design_part().is_some_and(|part| crate::naming::names_another_rev(stem, &part, self.revision.as_deref()))
+    }
+
+    /// Whether `stem` is the job's part with no revision, the name designs were saved under before.
+    pub fn is_part_alone(&self, stem: &str) -> bool {
+        self.design_part().is_some_and(|part| stem.trim().eq_ignore_ascii_case(&part))
+    }
+
+    fn design_part(&self) -> Option<String> {
+        crate::naming::part_for_name(self.sheet_folder.as_deref(), self.part_number.as_deref())
     }
 
     /// True when nothing was given.

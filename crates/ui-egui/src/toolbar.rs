@@ -1115,6 +1115,8 @@ pub fn save(app: &mut SolveApp) {
     } else if app.session.read_only {
         app.set_status(tr!("document.read_only_save"), false);
         save_copy(app);
+    } else if crate::job_save::is_another_revs(app) {
+        save_as(app);
     } else {
         crate::save_job::start(app, "file.save", provenance_params(app));
     }

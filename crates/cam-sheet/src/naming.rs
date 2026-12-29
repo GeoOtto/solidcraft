@@ -102,6 +102,41 @@ fn folder_names(job: &JobContext, op: u32, setup_name: &str, part_first: bool) -
     if part_first { [with_part, plain] } else { [plain, with_part] }
 }
 
+/// What stands between the part and its revision in a design's name, as the shop's system writes it
+/// on the part's own print (`7501-201_Rev_B.pdf`).
+const REV_MARK: &str = "_Rev_";
+
+/// The name a part's design is saved under: the part, and its revision when that is known (George,
+/// 2026-12-27: "we need the part rev to be added to the file name when saving the millmold file"),
+/// `7501-201_Rev_B`. This is the customer's revision of the part, not the one in a program's name.
+pub fn design_name(part: &str, rev: Option<&str>) -> String {
+    match rev.and_then(plain_rev) {
+        Some(rev) => format!("{part}{REV_MARK}{rev}"),
+        None => part.to_string(),
+    }
+}
+
+/// `rev` as it goes in a file's name: without a "Rev" of its own (`Rev. B` is `B`), and with `-`
+/// for what a file name can't hold.
+fn plain_rev(rev: &str) -> Option<String> {
+    let rev = rev.trim();
+    let own = rev.get(..3).filter(|w| w.eq_ignore_ascii_case("rev")).and_then(|_| rev.get(3..));
+    let bare = own.filter(|r| r.starts_with([' ', '.', '_', ':'])).map_or(rev, |r| r.trim_start_matches([' ', '.', '_', ':']));
+    file_stem(if bare.is_empty() { rev } else { bare })
+}
+
+/// Whether a design's file name (without its ending) says it is `part` at another revision than
+/// `rev`. A name with no revision in it, as designs were saved before, says nothing.
+pub fn names_another_rev(stem: &str, part: &str, rev: Option<&str>) -> bool {
+    let Some(rev) = rev.and_then(plain_rev) else { return false };
+    let Some((own, rest)) = stem.split_at_checked(part.len()) else { return false };
+    let Some((mark, named)) = rest.split_at_checked(REV_MARK.len()) else { return false };
+    let named = named.trim();
+    // `B (2)` is a second file of revision B.
+    let same = named.split_at_checked(rev.len()).is_some_and(|(r, after)| r.eq_ignore_ascii_case(&rev) && !after.starts_with(char::is_alphanumeric));
+    own.eq_ignore_ascii_case(part) && mark.eq_ignore_ascii_case(REV_MARK) && !named.is_empty() && !same
+}
+
 /// The part's design folder, `<part>\CAM_Data`, beside the job's `G-Code` sheet folder, written
 /// with the sheet folder's own separator; `None` when the sheet folder is not a part's `G-Code`.
 pub fn cam_data_folder(sheet_folder: &str) -> Option<String> {

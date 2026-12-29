@@ -21,7 +21,7 @@ fn job_folder(app: &SolveApp) -> Option<(PathBuf, String)> {
 }
 
 /// Save for a design with no file yet: opened from ProShop, it is written straight into the part's
-/// `CAM_Data` folder as `<part>.sc`, with no dialog, and the status line says where. False, with
+/// `CAM_Data` folder as `<part>_Rev_<rev>.sc` (`<part>.sc` when the job has no revision), with no dialog, and the status line says where. False, with
 /// nothing done, when it wasn't opened from ProShop or a design of that name is already there
 /// (never written over: Save As then asks, opening in that folder).
 pub(crate) fn save_into_part_folder(app: &mut SolveApp) -> bool {
@@ -37,13 +37,34 @@ pub(crate) fn save_into_part_folder(app: &mut SolveApp) -> bool {
     true
 }
 
+/// Whether Save would write over the design of another revision of the job's part: opened for a job
+/// at `C`, `<part>_Rev_B.sc` stays as it is. Save As then asks.
+pub(crate) fn is_another_revs(app: &SolveApp) -> bool {
+    let stem = app.session.path.as_deref().and_then(|p| Path::new(p).file_stem());
+    stem.is_some_and(|s| app.session.cam_job.is_another_rev(&s.to_string_lossy())) && job_folder(app).is_some()
+}
+
+/// The most second files looked for before the plain name is offered after all.
+const MOST_SECONDS: usize = 99;
+
 /// The name Save As offers: inside the part's `CAM_Data` folder (made when missing) when the design
-/// was opened from ProShop, so the dialog opens there; else `name` as it is.
+/// was opened from ProShop, so the dialog opens there; else `name` as it is. A design with no file
+/// yet, or whose file is the part's with no revision or another one, is offered the part with its
+/// revision, `(2)` after it when that file is there already.
 pub(crate) fn save_as_offer(app: &SolveApp, name: &str) -> String {
-    match job_folder(app) {
-        Some((folder, _)) if folder.is_dir() || std::fs::create_dir_all(&folder).is_ok() => folder.join(name).to_string_lossy().into_owned(),
-        _ => name.to_string(),
+    let Some((folder, own)) = job_folder(app).filter(|(folder, _)| folder.is_dir() || std::fs::create_dir_all(folder).is_ok()) else {
+        return name.to_string();
+    };
+    let asked = Path::new(name);
+    let (stem, ext) = (asked.file_stem().unwrap_or_default().to_string_lossy(), asked.extension().unwrap_or_default().to_string_lossy());
+    let job = &app.session.cam_job;
+    let stands_for_it = app.session.path.is_none() || (stem != own && (job.is_part_alone(&stem) || job.is_another_rev(&stem)));
+    if !stands_for_it || ext.is_empty() {
+        return folder.join(name).to_string_lossy().into_owned();
     }
+    let named = |k: usize| folder.join(if k < 2 { format!("{own}.{ext}") } else { format!("{own} ({k}).{ext}") });
+    let free = (1..=MOST_SECONDS).map(named).find(|p| matches!(p.try_exists(), Ok(false)));
+    free.unwrap_or_else(|| named(1)).to_string_lossy().into_owned()
 }
 
 #[cfg(test)]

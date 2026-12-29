@@ -105,3 +105,23 @@ fn an_op_folder_can_carry_the_part_like_its_program() {
     assert_eq!(part(&job("7501/201", None, None), "OP50"), ["7501-201_OP50", "OP50"]);
     assert_eq!(part(&job(" ", None, None), "OP50"), ["OP50", "OP50"]);
 }
+
+#[test]
+fn a_design_is_named_for_the_part_and_its_revision() {
+    assert_eq!(design_name("7501-201", Some("B")), "7501-201_Rev_B");
+    assert_eq!(design_name("7501-201", Some(" rev. B ")), "7501-201_Rev_B");
+    assert_eq!(design_name("7501-201", Some("Revised")), "7501-201_Rev_Revised");
+    assert_eq!(design_name("7501-201", Some("A/B")), "7501-201_Rev_A-B");
+    assert_eq!(design_name("7501-201", Some("-")), "7501-201_Rev_-");
+    // Not known: the part alone, as before.
+    assert_eq!([design_name("7501-201", None), design_name("7501-201", Some("  "))], ["7501-201", "7501-201"]);
+}
+
+#[test]
+fn a_design_of_another_revision_is_told_by_its_name() {
+    let other = |stem: &str, rev: Option<&str>| names_another_rev(stem, "7501-201", rev);
+    assert!(other("7501-201_Rev_B", Some("C")) && other("7501-201_rev_b (2)", Some("C")) && other("7501-201_Rev_AB", Some("A")));
+    assert!(!other("7501-201_Rev_B", Some("b")) && !other("7501-201_Rev_B (2)", Some("B")) && !other("7501-201_Rev_B fixture", Some("B")));
+    // It says nothing of its revision, the job doesn't either, or it is another part's.
+    assert!(!other("7501-201", Some("C")) && !other("7501-201_Rev_B", None) && !other("7501-2010_Rev_B", Some("C")) && !other("75", Some("C")));
+}

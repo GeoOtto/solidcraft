@@ -71,3 +71,62 @@ fn a_part_opened_after_the_proshop_one_was_closed_asks_where_to_save() {
     assert!(asked.get(), "Save asks");
     assert!(!cam_data.exists(), "nothing is written in the closed part's folder");
 }
+
+/// What Save As offered, by its file's name; nothing is picked in it.
+fn offered(h: &mut crate::scenario::Harness) -> std::rc::Rc<std::cell::RefCell<Vec<String>>> {
+    let offered = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let seen = offered.clone();
+    h.app.services.pick_save = Some(Box::new(move |name, _| {
+        seen.borrow_mut().push(Path::new(name).file_name().unwrap().to_string_lossy().into_owned());
+        Box::pin(std::future::ready(None))
+    }));
+    offered
+}
+
+fn at_rev(h: &mut crate::scenario::Harness, cam_data: &Path, rev: &str) {
+    let gcode = cam_data.parent().unwrap().join("G-Code");
+    h.app.run("cam.job.set", json!({"part": "FAL1-102936-1007-0010", "rev": rev, "sheet_folder": gcode.to_string_lossy()})).unwrap();
+}
+
+fn save(h: &mut crate::scenario::Harness) {
+    crate::toolbar::save(&mut h.app);
+    h.frames(3);
+    h.settle();
+}
+
+#[test]
+fn the_parts_revision_is_in_the_name_and_a_new_revision_leaves_the_old_file_alone() {
+    let (mut h, cam_data) = opened_from_proshop();
+    let offered = offered(&mut h);
+    // One saved before revisions were in the name stays as it is.
+    std::fs::create_dir_all(&cam_data).unwrap();
+    std::fs::write(cam_data.join("102936-1007-0010.sc"), b"saved before").unwrap();
+    at_rev(&mut h, &cam_data, "B");
+    save(&mut h);
+    let b = cam_data.join("102936-1007-0010_Rev_B.sc");
+    assert_eq!(h.app.session.path.as_deref().map(Path::new), Some(b.as_path()));
+    assert_eq!(std::fs::read(cam_data.join("102936-1007-0010.sc")).unwrap(), b"saved before");
+    // Saved again at the same revision: straight into its own file.
+    h.app.run("solid.box", json!({"length": 1, "width": 1, "height": 9})).unwrap();
+    save(&mut h);
+    assert!(offered.borrow().is_empty() && !h.app.session.is_dirty());
+    // The part is at C now: Save asks, with C's name, and B's file isn't touched.
+    let was = std::fs::read(&b).unwrap();
+    at_rev(&mut h, &cam_data, "C");
+    h.app.run("solid.box", json!({"length": 1, "width": 1, "height": 12})).unwrap();
+    save(&mut h);
+    assert_eq!(*offered.borrow(), ["102936-1007-0010_Rev_C.sc"]);
+    assert_eq!(std::fs::read(&b).unwrap(), was);
+}
+
+#[test]
+fn a_second_design_of_a_revision_is_offered_a_name_of_its_own() {
+    let (mut h, cam_data) = opened_from_proshop();
+    let offered = offered(&mut h);
+    std::fs::create_dir_all(&cam_data).unwrap();
+    std::fs::write(cam_data.join("102936-1007-0010_Rev_B.sc"), b"someone else's design").unwrap();
+    at_rev(&mut h, &cam_data, "B");
+    save(&mut h);
+    assert_eq!(*offered.borrow(), ["102936-1007-0010_Rev_B (2).sc"]);
+    assert_eq!(std::fs::read(cam_data.join("102936-1007-0010_Rev_B.sc")).unwrap(), b"someone else's design");
+}
