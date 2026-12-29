@@ -2,8 +2,10 @@
 //! Open Job... (`cam.job.find_part`) and Name Setups (`cam.setups.name.preview`, then
 //! `cam.setups.name`). The commands decide; this file asks, shows and opens.
 //!
-//! - Open Work Order opens the job's own link in the browser, only on a press. Its hover names the
-//!   link's host first, so a wrong link is seen before it opens.
+//! - Open Work Order opens the job's own link in the browser, only on a press; for a job that came
+//!   without one, or a design opened by hand, the page of the shop's system (its address is in
+//!   Preferences) that finds the part's Active Work Order. Its hover names the host first, so a wrong
+//!   link is seen before it opens.
 //! - Open Job asks for a part number, finds the part's folder in the jobs folder (kept in
 //!   Preferences), opens its newest design (or else its newest model), says which file it opened and
 //!   when it was changed, and sets the job to that part with its `G-Code` folder.
@@ -56,7 +58,8 @@ pub(crate) struct OpenJob {
 pub(crate) fn start(app: &mut SolveApp, id: &str) -> bool {
     match id {
         WORK_ORDER => {
-            match app.run(WORK_ORDER, json!({})) {
+            let params = json!({ "site": app.preferences.cam_shop_site.trim(), "customers_folder": customers(app) });
+            match app.run(WORK_ORDER, params) {
                 Ok(v) => app.manufacture_job.open_link = v["url"].as_str().map(str::to_string),
                 Err(e) => app.set_status(e, true),
             }
@@ -68,7 +71,8 @@ pub(crate) fn start(app: &mut SolveApp, id: &str) -> bool {
             true
         }
         NAME_SETUPS | "cam.setups.name.preview" => {
-            match app.run("cam.setups.name.preview", json!({})) {
+            let params = json!({ "customers_folder": customers(app) });
+            match app.run("cam.setups.name.preview", params) {
                 Ok(v) => app.manufacture_job.names = Some(v),
                 Err(e) => app.set_status(e, true),
             }
@@ -76,6 +80,11 @@ pub(crate) fn start(app: &mut SolveApp, id: &str) -> bool {
         }
         _ => crate::manufacture_job_setups::start(app, id),
     }
+}
+
+/// The folder with a folder for each customer, from Preferences; empty: the shop's usual one.
+fn customers(app: &SolveApp) -> String {
+    app.preferences.cam_customers_folder.trim().to_string()
 }
 
 /// "changed today", "changed 3 days ago": when a file was last changed, without a time zone.
@@ -305,7 +314,8 @@ fn names_card(app: &mut SolveApp, ctx: &egui::Context) {
     match action {
         ui_kit::Action::Ok => {
             app.manufacture_job.names = None;
-            match app.run(NAME_SETUPS, json!({ "renames": renames })) {
+            let params = json!({ "renames": renames, "customers_folder": customers(app) });
+            match app.run(NAME_SETUPS, params) {
                 Ok(v) => {
                     let count = v["renames"].as_array().map_or(0, Vec::len);
                     app.set_status(tr!("manufacture.job.renamed", count = &count.to_string()).to_string(), false);
@@ -320,7 +330,7 @@ fn names_card(app: &mut SolveApp, ctx: &egui::Context) {
 }
 
 /// The job's line for the head of the setup tree: what the design is being programmed for, and an
-/// Open Work Order button when the job came with its link (its hover names the link's host).
+/// Open Work Order button (its hover names the host it opens).
 /// Under it, in red, what the job file left out or doubted, also when the job has no title.
 /// Draws nothing for a design opened without a job.
 pub fn job_line(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -335,7 +345,11 @@ pub fn job_line(app: &mut SolveApp, ui: &mut egui::Ui) {
 
 /// The job's title and its Open Work Order button.
 fn title_line(app: &mut SolveApp, ui: &mut egui::Ui, title: &str) {
-    let host = app.session.cam_job.link_host().map(str::to_string);
+    use solidcraft_cam_sheet::job::host_of;
+    let job = &app.session.cam_job;
+    let placed = job.sheet_folder.is_some() || app.session.path.is_some();
+    let site = placed.then(|| host_of(app.preferences.cam_shop_site.trim())).flatten();
+    let host = job.link_host().or(site).map(str::to_string);
     ui.horizontal(|ui| {
         ui_kit::status_line(ui, title, ui_kit::StatusTone::Dim);
         let hover = match &host {

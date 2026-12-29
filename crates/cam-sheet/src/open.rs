@@ -106,7 +106,8 @@ pub fn setup_name(part: &str, op: u32, letter: Option<&str>) -> Option<String> {
 /// the next op no setup has claimed ([`setup_name`]). When that op has a letter and the part number
 /// already ends in one, no name can be made, so that setup and those after it are left to the
 /// person: offered OP60, the setup for OP50.a would be posted as OP60's. Nothing is proposed
-/// without a part number.
+/// without a part number. A job that sent no ops leaves each setup its own op number to be named by
+/// ([`names_from_own_ops`]).
 pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames {
     let mut out = SetupNames::default();
     let Some(part) = job.part_number.as_deref() else {
@@ -114,6 +115,9 @@ pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames 
         return out;
     };
     let ops = job_ops(job);
+    if ops.is_empty() {
+        return names_from_own_ops(part, setups);
+    }
     let shown = |op: &Op| match &op.1 {
         Some(l) => format!("OP{}.{l}", op.0),
         None => format!("OP{}", op.0),
@@ -138,6 +142,37 @@ pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames 
             }
         } else {
             leave("no op left for it on the Work Order".to_string());
+        }
+    }
+    out
+}
+
+/// Names each setup for the op number it has already, set or in its name (`OP50`), with `part` in
+/// front: for a design with no Work Order's ops. A name that has the part and the op already stays,
+/// and so does a second setup for one op, since which of the two is the first is the person's to say.
+fn names_from_own_ops(part: &str, setups: &[SetupNow]) -> SetupNames {
+    let mut out = SetupNames::default();
+    let own = |s: &SetupNow| s.op_number.or_else(|| crate::op_number_in(&s.name));
+    let named = |s: &SetupNow| {
+        parse_program_name(&s.name).name.is_some_and(|n| n.part.eq_ignore_ascii_case(part) && own(s).is_some_and(|op| n.op == op.to_string()))
+    };
+    let mut taken: Vec<u32> = setups.iter().filter(|s| named(s)).filter_map(own).collect();
+    for s in setups {
+        let mut leave = |why: String| out.left_alone.push((s.name.clone(), why));
+        if is_fixture_program(&s.name) {
+            leave("a fixture program".to_string());
+        } else if named(s) {
+            leave("already named for its op".to_string());
+        } else if let Some(op) = own(s) {
+            match setup_name(part, op, None) {
+                Some(to) if !taken.contains(&op) => {
+                    taken.push(op);
+                    out.renames.push(Rename { setup_id: s.id.clone(), from: s.name.clone(), to, op });
+                }
+                _ => leave(format!("another setup is OP{op} already: name this one by hand")),
+            }
+        } else {
+            leave("it has no op number: set one in the setup".to_string());
         }
     }
     out

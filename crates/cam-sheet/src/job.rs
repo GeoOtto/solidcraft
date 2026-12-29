@@ -93,6 +93,12 @@ pub struct PlannedMachine {
     pub resource: String,
 }
 
+/// The host of a web link.
+pub fn host_of(link: &str) -> Option<&str> {
+    let host = link.split_once("://")?.1.split(['/', '?', '#']).next()?;
+    (!host.is_empty()).then_some(host)
+}
+
 impl JobContext {
     /// The machine the Work Order plans for `op`: the entry naming that op, else the one for
     /// every op; `None` when nothing was given for it.
@@ -104,10 +110,7 @@ impl JobContext {
     /// The job link's host (`millmold.example.com`), for the Open Work Order button's hover, so
     /// a wrong link is seen before it is opened.
     pub fn link_host(&self) -> Option<&str> {
-        let link = self.link.as_deref()?;
-        let rest = link.split_once("://")?.1;
-        let host = rest.split(['/', '?', '#']).next()?;
-        (!host.is_empty()).then_some(host)
+        host_of(self.link.as_deref()?)
     }
 
     /// Where a design opened for this job is saved (George, 2026-12-22: "i want files to

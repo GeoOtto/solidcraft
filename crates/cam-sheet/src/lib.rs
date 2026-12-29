@@ -23,6 +23,7 @@ pub mod naming;
 pub mod open;
 pub mod part_stock;
 pub mod pictures;
+pub mod place;
 pub mod tries;
 
 use std::collections::BTreeMap;

@@ -1,13 +1,15 @@
 //! The shop-job commands of the Manufacture workspace, the SolidCraft side of the ProShop commands
 //! the shop has in Fusion (plan: `cam-plan/Plan - ProShop commands in SolidCraft (2026-12-07).md`):
 //!
-//! - `cam.job.work_order` answers the Work Order link the job was opened with (`--job-link`). The
-//!   app opens it in the browser on a press; SolidCraft never builds a shop address.
+//! - `cam.job.work_order` answers the Work Order link the job was opened with (`--job-link`), else
+//!   the page of the shop's system that looks up the design's part folder and goes on to its Active
+//!   Work Order (`solidcraft_cam_sheet::place`). The app opens it in the browser on a press.
 //! - `cam.job.find_part` finds a part's folder in the jobs folder by its number, and in it the
 //!   newest design, the models and the `G-Code` folder. It only lists folders and compares names
 //!   (`solidcraft_cam_sheet::open`); the typed number is never joined into a path.
 //! - `cam.setups.name.preview` and `cam.setups.name` name the setups from the job's ops
-//!   (`<part>_OP<op>-1A`): the preview is shown for OK, and the rename takes only what it showed.
+//!   (`<part>_OP<op>-1A`), or from each setup's own op number when the job sent none, the part read
+//!   from the design's folder or file: the preview is shown for OK, and the rename takes only what it showed.
 //! - `cam.setups.from_job.preview` and `cam.setups.from_job` make the setups the job's ops still
 //!   need, by the same names: shown first, then made in one step, each from what the one before
 //!   it leaves.
@@ -22,6 +24,7 @@ use std::time::UNIX_EPOCH;
 use serde_json::Value;
 use solidcraft_cam_sheet::filing::is_fixture_program;
 use solidcraft_cam_sheet::open::{self as job_open, FolderMatch, PartFolder, PlannedHold, SetupNow};
+use solidcraft_cam_sheet::place;
 use solidcraft_doc::manufacture::{self as mfg, Manufacture};
 
 use super::CommandSpec;
@@ -30,9 +33,9 @@ use crate::schema::manufacture_job::*;
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
-const WORK_ORDER: TypedContract<NoParams> = TypedContract::new();
+const WORK_ORDER: TypedContract<WorkOrderParams> = TypedContract::new();
 const FIND_PART: TypedContract<FindPartParams> = TypedContract::new();
-const NAMES_PREVIEW: TypedContract<NoParams> = TypedContract::new();
+const NAMES_PREVIEW: TypedContract<SetupNamesPreviewParams> = TypedContract::new();
 const NAMES: TypedContract<SetupNamesParams> = TypedContract::new();
 const FROM_JOB_PREVIEW: TypedContract<JobSetupsPreviewParams> = TypedContract::new();
 const FROM_JOB: TypedContract<JobSetupsParams> = TypedContract::new();
@@ -42,11 +45,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("open")
         .contract(&WORK_ORDER)
         .output(output_schema_for::<WorkOrderLink>)
-        .enabled(job_linked)
+        .enabled(work_order_possible)
         .noundo()
         .read_only()
         .doc_only()
-        .params("→ url: the Work Order page the job was opened with (--job-link); host"),
+        .params("site?: the shop system's https address; customers_folder? → url: the Work Order page the job was opened with (--job-link), else the site's page that looks up the design's part folder and goes to its Active Work Order; host"),
     CommandSpec::new("cam.job.find_part", "Open Job", crate::checked!("cam.job.find_part", find_part))
         .icon("open")
         .contract(&FIND_PART)
@@ -63,13 +66,13 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("→ renames [{setup, from, to: <part>_OP<op>-1A, op}]; left_alone [{name, why}] (from the job's ops; nothing changes)"),
+        .params("customers_folder? → renames [{setup, from, to: <part>_OP<op>-1A, op}]; left_alone [{name, why}] (from the job's ops, else each setup's own op number; nothing changes)"),
     CommandSpec::new("cam.setups.name", "Name Setups", crate::checked!("cam.setups.name", names_apply))
         .icon("rename")
         .contract(&NAMES)
         .output(output_schema_for::<SetupNamesResult>)
         .enabled(names_possible)
-        .params("renames: [{setup, to, op}] as cam.setups.name.preview gave them (refused if the setups or the job changed since) → renames; left_alone"),
+        .params("renames: [{setup, to, op}] as cam.setups.name.preview gave them; customers_folder?: as the preview had it (refused if the setups or the job changed since) → renames; left_alone"),
     CommandSpec::new("cam.setups.from_job.preview", "Show Setups to Make", crate::checked!("cam.setups.from_job.preview", from_job_preview))
         .icon("list")
         .contract(&FROM_JOB_PREVIEW)
@@ -98,17 +101,32 @@ pub const MAX_MODELS: usize = 20;
 const CAM_DATA: &str = "CAM_Data";
 const G_CODE: &str = "G-Code";
 
-const NOT_LINKED: &str = "Open this part from ProShop's Open in SolidCraft to link its Work Order.";
+const NOT_LINKED: &str = "Save the design in its part's folder, or open the part from ProShop, so its Work Order can be found.";
+const NO_SITE: &str = "Set ProShop's address in Preferences > Manufacture: it starts with https:// and has nothing after the name.";
+const NO_PART: &str = "Save the design first, so its part is known, or open it from ProShop.";
 
-fn job_linked(s: &Session) -> std::result::Result<(), String> {
-    if s.cam_job.link.is_some() { Ok(()) } else { Err(NOT_LINKED.to_string()) }
+/// Whether the job came with its link, or the design lies somewhere that can name its part: which
+/// folder is the customers' is only known on the press.
+fn work_order_possible(s: &Session) -> std::result::Result<(), String> {
+    if s.cam_job.link.is_some() || s.cam_job.sheet_folder.is_some() || s.path.is_some() { Ok(()) } else { Err(NOT_LINKED.to_string()) }
+}
+
+/// The customers folder a caller gave, or the shop's usual one.
+fn customers(given: &str) -> &str {
+    if given.trim().is_empty() { super::print_find::CUSTOMERS_FOLDER } else { given }
 }
 
 fn work_order(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.job.work_order";
-    crate::schema::read::<NoParams>(CMD, p)?;
-    let url = s.cam_job.link.clone().ok_or_else(|| bad(CMD, NOT_LINKED))?;
-    let host = s.cam_job.link_host().unwrap_or_default().to_string();
+    let r: WorkOrderParams = crate::schema::read(CMD, p)?;
+    let url = match &s.cam_job.link {
+        Some(link) => link.clone(),
+        None => {
+            let found = place::job_place(&s.cam_job, s.path.as_deref(), customers(&r.customers_folder)).ok_or_else(|| bad(CMD, NOT_LINKED))?;
+            place::work_order_page(&r.site, &found).ok_or_else(|| bad(CMD, NO_SITE))?
+        }
+    };
+    let host = solidcraft_cam_sheet::job::host_of(&url).unwrap_or_default().to_string();
     serde_json::to_value(WorkOrderLink { url, host }).map_err(|e| bad(CMD, e.to_string()))
 }
 
@@ -243,8 +261,13 @@ fn setups_now(m: &Manufacture) -> Vec<SetupNow> {
     m.setups.iter().map(|x| SetupNow { id: x.id.clone(), name: x.name.clone(), op_number: x.op_number }).collect()
 }
 
-fn proposal(s: &Session) -> SetupNamesResult {
-    let names = job_open::propose_setup_names(&s.cam_job, &setups_now(&s.doc.manufacture));
+/// The names as things are now; the part of a design opened by hand is read from where it lies.
+fn proposal(s: &Session, customers_folder: &str) -> SetupNamesResult {
+    let mut job = std::borrow::Cow::Borrowed(&s.cam_job);
+    if job.part_number.is_none() {
+        job.to_mut().part_number = place::part_name(&s.cam_job, s.path.as_deref(), customers(customers_folder));
+    }
+    let names = job_open::propose_setup_names(&job, &setups_now(&s.doc.manufacture));
     SetupNamesResult {
         renames: names.renames.into_iter().map(|r| SetupRename { setup: r.setup_id, from: r.from, to: r.to, op: r.op }).collect(),
         left_alone: names.left_alone.into_iter().map(|(name, why)| SetupLeftAlone { name, why }).collect(),
@@ -252,11 +275,8 @@ fn proposal(s: &Session) -> SetupNamesResult {
 }
 
 fn names_possible(s: &Session) -> std::result::Result<(), String> {
-    if s.cam_job.part_number.is_none() {
-        return Err("Open this part from ProShop to name its setups from the Work Order's ops.".to_string());
-    }
-    if !job_open::has_setup_ops(&s.cam_job) {
-        return Err("The Work Order sent no ops to name the setups from.".to_string());
+    if s.cam_job.part_number.is_none() && s.cam_job.sheet_folder.is_none() && s.path.is_none() {
+        return Err(NO_PART.to_string());
     }
     if s.doc.manufacture.setups.is_empty() {
         return Err("Add a setup first.".to_string());
@@ -266,9 +286,9 @@ fn names_possible(s: &Session) -> std::result::Result<(), String> {
 
 fn names_preview(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setups.name.preview";
-    crate::schema::read::<NoParams>(CMD, p)?;
+    let r: SetupNamesPreviewParams = crate::schema::read(CMD, p)?;
     names_possible(s).map_err(|e| bad(CMD, e))?;
-    serde_json::to_value(proposal(s)).map_err(|e| bad(CMD, e.to_string()))
+    serde_json::to_value(proposal(s, &r.customers_folder)).map_err(|e| bad(CMD, e.to_string()))
 }
 
 fn names_apply(s: &mut Session, p: &Value) -> Result<Value> {
@@ -278,7 +298,7 @@ fn names_apply(s: &mut Session, p: &Value) -> Result<Value> {
     if r.renames.is_empty() {
         return Err(bad(CMD, "nothing to rename: give the renames cam.setups.name.preview showed"));
     }
-    let now = proposal(s);
+    let now = proposal(s, &r.customers_folder);
     for given in &r.renames {
         if !now.renames.iter().any(|x| x.setup == given.setup && x.to == given.to && x.op == given.op) {
             return Err(bad(CMD, "the setups or the job changed since the names were shown: look at them again"));

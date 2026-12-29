@@ -134,28 +134,10 @@ pub fn find(job: &JobContext, design: Option<&str>, customers: &str) -> Option<P
     job.sheet_folder.as_deref().and_then(file).or_else(|| design.and_then(file)).map(PathBuf::from)
 }
 
-const SEPARATORS: [char; 2] = ['\\', '/'];
-
 /// The stock file of the part whose folder `path` is inside, with `path`'s own way of writing that
-/// folder. Folders are compared one by one, whatever their capitals, split at `\` or `/`
-/// whatever system reads them.
+/// folder.
 fn file_for(path: &str, customers: &str) -> Option<String> {
-    let customers = customers.trim().trim_end_matches(SEPARATORS);
-    let wanted = customers.split(SEPARATORS).count();
-    let mut names = path.split(SEPARATORS);
-    // The customers folder must be the start of the path: a copy of it elsewhere is not it.
-    if customers.is_empty() || !customers.split(SEPARATORS).all(|w| names.next().is_some_and(|n| n.eq_ignore_ascii_case(w))) {
-        return None;
-    }
-    // Something must follow the part's name, or it is a file lying in the customer's folder.
-    let (customer, part, _) = (names.next()?, names.next()?, names.next()?);
-    let plain = |n: &str| !n.trim().is_empty() && n != "." && n != "..";
-    if !plain(customer) || !plain(part) {
-        return None;
-    }
-    // The part's folder: the path up to the separator after the part's name.
-    let (at, sep) = path.match_indices(SEPARATORS).nth(wanted + 1)?;
-    let folder = path.get(..at)?;
+    let crate::place::PartPlace { folder, sep, .. } = crate::place::part_place(path, customers)?;
     Some(format!("{folder}{sep}Part Information{sep}Part Stock.json"))
 }
 

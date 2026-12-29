@@ -81,6 +81,9 @@ macro_rules! unpaged_preferences {
             /// (George, 2026-12-23: in the shop an operation is a step of the job). The words only;
             /// commands and saved files keep their names.
             cam_say_operation: bool = false;
+            /// The address of the shop's own system (ProShop), https and one host. Open Work Order goes
+            /// there for a job that came without its own link; empty: only a job's own link opens.
+            cam_shop_site: String = "https://millmold.adionsystems.com".to_string();
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.

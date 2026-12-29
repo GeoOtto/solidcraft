@@ -26,15 +26,28 @@ fn job(args: &[&str]) -> solidcraft_cam_sheet::JobContext {
 }
 
 #[test]
-fn open_work_order_answers_only_the_link_the_job_was_given() {
+fn open_work_order_answers_the_jobs_own_link_else_the_page_that_finds_the_part() {
     let mut s = Session::default();
-    assert!(refused(&mut s, "cam.job.work_order", json!({})).contains("Open in SolidCraft"));
+    assert!(refused(&mut s, "cam.job.work_order", json!({})).contains("part's folder"));
     s.cam_job = job(&["--part", "P-1", "--job-link", "https://shop.example.com/wo/26-1177"]);
     let v = run(&mut s, "cam.job.work_order", json!({}));
     assert_eq!(v["url"], "https://shop.example.com/wo/26-1177");
     assert_eq!(v["host"], "shop.example.com");
-    // It takes nothing, so no caller can hand it an address to open.
+    // No caller can hand it a whole address to open.
     assert!(s.execute("cam.job.work_order", &json!({"url": "https://elsewhere.example"})).is_err());
+    // With no link of its own: the page that finds the part, from where the design is saved.
+    s.cam_job = job(&[]);
+    s.path = Some("/jobs/ACME/TP-1000/CAM_Data/TP-1000.sc".into());
+    let ask = |site: &str, folder: &str| json!({"site": site, "customers_folder": folder});
+    let v = run(&mut s, "cam.job.work_order", ask("https://shop.example.com", "/jobs"));
+    assert_eq!(
+        (v["url"].as_str(), v["host"].as_str()),
+        (Some("https://shop.example.com/procnc/parts/#mmtOpenWorkOrder=ACME/TP-1000"), Some("shop.example.com"))
+    );
+    assert!(refused(&mut s, "cam.job.work_order", ask("https://shop.example.com", "/elsewhere")).contains("part's folder"));
+    for site in ["", "http://shop.example.com", "https://shop.example.com/x"] {
+        assert!(refused(&mut s, "cam.job.work_order", ask(site, "/jobs")).contains("https://"), "{site}");
+    }
 }
 
 fn touch(path: &Path, age_secs: u64) {
@@ -134,6 +147,20 @@ fn name_setups_shows_then_renames_and_sets_the_op() {
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.doc.manufacture.setups[1].name, "Setup2");
     assert_eq!(s.doc.manufacture.setups[1].op_number, None);
+}
+
+#[test]
+fn name_setups_of_a_design_opened_by_hand_goes_by_each_setups_own_op() {
+    let (mut s, ids) = with_setups(&["Setup1", "Setup2"]);
+    run(&mut s, "cam.setup.update", json!({"setup": ids[0], "op_number": 50}));
+    run(&mut s, "cam.setup.update", json!({"setup": ids[1], "op_number": 60}));
+    s.path = Some("/jobs/ACME/TP-1000/CAM_Data/TP-1000.sc".into());
+    let folder = json!({"customers_folder": "/jobs"});
+    let shown = run(&mut s, "cam.setups.name.preview", folder);
+    let to: Vec<&str> = shown["renames"].as_array().unwrap().iter().filter_map(|r| r["to"].as_str()).collect();
+    assert_eq!(to, ["TP-1000_OP50-1A", "TP-1000_OP60-1A"]);
+    run(&mut s, "cam.setups.name", json!({"renames": shown["renames"].clone(), "customers_folder": "/jobs"}));
+    assert_eq!(s.doc.manufacture.setups[1].name, "TP-1000_OP60-1A");
 }
 
 #[test]

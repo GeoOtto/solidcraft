@@ -31,7 +31,9 @@ fn with_no_folder_the_page_shows_the_built_ins_and_says_so() {
     h.app.preferences.default_units = "in".into();
     open_at(&mut h.app, PAGE_MANUFACTURE);
     h.frames(4);
-    for key in ["cam_clearance_above", "cam_tool_library", "cam_rigid_tap", "cam_heavy_bite", "cam_engrave_feed", "cam_defaults_save"] {
+    for key in
+        ["cam_clearance_above", "cam_tool_library", "cam_shop_site", "cam_rigid_tap", "cam_heavy_bite", "cam_engrave_feed", "cam_defaults_save"]
+    {
         assert!(crate::scenario::rect_of(&format!("prefs:{key}")).is_some(), "{key} is drawn");
     }
     assert!(h.widget("Clearance above the highest point").is_some());

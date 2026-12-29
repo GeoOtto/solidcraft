@@ -1,0 +1,32 @@
+{
+  "en": {
+    "prefs.manufacture.shop_site": "ProShop address",
+    "prefs.manufacture.shop_site_help": "The address ProShop opens at, such as https://shop.example.com. Open Work Order goes there to find the part's Active Work Order. Empty: only a part opened from its Work Order can open it.",
+    "prefs.manufacture.shop_site_none": "https://"
+  },
+  "ar": {
+    "prefs.manufacture.shop_site": "عنوان ProShop",
+    "prefs.manufacture.shop_site_help": "العنوان الذي يُفتح عنده ProShop، مثل https://shop.example.com. ينتقل «فتح أمر العمل» إليه للعثور على أمر العمل النشط للقطعة. إذا كان فارغًا، لا يُفتح إلا أمر عمل قطعة فُتحت منه.",
+    "prefs.manufacture.shop_site_none": "https://"
+  },
+  "he": {
+    "prefs.manufacture.shop_site": "כתובת ProShop",
+    "prefs.manufacture.shop_site_help": "הכתובת שבה ProShop נפתח, כמו https://shop.example.com. «פתיחת הזמנת עבודה» עוברת לשם כדי למצוא את הזמנת העבודה הפעילה של החלק. אם ריק, נפתחת רק הזמנת עבודה של חלק שנפתח ממנה.",
+    "prefs.manufacture.shop_site_none": "https://"
+  },
+  "ja": {
+    "prefs.manufacture.shop_site": "ProShop のアドレス",
+    "prefs.manufacture.shop_site_help": "ProShop を開くアドレスです (例: https://shop.example.com)。「作業指示書を開く」はここで部品の進行中の作業指示書を探します。空の場合は、作業指示書から開いた部品だけが開けます。",
+    "prefs.manufacture.shop_site_none": "https://"
+  },
+  "vi": {
+    "prefs.manufacture.shop_site": "Địa chỉ ProShop",
+    "prefs.manufacture.shop_site_help": "Địa chỉ mở ProShop, như https://shop.example.com. Mở lệnh sản xuất đến đó để tìm lệnh đang hoạt động của chi tiết. Để trống: chỉ chi tiết mở từ lệnh sản xuất mới mở được lệnh.",
+    "prefs.manufacture.shop_site_none": "https://"
+  },
+  "zh": {
+    "prefs.manufacture.shop_site": "ProShop 地址",
+    "prefs.manufacture.shop_site_help": "打开 ProShop 的地址，例如 https://shop.example.com。“打开工单”会到那里查找零件进行中的工单。留空时，只有从工单打开的零件才能打开其工单。",
+    "prefs.manufacture.shop_site_none": "https://"
+  }
+}

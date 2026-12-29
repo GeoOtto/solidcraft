@@ -26,6 +26,23 @@ fn open_work_order_opens_only_the_jobs_own_link_and_only_on_a_press() {
 }
 
 #[test]
+fn a_design_opened_by_hand_goes_to_its_parts_page_and_names_its_setups() {
+    let mut app = app();
+    app.preferences.cam_customers_folder = "/jobs".into();
+    app.preferences.cam_shop_site = "https://shop.example.com/".into();
+    app.session.path = Some("/jobs/ACME/TP-1000/CAM_Data/TP-1000.sc".into());
+    assert!(start(&mut app, WORK_ORDER));
+    assert_eq!(app.manufacture_job.open_link.take().as_deref(), Some("https://shop.example.com/procnc/parts/#mmtOpenWorkOrder=ACME/TP-1000"));
+    app.preferences.cam_shop_site = String::new();
+    assert!(start(&mut app, WORK_ORDER));
+    assert!(app.manufacture_job.open_link.is_none(), "no address, no page");
+    app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    app.run("cam.setup.create", json!({"name": "Setup1", "op_number": 50})).unwrap();
+    assert!(start(&mut app, NAME_SETUPS));
+    assert_eq!(app.manufacture_job.names.clone().expect("card")["renames"][0]["to"], "TP-1000_OP50-1A");
+}
+
+#[test]
 fn name_setups_shows_its_card_only_when_there_is_something_to_name_from() {
     let mut app = app();
     assert!(start(&mut app, NAME_SETUPS));

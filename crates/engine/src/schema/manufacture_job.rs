@@ -9,15 +9,35 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Takes nothing: anything given is refused, so no caller can hand over an address to open.
-#[derive(Debug, Deserialize, JsonSchema)]
+/// Where to look for the open design's part: the shop's customers folder and its system's address,
+/// both from Preferences. A whole address to open is never taken from a caller.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct NoParams {}
+pub struct WorkOrderParams {
+    /// The shop system's address, https and one host, such as `https://proshop.example.com`. Used
+    /// for a job that came without its own link.
+    #[serde(default)]
+    pub site: String,
+    /// The folder with a folder for each customer. Empty: the shop's usual one.
+    #[serde(default)]
+    pub customers_folder: String,
+}
+
+/// Show the names the setups would take.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetupNamesPreviewParams {
+    /// The folder with a folder for each customer, to read the part from the design's place in it.
+    /// Empty: the shop's usual one.
+    #[serde(default)]
+    pub customers_folder: String,
+}
 
 /// The result of `cam.job.work_order`.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct WorkOrderLink {
-    /// The Work Order's page, exactly as the job was given it (`--job-link`). The command only
+    /// The Work Order's page, exactly as the job was given it (`--job-link`), else the page of the
+    /// shop's system that looks up the part and goes on to its Active Work Order. The command only
     /// answers it: the app opens it in the browser on a press, never by itself.
     pub url: String,
     /// The link's host, shown before it is opened.
@@ -106,6 +126,9 @@ pub struct SetupNamesParams {
     /// The renames shown, each `{setup, to, op}`. Refused unless every one is still what the
     /// preview would show now.
     pub renames: Vec<SetupRename>,
+    /// The folder the preview was given.
+    #[serde(default)]
+    pub customers_folder: String,
 }
 
 /// Show the setups the job's ops need.
