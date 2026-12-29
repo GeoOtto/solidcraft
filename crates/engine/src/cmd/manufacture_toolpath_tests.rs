@@ -471,7 +471,7 @@ fn an_open_end_that_slopes_out_below_a_floor_cut_into_is_said() {
 
 #[test]
 fn a_contour_inside_a_slot_across_the_part_reads_its_open_ends_and_runs_off_them() {
-    // Paul's 2-10865 look-alike (2026-12-19): a slot 20 wide, 5 deep, right across the plate,
+    // A look-alike of the trial part: a slot 20 wide, 5 deep, right across the plate,
     // contoured inside by its walls' floor edges. The floor's two ends are the part's open edge:
     // the passes run each wall out past the stock (2 round the plate), not round the floor.
     let mut s = Session::default();
@@ -509,7 +509,7 @@ fn a_contour_inside_a_slot_across_the_part_reads_its_open_ends_and_runs_off_them
 
 #[test]
 fn adaptive_from_outside_keeps_off_the_part_below_the_picked_top() {
-    // Paul's 2-10865 look-alike (2026-12-19): a slot across the top splits the top face in two;
+    // A look-alike of the trial part: a slot across the top splits the top face in two;
     // From outside on those two faces cleared the floor under the slot, 0.95 mm into the part,
     // with no warning. The whole part is kept: no cut below the slot floor comes within the
     // tool's radius of the plate's outline.
@@ -1214,7 +1214,7 @@ fn a_design_closed_lets_go_of_its_own_toolpaths() {
 #[test]
 fn two_threads_asking_for_one_toolpath_at_once_make_it_once() {
     // Opening a file starts Generate and the in-process stock view together, and both asked
-    // for every toolpath (Bill, 102936, 2026-12-19: the whole setup made twice at once). The
+    // for every toolpath (Bill, 2026-12-19, on a big part: the whole setup made twice at once). The
     // second waits for the first and takes the toolpath it keeps.
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
@@ -4249,7 +4249,7 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
     Ok(g.holes.iter().map(|h| ((h.top * 1e9).round() / 1e9, (h.depth * 1e9).round() / 1e9)).collect())
 }
 
-/// Paul's 2-10865 stand-in check (2026-12-21): a drill deeper than a hole whose wall stops above
+/// A drill deeper than a hole whose wall stops above
 /// the stock's bottom said "past the floor of a blind hole" though the hole runs on into a
 /// countersink from below. Each hole now carries how deep the air runs on under its floor
 /// (Verify Vera): the note is dropped only while the extra depth stays in that air. A hole with a
@@ -4565,7 +4565,7 @@ fn a_slab_a_hair_thick_is_still_read_clear_of_its_flat_faces() {
     use solidcraft_cam_toolpath::probe::ObstacleKind;
     // A 60 x 40 x 10 block with a pad 0.0005 mm high on top: a slab 10..10.0005. Its end sections
     // used to sit 0.0005 / 1000 inside it, within `ON_PLANE` of the top face, and the kernel
-    // refused them as a section that does not close (the MD995101S plate's probes and inside
+    // refused them as a section that does not close (a shop plate's probes and inside
     // contours, 2026-12-22). Now they sit a quarter of the slab in, and the pad is read.
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
@@ -4681,7 +4681,7 @@ fn a_contour_whose_open_sides_cannot_be_read_is_made_and_said() {
     assert!(moves_of(&mut s, &op).iter().any(|m| m.to[2] < 10.0 + 1e-6 && matches!(m.kind, MoveKind::Linear)), "{found:?}");
 }
 
-/// A look-alike of the MD995101S plate (2026-12-22): 94 x 51 x 16, centered on X, R20 corners at
+/// A look-alike of a shop plate (2026-12-22): 94 x 51 x 16, centered on X, R20 corners at
 /// the -X end, a Ø19 hole through at (-27, 0), every edge sharp, read back from a STEP whose
 /// stated uncertainty is `uncertainty` mm (the real one's is 0.01 mm: .0003937 in).
 fn plate_from_step(uncertainty: f64) -> solidcraft_doc::ModelBody {
@@ -4703,7 +4703,7 @@ fn through_step(b: &solidcraft_kernel::Body, uncertainty: f64) -> solidcraft_doc
 fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     use solidcraft_cam_toolpath::probe::ObstacleKind;
     // The kernel refuses a section within the body's tolerance of a face as one that does not
-    // close: the MD995101S plate's STEP states 0.01 mm, and every probe (its part read as
+    // close: a shop plate's STEP states 0.01 mm, and every probe (its part read as
     // prisms, 0.001 in from each end) and its inside contour (open sides read 0.001 up) were
     // refused (2026-12-22). Now they are read twice the tolerance in.
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
@@ -5703,7 +5703,7 @@ fn each_drawn_move_says_what_it_does_for_its_colour() {
 
 #[test]
 fn a_bore_round_an_open_slots_walls_comes_in_from_beside_the_stock() {
-    // George 2026-12-16 (2-10865's OP50 slot runs off the part's side): a 14 wide slot 5 deep
+    // George 2026-12-16 (the trial part's slot runs off the part's side): a 14 wide slot 5 deep
     // cut through the plate's front (x 44..58, y 0..12) bores round its three walls and out
     // through its mouth, entered from beside the stock (2 mm round the plate): the 10 mm end
     // mill's centre stays 5 in from the side walls and comes down past y = -2 - 5.

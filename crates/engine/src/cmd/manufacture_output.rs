@@ -954,7 +954,7 @@ fn finding_holds_of(
                 FindingKind::LeftUncut { why, lengths } | FindingKind::ProbeWarning { why, lengths } => {
                     format!("{op}: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
                 }
-                // Work the toolpath left undone, in the words the setup sheet uses (Paul's 2-10865
+                // Work the toolpath left undone, in the words the setup sheet uses (Paul's
                 // look-alike, 2026-12-19: a probe's left-out cycle read "a finding this version
                 // does not know").
                 FindingKind::ProbeCycleLeftOut { cycle, feature, why } => {
@@ -1331,7 +1331,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let r: SimulateParams = crate::schema::read(CMD, p)?;
     let setup = the_setup(CMD, s, &r.setup)?;
     let units = sheet_units(s, r.dual_units);
-    // Where Simulate's time goes, with MILLMOLD_STAGE_TIMES set (Bill, 2026-12-20: 102936's
+    // Where Simulate's time goes, with MILLMOLD_STAGE_TIMES set (Bill, 2026-12-20: a big part's
     // background check took 5 s with no stage line saying where).
     let mut clock = solidcraft_cam_surface::stage_times::Clock::new("simulate");
     (w.progress)(OutputStep::Toolpaths);

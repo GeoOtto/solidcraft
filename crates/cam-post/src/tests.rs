@@ -1803,7 +1803,7 @@ fn engraving_the_control_cannot_cut_is_refused_with_its_reason() {
 #[test]
 fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged_while_probing() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
-    // The shop's posted programs (trial part 2-10865, VF-2SS): the tool list gives each tool's
+    // The shop's posted programs (the trial part, VF-2SS): the tool list gives each tool's
     // lowest tip Z, a drill's tip angle, and the operation's name comes before M01 and M06; the
     // probe calls up the next tool after its G43, like every other tool.
     let mut t = probe_tools();
@@ -2011,7 +2011,7 @@ fn the_real_umcs_post_brake_codes_by_default() {
 
 #[test]
 fn every_haas_starts_from_the_shops_own_program_habits() {
-    // The shop's Haas programs (Fusion survey, 99 programs; trial part 2-10865 on the VF-2SS):
+    // The shop's Haas programs (Fusion survey, 99 programs; the trial part on the VF-2SS):
     // block numbers from N10 by 5, an optional stop before every tool change but the first, the
     // next tool called up after G43, and the table brought forward at the end.
     let machines: Vec<Machine> = solidcraft_cam_kinematics::haas_verticals()
@@ -2090,7 +2090,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
     }
 }
 
-/// The 2-10865 end-to-end trial: a toolpath names its operation by id (`op-8`), and the program
+/// The end-to-end trial: a toolpath names its operation by id (`op-8`), and the program
 /// must call it by the operation's name, as the shop's programs do (`(Face1)`), and so must the
 /// left-out comment, while the warning keeps the id for the caller to name.
 #[test]
@@ -2109,7 +2109,7 @@ fn the_program_calls_each_operation_by_its_name() {
     assert!(warnings.iter().any(|w| w.left_out && w.operation.as_deref() == Some("op-12")), "{warnings:?}");
 }
 
-/// Iggy, after the 2-10865 comparison: the shop's programs face at G187 P1. A facing operation
+/// Iggy, after a comparison with the shop's program: the shop's programs face at G187 P1. A facing operation
 /// is smoothed at `face` throughout, its finishing passes included; other operations keep P2/P3.
 #[test]
 fn a_facing_operation_is_smoothed_at_the_face_level() {
@@ -4177,7 +4177,7 @@ fn a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line() {
     assert!(warnings.is_empty() && !text.contains("OWN OFFSET"), "{warnings:?}");
 }
 
-/// The 2-10865 line-by-line diff: the shop sets G187 once per operation, P2 on the adaptive and
+/// The shop sets G187 once per operation, P2 on the adaptive and
 /// P3 on the contours, the bore and the chamfer, and never changes it inside an operation; a
 /// contour that leaves stock roughs. The strategies' own "last depth is finishing" mark is
 /// overruled for those operations, and a facing operation keeps its face level.
@@ -4218,7 +4218,7 @@ fn smoothing_is_set_once_per_operation_by_what_the_operation_does() {
     assert_eq!(levels(operation("op", Compensation::Computer).kind), ["G187 P1"]);
 }
 
-/// The 2-10865 line-by-line diff: the shop drills a row of holes in one cycle, the next hole by
+/// The shop drills a row of holes in one cycle, the next hole by
 /// its `X` alone (`G98 G81 X-0.75 ...`, `X0.75`, `G80`). A rapid between two holes of the same
 /// cycle at the level the cycle returns to (G98) is that `X Y` block; any other rapid still
 /// cancels the cycle first.
@@ -4256,7 +4256,7 @@ fn a_rapid_between_holes_of_one_cycle_is_the_cycles_next_xy() {
     );
 }
 
-/// The 2-10865 diff: between the two webs the toolpath rose to the same clearance twice, and the
+/// Between the two webs the toolpath rose to the same clearance twice, and the
 /// post wrote the same `G65 P9810` twice. A protected move to where the probe already is moves
 /// nothing and is not written.
 #[test]

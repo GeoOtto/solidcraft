@@ -597,7 +597,7 @@ fn centres_at(moves: &[Move], z: f64) -> Vec<Vec2> {
 fn a_slot_is_ramped_round_on_one_ring_at_the_tool_radius_and_cleared_to_its_walls() {
     use solidcraft_cam_toolpath::bore::wall_loops;
     use solidcraft_kernel::backend::Solidcore;
-    // 2-10865's OP50 slot in mm: 26.67 wide (1.05 in) with a 19.05 (0.75 in) end mill. The one
+    // The trial part's slot in mm: 26.67 wide (1.05 in) with a 19.05 (0.75 in) end mill. The one
     // ring runs 3.81 off the slot's middle (0.15 in), no wider slot fits a second ring inside.
     let tool = mill(19.05);
     let slot = slot_area(26.67, 40.0);
@@ -700,7 +700,7 @@ fn an_open_slot_is_entered_from_beside_the_stock_and_bored_out_through_its_mouth
     use solidcraft_cam_toolpath::bore::{OPEN_RUN_OUT, OpenSlot, open_slots};
     use solidcraft_kernel::backend::Solidcore;
     use solidcraft_math::prelude::*;
-    // 2-10865's OP50 slot in mm: 26.67 wide, open through the part's side at y = -12.7 and
+    // The trial part's slot in mm: 26.67 wide, open through the part's side at y = -12.7 and
     // round at y = 10.67; the stock's edge is 3.175 further out. The walls as the part's outline
     // runs (metal on their left): up the left side, round the end, down the right side.
     let (w, mouth_y, end_y) = (26.67, -12.7, 10.67);

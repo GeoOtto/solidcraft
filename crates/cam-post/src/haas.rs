@@ -2465,7 +2465,7 @@ impl<'a> Haas<'a> {
 
     /// `G65 P9810 X Y Z F`: a protected move (manual p. 5-2) to `p`, all three axes written.
     fn protected(&mut self, p: Vec3, feed: f64) {
-        // A move to where the probe already is moves nothing (2-10865: the toolpath rose to the
+        // A move to where the probe already is moves nothing (the trial part: the toolpath rose to the
         // same clearance twice between the two webs).
         if self.pos.is_some_and(|q| (q - p).len() <= 1.0e-6) {
             return;
@@ -3261,8 +3261,8 @@ pub(crate) const ANGLE_NOT_FIRST: &str =
     "the part's angle is probed after its X, Y or Z: probe the angle first, so the other probes measure the part as it sits";
 
 /// Whether a strategy's whole toolpath is smoothed as finishing (`Some(true)`) or roughing
-/// (`Some(false)`), the way the shop's programs set G187 once per operation (trial part
-/// 2-10865: P2 on the adaptive, P3 on the contours, the bore and the chamfer, a 3D pass that
+/// (`Some(false)`), the way the shop's programs set G187 once per operation (the trial
+/// part: P2 on the adaptive, P3 on the contours, the bore and the chamfer, a 3D pass that
 /// leaves stock P2 and the one after it P3). Clearing strategies rough; contours, bores,
 /// chamfers, engraving and 3D finishing finish unless they leave stock. `None` (facing, drilling,
 /// probing, threads and the rest): each section's own mark decides, as before.

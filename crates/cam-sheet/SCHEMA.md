@@ -1,7 +1,7 @@
 # SolidCraft setup sheet file, version 1
 
 `cam.post` writes this file into a `Setup sheet` folder beside the posted program, named like the
-program: `102936-1007-0010_OP50-1A.sheet.json` (the shop's program name, proshop-project #14),
+program: `123456-5007-0010_OP50-1A.sheet.json` (the shop's program name, proshop-project #14),
 or `OP50 26-1177.sheet.json` when the part is not known. It is data, not a layout: a shop's own
 tooling turns it into the sheet it prints or files. This page is for readers outside Rust; the types in `src/lib.rs`
 are the definition.
