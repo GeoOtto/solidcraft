@@ -148,6 +148,15 @@ pub(crate) struct Framed<'a> {
     pub(crate) frame: Frame,
 }
 
+/// `t` with its moves in its own frame and no more: what is asked of a solid brought into that frame
+/// ([`Framed`]). cam-sim follows a toolpath that has a work plane out of it, into the setup's
+/// coordinates, so a tilted one would be turned by its plane twice, and the tool looked for where it
+/// never goes.
+pub(crate) fn in_its_plane(t: &Toolpath) -> std::borrow::Cow<'_, Toolpath> {
+    use std::borrow::Cow;
+    if t.work_plane.is_none() { Cow::Borrowed(t) } else { Cow::Owned(Toolpath { work_plane: None, ..t.clone() }) }
+}
+
 fn v(a: [f64; 3]) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
 }
@@ -777,8 +786,8 @@ fn check_inner(
         let held = fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync));
         let answer = match threaded {
             // Only the flutes may be in the thread: the shank and holder see the part as modelled.
-            Some(cuts) => check_part_with_cuts(t, tool, part_now, cuts, held, &options, cancel),
-            None => check_part_on_cores(t, tool, Some(part_now), held, &options, cancel),
+            Some(cuts) => check_part_with_cuts(&in_its_plane(t), tool, part_now, cuts, held, &options, cancel),
+            None => check_part_on_cores(&in_its_plane(t), tool, Some(part_now), held, &options, cancel),
         };
         // Per operation in the app's log: where Simulate's time goes.
         if let Ok(r) = &answer {
@@ -1074,8 +1083,9 @@ fn ask_all(
     cancel: &dyn Fn() -> bool,
     out: &mut PartCheck,
 ) -> bool {
+    let t = in_its_plane(t);
     for (met, obstacle, to_design) in asks {
-        match check_part_on_cores(t, tool, None, Some(obstacle.as_ref()), options, cancel) {
+        match check_part_on_cores(&t, tool, None, Some(obstacle.as_ref()), options, cancel) {
             Ok(report) if report.cancelled => {
                 out.partly.push((op_id.to_string(), "the part check was stopped partway through this operation".into()));
                 out.cancelled = true;

@@ -1419,3 +1419,139 @@ fn a_stop_is_heard_while_the_bodies_are_read() {
     assert!(hearing(&cancel, read), "stopped by the third look, {:.1} s", began.elapsed().as_secs_f64());
     assert_eq!(hearing(&|| false, || 7), 7);
 }
+
+/// A block with a hole in its side, drilled 3+2 along the setup's X, on the UMC-750. `x` and `z` are
+/// the setup's axes in the design; `clamp` is a fixture's box in the setup.
+fn drilled_from_the_side((x, z): ([f64; 3], [f64; 3]), clamp: ([f64; 3], [f64; 3])) -> (crate::Session, String, String) {
+    use crate::cmd::manufacture_toolpath::Frame as Axes;
+    use solidcraft_doc::manufacture::model::Stock;
+    let origin = [7.0, -3.0, 11.0];
+    let axes = Axes::new(origin, x, z).unwrap();
+    let mut s = crate::Session::default();
+    let block = |s: &mut crate::Session, name: &str, (lo, hi): ([f64; 3], [f64; 3])| {
+        let (a, b) = (axes.point_out(lo), axes.point_out(hi));
+        let corner: [f64; 3] = std::array::from_fn(|k| a[k].min(b[k]));
+        let size: [f64; 3] = std::array::from_fn(|k| (a[k] - b[k]).abs());
+        run(
+            s,
+            "solid.box",
+            json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new", "body_name": name}),
+        );
+    };
+    block(&mut s, "Part", ([0.0, 0.0, 0.0], [20.0, 60.0, 40.0]));
+    let hole = json!({"radius": 5, "height": 12, "base": axes.point_out([20.0, 30.0, 20.0]), "axis": axes.dir_out([-1.0, 0.0, 0.0]), "operation": "cut", "targets": ["Part"]});
+    run(&mut s, "solid.cylinder", hole);
+    block(&mut s, "Clamp", clamp);
+    let mut drill = end_mill("T1");
+    drill["kind"] = json!("drill");
+    drill["tip_angle"] = json!(118.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [drill]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "fixture_bodies": ["Clamp"]}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+    let umc = solidcraft_cam_kinematics::umc_750();
+    m.setups[0].machine = Some(umc.id.clone());
+    m.machines.push(umc);
+    (m.setups[0].wcs.origin, m.setups[0].wcs.x_axis, m.setups[0].wcs.z_axis) = (origin, x, z);
+    m.setups[0].stock = Stock::Box { min: [0.0, 0.0, 0.0], max: [20.0, 60.0, 40.0], tenon: None };
+    let wall = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
+    let drilled = json!({"strategy": "drill", "holes": [wall], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "positional", "origin": [20.0, 30.0, 20.0], "x_axis": [0.0, 1.0, 0.0], "z_axis": [1.0, 0.0, 0.0], "strategy": drilled}),
+    );
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    (s, setup, op)
+}
+
+/// A tilted tool is looked for where it is, whichever way the setup's zero is turned in the design:
+/// one drill, clear of a clamp under it or through one in front of the hole, is told the same.
+#[test]
+fn a_tilted_tool_meets_the_same_things_however_the_setups_zero_is_turned() {
+    use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
+    use super::super::manufacture_toolpath_edit::tests::moves_of;
+    let zeros = [
+        ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+        ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
+    ];
+    let under = ([-30.0, -30.0, -50.0], [200.0, 90.0, -10.0]);
+    let in_front = ([30.0, 20.0, 10.0], [45.0, 40.0, 30.0]);
+    // A tool along the setup's X at Y -10, `height` over its zero, down to just off the block.
+    let along_x = |op: &str, height: f64| {
+        let moves = [200.0, 2.0, 200.0].map(|out| mv(MoveKind::Rapid, [-40.0, height - 20.0, out])).to_vec();
+        let work_plane = Some(([20.0, 30.0, 20.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        Arc::new(Toolpath { moves, work_plane, ..(*through_the_plate(op, 0.0)).clone() })
+    };
+    let on_fixture = |c: &PartCheck| c.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).cloned().collect::<Vec<_>>();
+    let mut told: Option<(serde_json::Value, serde_json::Value)> = None;
+    for zero in zeros {
+        let simulated = |clamp| {
+            let (mut s, setup, _) = drilled_from_the_side(zero, clamp);
+            let mut said = run(&mut s, "cam.simulate", json!({"setup": setup}));
+            // Where it is in the design does differ; where it is in the setup must not.
+            for issue in said["issues"].as_array_mut().unwrap() {
+                issue.as_object_mut().unwrap().remove("design_at");
+                for k in issue["at"].as_array_mut().into_iter().flatten() {
+                    *k = json!((k.as_f64().unwrap() * 100.0).round() / 100.0 + 0.0);
+                }
+            }
+            json!([said["issues"], said["unchecked"], said["alerts"]])
+        };
+        let (clear, hit) = (simulated(under), simulated(in_front));
+        let fixtures = |v: &serde_json::Value| v[0].as_array().unwrap().iter().filter(|i| i["kind"] == "fixture").count();
+        assert!(fixtures(&clear) == 0 && fixtures(&hit) > 0, "{zero:?}: {clear}\n{hit}");
+        let (was_clear, was_hit) = told.get_or_insert_with(|| (clear.clone(), hit.clone()));
+        assert_eq!((&clear, &hit), (&*was_clear, &*was_hit), "{zero:?}");
+
+        // A library vise, its jaws' tops 90 over the zero, and a clamp in the design as tall.
+        let dir = folder();
+        let def = vise(&write_vise(dir.path()));
+        let (mut s, setup, op) = drilled_from_the_side(zero, ([-60.0, -20.0, 0.0], [60.0, 0.0, 90.0]));
+        for library in [false, true] {
+            if library {
+                s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+                let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+                m.setups[0].fixture_bodies.clear();
+                m.setups[0].workholding = vec![FixtureUse {
+                    id: String::new(),
+                    def: def.clone(),
+                    config: plain(),
+                    at: Some(Frame::IDENTITY),
+                    offset: None,
+                }];
+            }
+            // In the body of the vise or the clamp at 30, over both at 110.
+            let (low, high) = (30.0, 110.0);
+            let at = |height| coarse(&s, &setup, &[(op.clone(), along_x(&op, height))], &never);
+            let hits = on_fixture(&at(low));
+            assert!(hits.iter().any(|h| h.move_index == 1), "{zero:?}, library {library}: {hits:?}");
+            let over = at(high);
+            assert!(over.unchecked.is_empty() && on_fixture(&over).is_empty(), "{zero:?}, library {library}: {over:?}");
+        }
+
+        // Into the block beside its hole, a gouge where the tool is; past the block, nothing.
+        Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding.clear();
+        let axes = crate::cmd::manufacture_toolpath::Frame::of_wcs(&s.doc.manufacture.setups[0].wcs).unwrap();
+        let into = |across: f64| {
+            let moves = vec![mv(MoveKind::Rapid, [across, 0.0, 50.0]), mv(MoveKind::Linear, [across, 0.0, -10.0])];
+            let work_plane = along_x(&op, 0.0).work_plane;
+            Arc::new(Toolpath { moves, work_plane, ..(*through_the_plate(&op, 0.0)).clone() })
+        };
+        let gouged = coarse(&s, &setup, &[(op.clone(), into(20.0))], &never);
+        let gouge = gouged.hits.iter().find(|h| matches!(h.kind, EventKind::Gouge)).unwrap_or_else(|| panic!("{zero:?}: {gouged:?}"));
+        let at = axes.point_in([gouge.at.x, gouge.at.y, gouge.at.z]);
+        assert!(at[0] < 20.0 && at[0] > 0.0 && (at[1] - 50.0).abs() < 1e-6 && (at[2] - 20.0).abs() < 1e-6, "{zero:?}: {at:?}");
+        let past = coarse(&s, &setup, &[(op.clone(), into(50.0))], &never);
+        assert!(past.unchecked.is_empty() && past.hits.is_empty(), "{zero:?}: {past:?}");
+
+        // A picked move of the drill reads the hole's wall, which it touches all round.
+        let i = moves_of(&mut s, &op).iter().position(|m| !m.kind.is_marker() && !matches!(m.kind, MoveKind::Rapid)).unwrap();
+        let read = run(&mut s, "cam.toolpath.inspect", json!({"operation": op, "move": i}));
+        assert!(read["part"]["clearance"].as_f64().is_some_and(|c| c.abs() < 0.1), "{zero:?}: {read}");
+    }
+}

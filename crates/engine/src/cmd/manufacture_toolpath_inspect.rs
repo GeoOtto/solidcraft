@@ -219,7 +219,8 @@ fn clearance_of(bodies: Vec<Body>, frame: Frame, op: &Operation, tool: &Tool, t:
         }
         other => other,
     };
-    let one = Toolpath { moves: vec![m.clone()], findings: Vec::new(), ..t.clone() };
+    // In its own frame, as `framed` is: with its work plane the check would turn it by it once more.
+    let one = Toolpath { moves: vec![m.clone()], findings: Vec::new(), work_plane: None, ..t.clone() };
     let options = PartCheckOptions { start: before, ..options };
     let report = check_part(&one, tool, Some(&placed as &dyn Obstacle), None, &options).map_err(|e| e.to_string())?;
     // A move the check could not follow, or where the part could not answer, has no clearance
