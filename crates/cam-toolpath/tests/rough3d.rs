@@ -2431,6 +2431,38 @@ fn a_floor_left_high_is_found_from_the_moves() {
     assert!(left(&s, &got.moves, s.top, true).is_some());
 }
 
+/// More heights that only the cutter alone can stand at, the holder being over a wall beside them,
+/// than are looked at: the floor the whole tool has room on, met after them, is still found.
+#[test]
+fn a_floor_left_high_is_found_past_many_that_only_the_cutter_reaches() {
+    use solidcraft_cam_toolpath::floor_left::floor_left;
+    struct Block;
+    impl Remaining for Block {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(vec![square(100.0)])
+        }
+        fn top(&self) -> Option<f64> {
+            Some(14.0)
+        }
+    }
+    let block = |x: [f64; 2], y: [f64; 2], z: f64| ok(solidcraft_kernel::box_solid(Vec3::new(x[0], y[0], -1.0), Vec3::new(x[1], y[1], z)));
+    let mut blocks = vec![block([-10.0, -2.0], [0.0, 40.0], 12.0), block([0.0, 36.0], [32.0, 40.0], 8.5)];
+    for k in 0..72 {
+        let (x, y) = (4.0 * f64::from(k % 9), 4.0 * f64::from(k / 9));
+        blocks.push(block([x, x + 4.0], [y, y + 4.0], 0.1 * f64::from(k)));
+    }
+    let part = facets_of(&blocks.iter().collect::<Vec<_>>(), 0.01);
+    let mut stack = Stack::of(&flat_tool(2.0), 0.0).unwrap();
+    stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(40.0, 4.0, solidcraft_cam_surface::Part::Holder));
+    let s = Rough3d { top: 14.0, bottom: 0.0, ..settings() };
+    let at = [[0.0, 0.0], [36.0, 0.0], [36.0, 40.0], [0.0, 40.0]].map(|p: [f64; 2]| Vec2::new(p[0], p[1]));
+    let area = Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: at[k], b: at[(k + 1) % 4] }).collect() }, holes: vec![] };
+    let over = [solidcraft_cam_model::Move::rapid([18.0, 20.0, 14.0])];
+    let f = floor_left(&K, &part, &stack, 1.0, &[area], &Block, &s, true, &over, Stop::NEVER);
+    let f = f.unwrap().expect("the floor beside them is left high");
+    assert!((f.at[2] - 8.5).abs() < 0.02, "{f:?}");
+}
+
 /// A slot drilled at both ends first: the roughing comes down a drilled hole it fits in, not
 /// into solid stock in the middle of the slot (2026-12-22).
 #[test]

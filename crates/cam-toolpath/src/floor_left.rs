@@ -118,7 +118,20 @@ pub fn floor_left<K: Regions>(
         let at = |i: usize, n: usize, a: f64, b: f64| a + (b - a) * (i as f64 + 0.5) / n as f64;
         Vec2::new(at(cell % nx, nx, lo[0], hi[0]), at(cell / nx, ny, lo[1], hi[1]))
     };
-    let heights = solidcraft_cam_par::try_map(nx * ny, |cell| may_stand(place(cell)))?;
+    let mut heights = solidcraft_cam_par::try_map(nx * ny, |cell| may_stand(place(cell)))?;
+    let mut apart: Vec<f64> = Vec::new();
+    for z in heights.iter().flatten() {
+        if apart.len() <= MOST_FLOORS && apart.iter().all(|h| (h - z).abs() > LEVEL) {
+            apart.push(*z);
+        }
+    }
+    // More of them than are read: none that only the cutter alone can stand at takes a floor's place.
+    if apart.len() > MOST_FLOORS {
+        heights = solidcraft_cam_par::try_map(nx * ny, |cell| match heights.get(cell) {
+            Some(Some(_)) => stands(place(cell)),
+            _ => Ok(None),
+        })?;
+    }
     for (cell, z) in heights.into_iter().enumerate() {
         let Some(z) = z else { continue };
         let p = place(cell);
