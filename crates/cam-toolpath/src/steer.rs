@@ -1557,22 +1557,33 @@ impl<'a, K: Regions> Level<'a, K> {
 
     /// Whether more than a crumb (or that `share` of one) stands within reach of a tool in square `k`.
     fn much_by(&self, k: usize, share: f64) -> bool {
-        (self.stock_by(k) * STOCK_APART * STOCK_APART) as f64 * self.sq.size * self.sq.size > share * self.crumb
+        self.stock_by(k) > self.few(share)
+    }
+
+    /// The most places [`Level::stock_by`] may count for no more than that `share` of a crumb.
+    fn few(&self, share: f64) -> usize {
+        (share * self.crumb / ((STOCK_APART * STOCK_APART) as f64 * self.sq.size * self.sq.size)) as usize
     }
 
     /// Which of the squares `run` has most stock by it ([`Level::stock_by`]), the first of those that
-    /// have as much. Only the squares that may still have most are looked at again.
-    fn most_stock(&mut self, run: &[usize]) -> Option<usize> {
+    /// have as much. Only the squares that may still have most are looked at again, and none that has no
+    /// more than `least` ([`Level::few`]).
+    fn most_stock(&mut self, run: &[usize], least: usize) -> Option<usize> {
         const AT_ONCE: usize = 32;
         let most_of = |by: &std::collections::HashMap<usize, (usize, u32)>, i: usize| by.get(&run[i]).map_or(usize::MAX, |b| b.0);
         let mut order: Vec<usize> = (0..run.len()).collect();
-        order.sort_by_key(|i| (Reverse(most_of(&self.by, *i)), *i));
+        order.sort_by_cached_key(|i| (Reverse(most_of(&self.by, *i)), *i));
         let new = order.iter().take_while(|i| most_of(&self.by, **i) == usize::MAX).count();
         let mut most: Option<(usize, usize)> = None;
         let mut next = 0;
         while next < order.len() {
             let these = &order[next..order.len().min(next.max(new) + AT_ONCE)];
-            if most.is_some_and(|m| these.first().is_some_and(|i| most_of(&self.by, *i) < m.0)) {
+            // The rest have less, or as much and come later in `run`.
+            let done = |i: usize| {
+                let n = most_of(&self.by, i);
+                n <= least && least > 0 || most.is_some_and(|m| n < m.0 || n == m.0 && i > m.1)
+            };
+            if these.first().is_some_and(|i| done(*i)) {
                 break;
             }
             next += these.len();
@@ -1614,7 +1625,7 @@ impl<'a, K: Regions> Level<'a, K> {
             out.extend(run.iter().filter(|f| f.2).map(|f| (f.0, f.1)));
             if out.len() == before {
                 // Not at a corner of the stock, which a pass would go straight over.
-                let most = self.most_stock(&run.iter().map(|f| f.0).collect::<Vec<_>>());
+                let most = self.most_stock(&run.iter().map(|f| f.0).collect::<Vec<_>>(), 0);
                 out.extend(most.map(|i| (run[i].0, run[i].1)));
             }
             // Tried in vain: where most stock lies farther along, more than a crumb of it.
@@ -1622,10 +1633,9 @@ impl<'a, K: Regions> Level<'a, K> {
                 let far = |k: usize, d: f64| tried.iter().all(|t| self.sq.at(*t).dist(self.sq.at(k)) >= d);
                 if out[before..].iter().all(|s| !far(s.0, 2.5 * self.sq.size)) {
                     let run: Vec<_> = run.iter().filter(|f| far(f.0, self.r)).collect();
-                    let most = self.most_stock(&run.iter().map(|f| f.0).collect::<Vec<_>>());
-                    out.extend(
-                        most.map(|i| (run[i].0, run[i].1)).filter(|s| self.much_by(s.0, (0.25_f64).max(ELSEWHERE * self.r * self.r / self.crumb))),
-                    );
+                    let share = (0.25_f64).max(ELSEWHERE * self.r * self.r / self.crumb);
+                    let most = self.most_stock(&run.iter().map(|f| f.0).collect::<Vec<_>>(), self.few(share));
+                    out.extend(most.map(|i| (run[i].0, run[i].1)).filter(|s| self.much_by(s.0, share)));
                 }
             }
         }
@@ -3328,7 +3338,7 @@ mod tests {
                 level.keep_in(&area, 0.0);
             }
             level.asked += 1;
-            let most = level.most_stock(&run);
+            let most = level.most_stock(&run, 0);
             let kept = std::mem::take(&mut level.by);
             remembered += kept.values().filter(|b| b.1 < level.asked).count();
             let each: Vec<usize> = run.iter().map(|k| level.stock_by(*k)).collect();
