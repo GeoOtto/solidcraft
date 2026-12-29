@@ -40,7 +40,7 @@ use egui::{Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
 use serde_json::json;
 use solidcraft_engine::SectionPlane;
 use solidcraft_engine::doc::manufacture_print::{LaidText, PrintAnnotation, PrintRecord, PrintRow};
-use solidcraft_engine::geom::Vec3Geom as _;
+use solidcraft_engine::geom::{Vec2Geom as _, Vec3Geom as _};
 use solidcraft_kernel::affine::{loop_distance, loop_holds, loop_signed_area};
 use solidcraft_theme::Tokens;
 
@@ -317,6 +317,24 @@ pub(crate) fn picture_shows(app: &SolveApp, canvas: u64) -> Option<Shows> {
 /// Whether only the words left over of a laid view show.
 pub(crate) fn words_only(app: &SolveApp, canvas: u64) -> bool {
     with_known(app, |k| k.texts.contains_key(&canvas)).unwrap_or(false)
+}
+
+/// Whether the picture of a laid view, its corners bottom left, bottom right, top right, top left,
+/// can be read from where the view is seen: not from behind, where all of it is backward, nor its
+/// leftover words upside down. Any other canvas always shows.
+pub(crate) fn picture_reads(app: &SolveApp, canvas: u64, corners: [Vec3; 4]) -> bool {
+    if !app.session.doc.manufacture.prints.iter().flat_map(|r| &r.laid).any(|v| v.canvas == canvas) {
+        return true;
+    }
+    callout_place::seen_from_front(callout_place::front(corners), -app.cam.back()) && !(words_only(app, canvas) && upside_down(&app.cam, corners))
+}
+
+/// Whether words set along a box with these corners read upside down on the screen.
+fn upside_down(cam: &solidcraft_viewport::Camera, [bl, br, _, tl]: [Vec3; 4]) -> bool {
+    let (across, up, _) = cam.basis();
+    let step = |v: Vec3| Vec2::new(v.dot(across), -v.dot(up));
+    let right = step(br - bl);
+    flat_text::readable(right, step(bl - tl)).0.dot(right) < 0.0
 }
 
 /// A section's picture with the distances that don't run along the tool taken out; none when there
@@ -650,10 +668,14 @@ fn on_view(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, v: &
     }
     // As its text reads: its box, from the text's start to its end and down to the next line.
     let read = if v.upright { [br, tr, tl, bl] } else { [bl, br, tr, tl] };
-    let [below, _, end, start] = read;
-    let high = (below - start).length() / v.lines;
-    if high.min((end - start).length()) < LEAST_TEXT {
+    let (wide, high) = wide_high(&read);
+    let high = high / v.lines;
+    if high.min(wide) < LEAST_TEXT {
         return None;
+    }
+    // Its picture is put away while its words would stand on their heads: they are written instead.
+    if words_only(app, v.canvas) && upside_down(&proj.cam, v.corners.map(Vec3::from)) {
+        return Some(flat_text::padded(words(painter, dim, &read, v.lines, ink), 0.0, 2.0).map(seen));
     }
     let read = plain(&read);
     let mut foot = 0.0;
@@ -670,6 +692,39 @@ fn on_view(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, v: &
     }
     // Corners as the print reads: bottom left, bottom right, top right, top left.
     Some(flat_text::padded(read, foot, 2.0).map(seen))
+}
+
+/// How wide and high a box as its text reads is on the screen.
+fn wide_high([below, _, end, start]: &[Pos2; 4]) -> (f32, f32) {
+    ((*end - *start).length(), (*below - *start).length())
+}
+
+/// A callout's words filling the box `read` they had on the print, on `lines` lines, its size in
+/// the other unit under them, turned to read from where the view is seen; the box they take.
+fn words(painter: &egui::Painter, dim: &Dim, read: &[Pos2; 4], lines: f32, ink: Color32) -> [Vec2; 4] {
+    let (wide, high) = wide_high(read);
+    let font = FontId::proportional(type_size(high / lines));
+    let whole = painter.layout_no_wrap(dim.text.clone(), font.clone(), ink);
+    let lines = lines.max(1.0);
+    let galley = if lines > 1.0 { painter.layout(dim.text.clone(), font.clone(), ink, whole.size().x / lines * 1.25) } else { whole };
+    let scale = (high / galley.size().y.max(1.0) * 1.15).min(wide / galley.size().x.max(1.0) * 1.1);
+    let start = read[3];
+    let read = plain(read);
+    let (right, down) = flat_text::box_steps(read, read[0]);
+    let (right, down) = flat_text::readable(right * f64::from(scale), down * f64::from(scale));
+    let (r, d) = (seen(right).to_vec2(), seen(down).to_vec2());
+    let centre = start + (seen(read[1]) - start) * 0.5;
+    print_look::text(painter, &galley, centre, r, d, ink, 1.0);
+    let (mut reach, mut foot) = (galley.size().x, 0.0);
+    if let Some(other) = &dim.other {
+        let galley_other = painter.layout_no_wrap(other.clone(), font, ink);
+        let (tall, other_tall) = (galley.size().y, galley_other.size().y);
+        let under = (tall + other_tall) * 0.5;
+        print_look::text(painter, &galley_other, centre + d * under, r, d, ink, 1.0);
+        reach = reach.max(galley_other.size().x);
+        foot = other_tall * scale;
+    }
+    flat_text::grown(read, f64::from(reach * scale), down, f64::from(foot))
 }
 
 /// A callout drawn on the face it is for: its text, lines and arrows, and its corners on screen as
@@ -690,34 +745,12 @@ fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, at_p
     }
     // As the callout reads: bottom left, bottom right, top right, top left.
     let read = on_screen(sheet.read(view.upright))?;
-    let [below, _, end, start] = read;
-    let (wide, high) = ((end - start).length(), (below - start).length());
+    let (wide, high) = wide_high(&read);
     let line_high = high / view.lines;
     if line_high.min(wide) < LEAST_TEXT || !(sight.shows(proj, dim.key, at_place, p) || (sheet.toward().dot(view.out()) > 0.0 && sight.inside(dim))) {
         return None;
     }
-    // Its words, filling the box they had on the print, its size in the other unit under them.
-    let font = FontId::proportional(type_size(line_high));
-    let whole = painter.layout_no_wrap(dim.text.clone(), font.clone(), ink);
-    let lines = view.lines.max(1.0);
-    let galley = if lines > 1.0 { painter.layout(dim.text.clone(), font.clone(), ink, whole.size().x / lines * 1.25) } else { whole };
-    let scale = (high / galley.size().y.max(1.0) * 1.15).min(wide / galley.size().x.max(1.0) * 1.1);
-    let read = plain(&read);
-    let (right, down) = flat_text::box_steps(read, read[0]);
-    let (right, down) = flat_text::readable(right * f64::from(scale), down * f64::from(scale));
-    let (r, d) = (seen(right).to_vec2(), seen(down).to_vec2());
-    let centre = start + (seen(read[1]) - start) * 0.5;
-    print_look::text(painter, &galley, centre, r, d, ink, 1.0);
-    let (mut reach, mut foot) = (galley.size().x, 0.0);
-    if let Some(other) = &dim.other {
-        let galley_other = painter.layout_no_wrap(other.clone(), font, ink);
-        let (tall, other_tall) = (galley.size().y, galley_other.size().y);
-        let under = (tall + other_tall) * 0.5;
-        print_look::text(painter, &galley_other, centre + d * under, r, d, ink, 1.0);
-        reach = reach.max(galley_other.size().x);
-        foot = other_tall * scale;
-    }
-    let taken = flat_text::grown(read, f64::from(reach * scale), down, f64::from(foot));
+    let taken = words(painter, dim, &read, view.lines, ink);
     let width = (line_high * 0.09).clamp(0.9, 1.6);
     for l in &p.lines {
         let points: Vec<Vec2> = l.iter().filter_map(|c| at(Vec3::from(*c))).map(plain_point).collect();

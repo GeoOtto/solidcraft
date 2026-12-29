@@ -408,3 +408,52 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
     assert_eq!(clicked(), Some(((1, 24), None)));
     KNOWN.with(|k| *k.borrow_mut() = None);
 }
+
+/// A view laid over the part is a picture: from behind all of it is backward and turned round its
+/// words stand on their heads, so it is put away there, and what it alone showed is written
+/// the right way up.
+#[test]
+fn a_prints_picture_never_shows_backward_nor_its_words_upside_down() {
+    let _one = one_at_a_time();
+    let (mut h, plane, folder) = plate_with_print("reads");
+    ask(Ask::Lay { plane });
+    manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
+    h.frames(1);
+    settle(&mut h);
+    h.frames(2);
+    let laid: Vec<u64> = h.app.session.doc.manufacture.prints[0].laid.iter().map(|v| v.canvas).collect();
+    let canvas = |app: &SolveApp| crate::ref_images::gpu_images(app).len();
+    let view = known(&h.app, |k| k.dims.iter().find_map(|d| d.on_view.as_ref().map(|v| (v.canvas, v.corners.map(Vec3::from))))).unwrap();
+    let front = callout_place::front(view.1).normalized().unwrap();
+    // Looked at from its front, the print's own up at the top of the screen; then turned.
+    let look = |h: &mut crate::scenario::Harness, from: Vec3, roll: f64| {
+        h.app.cam.yaw = 0.0;
+        h.app.cam.pitch = 0.0;
+        h.app.cam.roll = 0.0;
+        // The camera whose back is nearest `from`, of the ways square to the model.
+        let half = std::f64::consts::FRAC_PI_2;
+        let ways = (0..4).flat_map(|y| (-1..=1).map(move |p| (f64::from(y) * half, f64::from(p) * half)));
+        let back = |(yaw, pitch): (f64, f64)| solidcraft_viewport::Camera { yaw, pitch, ..h.app.cam.clone() }.back();
+        let (yaw, pitch) = ways.max_by(|a, b| back(*a).dot(from).total_cmp(&back(*b).dot(from))).unwrap();
+        (h.app.cam.yaw, h.app.cam.pitch) = (yaw, pitch);
+        let (across, up, _) = h.app.cam.basis();
+        let own = view.1[1] - view.1[0];
+        // Rolled until the print's right runs across the screen.
+        h.app.cam.roll = own.dot(up).atan2(own.dot(across)) + roll;
+    };
+    look(&mut h, front, 0.0);
+    assert!(!upside_down(&h.app.cam, view.1));
+    assert!(picture_reads(&h.app, view.0, view.1), "from its front, the right way up");
+    let upright = canvas(&h.app);
+    assert!(upright > 0);
+    look(&mut h, front, std::f64::consts::PI);
+    assert!(upside_down(&h.app.cam, view.1));
+    // A picture of leftover words alone goes; the callout is written there instead.
+    assert_eq!(picture_reads(&h.app, view.0, view.1), !words_only(&h.app, view.0));
+    look(&mut h, front * -1.0, 0.0);
+    assert!(laid.contains(&view.0) && !picture_reads(&h.app, view.0, view.1), "backward from behind");
+    // Any other canvas shows from everywhere.
+    assert!(picture_reads(&h.app, u64::MAX, view.1));
+    manufacture_print_rows::close(&mut h.app);
+    let _ = std::fs::remove_dir_all(folder);
+}
