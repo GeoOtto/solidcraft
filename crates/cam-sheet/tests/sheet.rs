@@ -424,6 +424,7 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 sides: vec![],
                 spring_pass: false,
                 full_passes: false,
+                silhouette: None,
             },
         ),
         op(

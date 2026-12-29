@@ -292,6 +292,7 @@ fn contour_hears_stop() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     both("contour outside", st(Side::Outside, 20), &mill(), &of_regions());
     both("contour inside", st(Side::Inside, 20), &mill(), &of_regions());
@@ -448,6 +449,7 @@ fn a_stop_is_heard_while_the_outlines_of_another_body_are_grown() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     longest_wait("contour beside a body of many outlines", strategy, &mill(), &geometry, false);
 }

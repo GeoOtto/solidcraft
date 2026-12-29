@@ -2077,6 +2077,7 @@ pub(super) fn rebuild(
                 open_chain,
                 sides,
                 full_passes,
+                silhouette: None,
             }
         }
         RebuildKind::Pocket2d | RebuildKind::Adaptive2d => {

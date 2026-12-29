@@ -312,6 +312,7 @@ fn contour_pass_counts_read_one_and_none_from_older_files_and_round_trip() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
@@ -437,6 +438,7 @@ fn a_contour_entry_reads_none_from_older_files_and_is_left_out_when_none() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&picked).unwrap()).unwrap(), picked);
 }

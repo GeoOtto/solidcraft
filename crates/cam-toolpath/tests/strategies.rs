@@ -402,6 +402,7 @@ fn a_contour_cuts_each_loop_on_its_own_side() {
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         }
     };
     let make = |s: Strategy, comp: Compensation, g: &Geometry| generate(&K, &setup(), &comp_op(s, comp), &tool(), g).unwrap();
@@ -465,6 +466,7 @@ fn a_boss_cut_from_outside_in_a_pocket_cut_from_inside_keeps_its_passes_in_the_p
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         let round = Geometry { regions: vec![boss(x)], top: Some(0.0), ..Default::default() };
         let group = |side, geometry| SideGroup { side, geometry, body: "Part".into() };
@@ -592,6 +594,7 @@ fn one_pass_contour(bottom: f64, stepdown: f64, lead: f64, side: Side) -> Strate
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     }
 }
 
@@ -6232,6 +6235,7 @@ fn a_contour_inside_a_slot_open_at_both_ends_runs_the_walls_out_past_the_stock()
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
     };
@@ -6306,6 +6310,7 @@ fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let r = tool().diameter / 2.0;
@@ -6344,6 +6349,7 @@ fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let f = Feeds::of(&op(one.clone()), &tool()).unwrap();
     let plain =
@@ -6369,6 +6375,7 @@ fn contour_passes_that_cannot_fit_or_leave_stock_standing_are_named() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     // Inside a 40 square with a 10 mm tool and no radial stock, nine passes 2 apart: the
     // outermost (16 from the edge, centres 21 in) has no room and is dropped with one finding;
@@ -6417,6 +6424,7 @@ fn a_finish_lead_follows_the_roughings_or_fits_in_what_it_cleared() {
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
     };
@@ -6505,6 +6513,7 @@ fn tabbed(passes: Passes, tabs: Tabs) -> Strategy {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     }
 }
 
@@ -6557,6 +6566,7 @@ fn ramped_tabs_climb_at_45_degrees_and_a_tab_at_the_way_in_is_left_out_and_named
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         }),
         &tool,
         &geo,
@@ -6624,6 +6634,7 @@ fn a_finish_pass_lifts_over_the_tabs_too() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let start = tp.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
@@ -6648,6 +6659,7 @@ fn far_tall_and_crowded_tabs_are_named_and_a_left_out_tab_is_cut_by_no_pass() {
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
     };
@@ -6683,6 +6695,7 @@ fn far_tall_and_crowded_tabs_are_named_and_a_left_out_tab_is_cut_by_no_pass() {
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
     };
@@ -7235,6 +7248,7 @@ fn contour_in_vise(p: Passes) -> Toolpath {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&vise_jaws()), Stop::NEVER).unwrap()
 }
@@ -7310,6 +7324,7 @@ fn a_contour_trimmed_to_its_stock_among_jaws_and_tabs_leaves_only_what_full_laps
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let stock = Slab(vec![region(rect(-1.0, -1.0, 49.0, 41.0), vec![])]);
     let made = |rem: Option<&dyn solidcraft_cam_toolpath::remaining::Remaining>| {
@@ -7373,6 +7388,7 @@ fn a_contour_pass_that_only_goes_near_the_stocks_corners_is_left_out_and_one_tha
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         generate_with(&K, &setup(), &op(s), &tool(), &geo, stock, None, Stop::NEVER).unwrap()
     };
@@ -7430,6 +7446,7 @@ fn a_contour_pass_that_only_touches_what_the_stocks_reader_adds_is_left_out() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let made = |stock: &dyn solidcraft_cam_toolpath::remaining::Remaining| {
         generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, Some(stock), None, Stop::NEVER).unwrap().moves
@@ -7458,6 +7475,7 @@ fn the_last_roughing_pass_before_a_finish_is_cut_where_stock_may_stand() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let out = 0.254 + 0.508;
     let shown = SkinnedSlab(vec![region(rect(-out, -out, 60.0 + out, 40.0 + out), vec![])], 0.4);
@@ -7484,6 +7502,7 @@ fn deep_contour(deep: f64, stepdown: f64, finish_passes: u32, with: impl Fn(&mut
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let mut t = tool();
     with(&mut t);
@@ -7587,6 +7606,7 @@ fn between_two_depths(ramp: Option<f64>, chain: bool, fixtures: Option<&Boxes>) 
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let geo = if chain {
         let front = vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(60.0, 0.0) }];
@@ -7691,6 +7711,7 @@ fn a_contour_plunging_back_in_by_a_clamp_corner_keeps_the_whole_column_clear() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
@@ -7831,6 +7852,7 @@ fn picked(passes: Passes, side: Side, entry: [f64; 3]) -> Strategy {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     }
 }
 
@@ -9519,6 +9541,7 @@ fn contour_outside(p: Passes) -> Strategy {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     }
 }
 
@@ -10574,6 +10597,7 @@ fn a_descent_rapids_down_over_floor_already_cut_and_never_into_stock() {
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let tabs = Tabs { placement: TabPlacement::Even { count: 3 }, width: 6.0, height: 6.0, ramp: false };
     let adaptive = |from_outside| Strategy::Adaptive2d {
@@ -10646,6 +10670,7 @@ fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         let moves = generate(&K, &setup(), &op(s), t, &geo).unwrap().moves;
         moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 0.0).count()
@@ -10977,6 +11002,7 @@ fn a_contour_helix_that_goes_all_the_way_round_cuts_at_the_cutting_feed() {
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         let tp = generate(&K, &setup(), &op(s), &tool(), &part).unwrap();
         // How far it runs along the wall slower than the cutting feed of 1000, and the fastest it
@@ -11367,6 +11393,7 @@ mod open_chains {
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         let made = |open: Vec<OpenChain>, openings: Vec<Region2>| {
             let geo = Geometry { open_chains: open, openings, ..Default::default() };
@@ -11470,6 +11497,7 @@ mod open_chains {
                 sides: vec![],
                 spring_pass: false,
                 full_passes: false,
+                silhouette: None,
             };
             // The outline stands well behind the run along Y 0.
             let regions = vec![region(rect(20.0, 100.0, 80.0, 140.0), vec![])];
@@ -11541,6 +11569,7 @@ mod open_chains {
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         let regions = bosses.iter().map(|(a, b)| region(rect(*a, 30.0, *b, 40.0), vec![])).collect();
         let geo = Geometry { open_chains: vec![front(true, false)], regions, ..Default::default() };
@@ -12637,6 +12666,7 @@ fn no_fast_way_up_or_down_goes_through_the_foot_a_corner_radius_leaves_on_the_wa
         sides: vec![],
         spring_pass: false,
         full_passes: false,
+        silhouette: None,
     };
     let inside = || vec![region(rect(10.0, 8.0, 90.0, 42.0), vec![])];
     let post = || vec![region(rect(20.0, 15.0, 80.0, 35.0), vec![])];
@@ -12783,6 +12813,7 @@ fn an_open_contour_cut_both_ways_comes_back_along_every_other_pass_and_stays_dow
             sides: vec![],
             spring_pass: false,
             full_passes: true,
+            silhouette: None,
         };
         let block = region(rect(0.0, 0.0, 60.0, 40.0), vec![]);
         let open = solidcraft_cam_toolpath::open_chain::OpenChain { area: block, chain: front.clone(), outside_area: true, on: false };

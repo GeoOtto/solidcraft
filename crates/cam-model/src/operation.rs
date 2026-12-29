@@ -356,6 +356,12 @@ pub enum Strategy {
         /// out of the file when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         full_passes: bool,
+        /// Go round the outline of these as seen along the tool, all heights together, in place of
+        /// picked edges: `edges` is then empty and `side` `Outside`. Holes through them are not
+        /// part of it. `None` (older files and the default): the picked edges. Left out of the file
+        /// when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        silhouette: Option<BoundaryAround>,
     },
     Pocket2d {
         faces: Vec<String>,

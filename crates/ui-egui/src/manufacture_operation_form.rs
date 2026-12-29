@@ -757,6 +757,8 @@ pub struct OperationForm {
     pub contour_open_chain: bool,
     /// Contour: roughing passes run their whole length instead of only where stock stands.
     pub contour_full_passes: bool,
+    /// What the contour goes round the whole outline of, in place of picked edges.
+    pub contour_silhouette: Option<solidcraft_engine::doc::manufacture::model::BoundaryAround>,
     /// 2D contour: the last finishing pass once more. Its own box: the shop's starting value is for bores.
     pub contour_spring_pass: bool,
     /// Adaptive: how the tool goes back to the next pass.
@@ -1364,6 +1366,7 @@ impl OperationForm {
             face_ends_tool: 0.0,
             contour_open_chain: false,
             contour_full_passes: false,
+            contour_silhouette: None,
             contour_spring_pass: false,
             between_passes: BetweenPasses::StayDown,
             trace_sketch: Vec::new(),
@@ -1722,8 +1725,10 @@ impl OperationForm {
                 sides,
                 spring_pass,
                 full_passes,
+                silhouette,
             } => {
                 self.contour_full_passes = *full_passes;
+                self.contour_silhouette = silhouette.clone();
                 self.contour_spring_pass = *spring_pass;
                 self.filled.rough_passes = None;
                 self.geometry = edges.clone();
@@ -3305,6 +3310,7 @@ impl OperationForm {
                     open_chain: self.contour_open_chain,
                     spring_pass: self.contour_spring_pass,
                     full_passes: self.contour_full_passes,
+                    silhouette: self.contour_silhouette.clone(),
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },

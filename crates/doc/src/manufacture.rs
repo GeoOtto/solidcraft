@@ -859,8 +859,14 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             Ok(())
         }
-        Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, sides, .. } => {
+        Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, sides, side, silhouette, .. } => {
             refs("edges", edges)?;
+            if let Some(around) = silhouette {
+                check_around("silhouette", around)?;
+                if !edges.is_empty() || *side != solidcraft_cam_model::Side::Outside {
+                    return Err("a contour round a `silhouette` picks no `edges` and has its `side` outside".into());
+                }
+            }
             if sides.len() > edges.len() || sides.iter().any(|s| s.edge.trim().is_empty()) {
                 return Err("`sides` must name picked edges, each once at most".into());
             }
@@ -1371,11 +1377,11 @@ fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Bounda
             for d in offsets {
                 length("boundary offset", *d)?;
             }
-            check_around(around)
+            check_around("boundary.around", around)
         }
         Boundary3d::Circle { around, offset } => {
             length("boundary offset", *offset)?;
-            check_around(around)
+            check_around("boundary.around", around)
         }
         Boundary3d::Chain { edges, offset } => {
             length("boundary offset", *offset)?;
@@ -1394,14 +1400,14 @@ fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Bounda
     }
 }
 
-/// What a box or a circle goes round is named.
-fn check_around(around: &BoundaryAround) -> Result<(), String> {
+/// What a box, a circle or a contour goes round is named; `key` is where.
+fn check_around(key: &str, around: &BoundaryAround) -> Result<(), String> {
     match around {
         BoundaryAround::Part => Ok(()),
-        BoundaryAround::Faces { faces } if faces.is_empty() => Err("a boundary round faces must name at least one".into()),
-        BoundaryAround::Faces { faces } => refs("boundary.around.faces", faces),
-        BoundaryAround::Bodies { bodies } if bodies.is_empty() => Err("a boundary round bodies must name at least one".into()),
-        BoundaryAround::Bodies { bodies } => refs("boundary.around.bodies", bodies),
+        BoundaryAround::Faces { faces } if faces.is_empty() => Err(format!("`{key}` round faces must name at least one")),
+        BoundaryAround::Faces { faces } => refs(&format!("{key}.faces"), faces),
+        BoundaryAround::Bodies { bodies } if bodies.is_empty() => Err(format!("`{key}` round bodies must name at least one")),
+        BoundaryAround::Bodies { bodies } => refs(&format!("{key}.bodies"), bodies),
     }
 }
 
@@ -2184,6 +2190,7 @@ mod tests {
             sides: given,
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         assert_eq!(check_strategy(&c(vec![])), Ok(()));
         assert_eq!(check_strategy(&c(vec![one("Part::e2")])), Ok(()));
@@ -2196,6 +2203,35 @@ mod tests {
         let saved = serde_json::to_value(c(vec![one("Part::e2")])).unwrap();
         assert_eq!(saved["sides"], serde_json::json!([{"edge": "Part::e2", "side": "inside"}]));
         assert_eq!(serde_json::from_value::<Strategy>(saved).unwrap(), c(vec![one("Part::e2")]));
+    }
+
+    #[test]
+    fn a_contours_silhouette_stands_alone_and_is_left_out_when_there_is_none() {
+        use solidcraft_cam_model::Side;
+        let c = |edges: &[&str], side: Side, silhouette: Option<BoundaryAround>| Strategy::Contour2d {
+            edges: edges.iter().map(|e| e.to_string()).collect(),
+            passes: passes(),
+            side,
+            stepovers: 1,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: None,
+            entry: None,
+            open_chain: false,
+            sides: vec![],
+            spring_pass: false,
+            full_passes: false,
+            silhouette,
+        };
+        let part = || Some(BoundaryAround::Part);
+        assert_eq!(check_strategy(&c(&[], Side::Outside, part())), Ok(()));
+        assert!(check_strategy(&c(&["Part::e1"], Side::Outside, part())).is_err());
+        assert!(check_strategy(&c(&[], Side::Inside, part())).is_err());
+        assert!(check_strategy(&c(&[], Side::Outside, Some(BoundaryAround::Bodies { bodies: vec![] }))).is_err());
+        let saved = serde_json::to_value(c(&["Part::e1"], Side::Outside, None)).unwrap();
+        assert!(saved.get("silhouette").is_none(), "{saved}");
+        let round = c(&[], Side::Outside, Some(BoundaryAround::Bodies { bodies: vec!["Foot".into()] }));
+        assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&round).unwrap()).unwrap(), round);
     }
 
     #[test]
@@ -2213,6 +2249,7 @@ mod tests {
             sides: vec![],
             spring_pass: false,
             full_passes: false,
+            silhouette: None,
         };
         assert_eq!(check_strategy(&c(None)), Ok(()));
         assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));
