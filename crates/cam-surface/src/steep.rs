@@ -298,7 +298,7 @@ fn plan(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepSh
     // Slopes asked for all on one side of the split leave the other kind nothing to cut.
     let [flattest, steepest] = part.touched_slopes().unwrap_or([0.0, std::f64::consts::FRAC_PI_2]);
     if steepest > s.slope {
-        steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+        steep_passes(part, stack, region, &sp, s, !shallow, link_z, &mut out, &mut at, stop)?;
     }
     clock.lap("steep contours, all");
     named(&mut out, from, "Steep contours");
@@ -1205,6 +1205,7 @@ fn steep_passes(
     region: &[Vec<[f64; 2]>],
     sp: &Split,
     s: &SteepShallow,
+    open_too: bool,
     link_z: f64,
     out: &mut Planned,
     at: &mut Option<[f64; 3]>,
@@ -1597,7 +1598,8 @@ fn steep_passes(
         groups.push(left);
     }
     clock.lap("roll trim and holder check");
-    let groups = if s.spiral { spiralled(part, stack, region, groups, dz, s, room, resolve, stop)? } else { groups };
+    let groups = if s.spiral && open_too { ramped(part, stack, &wide, region, groups, dz, s, room, resolve, stop)? } else { groups };
+    let groups = if s.spiral { spiralled(part, stack, region, groups, dz, s, open_too, room, resolve, stop)? } else { groups };
     clock.lap("spiral");
     let groups = by_feature(groups, (dz / s.slope.det_tan().max(1e-6)).max(FEATURE_APART).max(s.wall_left) + 2.0 * s.tolerance, *at);
     keep_all(part, stack, region, s, link_z, groups, &[2.0 * room, 4.0 * resolve], true, out, at, stop)?;
@@ -1793,6 +1795,204 @@ fn turned(ring: &[[f64; 3]], p: [f64; 3]) -> Vec<[f64; 3]> {
     ring[k..].iter().chain(&ring[..k]).copied().collect()
 }
 
+/// The shares of its length an open `line`'s points stand at, from 0 to 1.
+fn open_shares(line: &[[f64; 3]]) -> Vec<f64> {
+    let mut total = 0.0;
+    let mut at = vec![0.0];
+    for w in line.windows(2) {
+        total += (w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1]);
+        at.push(total);
+    }
+    if total > 0.0 {
+        at.iter_mut().for_each(|t| *t /= total);
+    }
+    at
+}
+
+/// The open contours of `groups` (one group a height, top down) ramped down a wall that doesn't
+/// close: where one has a single one below it that starts and ends beside it, the pass goes down
+/// from the one to the other along its length, kept on the wall. The first of a run is cut flat
+/// before and the last after, so nothing deeper than a stepdown is left at either end. A ramp that
+/// can't be made or proved leaves the flat passes. Closed contours stay as they were.
+#[allow(clippy::too_many_arguments)]
+fn ramped(
+    part: &dyn Surface,
+    stack: &Stack,
+    wide: &Stack,
+    region: &[Vec<[f64; 2]>],
+    groups: Vec<Vec<Vec<[f64; 3]>>>,
+    dz: f64,
+    s: &SteepShallow,
+    room: f64,
+    resolve: f64,
+    stop: Stop,
+) -> Result<Vec<Vec<Vec<[f64; 3]>>>, SurfaceError> {
+    let near = dz / s.slope.det_tan().max(1e-6) + 2.0 * s.tolerance;
+    let ends = near + 2.0 * dz;
+    let gap = |p: Option<&[f64; 3]>, q: Option<&[f64; 3]>| match (p, q) {
+        (Some(p), Some(q)) => (p[0] - q[0]).det_hypot(p[1] - q[1]),
+        _ => f64::INFINITY,
+    };
+    // The last flat pass of a run that ends at the lowest height goes after everything there.
+    let mut out: Vec<Vec<Vec<[f64; 3]>>> = vec![Vec::new(); groups.len() + 1];
+    let put = |out: &mut Vec<Vec<Vec<[f64; 3]>>>, k: usize, p: Vec<[f64; 3]>| {
+        if let Some(g) = out.get_mut(k) {
+            g.push(p);
+        }
+    };
+    // The contours the height above ended on, and whether a ramp came down to each.
+    let mut going: Vec<(Vec<[f64; 3]>, bool)> = Vec::new();
+    for (k, group) in groups.into_iter().enumerate() {
+        stop.check()?;
+        let (rings, open): (Vec<Vec<[f64; 3]>>, Vec<Vec<[f64; 3]>>) = group.into_iter().partition(|p| ring(p).is_some());
+        if let Some(g) = out.get_mut(k) {
+            g.extend(rings);
+        }
+        let below = |a: &[[f64; 3]], b: &[[f64; 3]]| {
+            gap(a.first(), b.first()) <= ends && gap(a.last(), b.last()) <= ends && apart(a, b) <= near && apart(b, a) <= near
+        };
+        let reach: Vec<Vec<usize>> =
+            going.iter().map(|(a, _)| open.iter().enumerate().filter(|(_, b)| below(a, b)).map(|(j, _)| j).collect()).collect();
+        let mut came = vec![false; open.len()];
+        for ((a, by_ramp), r) in going.into_iter().zip(&reach) {
+            let down = match r[..] {
+                [j] if reach.iter().filter(|r| r.contains(&j)).count() == 1 => match open.get(j) {
+                    Some(b) => ramp(part, stack, wide, region, &a, b, near, s, room, resolve, stop)?.map(|path| (j, path)),
+                    None => None,
+                },
+                _ => None,
+            };
+            let Some((j, path)) = down else {
+                // The run ends on this contour: flat, after the ramp that came down to it.
+                put(&mut out, if by_ramp { k } else { k.saturating_sub(1) }, a);
+                continue;
+            };
+            if !by_ramp {
+                put(&mut out, k.saturating_sub(1), a);
+            }
+            put(&mut out, k, path);
+            if let Some(c) = came.get_mut(j) {
+                *c = true;
+            }
+        }
+        going = open.into_iter().zip(came).collect();
+    }
+    let last = out.len().saturating_sub(1);
+    for (a, by_ramp) in going {
+        put(&mut out, if by_ramp { last } else { last.saturating_sub(1) }, a);
+    }
+    Ok(out)
+}
+
+/// `line` less the points it steps back to and on from again: where the wall was looked for from two
+/// places close together the found ones can lie in the other order.
+fn onward(line: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    let mut out: Vec<[f64; 3]> = Vec::with_capacity(line.len());
+    for (i, &p) in line.iter().enumerate() {
+        if let [.., u, v] = out[..]
+            && let Some(next) = line.get(i + 1)
+        {
+            let on = |q: &[f64; 3]| (v[0] - u[0]) * (q[0] - v[0]) + (v[1] - u[1]) * (q[1] - v[1]) > 0.0;
+            if !on(&p) && on(next) {
+                continue;
+            }
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// One pass from the open contour `a` down to `b` below it, going down evenly along its length, each
+/// point pushed to the wall at its own height. `None` where the wall isn't found within `near`, or a
+/// move of it isn't proved.
+#[allow(clippy::too_many_arguments)]
+fn ramp(
+    part: &dyn Surface,
+    stack: &Stack,
+    wide: &Stack,
+    region: &[Vec<[f64; 2]>],
+    a: &[[f64; 3]],
+    b: &[[f64; 3]],
+    near: f64,
+    s: &SteepShallow,
+    room: f64,
+    resolve: f64,
+    stop: Stop,
+) -> Result<Option<Vec<[f64; 3]>>, SurfaceError> {
+    let (Some(&start), Some(&end)) = (a.first(), b.last()) else { return Ok(None) };
+    let (a, b) = (&onward(a)[..], &onward(b)[..]);
+    let (ta, tb) = (open_shares(a), open_shares(b));
+    let step = 0.1 * s.tolerance;
+    let sag = 0.2 * s.tolerance;
+    let fits_tol = step * s.slope.det_tan().min(1.0);
+    let flag = stop.flag();
+    let some = crate::picked::only_some(part);
+    // The part is on this side of the way the pass goes.
+    let side = if matches!(s.direction, CutDirection::Conventional) { -1.0 } else { 1.0 };
+    let mut ts: Vec<f64> = ta.iter().chain(&tb).copied().collect();
+    ts.sort_by(f64::total_cmp);
+    ts.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+    let between = |t: f64| {
+        let (p, q) = (along(a, &ta, t), along(b, &tb, t));
+        [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), p[2] + t * (q[2] - p[2])]
+    };
+    // The wall at `p`'s height, looked for square to the way from `u` to `v`.
+    let on_wall = |p: [f64; 3], u: [f64; 3], v: [f64; 3]| -> Result<Option<[f64; 3]>, SurfaceError> {
+        let (dx, dy) = (v[0] - u[0], v[1] - u[1]);
+        let l = dx.det_hypot(dy);
+        if !(l > 0.0) {
+            return Ok(None);
+        }
+        let n = [side * dy / l, -side * dx / l];
+        let at = push(part, wide, [p[0], p[1]], n, p[2], sag, near, step, fits_tol, Stop::quiet(flag))?;
+        let Some(q) = at.map(|q| [q[0], q[1], p[2]]) else { return Ok(None) };
+        Ok((!some || crate::picked::on_picked(part, stack, q, s.tolerance, Stop::quiet(flag))?).then_some(q))
+    };
+    let plain: Vec<[f64; 3]> = ts.iter().map(|&t| between(t)).collect();
+    let n = plain.len();
+    let on = solidcraft_cam_par::try_map(n, |i| {
+        if i == 0 {
+            return Ok(Some(start));
+        }
+        if i + 1 == n {
+            return Ok(Some(end));
+        }
+        match (plain.get(i - 1), plain.get(i), plain.get(i + 1)) {
+            (Some(&u), Some(&p), Some(&v)) => on_wall(p, u, v),
+            _ => Ok(None),
+        }
+    })?;
+    let Some(on): Option<Vec<[f64; 3]>> = on.into_iter().collect() else { return Ok(None) };
+    // Between two of them: halved while the wall bows off the line, then proved.
+    let steps = solidcraft_cam_par::try_map(n.saturating_sub(1), |i| {
+        let mut steps: Vec<[f64; 3]> = Vec::new();
+        let (Some(&u), Some(&v)) = (on.get(i), on.get(i + 1)) else { return Ok(None) };
+        let mut work = vec![(u, v, 0u32)];
+        while let Some((u, v, depth)) = work.pop() {
+            let m = [0.5 * (u[0] + v[0]), 0.5 * (u[1] + v[1]), 0.5 * (u[2] + v[2])];
+            if (v[0] - u[0]).det_hypot(v[1] - u[1]) > s.tolerance {
+                let Some(q) = on_wall(m, u, v)? else { return Ok(None) };
+                if depth < MAX_SPLIT && (q[0] - m[0]).det_hypot(q[1] - m[1]) > sag {
+                    work.push((q, v, depth + 1));
+                    work.push((u, q, depth + 1));
+                    continue;
+                }
+            }
+            let quiet = || Stop::quiet(flag);
+            let ok = crate::region::holds(region, [u[0], u[1]], [v[0], v[1]], 1e-9)
+                && (part.check_move(stack, u, v, 0.5 * room, quiet())? == MoveCheck::Clear
+                    || part.check_move(stack, u, v, resolve, quiet())? == MoveCheck::Clear);
+            if !ok {
+                return Ok(None);
+            }
+            steps.push(v);
+        }
+        Ok(Some(steps))
+    })?;
+    let Some(steps): Option<Vec<Vec<[f64; 3]>>> = steps.into_iter().collect() else { return Ok(None) };
+    Ok(Some(std::iter::once(start).chain(steps.into_iter().flatten()).collect()))
+}
+
 /// The steep contours `groups` (one group a height, top down) with the closed ones spiralled
 /// (see [`SteepShallow::spiral`]): a closed contour with exactly one closed contour below it
 /// within a wall's step (`dz` over the slope's tangent, on the average), and no other contour
@@ -1807,6 +2007,7 @@ fn spiralled(
     groups: Vec<Vec<Vec<[f64; 3]>>>,
     dz: f64,
     s: &SteepShallow,
+    flat_first: bool,
     room: f64,
     resolve: f64,
     stop: Stop,
@@ -1848,6 +2049,11 @@ fn spiralled(
                 .all(|ok| ok);
                 if ok {
                     if pts.is_empty() {
+                        // Once round flat before the first lap down, so its end leaves no more than a
+                        // stepdown above it either.
+                        if flat_first {
+                            pts.extend(a.iter().copied());
+                        }
                         pts.extend(path);
                     } else {
                         pts.extend(path.into_iter().skip(1));

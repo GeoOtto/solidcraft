@@ -1404,6 +1404,82 @@ fn a_spiral_goes_down_an_upright_wall_a_lap_at_a_time() {
     assert_eq!(steps(&spiral.moves), 0, "the spiral steps down");
 }
 
+/// A 3D Contour set to ramp goes down a wall that doesn't close as well: the half of an upright
+/// boss inside the boundary gets one pass a level that goes down along the wall, all one way round,
+/// a flat one first and last, and no height of the wall is left more than a stepdown from a pass.
+#[test]
+fn a_ramp_goes_down_a_wall_that_does_not_close() {
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = vec![vec![[-20.0, 2.0], [20.0, 2.0], [20.0, 20.0], [-20.0, 20.0]]];
+    let set = SteepShallow { stepdown: 2.0, stepover: 2.0, direction: CutDirection::Climb, ..settings() };
+    let flat = contours(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    for direction in [CutDirection::Climb, CutDirection::Conventional] {
+        let ramped = contours(&part, &stack, &region, &SteepShallow { spiral: true, direction, ..set.clone() }, Stop::NEVER).unwrap();
+        verify(&part, &stack, Some(&region), &ramped.moves, None, fine(), Stop::NEVER).unwrap();
+        assert_eq!(ramped.findings.len(), flat.findings.len(), "{:?}", ramped.findings);
+        // The heights cut at seven places round the wall, and which way each pass goes.
+        let places: Vec<f64> = (1..8).map(|k| f64::from(k) * std::f64::consts::PI / 8.0).filter(|a| 13.0 * a.sin() > 3.0).collect();
+        let mut heights: Vec<Vec<f64>> = vec![Vec::new(); places.len()];
+        let (mut down, mut up, mut cw, mut ccw) = (0, 0, 0, 0);
+        let mut last: Option<[f64; 3]> = None;
+        for m in &ramped.moves {
+            let b = m.to;
+            if let Some(a) = last
+                && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })
+                && [a, b].iter().all(|p| p[2] > 3.0 && p[2] < 12.0 && (p[0].hypot(p[1]) - 13.0).abs() < 0.5)
+            {
+                for p in [a, b] {
+                    let rho = p[0].hypot(p[1]);
+                    assert!((13.0 - 1e-6..=13.0 + TOL).contains(&rho), "{p:?} is {rho} from the axis, want 13");
+                }
+                let (ta, tb) = (a[1].atan2(a[0]), b[1].atan2(b[0]));
+                for (at, found) in places.iter().zip(&mut heights) {
+                    if (ta.min(tb)..ta.max(tb)).contains(at) {
+                        found.push(a[2] + (at - ta) / (tb - ta) * (b[2] - a[2]));
+                    }
+                }
+                down += usize::from(b[2] < a[2] - 1e-9);
+                up += usize::from(b[2] > a[2] + 1e-9);
+                if tb < ta { cw += 1 } else { ccw += 1 }
+            }
+            last = Some(b);
+        }
+        assert!(down > 100 && up == 0, "{down} moves go down along the wall, {up} up");
+        let (with, against) = if direction == CutDirection::Climb { (cw, ccw) } else { (ccw, cw) };
+        assert!(with > 20 * against.max(1), "{with} moves one way round, {against} the other");
+        for found in &heights {
+            assert!(found.len() >= 4, "{found:?}");
+            assert!(found.windows(2).all(|w| w[0] - w[1] < 2.0 + 1e-6 && w[0] > w[1] - 1e-6), "{found:?}");
+        }
+    }
+}
+
+/// A ramp round a wall that closes goes once round flat at its first height before it goes down, in a
+/// 3D Contour: no height of the wall is left more than a stepdown from a pass anywhere round it.
+#[test]
+fn a_ramp_round_a_closed_wall_starts_and_ends_flat() {
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let set = SteepShallow { stepdown: 2.0, stepover: 2.0, spiral: true, direction: CutDirection::Climb, ..settings() };
+    let ramped = contours(&part, &stack, &square(20.0), &set, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&square(20.0)), &ramped.moves, None, fine(), Stop::NEVER).unwrap();
+    let points: Vec<[f64; 3]> = ramped.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to).collect();
+    for k in 0..8 {
+        let (sn, cs) = (f64::from(k) * std::f64::consts::FRAC_PI_4 + 0.1).sin_cos();
+        // The heights of the passes there, from the top down.
+        let mut heights: Vec<f64> =
+            points.iter().filter(|p| p[0] * cs + p[1] * sn > 12.5 && (p[1] * cs - p[0] * sn).abs() < 0.6).map(|p| p[2]).collect();
+        heights.sort_by(|a, b| b.total_cmp(a));
+        assert!(heights.first().is_some_and(|z| *z > 11.0), "the first pass there is at {heights:?}");
+        assert!(heights.windows(2).all(|w| w[0] - w[1] < 2.1), "{heights:?}");
+    }
+}
+
 /// The top height bounds every pass, not only the contours (Verify Vera, 2026-12-21: shallow
 /// passes above the top the person set break their heights): with the top under a sphere's cap,
 /// no feed move across (a contour, a parallel or a Blend pass) stands above it, the parallel
