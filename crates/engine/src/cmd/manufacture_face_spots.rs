@@ -1,12 +1,12 @@
-//! What a flat face offers to line engraved text up with: its middle, the centers of its holes
-//! and other openings, its corners and its straight edges, read from the exact model. The text's
-//! box is placed on them by the engraving crate (`solidcraft_cam_engrave::snap`).
+//! What a flat face offers to line engraved text or a new joint point up with: its middle, the
+//! centers of its holes and other openings, its corners and its straight edges, read from the exact
+//! model. A text's box is placed on them by the engraving crate (`solidcraft_cam_engrave::snap`).
 
 use cad_geom::vector::{arc_reach_along, reach_along};
 use solidcraft_cam_engrave::snap::{Spot, SpotKind, Spots};
 use solidcraft_doc::ModelState;
-use solidcraft_kernel::EdgeCurveKind;
 use solidcraft_kernel::query::Query;
+use solidcraft_kernel::{Body, EdgeCurveKind};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_plane::{Plane, frame_of};
@@ -54,17 +54,22 @@ pub fn face_spots(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
     let su = s.doc.manufacture.setup(setup)?;
     let f = frame_of(su, plane)?;
     let (b, face) = locate(st, &su.part_bodies, reference, RefKind::Face).ok()?;
+    spots_on(&b.body, face, &f, angle)
+}
+
+/// The spots of face `face` of `body`, in X and Y of `f` (in the body's own coordinates).
+pub(super) fn spots_on(body: &Body, face: usize, f: &Frame, angle: f64) -> Option<FaceSpots> {
     if !angle.is_finite() {
         return None;
     }
     let (sin, cos) = angle.sin_cos();
     let along = [f.dir_out([cos, sin, 0.0]), f.dir_out([-sin, cos, 0.0])];
-    let q = Query::of(&b.body);
-    let loops = b.body.topology().face_edge_loops(face)?;
-    let landing = (b.body.size() * 1e-6).max(b.body.tolerance()).max(1e-9);
+    let q = Query::of(body);
+    let loops = body.topology().face_edge_loops(face)?;
+    let landing = (body.size() * 1e-6).max(body.tolerance()).max(1e-9);
     let mut read: Vec<(Vec<Side>, [[f64; 2]; 2])> = Vec::new();
     for lp in &loops {
-        let sides = lp.iter().map(|(e, forward)| side(&b.body, &q, *e as usize, *forward, along, landing)).collect::<Option<Vec<_>>>()?;
+        let sides = lp.iter().map(|(e, forward)| side(body, &q, *e as usize, *forward, along, landing)).collect::<Option<Vec<_>>>()?;
         let mut reach = sides.first()?.reach;
         for x in &sides {
             for (r, o) in reach.iter_mut().zip(x.reach) {
@@ -97,7 +102,7 @@ pub fn face_spots(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
     }
     for (i, (sides, reach)) in read.iter().enumerate() {
         if i != outline {
-            let spot = match round_center(&f, sides) {
+            let spot = match round_center(f, sides) {
                 Some(at) => Spot { at, kind: SpotKind::Circle },
                 None => Spot { at: middle(reach), kind: SpotKind::Shape },
             };
@@ -128,7 +133,7 @@ pub fn face_spots(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
 
 /// Edge `e` as a loop runs it (`forward`: start to end), with how far it reaches in the two
 /// directions `along`: exact for a line or an arc, within [`SAG`] for any other curve.
-fn side(body: &solidcraft_kernel::Body, q: &Query<'_>, e: usize, forward: bool, along: [[f64; 3]; 2], landing: f64) -> Option<Side> {
+fn side(body: &Body, q: &Query<'_>, e: usize, forward: bool, along: [[f64; 3]; 2], landing: f64) -> Option<Side> {
     let points = || q.edge_points(e, SAG).map(|p| p.into_iter().map(|(_, p)| arr(p)).collect::<Vec<_>>());
     let kind = body.edge_curve_kind(e);
     let ends =

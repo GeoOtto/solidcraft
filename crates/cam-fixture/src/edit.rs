@@ -338,6 +338,21 @@ pub fn moved_on_face(frame: &Frame, by: [f64; 2]) -> Frame {
     Frame { origin: arr(v(frame.origin) + x * by[0] + z.cross(x) * by[1]), ..*frame }
 }
 
+/// Which of the joint points `at` (by place in the list) is nearest the middle of them all, of those
+/// `free` says can be taken: the first of any as near.
+#[must_use]
+pub fn nearest_the_middle(at: &[Frame], free: impl Fn(usize) -> bool) -> Option<usize> {
+    let first = v(at.first()?.origin);
+    let (low, high) = at.iter().fold((first, first), |(l, h), f| (l.min(v(f.origin)), h.max(v(f.origin))));
+    let middle = (low + high) * 0.5;
+    let far = |i: usize| at.get(i).map_or(f64::INFINITY, |f| (v(f.origin) - middle).length());
+    // Within a thousandth of a millimetre is as near: a file's numbers are not that good.
+    (0..at.len()).filter(|i| free(*i)).fold(None, |best: Option<usize>, i| match best {
+        Some(b) if far(i) >= far(b) - 1e-3 => Some(b),
+        _ => Some(i),
+    })
+}
+
 /// Four points are a rectangle's corners in some order: for one pairing into diagonals, the
 /// diagonals share their middle and are as long as each other.
 fn is_rectangle(p: [Vec3; 4]) -> bool {

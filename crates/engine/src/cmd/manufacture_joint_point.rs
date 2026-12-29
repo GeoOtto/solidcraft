@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+use solidcraft_cam_engrave::snap::SpotKind;
+pub use solidcraft_cam_fixture::edit::nearest_the_middle;
 use solidcraft_cam_fixture::edit::{joint_at_hole, joint_on_face, moved_on_face};
 use solidcraft_cam_fixture::place::{Placement, frame_of, rigid};
 use solidcraft_cam_fixture::{StockBox, place};
@@ -14,6 +16,14 @@ use super::manufacture::from_wcs;
 use super::manufacture_fixture_edit::{Picked, face_corners, flat_face, hole_axis, hole_down_to, is_hole, pick_on};
 use super::manufacture_fixture_solids::{design_to_wcs, read_model_for_picture};
 use crate::schema::manufacture_fixtures::FaceRef;
+
+/// A place on the face a joint point can snap to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointSpot {
+    /// How far it is from the face's middle, along its X and Y, mm.
+    pub off: [f64; 2],
+    pub kind: SpotKind,
+}
 
 /// A joint point being made on a fixture of the setup.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,6 +36,9 @@ pub struct NewJoint {
     pub off: [f64; 2],
     /// A hole was clicked.
     pub hole: bool,
+    /// What it can snap to there: the face's middle, corners, hole centers and the middles of its
+    /// straight edges, or the hole's center. Empty until [`NewJoint::read_spots`].
+    pub spots: Vec<JointSpot>,
     /// The model, and the body and face of it the joint point is on.
     model: ModelRef,
     face: (String, usize),
@@ -35,6 +48,30 @@ pub struct NewJoint {
 }
 
 impl NewJoint {
+    /// Reads what it can snap to from the fixture's exact model, or takes it from `last`, read on
+    /// the same face. A model that can't be read now offers nothing.
+    pub fn read_spots(&mut self, folder: &Path, last: Option<&Self>) {
+        if self.hole {
+            self.spots = vec![JointSpot { off: [0.0; 2], kind: SpotKind::Circle }];
+            return;
+        }
+        let same = |l: &&Self| !l.hole && l.on == self.on && l.model == self.model && l.face == self.face && l.middle == self.middle;
+        if let Some(last) = last.filter(same) {
+            self.spots.clone_from(&last.spots);
+            return;
+        }
+        let read = || {
+            let import = read_model_for_picture(folder, &self.model)?;
+            let body = &import.bodies.iter().find(|b| b.name == self.face.0)?.body;
+            let frame = super::manufacture_toolpath::Frame::new(self.middle.origin, self.middle.x_axis, self.middle.z_axis).ok()?;
+            super::manufacture_face_spots::spots_on(body, self.face.1, &frame, 0.0)
+        };
+        let spots = read().map(|on| on.spots).unwrap_or_default();
+        let half = |e: &[[f64; 2]; 2]| [(e[0][0] + e[1][0]) / 2.0, (e[0][1] + e[1][1]) / 2.0];
+        let points = spots.points.iter().map(|s| JointSpot { off: s.at, kind: s.kind });
+        self.spots = points.chain(spots.edges.iter().map(|e| JointSpot { off: half(e), kind: SpotKind::EdgeMiddle })).collect();
+    }
+
     /// The joint point `off` from the middle, in the fixture's model.
     #[must_use]
     pub fn frame(&self, off: [f64; 2]) -> Frame {
@@ -114,6 +151,7 @@ pub fn joint_from_click(
         middle,
         off,
         hole: down.is_some(),
+        spots: Vec::new(),
         model: u.def.model.clone(),
         face: (face.body, face.face),
         place: f.frame,

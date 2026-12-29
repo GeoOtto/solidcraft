@@ -67,8 +67,8 @@ fn vises_added_after_a_riser_take_its_free_joint_points_and_one_holds_the_stock(
     let f = built(&[riser(), vise(), vise()]);
     assert_eq!(
         state(&f),
-        [("riser", None, false, false), ("vise", on("riser", 1), true, false), ("vise-2", on("riser", 2), false, false)],
-        "the riser goes where the stock's vise needs it"
+        [("riser", None, false, false), ("vise", on("riser", 2), true, false), ("vise-2", on("riser", 1), false, false)],
+        "the first on the riser's middle joint point; the riser goes where the stock's vise needs it"
     );
 }
 
@@ -88,8 +88,8 @@ fn a_piece_goes_on_the_joint_point_clicked_and_a_second_click_takes_that_back() 
 fn a_moved_piece_goes_to_the_joint_point_clicked_and_still_holds_the_stock() {
     let mut f = built(&[riser(), vise()]);
     f.build.moving = Some("vise".into());
-    clicked(&mut f, ("riser".into(), 2));
-    assert_eq!(state(&f)[1], ("vise", on("riser", 2), true, false));
+    clicked(&mut f, ("riser".into(), 3));
+    assert_eq!(state(&f)[1], ("vise", on("riser", 3), true, false));
     assert_eq!((f.build.moving, f.build.target), (None, None));
 }
 
@@ -140,7 +140,7 @@ fn taking_out_the_riser_stands_its_vises_on_the_table() {
 fn taking_out_the_stocks_vise_gives_the_stock_to_the_next() {
     let mut f = built(&[riser(), vise(), vise()]);
     remove(&mut f, 1);
-    assert_eq!(state(&f), [("riser", None, false, false), ("vise-2", on("riser", 2), true, false)]);
+    assert_eq!(state(&f), [("riser", None, false, false), ("vise-2", on("riser", 1), true, false)]);
 }
 
 #[test]
@@ -175,8 +175,8 @@ fn what_stands_on_a_joint_point_the_library_no_longer_has_stays_where_it_was() {
     let were = f.uses[0].def.stations.clone();
     f.uses[0].def.stations.truncate(1);
     keep_on(&mut f, "riser", &were);
-    assert_eq!((f.uses[1].station, f.uses[1].on_at), (1, None), "its joint point is still there");
-    assert_eq!(f.uses[2].on_at, Some(were[1]));
+    assert_eq!((f.uses[2].station, f.uses[2].on_at), (1, None), "its joint point is still there");
+    assert_eq!(f.uses[1].on_at, Some(were[1]));
 }
 
 /// The pieces of a saved "two vises on a riser", as the engine hands them over.

@@ -1,12 +1,13 @@
 //! New joint point: a click on a flat face or a hole of any piece in the setup makes a place for
 //! something to stand on it (George, 2026-12-22: "we can define a new one in position if we need
-//! to"), a clamp on a plate above all. On a face its X and Y are typed from the face's middle.
+//! to"), a clamp on a plate above all. It snaps to the face's middle, corners, edge middles and
+//! hole centers near the pointer; anywhere else its X and Y are typed from the face's middle.
 //! It stays in the setup, and goes in the shop's library unless that is unticked.
 
-use egui::Stroke;
+use egui::{Pos2, Stroke};
 use serde_json::json;
 use solidcraft_engine::cmd::manufacture_fixture_edit::entry_hash;
-use solidcraft_engine::cmd::manufacture_joint_point::{NewJoint, joint_from_click};
+use solidcraft_engine::cmd::manufacture_joint_point::{JointSpot, NewJoint, joint_from_click};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::Frame;
@@ -22,12 +23,38 @@ use crate::viewport::Proj;
 /// A joint point being made.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Making {
-    /// The next click in the view is on the face or hole it goes on; what was wrong with the last.
-    Click(Option<String>),
+    /// The next click in the view is on the face or hole it goes on.
+    Click {
+        /// What was wrong with the last click.
+        wrong: Option<String>,
+        /// What the pointer last rested over.
+        seen: Option<Box<Seen>>,
+    },
     /// It is there, its place still to be typed.
     /// `on_face`: whether the face is still under the place last looked at.
-    Place { new: Box<NewJoint>, x: String, y: String, keep: bool, said: Option<String>, on_face: Option<([f64; 2], bool)> },
+    Place { new: Box<NewJoint>, x: String, y: String, snapped: Option<Snapped>, keep: bool, said: Option<String>, on_face: Option<([f64; 2], bool)> },
 }
+
+/// The face or hole under the pointer, with the places on it a click snaps to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    /// The ray it was looked for along.
+    ray: [[f64; 3]; 2],
+    /// The last one met: it stays while the pointer is just past the face's edge.
+    joint: Option<NewJoint>,
+}
+
+/// A place a click snapped to: exact while the rows still read as it filled them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapped {
+    rows: [String; 2],
+    off: [f64; 2],
+}
+
+/// How near the pointer (screen points) a place must be for a click to snap to it.
+const SNAP_RADIUS: f32 = 12.0;
+/// How near the pointer a place must be to be drawn.
+const NEAR_RADIUS: f32 = 110.0;
 
 /// `mm` as a place to start from: to the tenth of an inch, or the millimetre.
 pub(crate) fn round_start(doc: &Document, mm: f64) -> String {
@@ -38,14 +65,34 @@ pub(crate) fn round_start(doc: &Document, mm: f64) -> String {
 impl Making {
     pub(crate) fn placed(doc: &Document, new: NewJoint) -> Self {
         let [x, y] = new.off.map(|mm| round_start(doc, mm));
-        Self::Place { new: Box::new(new), x, y, keep: true, said: None, on_face: None }
+        Self::Place { new: Box::new(new), x, y, snapped: None, keep: true, said: None, on_face: None }
+    }
+
+    /// On the place `off` from the middle, one the model gives.
+    fn on_spot(doc: &Document, new: NewJoint, off: [f64; 2]) -> Self {
+        let rows = off.map(|mm| length_input::shown(doc, mm));
+        let [x, y] = rows.clone();
+        // A hole's center is over nothing of the face, and meant.
+        let on_face = Some((off, true));
+        Self::Place { new: Box::new(new), x, y, snapped: Some(Snapped { rows, off }), keep: true, said: None, on_face }
+    }
+
+    fn click() -> Self {
+        Self::Click { wrong: None, seen: None }
     }
 }
 
 /// How far from the middle of the face the rows say, mm.
-fn offset(doc: &Document, new: &NewJoint, x: &str, y: &str) -> Result<[f64; 2], String> {
-    if new.hole {
+fn offset(doc: &Document, new: &NewJoint, x: &str, y: &str, snapped: Option<&Snapped>) -> Result<[f64; 2], String> {
+    offset_of(doc, new.hole, x, y, snapped)
+}
+
+fn offset_of(doc: &Document, hole: bool, x: &str, y: &str, snapped: Option<&Snapped>) -> Result<[f64; 2], String> {
+    if hole {
         return Ok([0.0; 2]);
+    }
+    if let Some(s) = snapped.filter(|s| s.rows[0] == x && s.rows[1] == y) {
+        return Ok(s.off);
     }
     let mm = |text: &str, label: &str| {
         length_input::no_definition(text, label)?;
@@ -96,7 +143,7 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdi
     }
     let Some(making) = f.build.joint.as_mut() else {
         if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_joint_new"), "plus", true, false).clicked() {
-            f.build.joint = Some(Making::Click(None));
+            f.build.joint = Some(Making::click());
             (f.build.moving, f.build.joining) = (None, None);
         }
         return;
@@ -104,13 +151,13 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdi
     ui_kit::text(ui, tr!("ui.cam.fix_joint_new"), ui_kit::Text::Heading("cam_fix_joint_new"));
     let mut done = None;
     match making {
-        Making::Click(wrong) => {
+        Making::Click { wrong, .. } => {
             ui_kit::text(ui, tr!("ui.cam.fix_joint_click"), ui_kit::Text::Note("cam_fix_joint_click"));
             if let Some(why) = wrong {
                 ui_kit::text(ui, why, ui_kit::Text::Error("cam_fix_joint_wrong"));
             }
         }
-        Making::Place { new, x, y, keep, said, on_face } => {
+        Making::Place { new, x, y, snapped, keep, said, on_face } => {
             let name = f.uses.iter().find(|u| u.use_id() == new.on).map(|u| u.def.name.clone()).unwrap_or_default();
             let where_ =
                 if new.hole { tr!("ui.cam.fix_joint_hole", name = name.as_str()) } else { tr!("ui.cam.fix_joint_face", name = name.as_str()) };
@@ -118,7 +165,7 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdi
             if !new.hole {
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_joint_x"), x);
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_joint_y"), y);
-                if let Ok(off) = offset(&app.session.doc, new, x, y) {
+                if let Ok(off) = offset(&app.session.doc, new, x, y, snapped.as_ref()) {
                     if on_face.is_none_or(|(at, _)| at != off) {
                         *on_face =
                             Some((off, new.on_its_face(std::path::Path::new(&crate::manufacture_fixture_view::library_folder(app, false)), off)));
@@ -135,7 +182,7 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdi
                 ui_kit::text(ui, why, ui_kit::Text::Error("cam_fix_joint_said"));
             }
             if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_joint_add"), "plus", true, false).clicked() {
-                match offset(&app.session.doc, new, x, y) {
+                match offset(&app.session.doc, new, x, y, snapped.as_ref()) {
                     Ok(off) => done = Some((new.on.clone(), new.frame(off), *keep)),
                     Err(why) => *said = Some(why),
                 }
@@ -165,21 +212,79 @@ fn making(app: &SolveApp) -> Option<&Making> {
 
 /// Whether the next click in the view is for a new joint point: it then neither orbits nor selects.
 pub(crate) fn waiting(app: &SolveApp) -> bool {
-    matches!(making(app), Some(Making::Click(_)))
+    matches!(making(app), Some(Making::Click { .. }))
 }
 
-/// What a click along the ray makes.
-fn click(app: &SolveApp, origin: [f64; 3], direction: [f64; 3]) -> Making {
+/// The joint point where a ray meets a fixture of the open setup form, or what is wrong, in words.
+fn met(app: &SolveApp, [origin, direction]: [[f64; 3]; 2]) -> Result<NewJoint, String> {
     let made = || match app.manufacture.as_ref()?.form.as_ref()? {
         Form::Setup(f) => f.preview.as_ref()?.1.as_ref()?.made.clone(),
         _ => None,
     };
-    let Some(made) = made() else { return Making::Click(Some(tr!("ui.cam.fix_save_all_wait").to_string())) };
+    let Some(made) = made() else { return Err(tr!("ui.cam.fix_save_all_wait").to_string()) };
     let folder = crate::manufacture_fixture_view::library_folder(app, false);
     match joint_from_click(&made.0, made.1, std::path::Path::new(&folder), origin, direction) {
-        Ok(Some(new)) => Making::placed(&app.session.doc, new),
-        Ok(None) => Making::Click(Some(tr!("ui.cam.fix_joint_missed").to_string())),
-        Err(why) => Making::Click(Some(shop_error(&why).to_string())),
+        Ok(Some(new)) => Ok(new),
+        Ok(None) => Err(tr!("ui.cam.fix_joint_missed").to_string()),
+        Err(why) => Err(shop_error(&why).to_string()),
+    }
+}
+
+/// What is along `ray`, with what a click there snaps to.
+fn look(app: &SolveApp, ray: [[f64; 3]; 2], last: Option<Box<Seen>>) -> Box<Seen> {
+    let last = last.and_then(|s| s.joint);
+    let joint = match met(app, ray) {
+        Ok(mut new) => {
+            new.read_spots(std::path::Path::new(&crate::manufacture_fixture_view::library_folder(app, false)), last.as_ref());
+            Some(new)
+        }
+        Err(_) => last,
+    };
+    Box::new(Seen { ray, joint })
+}
+
+/// The places of `seen` near the pointer, where they are on the screen, nearest first.
+fn near(seen: &Seen, at: Pos2, proj: &Proj) -> Vec<(JointSpot, Pos2)> {
+    let Some(joint) = &seen.joint else { return Vec::new() };
+    let on_screen = |s: &JointSpot| Some((*s, joint.shown(s.off).and_then(|p| proj.to_screen(p.into()))?));
+    let mut spots: Vec<_> = joint.spots.iter().filter_map(on_screen).filter(|(_, p)| p.distance(at) <= NEAR_RADIUS).collect();
+    spots.sort_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)));
+    spots
+}
+
+/// What a click at `at` makes: on the place it is near, else where it landed.
+fn clicked(app: &SolveApp, seen: Box<Seen>, at: Pos2, proj: &Proj) -> Making {
+    let on = near(&seen, at, proj).first().filter(|(_, p)| p.distance(at) <= SNAP_RADIUS).map(|(s, _)| *s);
+    if let (Some(spot), Some(joint)) = (on, &seen.joint) {
+        return Making::on_spot(&app.session.doc, joint.clone(), spot.off);
+    }
+    match met(app, seen.ray) {
+        Ok(new) => Making::placed(&app.session.doc, new),
+        Err(why) => Making::Click { wrong: Some(why), seen: Some(seen) },
+    }
+}
+
+/// Draws the places near the pointer, the one a click takes lit and named.
+fn draw_near(painter: &egui::Painter, seen: &Seen, at: Pos2, proj: &Proj) {
+    let tk = Tokens::get();
+    for (i, (spot, p)) in near(seen, at, proj).into_iter().enumerate() {
+        if i > 0 || p.distance(at) > SNAP_RADIUS {
+            painter.circle_filled(p, 3.0, tk.warning);
+            continue;
+        }
+        painter.circle_filled(p, 4.0, tk.warning);
+        painter.circle_stroke(p, 9.0, Stroke::new(2.0, tk.warning));
+        let name = crate::manufacture_engrave_view::spot_name(spot.kind).to_string();
+        crate::manufacture_height_view::halo_text(painter, p + egui::vec2(14.0, 14.0), egui::Align2::LEFT_CENTER, name, tk.warning);
+        crate::scenario::publish_handle("cam-joint-snap", p);
+    }
+}
+
+/// The open setup form's joint point being made, to change.
+fn making_mut(app: &mut SolveApp) -> Option<&mut Making> {
+    match app.manufacture.as_mut()?.form.as_mut()? {
+        Form::Setup(f) => f.workholding.build.joint.as_mut(),
+        _ => None,
     }
 }
 
@@ -187,22 +292,9 @@ fn click(app: &SolveApp, origin: [f64; 3], direction: [f64; 3]) -> Making {
 pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
     match making(app) {
         None => {}
-        Some(Making::Click(_)) => {
-            let spot = ui.interact(painter.clip_rect(), ui.scope_id().with("cam_joint_new"), egui::Sense::click());
-            if spot.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-            }
-            let at = spot.clicked().then(|| spot.interact_pointer_pos()).flatten().filter(|p| !crate::shell::covered(app, *p));
-            let Some(p) = at else { return };
-            let (o, d) = proj.ray(p);
-            let next = click(app, [o.x, o.y, o.z], [d.x, d.y, d.z]);
-            if let Some(Form::Setup(f)) = app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
-                f.workholding.build.joint = Some(next);
-            }
-            ui.ctx().request_repaint();
-        }
-        Some(Making::Place { new, x, y, .. }) => {
-            let Ok(off) = offset(&app.session.doc, new, x, y) else { return };
+        Some(Making::Click { .. }) => wait(app, ui, painter, proj),
+        Some(Making::Place { new, x, y, snapped, .. }) => {
+            let Ok(off) = offset(&app.session.doc, new, x, y, snapped.as_ref()) else { return };
             let Some(at) = new.shown(off).and_then(|p| proj.to_screen(p.into())) else { return };
             let ink = Tokens::get().warning;
             painter.circle_stroke(at, 8.0, Stroke::new(2.5, ink));
@@ -211,6 +303,42 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
             }
             crate::scenario::publish_handle("cam-joint-new", at);
         }
+    }
+}
+
+/// Waits for the click, showing what it would snap to.
+fn wait(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
+    let spot = ui.interact(painter.clip_rect(), ui.scope_id().with("cam_joint_new"), egui::Sense::click());
+    let clicking = spot.clicked().then(|| spot.interact_pointer_pos()).flatten();
+    let Some(at) = clicking.or_else(|| spot.hover_pos()).filter(|p| !crate::shell::covered(app, *p)) else { return };
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    let (o, d) = proj.ray(at);
+    let ray = [[o.x, o.y, o.z], [d.x, d.y, d.z]];
+    let mut seen = match making_mut(app) {
+        Some(Making::Click { seen, .. }) => seen.take(),
+        _ => return,
+    };
+    if seen.as_ref().is_none_or(|s| s.ray != ray) {
+        // The fixtures' exact models are asked: only once the pointer rests, never on every move.
+        if clicking.is_some() || ui.input(|i| i.pointer.is_still()) {
+            seen = Some(look(app, ray, seen));
+        }
+        ui.ctx().request_repaint();
+    }
+    let next = match (clicking, seen) {
+        (Some(at), Some(seen)) => clicked(app, seen, at, proj),
+        (_, seen) => {
+            if let Some(seen) = &seen {
+                draw_near(painter, seen, at, proj);
+            }
+            if let Some(Making::Click { seen: kept, .. }) = making_mut(app) {
+                *kept = seen;
+            }
+            return;
+        }
+    };
+    if let Some(making) = making_mut(app) {
+        *making = next;
     }
 }
 

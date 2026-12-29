@@ -234,3 +234,17 @@ fn a_self_centering_vise_has_its_seat_on_the_middle_line() {
     let back = seat_centered(middle, &slide, false);
     assert!((back.frame.origin[2] - 75.0).abs() < 1e-9 && back.jaw_height == face.jaw_height, "{back:?}");
 }
+
+#[test]
+fn the_joint_point_nearest_the_middle_that_is_free_is_taken_first() {
+    let at = |x: f64, y: f64| Frame { origin: [x, y, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    // A riser's row of three, its middle one last in the list.
+    let row = [at(0.0, 0.0), at(300.0, 0.0), at(150.0, 0.0)];
+    assert_eq!(nearest_the_middle(&row, |_| true), Some(2));
+    // The middle one taken: the ends are as near, so the first of them.
+    assert_eq!(nearest_the_middle(&row, |i| i != 2), Some(0));
+    assert_eq!(nearest_the_middle(&row, |_| false), None);
+    // Two: neither is the middle.
+    assert_eq!(nearest_the_middle(&row[..2], |_| true), Some(0));
+    assert_eq!(nearest_the_middle(&[], |_| true), None);
+}

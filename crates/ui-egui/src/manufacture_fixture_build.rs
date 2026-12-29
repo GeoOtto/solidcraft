@@ -9,6 +9,7 @@
 
 use egui::{Pos2, Stroke};
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_joint_point::nearest_the_middle;
 use solidcraft_engine::cmd::manufacture_new_plate::only_in_design;
 use solidcraft_engine::cmd::manufacture_pick::ShownJoint;
 use solidcraft_engine::doc::Document;
@@ -281,15 +282,18 @@ pub(crate) fn keep_on(f: &mut WorkholdingFields, parent: &str, were: &[Frame]) {
     }
 }
 
-/// The first joint point of `parent` nothing but `id` stands on.
+/// The joint point of `parent` nothing but `id` stands on that is nearest its middle (George,
+/// 2026-12-29: "Risers in setups should default to the center fixture joint").
 pub(crate) fn free_joint_on(f: &WorkholdingFields, parent: &str, id: &str) -> Option<u32> {
-    let joints = u32::try_from(find(f, parent)?.def.stations.len()).ok()?;
+    let joints = &find(f, parent)?.def.stations;
     let taken = |n: &u32| f.uses.iter().any(|u| u.use_id() != id && u.on_at.is_none() && u.on.as_deref() == Some(parent) && u.station == *n);
-    (1..=joints).find(|n| !taken(n))
+    // Joint points are counted from 1.
+    let number = |i: usize| u32::try_from(i).ok()?.checked_add(1);
+    nearest_the_middle(joints, |i| number(i).is_some_and(|n| !taken(&n))).and_then(number)
 }
 
-/// Where a vise or clamp added with no joint point clicked goes: the first free one of a plate or
-/// riser.
+/// Where a vise or clamp added with no joint point clicked goes: the free one nearest the middle of a
+/// plate or riser.
 fn next_joint(f: &WorkholdingFields) -> Option<At> {
     let plates = f.uses.iter().filter(|u| !seated(&u.def));
     plates.map(|u| u.use_id().to_string()).find_map(|id| free_joint_on(f, &id, "").map(|n| (id, n)))

@@ -45,3 +45,15 @@ fn the_click_is_rounded_to_a_tenth_of_an_inch() {
     assert_eq!(round_start(&inches, -31.0), "-1.2 in");
     assert_eq!(round_start(&Document::default(), 31.4), "31 mm");
 }
+
+#[test]
+fn a_place_snapped_to_stays_exact_until_a_row_is_typed_over() {
+    let inches = Document { units: "in".into(), ..Document::default() };
+    // A corner no tenth of an inch falls on, and finer than a row shows.
+    let off = [101.123_456_789, -50.001];
+    let rows = off.map(|mm| length_input::shown(&inches, mm));
+    let snapped = Snapped { rows: rows.clone(), off };
+    let read = |x: &str, y: &str| offset_of(&inches, false, x, y, Some(&snapped)).unwrap();
+    assert_eq!(read(&rows[0], &rows[1]), off);
+    assert_eq!(read("1 in", &rows[1])[0], 25.4);
+}

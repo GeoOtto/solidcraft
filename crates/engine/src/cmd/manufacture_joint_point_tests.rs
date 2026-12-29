@@ -46,18 +46,41 @@ fn a_click_on_a_plate_makes_a_joint_point_on_its_face_or_at_its_hole() {
     assert!(top.on_its_face(dir.path(), top.off) && top.on_its_face(dir.path(), [3.9 * IN, -3.9 * IN]));
     assert!(!top.on_its_face(dir.path(), [4.1 * IN, 0.0]));
 
+    // What it can snap to: the plate's middle, four corners and the middles of its four edges.
+    let mut snaps = top.clone();
+    snaps.read_spots(dir.path(), None);
+    let has = |j: &NewJoint, kind: SpotKind, off: [f64; 2]| {
+        j.spots.iter().any(|s| s.kind == kind && (s.off[0] - off[0]).abs() < 1e-6 && (s.off[1] - off[1]).abs() < 1e-6)
+    };
+    assert!(has(&snaps, SpotKind::FaceMiddle, [0.0; 2]), "{:?}", snaps.spots);
+    for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        assert!(has(&snaps, SpotKind::Corner, [x * 4.0 * IN, y * 4.0 * IN]), "{:?}", snaps.spots);
+        let edge = if x == y { [x * 4.0 * IN, 0.0] } else { [0.0, y * 4.0 * IN] };
+        assert!(has(&snaps, SpotKind::EdgeMiddle, edge), "{:?}", snaps.spots);
+    }
+    // Read once for a face: the next click on it takes what the last one read.
+    let mut again = click([60.0, 45.0, 100.0], [0.0, 0.0, -1.0]).unwrap().unwrap();
+    again.read_spots(Path::new("nowhere"), Some(&snaps));
+    assert_eq!(again.spots, snaps.spots);
+
     // Up into a stud hole, onto its counterbore's wall: at the hole's middle, on the bottom face.
     let bottom = -30.0 - 1.5 * IN;
     let hole = click([30.0 + 48.0, 25.0 + 48.0, bottom - 1.0], [1.0, 0.0, 0.3]).unwrap().unwrap();
     assert!(hole.hole && hole.off == [0.0, 0.0], "{hole:?}");
     assert!(near(hole.shown([0.0; 2]).unwrap(), design([78.0, 73.0, bottom])), "{:?}", hole.shown([0.0; 2]));
     assert!(near(hole.frame([0.0; 2]).z_axis, [0.0, 0.0, -1.0]) && hole.on_its_face(dir.path(), [0.0; 2]));
+    let mut at_hole = hole.clone();
+    at_hole.read_spots(dir.path(), Some(&snaps));
+    assert_eq!(at_hole.spots, [JointSpot { off: [0.0; 2], kind: SpotKind::Circle }]);
     // Typed over a stud hole from beside it on the bottom face: nothing of that face is there.
     let under = click([30.0, 25.0, bottom - 100.0], [0.0, 0.0, 1.0]).unwrap().unwrap();
     assert!(!under.hole && under.on_its_face(dir.path(), under.off));
     let (x, y) = (under.frame([1.0, 0.0]).origin, under.frame([0.0, 1.0]).origin);
     let over = [48.0 * x[0].signum(), 48.0 * y[1].signum()];
     assert!(!under.on_its_face(dir.path(), over), "{under:?}");
+    let mut below = under.clone();
+    below.read_spots(dir.path(), Some(&snaps));
+    assert!(has(&below, SpotKind::Circle, over), "{:?}", below.spots);
 
     // Straight down it, onto the counterbore's floor beside the smaller hole: the same hole.
     let floor = click([78.0 + 6.0, 73.0, bottom - 100.0], [0.0, 0.0, 1.0]).unwrap().unwrap();

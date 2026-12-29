@@ -130,8 +130,8 @@ fn line_up(app: &SolveApp, f: &OperationForm, e: &Engrave, spots: &Spots, proj: 
     snap(spots, e.start, [length, height], angle, scale.map(|k| SNAP_POINTS / k), near)
 }
 
-/// What the box is lined up with, as the view names it.
-fn spot_name(kind: SpotKind) -> &'static str {
+/// What the box, or a new joint point, is lined up with, as the view names it.
+pub(crate) fn spot_name(kind: SpotKind) -> &'static str {
     match kind {
         SpotKind::FaceMiddle => tr!("ui.cam_engrave_on_face_middle"),
         SpotKind::Circle => tr!("ui.cam_engrave_on_circle"),
