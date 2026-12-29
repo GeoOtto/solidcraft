@@ -223,6 +223,7 @@ mod manufacture_chamfer_holes;
 mod manufacture_check_reads;
 mod manufacture_clear_heights;
 mod manufacture_comp;
+mod manufacture_contour_outline;
 mod manufacture_contour_tabs;
 mod manufacture_cut_figure;
 mod manufacture_engrave_view;

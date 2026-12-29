@@ -1,0 +1,98 @@
+{
+  "en": {
+    "ui.cam_op_follow": "Outline",
+    "ui.cam_op_follow_bodies": "Bodies",
+    "ui.cam_op_follow_edges": "Picked edges",
+    "ui.cam_op_follow_faces": "Faces",
+    "ui.cam_op_follow_part": "Whole part",
+    "ui.cam_op_need_outline_bodies": "Click the bodies to go around.",
+    "ui.cam_op_need_outline_faces": "Click the faces to go around.",
+    "ui.cam_op_outline_bodies_picked": "Bodies: {count}",
+    "ui.cam_op_outline_no_picks": "It goes around the whole part. To pick edges, faces or bodies, change Outline.",
+    "ui.cam_op_tip_follow": "What the tool goes along: the edges you pick, or the whole outline of the part, of faces or of bodies as seen from above. An outline is cut on its outside, down to the lowest point of what it goes around."
+  },
+  "ar": {
+    "ui.cam_op_follow": "المحيط",
+    "ui.cam_op_follow_bodies": "الأجسام",
+    "ui.cam_op_follow_edges": "الحواف المختارة",
+    "ui.cam_op_follow_faces": "الأوجه",
+    "ui.cam_op_follow_part": "القطعة كاملة",
+    "ui.cam_op_need_outline_bodies": "انقر على الأجسام التي يدور حولها.",
+    "ui.cam_op_need_outline_faces": "انقر على الأوجه التي يدور حولها.",
+    "ui.cam_op_outline_bodies_picked": "الأجسام: {count}",
+    "ui.cam_op_outline_no_picks": "يدور حول القطعة كاملة. لاختيار حواف أو أوجه أو أجسام، غيّر «المحيط».",
+    "ui.cam_op_tip_follow": "ما تسير الأداة بمحاذاته: الحواف التي تختارها، أو المحيط الكامل للقطعة أو للأوجه أو للأجسام كما يُرى من الأعلى. يُقطع المحيط من خارجه حتى أدنى نقطة فيما يدور حوله."
+  },
+  "de": {
+    "ui.cam_op_follow": "Kontur",
+    "ui.cam_op_follow_bodies": "Körper",
+    "ui.cam_op_follow_edges": "Gewählte Kanten",
+    "ui.cam_op_follow_faces": "Flächen",
+    "ui.cam_op_follow_part": "Ganzes Teil",
+    "ui.cam_op_need_outline_bodies": "Klicken Sie die Körper an, um die es herumgeht.",
+    "ui.cam_op_need_outline_faces": "Klicken Sie die Flächen an, um die es herumgeht.",
+    "ui.cam_op_outline_bodies_picked": "Körper: {count}",
+    "ui.cam_op_outline_no_picks": "Es geht um das ganze Teil herum. Um Kanten, Flächen oder Körper zu wählen, ändern Sie „Kontur“.",
+    "ui.cam_op_tip_follow": "Woran das Werkzeug entlangfährt: die gewählten Kanten oder der ganze Umriss des Teils, von Flächen oder von Körpern, von oben gesehen. Ein Umriss wird außen geschnitten, bis zum tiefsten Punkt dessen, worum es herumgeht."
+  },
+  "he": {
+    "ui.cam_op_follow": "קו מתאר",
+    "ui.cam_op_follow_bodies": "גופים",
+    "ui.cam_op_follow_edges": "קצוות שנבחרו",
+    "ui.cam_op_follow_faces": "פאות",
+    "ui.cam_op_follow_part": "כל החלק",
+    "ui.cam_op_need_outline_bodies": "לחץ על הגופים שיש להקיף.",
+    "ui.cam_op_need_outline_faces": "לחץ על הפאות שיש להקיף.",
+    "ui.cam_op_outline_bodies_picked": "גופים: {count}",
+    "ui.cam_op_outline_no_picks": "המסלול מקיף את כל החלק. כדי לבחור קצוות, פאות או גופים, שנה את ״קו מתאר״.",
+    "ui.cam_op_tip_follow": "לאורך מה הכלי נע: הקצוות שבחרת, או קו המתאר השלם של החלק, של פאות או של גופים במבט מלמעלה. קו מתאר נחתך מצדו החיצוני, עד הנקודה הנמוכה ביותר של מה שהוא מקיף."
+  },
+  "ja": {
+    "ui.cam_op_follow": "輪郭",
+    "ui.cam_op_follow_bodies": "ボディ",
+    "ui.cam_op_follow_edges": "選択したエッジ",
+    "ui.cam_op_follow_faces": "面",
+    "ui.cam_op_follow_part": "部品全体",
+    "ui.cam_op_need_outline_bodies": "周りを加工するボディをクリックしてください。",
+    "ui.cam_op_need_outline_faces": "周りを加工する面をクリックしてください。",
+    "ui.cam_op_outline_bodies_picked": "ボディ: {count}",
+    "ui.cam_op_outline_no_picks": "部品全体の周りを加工します。エッジ、面、ボディを選ぶには「輪郭」を変更してください。",
+    "ui.cam_op_tip_follow": "工具が沿って動くもの: 選択したエッジ、または上から見た部品全体・面・ボディの外形です。外形は外側を、囲むものの最も低い点まで加工します。"
+  },
+  "ko": {
+    "ui.cam_op_follow": "윤곽",
+    "ui.cam_op_follow_bodies": "바디",
+    "ui.cam_op_follow_edges": "선택한 모서리",
+    "ui.cam_op_follow_faces": "면",
+    "ui.cam_op_follow_part": "전체 부품",
+    "ui.cam_op_need_outline_bodies": "둘레를 가공할 바디를 클릭하세요.",
+    "ui.cam_op_need_outline_faces": "둘레를 가공할 면을 클릭하세요.",
+    "ui.cam_op_outline_bodies_picked": "바디: {count}",
+    "ui.cam_op_outline_no_picks": "전체 부품의 둘레를 가공합니다. 모서리, 면 또는 바디를 선택하려면 '윤곽'을 바꾸세요.",
+    "ui.cam_op_tip_follow": "공구가 따라가는 것: 선택한 모서리, 또는 위에서 본 부품 전체, 면 또는 바디의 외곽선입니다. 외곽선은 바깥쪽을, 둘러싼 것의 가장 낮은 점까지 가공합니다."
+  },
+  "vi": {
+    "ui.cam_op_follow": "Đường bao",
+    "ui.cam_op_follow_bodies": "Khối",
+    "ui.cam_op_follow_edges": "Cạnh đã chọn",
+    "ui.cam_op_follow_faces": "Mặt",
+    "ui.cam_op_follow_part": "Toàn bộ chi tiết",
+    "ui.cam_op_need_outline_bodies": "Nhấp vào các khối cần đi quanh.",
+    "ui.cam_op_need_outline_faces": "Nhấp vào các mặt cần đi quanh.",
+    "ui.cam_op_outline_bodies_picked": "Khối: {count}",
+    "ui.cam_op_outline_no_picks": "Đường chạy đi quanh toàn bộ chi tiết. Để chọn cạnh, mặt hoặc khối, hãy đổi Đường bao.",
+    "ui.cam_op_tip_follow": "Dao đi dọc theo gì: các cạnh bạn chọn, hoặc toàn bộ đường bao của chi tiết, của các mặt hoặc các khối nhìn từ trên xuống. Đường bao được cắt ở phía ngoài, xuống tới điểm thấp nhất của thứ nó đi quanh."
+  },
+  "zh": {
+    "ui.cam_op_follow": "轮廓",
+    "ui.cam_op_follow_bodies": "实体",
+    "ui.cam_op_follow_edges": "选取的边",
+    "ui.cam_op_follow_faces": "面",
+    "ui.cam_op_follow_part": "整个零件",
+    "ui.cam_op_need_outline_bodies": "单击要环绕的实体。",
+    "ui.cam_op_need_outline_faces": "单击要环绕的面。",
+    "ui.cam_op_outline_bodies_picked": "实体：{count}",
+    "ui.cam_op_outline_no_picks": "刀路环绕整个零件。要选取边、面或实体，请更改“轮廓”。",
+    "ui.cam_op_tip_follow": "刀具沿着什么走：您选取的边，或从上方看零件、面或实体的整个轮廓。轮廓在外侧切削，直到所环绕对象的最低点。"
+  }
+}

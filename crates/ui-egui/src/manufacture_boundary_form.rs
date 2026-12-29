@@ -20,6 +20,13 @@ pub(crate) const BOX: usize = 5;
 pub(crate) const CIRCLE: usize = 6;
 pub(crate) const CHAIN: usize = 7;
 pub(crate) const SKETCH: usize = 8;
+/// A contour's outline ([`crate::manufacture_contour_outline`]), whose picks are a box's.
+const OUTLINE: usize = 9;
+
+/// Which picks of [`Limit`] a click goes to: the boundary's, or a contour's outline's.
+fn goes_by(form: &OperationForm) -> usize {
+    if crate::manufacture_contour_outline::on(form) { OUTLINE } else { form.boundary }
+}
 
 /// What a box or a circle goes around ([`Limit::around`]).
 const PART: usize = 0;
@@ -83,7 +90,13 @@ pub(crate) fn sketched(form: &OperationForm) -> bool {
 
 /// The picks a click goes to, by [`Limit::picks_mut`].
 pub(crate) fn picks(form: &OperationForm) -> &[String] {
-    form.limit.picks(form.boundary)
+    form.limit.picks(goes_by(form))
+}
+
+/// The list a click goes to.
+pub(crate) fn picks_mut(form: &mut OperationForm) -> Option<&mut Vec<String>> {
+    let by = goes_by(form);
+    form.limit.picks_mut(by)
 }
 
 /// Every choice of the Boundary row, in the order it lists them, with its words.
@@ -108,17 +121,17 @@ impl Limit {
     fn picks(&self, boundary: usize) -> &[String] {
         match (boundary, self.around) {
             (CHAIN, _) => &self.edges,
-            (BOX | CIRCLE, FACES) => &self.faces,
-            (BOX | CIRCLE, BODIES) => &self.bodies,
+            (BOX | CIRCLE | OUTLINE, FACES) => &self.faces,
+            (BOX | CIRCLE | OUTLINE, BODIES) => &self.bodies,
             _ => &[],
         }
     }
 
-    pub(crate) fn picks_mut(&mut self, boundary: usize) -> Option<&mut Vec<String>> {
+    fn picks_mut(&mut self, boundary: usize) -> Option<&mut Vec<String>> {
         match (boundary, self.around) {
             (CHAIN, _) => Some(&mut self.edges),
-            (BOX | CIRCLE, FACES) => Some(&mut self.faces),
-            (BOX | CIRCLE, BODIES) => Some(&mut self.bodies),
+            (BOX | CIRCLE | OUTLINE, FACES) => Some(&mut self.faces),
+            (BOX | CIRCLE | OUTLINE, BODIES) => Some(&mut self.bodies),
             _ => None,
         }
     }
@@ -141,7 +154,26 @@ impl Limit {
         self.sides.iter().any(|s| s.trim() != self.sides[0].trim())
     }
 
-    fn around(&self) -> Result<BoundaryAround, String> {
+    pub(crate) fn of_part(&self) -> bool {
+        self.around == PART
+    }
+
+    pub(crate) fn of_bodies(&self) -> bool {
+        self.around == BODIES
+    }
+
+    /// The faces or bodies it goes around.
+    pub(crate) fn around_picks(&self) -> &[String] {
+        self.picks(OUTLINE)
+    }
+
+    pub(crate) fn clear_around(&mut self) {
+        if let Some(list) = self.picks_mut(OUTLINE) {
+            list.clear();
+        }
+    }
+
+    pub(crate) fn around(&self) -> Result<BoundaryAround, String> {
         Ok(match self.around {
             FACES if self.faces.is_empty() => return Err(tr!("ui.cam_op_need_limit_faces").to_string()),
             FACES => BoundaryAround::Faces { faces: self.faces.clone() },
@@ -151,7 +183,7 @@ impl Limit {
         })
     }
 
-    fn read_around(&mut self, around: &BoundaryAround) {
+    pub(crate) fn read_around(&mut self, around: &BoundaryAround) {
         match around {
             BoundaryAround::Part => self.around = PART,
             BoundaryAround::Faces { faces } => (self.around, self.faces) = (FACES, faces.clone()),
@@ -243,13 +275,17 @@ pub(crate) fn follow_offset(doc: &Document, form: &mut OperationForm, typing: bo
 
 /// Reads the limit again when what it is made of changed, and finds the picks on the model.
 pub(crate) fn refresh(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
-    if !made(form) || form.kept_kind.is_some() {
+    let outline = crate::manufacture_contour_outline::on(form);
+    if (!made(form) || form.kept_kind.is_some()) && !outline {
         form.limit.read.clear();
         (form.limit.drawn, form.limit.lit_from) = (None, None);
         form.limit.lit.clear();
         return;
     }
     light(app, form);
+    if outline {
+        return;
+    }
     let limit = match boundary(&app.session.doc, form) {
         Ok(limit) => limit,
         // A box or a circle stands where it does whatever its offset reads.
@@ -306,8 +342,9 @@ fn light(app: &SolveApp, form: &mut OperationForm) {
     use solidcraft_engine::cmd::manufacture_toolpath::parse_geometry_ref;
     use solidcraft_engine::doc::naming;
     let Ok(st) = app.session.world_state() else { return };
-    let kind = if form.boundary == CHAIN { CHAIN } else { form.limit.around };
-    let picks = form.limit.picks(form.boundary).to_vec();
+    let by = goes_by(form);
+    let kind = if by == CHAIN { CHAIN } else { form.limit.around };
+    let picks = form.limit.picks(by).to_vec();
     if form.limit.lit_from.as_ref().is_some_and(|(m, k, p)| std::sync::Arc::ptr_eq(m, &st) && *k == kind && *p == picks) {
         return;
     }
@@ -334,17 +371,17 @@ fn light(app: &SolveApp, form: &mut OperationForm) {
 
 /// Whether a click names a whole body.
 pub(crate) fn picks_bodies(form: &OperationForm) -> bool {
-    form.pick_into == PickInto::Limit && matches!(form.boundary, BOX | CIRCLE) && form.limit.around == BODIES
+    form.pick_into == PickInto::Limit && matches!(goes_by(form), BOX | CIRCLE | OUTLINE) && form.limit.around == BODIES
 }
 
 /// Whether a click names a face.
 pub(crate) fn picks_faces(form: &OperationForm) -> bool {
-    form.pick_into == PickInto::Limit && matches!(form.boundary, BOX | CIRCLE) && form.limit.around == FACES
+    form.pick_into == PickInto::Limit && matches!(goes_by(form), BOX | CIRCLE | OUTLINE) && form.limit.around == FACES
 }
 
 /// Whether a click names an edge.
 pub(crate) fn picks_edges(form: &OperationForm) -> bool {
-    form.pick_into == PickInto::Limit && form.boundary == CHAIN
+    form.pick_into == PickInto::Limit && goes_by(form) == CHAIN
 }
 
 /// Puts the bodies clicked on in the list, or takes them out when they are all in it.

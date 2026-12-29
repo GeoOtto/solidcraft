@@ -757,8 +757,8 @@ pub struct OperationForm {
     pub contour_open_chain: bool,
     /// Contour: roughing passes run their whole length instead of only where stock stands.
     pub contour_full_passes: bool,
-    /// What the contour goes round the whole outline of, in place of picked edges.
-    pub contour_silhouette: Option<solidcraft_engine::doc::manufacture::model::BoundaryAround>,
+    /// Whether the contour goes round an outline in place of picked edges.
+    pub(crate) contour_outline: crate::manufacture_contour_outline::Outline,
     /// 2D contour: the last finishing pass once more. Its own box: the shop's starting value is for bores.
     pub contour_spring_pass: bool,
     /// Adaptive: how the tool goes back to the next pass.
@@ -784,9 +784,9 @@ pub struct OperationForm {
     /// is on one side.
     pub(crate) sides: BTreeMap<String, usize>,
     /// The picks whose side is settled: a loop picked after them gets its own from its walls.
-    sided: BTreeSet<String>,
+    pub(crate) sided: BTreeSet<String>,
     /// Those of them whose wall doesn't tell its air side, while nobody has looked at it.
-    unread_sides: BTreeSet<String>,
+    pub(crate) unread_sides: BTreeSet<String>,
     /// Whether a person chose the contour's side, or it was saved: until then it is the air side
     /// of the loops picked.
     pub(crate) side_set: bool,
@@ -1366,7 +1366,7 @@ impl OperationForm {
             face_ends_tool: 0.0,
             contour_open_chain: false,
             contour_full_passes: false,
-            contour_silhouette: None,
+            contour_outline: Default::default(),
             contour_spring_pass: false,
             between_passes: BetweenPasses::StayDown,
             trace_sketch: Vec::new(),
@@ -1727,8 +1727,8 @@ impl OperationForm {
                 full_passes,
                 silhouette,
             } => {
+                crate::manufacture_contour_outline::read(self, silhouette.as_ref());
                 self.contour_full_passes = *full_passes;
-                self.contour_silhouette = silhouette.clone();
                 self.contour_spring_pass = *spring_pass;
                 self.filled.rough_passes = None;
                 self.geometry = edges.clone();
@@ -2780,6 +2780,7 @@ impl OperationForm {
         if choice == self.strategy {
             return;
         }
+        crate::manufacture_contour_outline::off(self);
         let was = self.strategy;
         // The boxes the form filled itself follow the shop's table into the new type.
         let mut ours = [false; 5];
@@ -3000,6 +3001,12 @@ impl OperationForm {
                 (z("stock_top").or(self.unsized_stock_top(doc)).or(z("part_top")), tips.zip(under).map(|(tip, under)| tip.max(under)))
             }
             s if s.is_3d() => (z("stock_top").or(self.unsized_stock_top(doc)).or(z("part_top")), lowest.or(z("part_bottom")).or(z("stock_bottom"))),
+            // Round an outline it goes down to the lowest point of what that is of; round a flat face
+            // on the part's top, or the whole part, to the part's bottom.
+            StrategyChoice::Contour if crate::manufacture_contour_outline::on(self) => {
+                let under_top = |low: &f64| z("part_top").is_none_or(|top| *low < top - 1e-6);
+                (self.stock_over_picks().or(z("part_top")), lowest.filter(under_top).or(z("part_bottom")))
+            }
             // Picked by the edges its walls hang from on the part's top, as a click from straight above
             // does, a contour goes down to their foot; at the edges themselves it would cut nothing.
             StrategyChoice::Contour if lowest.zip(z("part_top")).is_some_and(|(low, top)| low >= top - 1e-6) => {
@@ -3196,6 +3203,7 @@ impl OperationForm {
         self.kept_kind.is_none()
             && !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces)
             && self.geometry.is_empty()
+            && !matches!(crate::manufacture_contour_outline::saved(self), Ok(Some(_)))
             && !(self.strategy == StrategyChoice::Trace && !self.trace_sketch.is_empty())
     }
 
@@ -3218,6 +3226,7 @@ impl OperationForm {
         {
             return Err(need.to_string());
         }
+        crate::manufacture_contour_outline::saved(self)?;
         if self.nothing_picked() {
             return Err(match self.strategy.geometry() {
                 Geometry::Edges if self.strategy == StrategyChoice::Trace => tr!("ui.cam_op_need_trace").to_string(),
@@ -3310,7 +3319,7 @@ impl OperationForm {
                     open_chain: self.contour_open_chain,
                     spring_pass: self.contour_spring_pass,
                     full_passes: self.contour_full_passes,
-                    silhouette: self.contour_silhouette.clone(),
+                    silhouette: crate::manufacture_contour_outline::saved(self)?,
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
@@ -5107,6 +5116,7 @@ pub(crate) fn show(
     refresh_under(app, Some(ui.ctx()), form);
     my_defaults::tip_by_holes(&app.session.doc, form);
     refresh_shown(app, form);
+    crate::manufacture_contour_outline::follow(app, form);
     crate::manufacture_boundary_form::refresh(app, Some(ui.ctx()), form);
     crate::frame_watch::step(app, "toolpath form: picks shown");
     let alone_now = ui.input(|i| i.modifiers.alt);
@@ -5122,7 +5132,8 @@ pub(crate) fn show(
     if matches!(
         form.pick_into,
         PickInto::Height(_) | PickInto::PassAngle | PickInto::DrillFace | PickInto::FaceOutline | PickInto::Limit | PickInto::Tabs
-    ) {
+    ) && !crate::manufacture_contour_outline::on(form)
+    {
         crate::manufacture_toolpath_view::hide_while_picking(ui.ctx());
     }
     if form.choosing != Choosing::No {
@@ -5415,6 +5426,10 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
         },
         PickInto::Tabs => crate::manufacture_contour_tabs::pick(app, form),
         PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
+        // The whole part's outline: there is nothing to pick for it.
+        PickInto::Geometry if crate::manufacture_contour_outline::on(form) => {
+            form.note = Some(tr!("ui.cam_op_outline_no_picks").to_string());
+        }
         // The view's own click takes these (`manufacture_probe_pick::view`): the part under the
         // stock is not what was meant.
         PickInto::Geometry if form.strategy == StrategyChoice::Probe && !form.probe_on.on_part() => {}
@@ -6891,7 +6906,7 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
     let picking = matches!(
         form.pick_into,
         PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_) | PickInto::FaceOutline | PickInto::Limit
-    );
+    ) && !(form.pick_into == PickInto::Geometry && crate::manufacture_contour_outline::on(form));
     let (Some(item), Ok(st)) = (item.filter(|_| picking && form.kept_kind.is_none()), app.session.world_state()) else {
         form.hover_pick = (String::new(), Vec::new());
         form.hover_out = false;
@@ -7094,7 +7109,7 @@ fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, wan
             None => return,
         },
         PickInto::FaceOutline => &mut form.face_outline,
-        PickInto::Limit => match form.limit.picks_mut(form.boundary) {
+        PickInto::Limit => match crate::manufacture_boundary_form::picks_mut(form) {
             Some(list) => list,
             None => return,
         },
@@ -7253,7 +7268,9 @@ fn measure_with(app: &mut SolveApp, form: &mut OperationForm, heights: bool) {
     if !(heights || sizes) || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
         return;
     }
-    let mut params = json!({"setup": form.setup, "refs": form.geometry});
+    let outline = crate::manufacture_contour_outline::on(form);
+    let refs = if outline { crate::manufacture_contour_outline::measured_faces(app, form) } else { form.geometry.clone() };
+    let mut params = json!({"setup": form.setup, "refs": refs});
     if let (Some((origin, x_axis, z_axis)), Some(o)) = (form.plane(), params.as_object_mut()) {
         o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
     }
@@ -8193,6 +8210,7 @@ fn picked_words(form: &OperationForm) -> String {
     // A round face in two halves is one row, and counts once.
     let count = if form.shown.rows.is_empty() { form.geometry.len() } else { form.shown.rows.len() }.to_string();
     match geometry {
+        Geometry::Edges if crate::manufacture_contour_outline::on(form) => crate::manufacture_contour_outline::words(form),
         Geometry::Edges if form.sketch_rows.len() > 0 => {
             let sketched = tr!("ui.cam_op_count_sketch", count = &form.sketch_rows.len().to_string()).to_string();
             if form.geometry.is_empty() { sketched } else { format!("{}, {sketched}", edge_counts(&form.shown.rows)) }
@@ -8232,6 +8250,10 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
     measure_what_was_picked(app, form);
     if geometry != Geometry::None && !elsewhere {
         let help = if geometry == Geometry::Floors { tr!("ui.cam_op_tip_floors_or_edges") } else { tr!("ui.cam_op_tip_geometry") };
+        if form.strategy == StrategyChoice::Contour {
+            crate::manufacture_contour_outline::rows(ui, form);
+        }
+        let outline = crate::manufacture_contour_outline::on(form);
         // Where the next click goes, when that is not here.
         let elsewhere = if matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge) {
             Some(tr!("ui.cam_op_pick_geometry_back"))
@@ -8248,7 +8270,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             Some(tr!("ui.cam_op_pick_next_drill_face"))
         } else if form.pick_into == PickInto::Tabs {
             Some(tr!("ui.cam_op_tabs_picking"))
-        } else if form.pick_into != PickInto::Geometry {
+        } else if form.pick_into != PickInto::Geometry && !outline {
             Some(tr!("ui.cam_op_pick_elsewhere"))
         } else {
             None
@@ -8264,6 +8286,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         let help = format!("{help}\n{how}\n{picked}");
         match geometry {
             // The band over it says what is picked.
+            Geometry::Edges if outline => {}
             Geometry::Edges => tip(ui, help.trim_end(), |ui| pick_row(ui, form)),
             Geometry::Holes => tip(ui, help.trim_end(), |ui| {
                 let label = if on_bosses(form) { tr!("ui.cam_op_row_bosses") } else { tr!("ui.cam_op_row_holes") };
@@ -8279,7 +8302,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         }
         // Faces by colour (pick by colour, George 2026-12-07): for every face list.
         // A contour's or 2D chamfer's colour takes the loops of its walls (selection plan, step 2).
-        let walls = geometry == Geometry::Edges && matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer);
+        let walls = geometry == Geometry::Edges && !outline && matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer);
         let takes_faces = (form.pick_into != PickInto::Geometry
             && !matches!(form.pick_into, PickInto::BlendCurve(_))
             && (form.pick_into != PickInto::Limit || crate::manufacture_boundary_form::picks_faces(form)))
