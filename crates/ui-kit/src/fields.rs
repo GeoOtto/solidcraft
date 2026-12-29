@@ -1544,7 +1544,10 @@ fn editor_with(
         .then(|| super::layout::without_own_unit(ui, value))
         .flatten()
         .map(str::to_owned);
-    let named = super::layout::box_unit(ui).unwrap_or_default();
+    let worth = super::layout::math_value(ui, value).map(|v| format!("= {v}"));
+    let word = super::layout::box_unit(ui).unwrap_or_default();
+    // A pair's own word stays: it tells its boxes apart.
+    let named = if word.is_empty() { worth.as_deref().unwrap_or_default() } else { word };
     let before_unit = if named.is_empty() { 0.0 } else { gap };
     let unit = ui.painter().layout_no_wrap(named.to_owned(), egui::FontId::proportional(t.font_small), t.form_dim);
     let fits = |shown: &str, unit: f32| {
@@ -1560,7 +1563,8 @@ fn editor_with(
     // Not even that: then the value alone, never cut off in the middle of its own unit.
     let shortened = !whole && short.is_some() && (beside || !fits(shown, 0.0));
     let unit = (beside && !named.is_empty()).then_some(unit);
-    let watched = !named.is_empty() || super::layout::has_own_unit(ui);
+    let worth = worth.filter(|_| !word.is_empty() || unit.is_none());
+    let watched = !word.is_empty() || super::layout::has_own_unit(ui);
     let short = short.filter(|_| shortened);
     let mut without_unit = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
         let shown = short.as_deref().unwrap_or(text.as_str()).to_owned();
@@ -1583,6 +1587,9 @@ fn editor_with(
     if let Some(unit) = unit {
         let at = egui::pos2(response.rect.right() - f32::from(inset) - after - unit.size().x, response.rect.center().y - unit.size().y / 2.0);
         ui.painter().galley(at, unit, t.form_dim);
+    }
+    if let Some(worth) = worth {
+        response = response.on_hover_text(worth);
     }
     if response.has_focus() {
         ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("sc_focused_editor"), response.id));

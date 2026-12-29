@@ -1280,6 +1280,10 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     if let Some(Form::Operation(f)) = &mut w.form {
         let mut lines = w.live.lines(&app.session.doc);
+        let math = crate::manufacture_formula_boxes::wrong(app, ui.ctx());
+        if let Some(words) = f.editing.as_ref().and_then(|op| math.get(op)) {
+            lines.extend(words.iter().map(|line| crate::manufacture_warnings::Line::words(line, true)));
+        }
         lines.extend(f.no_depth(&app.session.doc).map(|words| crate::manufacture_warnings::Line::words(words, false)));
         lines.extend(f.cuts_into_floor(&app.session.doc).map(|words| crate::manufacture_warnings::Line::words(&words, true)));
         checks = w.live.checks(ui.ctx(), &lines, crate::length_input::unit(&app.session.doc));
@@ -1788,6 +1792,12 @@ impl Marks {
             before: if checked { actions::problems_before(app, id) } else { 0 },
             own: made.warnings(id),
         }
+    }
+
+    /// With `count` numbers its math no longer makes.
+    fn and_math(mut self, count: usize) -> Self {
+        self.own.red += count;
+        self
     }
 
     /// How many problems it has now. The two kinds are never the same problem twice: what the
@@ -2420,6 +2430,8 @@ fn program_view(
         w.nc = None;
     }
     let made = crate::manufacture_toolpath_view::Made::of(app);
+    let wrong_math = crate::manufacture_formula_boxes::wrong(app, ui.ctx());
+    let wrong_in = |op: &str| wrong_math.get(op).map_or(0, Vec::len);
     let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     let nc_rows = solidcraft_engine::cmd::manufacture_nc_program::program_rows(&app.session);
     for (si, s) in setups.iter().enumerate() {
@@ -2433,7 +2445,7 @@ fn program_view(
         let cut_time = made.cut_time(&live);
         let lines = warned.get(si).map_or(&[][..], Vec::as_slice);
         // What is wrong on its toolpaths counts too, or a folded setup would hide it.
-        let problems: Vec<_> = live.iter().filter_map(|o| Marks::of(app, &made, o, false).problems()).collect();
+        let problems: Vec<_> = live.iter().filter_map(|o| Marks::of(app, &made, o, false).and_math(wrong_in(o)).problems()).collect();
         let too_long = live.iter().filter(|o| made.too_long(o)).count();
         let on_toolpaths = OnToolpaths { count: problems.iter().map(|(n, _)| n).sum(), now: problems.iter().any(|(_, now)| *now), too_long };
         let mark = match on_toolpaths.count + lines.iter().filter(|l| l.red).count() {
@@ -2532,6 +2544,7 @@ fn program_view(
             let (mut label, tool) = operation_words(program, op);
             // Its H or D stands apart from its T number: said here, with no tool list in the panel.
             let wrong = tool_of(program, op).and_then(crate::manufacture_tool_offsets::words);
+            let math = wrong_math.get(&oid);
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
             let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
@@ -2545,7 +2558,7 @@ fn program_view(
                 label = format!("{} {label}", crate::manufacture_generate::with_seconds(ui.ctx(), &at, seconds));
             }
             let note = text(&op["note"]);
-            let marks = Marks::of(app, &made, &oid, suppressed);
+            let marks = Marks::of(app, &made, &oid, suppressed).and_math(if suppressed { 0 } else { wrong_in(&oid) });
             // Gone while it is made again: the time of moves on their way out is no use.
             let cut_time = if suppressed || state.is_some() { None } else { made.cut_time(&[oid.as_str()]) };
             let mark = marks.room(ui).max(crate::manufacture_tree_row::MARKS);
@@ -2579,6 +2592,7 @@ fn program_view(
             }
             let row = hover_times(row, cut_time.as_ref(), made.generated_in(&[oid.as_str()]).filter(|_| state.is_none()));
             let row = if let Some(wrong) = &wrong { row.on_hover_text(wrong) } else { row };
+            let row = if let Some(math) = math { row.on_hover_text(math.join("\n")) } else { row };
             let row = if note.is_empty() { row } else { row.on_hover_text(note) };
             let row = match state {
                 Some(Some(done)) => {

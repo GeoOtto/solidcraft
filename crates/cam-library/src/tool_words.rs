@@ -177,6 +177,41 @@ pub fn one_word<'a>(text: &'a str, is_own: &dyn Fn(&str) -> bool) -> Cow<'a, str
     Cow::Owned(out)
 }
 
+/// `text` with every name of a tool's size in the spelling that is always the tool's, but for those
+/// that `is_own` says are the design's own: what it means no longer changes with the design's names.
+pub fn always_the_tools(text: &str, is_own: &dyn Fn(&str) -> bool) -> String {
+    let text = one_word(text, is_own);
+    let mut out = String::new();
+    for piece in text.split_inclusive(|c: char| !in_name(c)) {
+        let name = piece.trim_end_matches(|c: char| !in_name(c));
+        match find(name).filter(|(_, always)| !always && !is_own(name)) {
+            Some((w, _)) => {
+                out.push_str(w.long);
+                out.push_str(piece.get(name.len()..).unwrap_or_default());
+            }
+            None => out.push_str(piece),
+        }
+    }
+    out
+}
+
+/// The other way round of [`always_the_tools`], for a person to read: each size by the name a list
+/// offers, but where the design has that name itself.
+pub fn as_offered(text: &str, is_own: &dyn Fn(&str) -> bool) -> String {
+    let mut out = String::new();
+    for piece in text.split_inclusive(|c: char| !in_name(c)) {
+        let name = piece.trim_end_matches(|c: char| !in_name(c));
+        match find(name).filter(|(w, always)| *always && !is_own(w.name)) {
+            Some((w, _)) => {
+                out.push_str(w.name);
+                out.push_str(piece.get(name.len()..).unwrap_or_default());
+            }
+            None => out.push_str(piece),
+        }
+    }
+    out
+}
+
 /// Whether `text` names one of the tool's sizes (as a whole word, not inside another name).
 pub fn names_tool(text: &str) -> bool {
     one_word(text, &|_| false).split(|c: char| !in_name(c)).any(|w| find(w).is_some())

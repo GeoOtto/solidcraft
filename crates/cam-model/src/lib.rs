@@ -19,6 +19,7 @@
 
 pub mod edit;
 pub mod fixture;
+pub mod formula;
 pub mod machine;
 pub mod manual;
 pub mod nc;
@@ -38,6 +39,7 @@ pub use fixture::{
     JawCut, JawTurn, JawsTurned, ReversedJaws, JawGrip, JawPoint, JawSet, JointMiss, LEAST_GRIP, ModelRef, Mount, Opening, Parallels, PartRole, PieceRead, QuarterTurn, Seat, SetupFinding, Slide, SoftJawNote, StockAxis, StockJoint, Tenon,
     holding_use,
 };
+pub use formula::{FieldFormula, FieldKind};
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, MachineTiming, Primitive, RapidMode, RotaryLimits, TABLE_TOP_MAX, TableTop, check_bodies};
 pub use manual::{BREAK_TOLERANCE_MAX, DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection};

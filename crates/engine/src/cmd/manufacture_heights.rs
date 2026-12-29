@@ -384,14 +384,16 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
         let part_bottom: Moved = lo.zip(part_now.map(|p| p.0));
         let stock_top: Moved = Some((stock_was.1, stock_now.1));
         let stock_bottom: Moved = Some((stock_was.0, stock_now.0));
+        // A height somebody typed math for is what its math makes, wherever the stock is.
+        let [math_top, math_bottom] = ["top", "bottom"].map(|height| op.formulas.iter().any(|f| f.field == height));
         let Some(p) = passes_mut(&mut op.kind) else { continue };
         let was_at = [p.top, p.clearance_height, p.retract_height];
         // Down to the part's bottom or past it; where that was is not known, past the stock's. A
         // hole's own bottom is worked out from the hole.
         let own = own_bottom && p.height_refs.as_deref().is_some_and(|r| r.bottom.follows);
         let through = !own && p.bottom <= lo.unwrap_or(stock_was.0) + ON_LEVEL;
-        let up = goes_with(p.top, &if over_stock { [stock_top, part_top] } else { [part_top, stock_top] });
-        let down_to = goes_with(p.bottom, &[if face { part_top } else { None }, part_bottom, stock_bottom]);
+        let up = if math_top { 0.0 } else { goes_with(p.top, &if over_stock { [stock_top, part_top] } else { [part_top, stock_top] }) };
+        let down_to = if math_bottom { 0.0 } else { goes_with(p.bottom, &[if face { part_top } else { None }, part_bottom, stock_bottom]) };
         let risen = (stock_now.1 - stock_was.1).max(0.0);
         match p.height_refs.as_deref_mut() {
             Some(refs) => {

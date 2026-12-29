@@ -6010,6 +6010,7 @@ pub(crate) fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) 
         both_ways: false,
         free_feed: None,
         note: String::new(),
+        formulas: Vec::new(),
         kind: kind.clone(),
         suppressed: false,
         fixture_avoid: None,
@@ -6481,7 +6482,7 @@ fn own_key(s: &Session, op_id: &str) -> Option<u64> {
 }
 
 /// `op` with only what its strategy's toolpath is made from: its hand edits left out, and what
-/// cuts nothing: what it is called, its note to the operator, and which of its speeds the shop's table filled in. A new
+/// cuts nothing: what it is called, its note to the operator, the math its numbers came from, and which of its speeds the shop's table filled in. A new
 /// operation's form makes its toolpath before it has a name ([`adopt_draft`]).
 fn what_it_cuts(op: &Operation) -> Operation {
     let mut op = op.clone();
@@ -6489,6 +6490,7 @@ fn what_it_cuts(op: &Operation) -> Operation {
     op.id.clear();
     op.name.clear();
     op.note.clear();
+    op.formulas.clear();
     op.preset = None;
     op.feeds_source = Default::default();
     op.feeds_filled.clear();

@@ -331,6 +331,20 @@ pub struct SetupRef {
     pub setup: String,
 }
 
+/// Math typed for one of a toolpath's numbers.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FieldFormulaParam {
+    /// Which number: `top`, `bottom`, `clearance`, `retract`, `stepdown`, `stepover`, `radial_stock`,
+    /// `axial_stock`, `optimal_load`, ... (`FIELDS` in cam-model's `formula`).
+    pub field: String,
+    /// The math, such as `-flute + .02`: the toolpath's own tool's sizes and the design's parameters.
+    pub text: String,
+    /// The length unit a bare number in `text` is in. Left out: the design's.
+    #[serde(default)]
+    pub unit: Option<String>,
+}
+
 /// Add an operation to a setup.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -403,6 +417,10 @@ pub struct OperationCreateParams {
     /// out: none.
     #[serde(default)]
     pub note: Option<String>,
+    /// The math typed for the numbers in `kind`, each kept beside its number, which then follows the
+    /// tool and the design's parameters.
+    #[serde(default)]
+    pub formulas: Vec<FieldFormulaParam>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, the speeds and
     /// feeds this call leaves out are filled in from it, never left blank; a named `preset` wins.
     #[serde(default)]
@@ -503,6 +521,10 @@ pub struct OperationUpdateParams {
     /// Left out: kept.
     #[serde(default)]
     pub note: Option<String>,
+    /// The math typed for the numbers in `kind`, all of it: one left out is dropped. Left out
+    /// altogether: kept where it still makes its number.
+    #[serde(default)]
+    pub formulas: Option<Vec<FieldFormulaParam>>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, a changed tool or
     /// kind of cut fills afresh every value that was filled before; typed values stay.
     #[serde(default)]

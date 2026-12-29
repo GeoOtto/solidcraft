@@ -211,3 +211,21 @@ fn the_warning_that_toolpaths_did_not_follow_the_setup_stays() {
     run(&mut app, id, params);
     assert_eq!(named(&app), was.into_iter().filter(|op| *op != ops[0]).collect::<Vec<_>>());
 }
+
+/// Math typed for a number reads the new tool's sizes, and the undo that takes the tool back takes
+/// the number back with it.
+#[test]
+fn math_kept_in_a_toolpath_follows_the_tool_picked_for_several() {
+    let (mut app, ops) = picked();
+    let math = json!([{"field": "stepover", "text": "tool_diameter / 2", "unit": "mm"}]);
+    let mut kind = serde_json::to_value(&find(&app.session.doc, &ops[0]).unwrap().kind).unwrap();
+    kind["passes"]["stepover"] = json!(5.0);
+    run(&mut app, "cam.operation.update", json!({"operation": ops[0], "kind": kind, "formulas": math}));
+    let stepover = |app: &SolveApp, i: usize| find(&app.session.doc, &ops[i]).unwrap().formula_number("stepover");
+    assert_eq!((stepover(&app, 0), stepover(&app, 1)), (Some(5.0), Some(7.0)));
+    let out = outcome(&app.session, &ops, &typed(|t| t.tool = Some("em8".into())), "");
+    app.run_as_one(&out.steps).unwrap();
+    assert_eq!((stepover(&app, 0), stepover(&app, 1)), (Some(4.0), Some(7.0)));
+    run(&mut app, "edit.undo", json!({}));
+    assert_eq!((stepover(&app, 0), stepover(&app, 1)), (Some(5.0), Some(7.0)));
+}

@@ -2609,6 +2609,21 @@ impl Document {
         Ok(count)
     }
 
+    /// Renames a parameter in the math kept in toolpaths; how many were changed.
+    fn rename_in_formulas(&mut self, rename: &dyn Fn(&str) -> String) -> usize {
+        let named = |doc: &Self| {
+            doc.manufacture.setups.iter().flat_map(|s| &s.operations).flat_map(|o| &o.formulas).filter(|f| rename(&f.text) != f.text).count()
+        };
+        let n = named(self);
+        if n > 0 {
+            let m = std::sync::Arc::make_mut(&mut self.manufacture);
+            for f in m.setups.iter_mut().flat_map(|s| &mut s.operations).flat_map(|o| &mut o.formulas) {
+                f.text = rename(&f.text);
+            }
+        }
+        n
+    }
+
     // Only called on a private candidate. A failed preflight discards all changes.
     fn apply_parameter_rename(&mut self, plan: &ParameterRename<'_>) -> Result<usize> {
         let ParameterRename { old, new, lookup, numeric } = *plan;
@@ -2648,6 +2663,7 @@ impl Document {
                 n += 1;
             }
         }
+        n += next.rename_in_formulas(numeric);
         for f in &mut next.features {
             for x in &mut f.param_names {
                 if let Some(to) = lookup(x) {

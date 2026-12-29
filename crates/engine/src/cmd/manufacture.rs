@@ -1497,6 +1497,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         both_ways: r.both_ways.unwrap_or(false),
         free_feed: r.free_feed.filter(|f| *f != 0.0),
         note: r.note.as_deref().map_or_else(String::new, |n| n.trim().to_string()),
+        formulas: given_formulas(&s.doc, r.formulas),
     };
     if let (Some(folder), Some(_)) = (&r.feeds_folder, tool) {
         let typed = [r.spindle_rpm.is_some(), r.cutting_feed.is_some(), r.plunge_feed.is_some()];
@@ -1560,6 +1561,17 @@ fn left_for(cmd: &'static str, s: &Session, si: usize, at: usize, asked: &[Leave
         out.push((i, op));
     }
     Ok(out)
+}
+
+/// The math a command gave, as a toolpath keeps it.
+fn given_formulas(doc: &solidcraft_doc::Document, given: Vec<crate::schema::manufacture::FieldFormulaParam>) -> Vec<model::FieldFormula> {
+    let unit = solidcraft_doc::expr::length_unit_or_mm(&doc.units);
+    let one = |f: crate::schema::manufacture::FieldFormulaParam| model::FieldFormula {
+        field: f.field,
+        text: f.text,
+        unit: f.unit.filter(|u| solidcraft_doc::expr::unit_info(u).is_some()).unwrap_or_else(|| unit.to_string()),
+    };
+    super::manufacture_formulas::kept(doc, given.into_iter().map(one).collect())
 }
 
 fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1641,6 +1653,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = &r.note {
         op.note = v.trim().to_string();
+    }
+    if let Some(v) = r.formulas {
+        op.formulas = given_formulas(&s.doc, v);
     }
     if !r.clear_import_gaps.is_empty() {
         let imported =

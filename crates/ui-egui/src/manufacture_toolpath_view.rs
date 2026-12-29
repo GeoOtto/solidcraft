@@ -702,7 +702,8 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
                 )
                 .to_string();
             }
-            tr!("ui.cam.finding.engagement_wide_along", wide = &wide(*mean), length = &write(*length), worst = &wide(*angle), load = &write(*load)).to_string()
+            tr!("ui.cam.finding.engagement_wide_along", wide = &wide(*mean), length = &write(*length), worst = &wide(*angle), load = &write(*load))
+                .to_string()
         }
         FindingKind::EngagementOverLimit { angle, limit, length, .. } => {
             tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &write(*length)).to_string()
@@ -881,9 +882,14 @@ pub(crate) fn no_toolpath_line(app: &SolveApp, ui: &mut egui::Ui, operation: &st
 }
 
 /// The findings of `operation`'s current toolpath as the lines of their list, in the design's
-/// units.
+/// units, after the numbers its math no longer makes.
 pub(crate) fn warning_lines(app: &SolveApp, operation: &str) -> Vec<crate::manufacture_warnings::Line> {
-    crate::manufacture_warnings::finding_lines(&findings_of(app, operation), crate::length_input::unit(&app.session.doc))
+    let doc = &app.session.doc;
+    let op = doc.manufacture.find_operation(operation).and_then(|(si, oi)| doc.manufacture.setups.get(si)?.operations.get(oi));
+    let math = op.map(|op| crate::manufacture_formula_boxes::wrong_lines(doc, op)).unwrap_or_default();
+    let mut lines: Vec<_> = math.iter().map(|words| crate::manufacture_warnings::Line::words(words, true)).collect();
+    lines.extend(crate::manufacture_warnings::finding_lines(&findings_of(app, operation), crate::length_input::unit(doc)));
+    lines
 }
 
 /// How long operation `operation`'s current toolpath took to make, s; none while it has none.

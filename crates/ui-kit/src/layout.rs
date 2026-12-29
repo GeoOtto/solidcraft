@@ -366,6 +366,24 @@ fn own_unit(ui: &Ui) -> Option<&str> {
     ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(OWN_UNIT)).map(String::as_str)
 }
 
+/// The boxes `add` draws say what the math in them comes to, by `values`' text: in gray at the
+/// box's right end, or on hover where it has no room there. Tokens: the enclosed rows' tokens.
+pub fn with_math_values<R>(ui: &mut Ui, values: MathValues, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let info = egui::UiStackInfo::default().with_tag_value(MATH_VALUES, values);
+    ui.scope_builder(egui::UiBuilder::new().id_salt("sc_math_values").ui_stack_info(info), add).inner
+}
+
+/// What the math in a box comes to, by the box's text.
+pub type MathValues = std::sync::Arc<std::collections::HashMap<String, String>>;
+
+const MATH_VALUES: &str = "sc_math_values";
+
+/// What `text`, in the box drawn here, comes to; `None` outside [`with_math_values`].
+pub(super) fn math_value<'a>(ui: &'a Ui, text: &str) -> Option<&'a str> {
+    let values = ui.stack().iter().find_map(|node| node.tags().get_downcast::<MathValues>(MATH_VALUES))?;
+    values.get(text).map(String::as_str)
+}
+
 /// Whether the row drawn here is in [`with_own_unit`].
 pub(super) fn has_own_unit(ui: &Ui) -> bool {
     own_unit(ui).is_some()

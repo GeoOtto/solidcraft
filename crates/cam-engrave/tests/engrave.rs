@@ -256,6 +256,7 @@ fn operation(kind: OperationKind) -> Operation {
         both_ways: false,
         free_feed: None,
         note: String::new(),
+        formulas: Vec::new(),
     }
 }
 

@@ -57,6 +57,10 @@ pub struct Operation {
     /// none, as in every older design.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// The math typed for this operation's numbers ([`crate::FieldFormula`]); the numbers it came to
+    /// are the ones every reader reads. Empty: plain numbers, as in every older design.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formulas: Vec<crate::FieldFormula>,
     /// Hand edits of the generated toolpath, applied in order after every generation
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

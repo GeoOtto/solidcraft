@@ -335,6 +335,7 @@ fn typed(m: &Manufacture, setup: &Setup) -> u64 {
         o.preset = None;
         o.feeds_source = Default::default();
         o.feeds_filled.clear();
+        o.formulas.clear();
     }
     let (mut name, _) = naming::setup_program("", setup.op_number.unwrap_or(0), &setup.name, false);
     // Written out, as the programs posted before the short names were (George, 2026-12-27).

@@ -628,6 +628,7 @@ fn rebuilt_op(
         speed_up_light_cuts: true,
         free_feed: None,
         note: String::new(),
+        formulas: Vec::new(),
         both_ways: made.both_ways,
         id,
         name: locked.name.clone(),

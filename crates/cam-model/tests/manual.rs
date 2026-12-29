@@ -28,6 +28,7 @@ fn op(action: ManualAction) -> Operation {
         both_ways: false,
         free_feed: None,
         note: String::new(),
+        formulas: Vec::new(),
     }
 }
 

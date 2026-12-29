@@ -933,6 +933,7 @@ fn operation(
         both_ways: false,
         free_feed: None,
         note: String::new(),
+        formulas: Vec::new(),
     };
     let on_setup_part = op.settings.get("own_model").and_then(serde_json::Value::as_str) == Some("none");
     let rebuild = match op.rebuild.map(|r| rebuild::read(r, k)) {

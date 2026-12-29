@@ -5058,6 +5058,7 @@ fn op(strategy: Strategy) -> Operation {
         both_ways: false,
         free_feed: None,
         note: String::new(),
+        formulas: Vec::new(),
     }
 }
 

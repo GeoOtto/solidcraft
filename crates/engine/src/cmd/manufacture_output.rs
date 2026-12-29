@@ -1772,6 +1772,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let drilling = super::manufacture_drill_tools::said(&s.doc.manufacture, &setup, held, &shared, units);
     unchecked.extend(drilling.red.into_iter().map(|(_, line)| line));
     unchecked.extend(setup_lines(&setup, held, units));
+    unchecked.extend(super::manufacture_formulas::lines(&s.doc, setup.operations.iter(), &|mm| length_words(mm, units)));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
     // changed after it was made.
     if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, units))

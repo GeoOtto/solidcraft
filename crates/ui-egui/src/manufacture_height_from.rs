@@ -108,6 +108,19 @@ impl HeightsFrom {
         self.of(height).from != HeightFrom::Absolute
     }
 
+    /// The offset's box of `height`.
+    pub(crate) fn offset_mut(&mut self, height: Height) -> &mut String {
+        &mut self.of_mut(height).offset
+    }
+
+    /// The offset's box says another way what the height was set by.
+    pub(crate) fn offset_is_set(&mut self, height: Height) {
+        let m = self.of_mut(height);
+        if let Some((offset, _)) = &mut m.set_by {
+            offset.clone_from(&m.offset);
+        }
+    }
+
     /// `height` is a plain one again: typed, or filled in by the form.
     pub(crate) fn forget(&mut self, height: Height) {
         *self.of_mut(height) = Measured::default();

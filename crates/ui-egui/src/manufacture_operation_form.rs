@@ -955,6 +955,8 @@ pub struct OperationForm {
     pub saved_passes: Option<Passes>,
     /// The operation being edited, as it was saved: what [`keep_saved`] goes by.
     pub as_saved: Option<AsSaved>,
+    /// Math saved while the design was in another unit, and what its box shows: the number.
+    pub(crate) math_in_other_units: Vec<(solidcraft_engine::doc::manufacture::model::FieldFormula, String)>,
     /// While the text's box is dragged in the view: where in the box it was grabbed (WCS X and
     /// Y from the start).
     pub drag_grab: Option<[f64; 2]>,
@@ -1204,36 +1206,14 @@ struct ExactSpeed {
     value: f64,
 }
 
-/// `text` read with `tool`'s sizes as words (`flute length`, `diameter`, ...: cam-library
-/// `tool_words`); without a tool word it reads as any other typed value. A name the design gave one
-/// of its own parameters is that parameter. A size the tool doesn't have is refused, never read as 0.
+/// `text` read with `tool`'s sizes as words (`flute length`, `diameter`, ...); without a tool word
+/// it reads as any other typed value. A name the design gave one of its own parameters is that
+/// parameter. The engine works saved math out with the same reader.
 pub(crate) fn eval_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, kind: ValueKind) -> solidcraft_engine::doc::Result<f64> {
-    use solidcraft_cam_library::tool_words;
-    use solidcraft_engine::doc::expr;
-    let Some(tool) = tool.filter(|_| tool_words::names_tool(text)) else {
-        return length_input::eval(doc, text, kind);
-    };
-    let unit = length_input::unit(doc);
-    let defaults = expr::Defaults::for_unit(unit, expr::unit_info(unit).map_or(1.0, |(_, scale)| scale));
-    let params = std::cell::OnceCell::new();
-    expr::eval_with_defaults(
-        &tool_words::one_word(text, &|n| doc.param(n).is_some()),
-        &|n| match tool_words::find(n).filter(|(_, always)| *always || doc.param(n).is_none()) {
-            Some((word, _)) => match word.size(tool) {
-                Some(tool_words::Size::Length(mm)) => Ok(expr::Value::length(mm)),
-                Some(tool_words::Size::Angle(rad)) => Ok(expr::Value::angle(rad)),
-                Some(tool_words::Size::Number(v)) => Ok(expr::Value::num(v)),
-                None => Err(solidcraft_engine::doc::DocError::Expr(format!("this tool has no {}", word.name.replace('_', " ")))),
-            },
-            None => params
-                .get_or_init(|| doc.param_values().0)
-                .get(n)
-                .copied()
-                .ok_or_else(|| solidcraft_engine::doc::DocError::Expr(format!("unknown parameter `{n}`"))),
-        },
-        defaults,
-    )?
-    .to_kind(kind)
+    match tool.filter(|_| solidcraft_cam_library::tool_words::names_tool(text)) {
+        Some(tool) => solidcraft_engine::cmd::manufacture_formulas::eval_typed(doc, Some(tool), length_input::unit(doc), text, kind),
+        None => length_input::eval(doc, text, kind),
+    }
 }
 
 /// The sizes `tool` has, as the list under a box being typed in offers them. One whose name the
@@ -1518,6 +1498,7 @@ impl OperationForm {
             probe_print: Default::default(),
             saved_passes: None,
             as_saved: None,
+            math_in_other_units: Vec::new(),
             drag_grab: None,
             drag_spots: None,
             drag_guides: [None, None],
@@ -1719,6 +1700,9 @@ impl OperationForm {
                 form.work_plane = None;
                 form.orientation = 0;
             }
+        }
+        if form.kept_kind.is_none() {
+            crate::manufacture_formula_boxes::show(doc, &mut form, o);
         }
         // The boxes the shop's table filled follow it again once the tool or type changes.
         for filled in &o.feeds_filled {
@@ -4299,6 +4283,12 @@ impl OperationForm {
             && (self.editing.is_some() || !self.note_to_operator.trim().is_empty())
         {
             o.insert("note".into(), json!(self.note_to_operator.trim()));
+        }
+        // Math typed for a number is kept beside it; a plain number takes it off.
+        if self.kept_kind.is_none()
+            && let Some(o) = p.as_object_mut()
+        {
+            o.insert("formulas".into(), json!(crate::manufacture_formula_boxes::typed(doc, self)));
         }
         let name = self.name.trim();
         if !name.is_empty()
@@ -7971,8 +7961,11 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         Some(tool) if ui.memory(|m| m.focused().is_some()) => tool_suggestions(&app.session.doc, tool),
         _ => Vec::new(),
     };
+    let math = crate::manufacture_formula_boxes::shown_values(app, ui.ctx(), form);
     let rows = crate::params_dialog::with_tool_sizes(ui, sizes, |ui| {
-        ui_kit::with_one_label_column(ui, "cam_op_rows", |ui| ui_kit::with_own_unit(ui, unit, |ui| draw_sections(app, ui, &p, form, &mut hot)))
+        ui_kit::with_math_values(ui, math, |ui| {
+            ui_kit::with_one_label_column(ui, "cam_op_rows", |ui| ui_kit::with_own_unit(ui, unit, |ui| draw_sections(app, ui, &p, form, &mut hot)))
+        })
     });
     if form.hot != hot {
         form.hot = hot;

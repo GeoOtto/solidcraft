@@ -1477,6 +1477,7 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
         (None, FeedsSource::Preset) => FeedsSource::Typed,
         (None, other) => other,
     };
+    op.trim_formulas();
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;

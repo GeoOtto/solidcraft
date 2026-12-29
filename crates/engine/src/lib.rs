@@ -6207,6 +6207,11 @@ impl Session {
                         if cmd::record_item_numbers(self) {
                             self.refresh_render(&numbered);
                         }
+                        // A toolpath's numbers follow the math typed for them, in the same undo step.
+                        let typed = self.doc.clone();
+                        if cmd::manufacture_formulas::follow(self, &previous_doc) {
+                            self.refresh_render(&typed);
+                        }
                         // Stock that follows the part does so in the same undo step. The
                         // Manufacture commands change no part, and a sketch still to be evaluated
                         // is followed once it is.

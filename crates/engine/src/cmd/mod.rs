@@ -345,6 +345,7 @@ pub mod manufacture_fixture_solids;
 mod manufacture_fixture_steps;
 pub mod manufacture_fixture_view;
 mod manufacture_fixtures;
+pub mod manufacture_formulas;
 pub mod manufacture_generate_order;
 pub mod manufacture_height_levels;
 pub mod manufacture_height_pick;
