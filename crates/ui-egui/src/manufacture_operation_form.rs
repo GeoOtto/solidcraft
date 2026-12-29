@@ -48,6 +48,8 @@ use solidcraft_engine::cmd::manufacture_face_spots::{design_to_plane, face_spots
 use solidcraft_engine::cmd::manufacture_finish_after::{After, FinishAfter, begin_finish_after};
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
 use solidcraft_engine::cmd::manufacture_tap_holes as tap_holes;
+
+use crate::manufacture_chamfer_holes as chamfer_holes;
 use solidcraft_engine::cmd::manufacture_toolpath::{
     BorePasses, FLUTE_SLACK, PicksRead, ProbeFaces, begin_picks_fit, bore_passes, drill_depths, floor_over, flute_passes, probe_faces, toolpaths_made,
 };
@@ -550,7 +552,9 @@ pub struct OperationForm {
     pub hole_to: String,
     /// The widest hole of the part the type takes (mm), read once for each type but Drill: the
     /// size range starts at every hole the tool goes in.
-    widest_hole: Option<((StrategyChoice, bool), f64)>,
+    widest_hole: Option<((StrategyChoice, bool), [f64; 2])>,
+    /// The threads the part's holes are tapped with, for a 2D chamfer's list.
+    pub(crate) tap_sizes: crate::manufacture_chamfer_holes::TapSizes,
     /// The design, the way it is looked at and the picks [`read_side`] last read.
     side_read: Option<SideKey>,
     /// Whether the picks don't say if they are holes or bosses: the form asks then.
@@ -1251,6 +1255,7 @@ impl OperationForm {
             hole_from: String::new(),
             hole_to: String::new(),
             widest_hole: None,
+            tap_sizes: Default::default(),
             side_read: None,
             side_asked: false,
             colour: None,
@@ -2603,8 +2608,15 @@ impl OperationForm {
             drive(&mut self.hole_from, &mut self.filled.hole_from, limit_text(doc, least, most.is_some()), typing);
             // A drill's holes are its own size; what is bored or thread milled is wider than the
             // tool, by any amount.
-            let widest = self.widest_hole.filter(|(of, _)| *of == (self.strategy, self.internal)).map_or(d, |(_, most)| most.max(d));
+            let widest = self.widest_hole.filter(|(of, _)| *of == (self.strategy, self.internal)).map_or(d, |(_, [_, most])| most.max(d));
             drive(&mut self.hole_to, &mut self.filled.hole_to, limit_text(doc, most.unwrap_or(widest), most.is_some()), typing);
+        }
+        if self.strategy == StrategyChoice::Chamfer
+            && let Some([least, most]) = self.widest_hole.filter(|(of, _)| of.0 == self.strategy).and_then(|(_, all)| chamfer_holes::range(doc, all))
+        {
+            // From the part's smallest hole to its widest: the tool's own size says nothing of them.
+            drive(&mut self.hole_from, &mut self.filled.hole_from, least, typing);
+            drive(&mut self.hole_to, &mut self.filled.hole_to, most, typing);
         }
         self.follow_groups(doc);
     }
@@ -5028,6 +5040,7 @@ pub(crate) fn show(
     form.library.refresh(app, ui.ctx());
     crate::frame_watch::step(app, "toolpath form: feeds, heights, tool library");
     holes_for_tool(app, form);
+    chamfer_holes::refresh(app, form);
     drop_covered(app, Some(ui.ctx()), form);
     refresh_under(app, Some(ui.ctx()), form);
     my_defaults::tip_by_holes(&app.session.doc, form);
@@ -5151,6 +5164,7 @@ pub(crate) fn show(
                 _ => form.note = Some(tr!("ui.cam_op_hole_range_need").to_string()),
             }
         }
+        Press::TapSize(tap) => chamfer_holes::take_tap(app, form, tap),
         Press::Clear => {
             form.clear_picks();
         }
@@ -5615,13 +5629,23 @@ fn rims_as_walls(st: &solidcraft_engine::doc::ModelState, app: &SolveApp, form: 
 /// whole wall. Where `listed` holds some of its pieces already (an older job may name one half,
 /// or both), it is those, so a click anywhere on it takes it out whole.
 fn whole_faces(st: &solidcraft_engine::doc::ModelState, form: &OperationForm, items: &[Sel], listed: &[String]) -> Vec<Sel> {
-    use solidcraft_engine::doc::naming;
     let into_geometry = form.pick_into == PickInto::Geometry;
     let want = wanted(form);
     let one = want == Geometry::Holes || (into_geometry && form.strategy.is_probe());
     if !one && want != Geometry::Surfaces {
         return items.to_vec();
     }
+    whole_walls(st, items, listed, one)
+}
+
+/// [`whole_faces`] for a list of holes: one piece for each wall.
+fn whole_holes(st: &solidcraft_engine::doc::ModelState, items: &[Sel], listed: &[String]) -> Vec<Sel> {
+    whole_walls(st, items, listed, true)
+}
+
+/// [`whole_faces`], with `one` piece for each wall or all of them.
+fn whole_walls(st: &solidcraft_engine::doc::ModelState, items: &[Sel], listed: &[String], one: bool) -> Vec<Sel> {
+    use solidcraft_engine::doc::naming;
     let mut out: Vec<Sel> = Vec::new();
     // The faces each kept piece stands for, by body.
     let mut covered: Vec<(&str, usize)> = Vec::new();
@@ -5748,7 +5772,7 @@ fn expand_click(
 /// A modelled chamfer picked: Width becomes what is cut past it, 0 to cut it as modelled
 /// (George, 2026-12-22, like Fusion), with a note giving the modelled chamfer's own width; and
 /// its angle, which [`chamfer_angle_off`] checks against the chosen tool.
-fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_engine::cmd::manufacture_plane::ChamferFace) {
+pub(crate) fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_engine::cmd::manufacture_plane::ChamferFace) {
     form.chamfer_width = length_input::shown(&app.session.doc, 0.0);
     form.chamfer_width_saved_old = None;
     form.modelled_chamfer_angle = Some(size.angle);
@@ -7100,7 +7124,7 @@ pub(crate) fn opened_again(app: &mut SolveApp, form: &mut OperationForm) {
     if !app.session.selection.is_empty() {
         let _ = app.run("select.set", json!({"items": []}));
     }
-    if form.strategy.geometry() == Geometry::Holes && !form.geometry.is_empty() {
+    if (form.strategy.geometry() == Geometry::Holes || form.strategy == StrategyChoice::Chamfer) && !form.geometry.is_empty() {
         measure_with(app, form, false);
     }
 }
@@ -7117,6 +7141,10 @@ fn measure_with(app: &mut SolveApp, form: &mut OperationForm, heights: bool) {
     // Holes are measured for their sizes even where the heights come from elsewhere.
     let sizes = form.strategy.geometry() == Geometry::Holes;
     read_side(app, form);
+    // The measured answer holds no size for an edge: the holes' own, for "same diameter".
+    if form.strategy == StrategyChoice::Chamfer {
+        form.diameters = chamfer_holes::picked_diameters(app, form);
+    }
     if !(heights || sizes) || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
         return;
     }
@@ -7220,7 +7248,7 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
 
 /// A hole size as a box or a line shows it. One `worked_out`, an end of a tap's range, has four places
 /// in inches and three in millimetres.
-fn limit_text(doc: &Document, mm: f64, worked_out: bool) -> String {
+pub(crate) fn limit_text(doc: &Document, mm: f64, worked_out: bool) -> String {
     let step = if length_input::unit(doc) == "in" { 25.4e-4 } else { 1e-3 };
     length_input::shown(doc, if worked_out { (mm / step).round() * step } else { mm })
 }
@@ -7248,33 +7276,41 @@ fn said_for_tool(form: &OperationForm, taps: bool, size: &str) -> String {
 
 /// Reads [`OperationForm::widest_hole`] for a type that works holes wider than its tool.
 fn read_widest_hole(app: &mut SolveApp, form: &mut OperationForm) {
-    let wants = form.strategy.geometry() == Geometry::Holes && form.strategy != StrategyChoice::Drill && form.kept_kind.is_none();
+    let holes = form.strategy.geometry() == Geometry::Holes && form.strategy != StrategyChoice::Drill;
+    let wants = (holes || form.strategy == StrategyChoice::Chamfer) && form.kept_kind.is_none();
     if !wants || form.widest_hole.is_some_and(|(of, _)| of == (form.strategy, form.internal)) {
         return;
     }
     form.widest_hole = Some(((form.strategy, form.internal), widest_round(app, form)));
 }
 
-/// The widest of [`all_holes`] (of the bosses, where those are cut), read straight off the round walls' surfaces: this is asked as the
+/// The smallest (for a chamfer) and the widest of [`all_holes`] (of the bosses, where those are cut), read straight off the round walls' surfaces: this is asked as the
 /// form opens, so it neither names every wall nor measures them.
-fn widest_round(app: &SolveApp, form: &OperationForm) -> f64 {
-    use solidcraft_engine::cmd::manufacture_toolpath::round_inside;
-    let Ok(st) = app.session.world_state() else { return 0.0 };
-    let Some(setup) = app.session.doc.manufacture.setup(&form.setup) else { return 0.0 };
-    let mut widest = 0.0_f64;
+fn widest_round(app: &SolveApp, form: &OperationForm) -> [f64; 2] {
+    use solidcraft_engine::cmd::manufacture_toolpath::{goes_round, round_inside};
+    let chamfer = form.strategy == StrategyChoice::Chamfer;
+    let none = [f64::INFINITY, 0.0];
+    let Ok(st) = app.session.world_state() else { return none };
+    let Some(setup) = app.session.doc.manufacture.setup(&form.setup) else { return none };
+    let [mut least, mut widest] = none;
     for (name, body) in setup.part_bodies.iter().filter_map(|n| Some((n, st.body(n)?))) {
         for face in 0..body.body.face_count() {
             let surface = solidcraft_engine::cmd::manufacture_true_shape::face_surface(&body.body, face);
             let Some(solidcraft_kernel::FaceSurface::Cylinder { radius, .. }) = surface else { continue };
-            if 2.0 * radius > widest
+            let size = 2.0 * radius;
+            if (size > widest || chamfer && size < least)
                 && face_level(&st, &app.session, &form.setup, form.plane(), name, face) == FaceLevel::Along
-                && round_inside(body, face) != Some(!form.internal)
+                && round_inside(body, face) != Some(!(form.internal || chamfer))
+                && (!chamfer
+                    || solidcraft_engine::doc::naming::face_names(body)
+                        .get(face)
+                        .is_some_and(|n| goes_round(&st, &app.session, &form.setup, form.plane(), &format_geometry_ref(name, n))))
             {
-                widest = 2.0 * radius;
+                (least, widest) = (least.min(size), widest.max(size));
             }
         }
     }
-    widest
+    [least, widest]
 }
 
 /// How close two hole diameters must be to count as the same size, mm.
@@ -7303,7 +7339,7 @@ pub(crate) fn all_holes(app: &mut SolveApp, form: &OperationForm) -> Vec<(String
             })
             .collect();
         // A wall in two halves is one hole.
-        let mut refs = refs_from_selection(&at, &whole_faces(&st, form, &walls, &form.geometry), Geometry::Holes).refs;
+        let mut refs = refs_from_selection(&at, &whole_holes(&st, &walls, &form.geometry), Geometry::Holes).refs;
         // A boss, or an outside corner's round, is no hole; bosses are asked for by one picked.
         let want = if on_bosses(form) { WallSide::Boss } else { WallSide::Hole };
         let mut sides = wall_sides(&st, &app.session, &form.setup, form.plane(), &refs).into_iter();
@@ -7376,6 +7412,9 @@ fn on_bosses(form: &OperationForm) -> bool {
 
 /// Add to the picks every hole whose diameter passes `keep`, and say how many came in.
 fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) -> bool) {
+    if form.strategy == StrategyChoice::Chamfer {
+        return chamfer_holes::add_by_diameter(app, form, keep);
+    }
     let before = form.geometry.len();
     for (r, d) in all_holes(app, form) {
         if keep(d) && !form.geometry.contains(&r) {
@@ -7543,6 +7582,8 @@ enum Press {
     SameDiameter,
     /// Add every hole whose diameter is in the typed range.
     DiameterRange,
+    /// Take the holes of this tap size on the part, in place of the last one's; `None`: of none.
+    TapSize(Option<usize>),
     PickInto(PickInto),
     Tool(String),
     /// A tool from one of the shop's libraries, to bring into the job and use.
@@ -8145,7 +8186,8 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             press = Press::Clear;
         }
         // Holes by size (George, 2026-12-07): every hole the size of those picked, or in a range.
-        if form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes {
+        let chamfer = form.strategy == StrategyChoice::Chamfer;
+        if form.pick_into == PickInto::Geometry && (geometry == Geometry::Holes || chamfer) {
             let bosses = on_bosses(form);
             let same = if bosses { tr!("ui.cam_op_same_diameter_bosses") } else { tr!("ui.cam_op_same_diameter") };
             if !form.diameters.is_empty() && tip(ui, tr!("ui.cam_op_tip_same_diameter"), |ui| whole_button(ui, "cam_op_same_diameter", same)) {
@@ -8171,6 +8213,9 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             let add = if bosses { tr!("ui.cam_op_hole_range_bosses") } else { tr!("ui.cam_op_hole_range") };
             if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| whole_button(ui, "cam_op_hole_range", add)) {
                 press = Press::DiameterRange;
+            }
+            if chamfer && let Some(tap) = chamfer_holes::tap_row(ui, form) {
+                press = Press::TapSize(tap);
             }
         }
         for (line, tone) in tool_fit_lines(&app.session.doc, form) {
@@ -9382,7 +9427,7 @@ fn coolant_row(ui: &mut egui::Ui, form: &mut OperationForm) {
 
 #[cfg(test)]
 #[path = "manufacture_operation_form_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 /// The thread mill's rows: a hole's or a shaft's thread, picked from the catalogue's series and
 /// sizes or typed (`1/2-13 UNC-2B`), else its pitch typed.

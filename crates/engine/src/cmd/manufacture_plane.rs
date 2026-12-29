@@ -1155,6 +1155,32 @@ pub fn hole_countersink(
     })
 }
 
+/// What a 2D chamfer of a hole goes round ([`hole_top`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoleTop {
+    /// The edges of its loop.
+    pub edges: Vec<usize>,
+    /// The chamfer already modelled there.
+    pub modelled: Option<ChamferFace>,
+}
+
+/// The edges at the top of the hole whose round wall is `face` of `body`, as `plane`'s tool comes to
+/// it (in `setup`; `None` = its WCS). `None` where they are not at one height, or metal over the hole
+/// shuts it to the tool: one drilled from the other side.
+pub fn hole_top(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> Option<HoleTop> {
+    let edges = wall_click(st, s, setup, plane, body, face, true).ok()?;
+    let b = st.body(body)?;
+    let all = b.edge_points();
+    let wall = whole_wall(b, face);
+    let under = |g: usize| face_tilt(st, s, setup, plane, body, g).is_some_and(|t| t > std::f64::consts::FRAC_PI_2 + WALL_SQUARE);
+    let beside = |e: &usize| all.get(*e).into_iter().flat_map(|(faces, _)| faces.iter().map(|g| *g as usize)).filter(|g| !wall.contains(g));
+    if edges.iter().flat_map(beside).any(under) {
+        return None;
+    }
+    let modelled = edges.iter().find_map(|e| hole_countersink(st, s, setup, plane, body, None, Some(*e)));
+    Some(HoleTop { edges, modelled })
+}
+
 /// The round wall of the hole whose modelled countersink is at face `face`, or beside edge `edge`
 /// (its wide rim): from above the countersink is what there is to click. `None` when there is no
 /// countersink there, or it goes round a boss, or no round wall along the tool axis is under it.

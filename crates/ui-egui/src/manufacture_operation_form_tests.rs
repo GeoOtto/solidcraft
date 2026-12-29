@@ -10,7 +10,7 @@ use solidcraft_kernel::api::record::Vec3;
 use crate::manufacture_operation_form::*;
 use crate::{Services, SolveApp};
 
-fn run(app: &mut SolveApp, id: &str, params: Value) -> Value {
+pub(crate) fn run(app: &mut SolveApp, id: &str, params: Value) -> Value {
     app.run(id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
 
@@ -32,7 +32,7 @@ fn end_mill() -> Value {
 
 /// A 40 x 30 x 20 mm block named Part with an 8 mm hole through it, one tool, and one setup with
 /// stock 1 mm over the top: the app and the setup's id.
-fn job() -> (SolveApp, String) {
+pub(crate) fn job() -> (SolveApp, String) {
     let mut s = Session::default();
     let mut go = |id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
     go("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
@@ -62,7 +62,7 @@ fn top(app: &SolveApp) -> Sel {
     faces(app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal.z > 0.99)).map(|(p, _)| p).unwrap()
 }
 
-fn program(app: &mut SolveApp) -> Value {
+pub(crate) fn program(app: &mut SolveApp) -> Value {
     run(app, "cam.program", json!({}))["program"].clone()
 }
 
@@ -7344,7 +7344,7 @@ fn a_bores_size_range_starts_at_every_hole_its_tool_goes_in() {
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
         form.tool = "em5".into();
         read_widest_hole(&mut app, &mut form);
-        if let Some((_, widest)) = form.widest_hole {
+        if let Some((_, [_, widest])) = form.widest_hole {
             let every = all_holes(&mut app, &form);
             assert_eq!(widest, every.iter().map(|(_, d)| *d).fold(0.0, f64::max), "{every:?}");
         }

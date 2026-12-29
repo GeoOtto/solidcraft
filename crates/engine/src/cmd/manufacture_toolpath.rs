@@ -5130,6 +5130,21 @@ fn looks_in(b: &ModelBody, face: usize, on: Vec3) -> Option<bool> {
     Some(dot(normal, sub(from, scale(axis, along))) < 0.0)
 }
 
+/// Whether the round wall `reference`, along `plane`'s tool axis in `setup` (`None` = its WCS), goes
+/// all the way round: a hole's or a boss's, not a pocket's corner or a slot's end.
+#[must_use]
+pub fn goes_round(st: &ModelState, s: &Session, setup: &str, plane: Option<&super::manufacture_plane::Plane>, reference: &str) -> bool {
+    let whole = || {
+        let su = s.doc.manufacture.setup(setup)?;
+        let frame = super::manufacture_plane::frame_of(su, plane)?;
+        let (b, face) = locate(st, &su.part_bodies, reference, RefKind::Face).ok()?;
+        let Some(FaceSurface::Cylinder { origin, .. }) = true_shape::face_surface(&b.body, face) else { return None };
+        let at = frame.point_in(arr(origin));
+        Some(round_wall(&frame, b, face, reference, Vec2::new(at[0], at[1])).ok()?.1)
+    };
+    whole() == Some(true)
+}
+
 /// What each of `refs`, walls along `plane`'s tool axis in `setup` (`None` = its WCS), is to a Bore or
 /// a Thread Mill. A flat wall is a slot's or a pocket's, cut from the inside. `None` where the wall
 /// doesn't say: one bowing out that doesn't go all the way round can be a pocket's corner as well as

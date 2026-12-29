@@ -202,6 +202,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_hole_chamfer_by", "chamfer"),
     ("ui.cam_op_spot_edge", "chamfer"),
     ("ui.cam_op_chamfer_width", "chamfer"),
+    ("ui.cam_op_tap_size", "thread"),
     ("ui.cam_op_thread", "thread"),
     ("ui.cam_op_thread_series", "thread"),
     ("ui.cam_op_thread_size", "thread"),
