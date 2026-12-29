@@ -676,6 +676,11 @@ impl Facets {
         self.tris.iter().flat_map(|t| t.p)
     }
 
+    /// Every facet's corners as given, with its group.
+    pub fn grouped(&self) -> impl Iterator<Item = ([P3; 3], usize)> + '_ {
+        self.tris.iter().map(|t| (t.p, t.group as usize))
+    }
+
     /// The box round every facet, grown by the bound (the true faces lie in it).
     pub fn bounds(&self) -> Option<Box3> {
         let e = self.bound;

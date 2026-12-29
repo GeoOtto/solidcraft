@@ -624,6 +624,7 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
 fn has_picks(op: &Operation) -> bool {
     let Some(strategy) = op.kind.strategy() else { return false };
     match strategy {
+        Strategy::Contour2d { silhouette: Some(_), .. } => true,
         Strategy::Face { outline: picks, .. }
         | Strategy::Contour2d { edges: picks, .. }
         | Strategy::Slot { edges: picks, .. }

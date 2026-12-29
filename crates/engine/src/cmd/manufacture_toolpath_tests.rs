@@ -17,7 +17,7 @@ fn geometry(
     strategy: &Strategy,
     tool: &Tool,
 ) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
-    super::geometry_of(st, setup, &setup.part_bodies, frame, strategy, tool)
+    super::geometry_of(st, setup, &setup.part_bodies, frame, strategy, tool, Stop::NEVER)
 }
 
 /// A toolpath's stats without the time it took to generate, which differs on every run.
@@ -128,7 +128,7 @@ fn findings_of(s: &mut Session, op: &str) -> Vec<(String, String)> {
     found.iter().map(|f| (f["kind"].as_str().unwrap_or("").to_string(), f["why"].as_str().unwrap_or("").to_string())).collect()
 }
 
-fn moves_of(s: &mut Session, op: &str) -> Vec<Move> {
+pub(crate) fn moves_of(s: &mut Session, op: &str) -> Vec<Move> {
     let t = run(s, "cam.toolpath", json!({"operation": op}));
     serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap()
 }
@@ -9869,4 +9869,53 @@ fn a_contour_of_climbing_edges_follows_the_walls_under_them() {
     let op = add_op(&mut s, &setup, contour(&ridge, false));
     let said = run(&mut s, "cam.operation.generate", json!({"operation": op})).to_string();
     assert!(said.contains("no upright wall runs along it"), "{said}");
+}
+
+/// A chain picked up and down the steps of a wall's top edge is one contour along the wall, at the
+/// bottom height, and the upright edges between the steps are not left out in red.
+#[test]
+fn a_chain_up_and_down_the_steps_of_a_wall_is_one_contour_at_the_bottom() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 25, "width": 40, "height": 8, "corner": [20, 0, 12], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let made =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    // The front wall's edges but its foot and its two ends: three level, two upright.
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let all = b.body.edge_faces_and_points();
+    let front = |p: &[Vec3]| p.iter().all(|p| p.y.abs() < 1e-9 && p.z > 1.0) && !p.iter().all(|q| q.x.abs() < 1e-9 || (q.x - 60.0).abs() < 1e-9);
+    let mut steps: Vec<(f64, String)> = Vec::new();
+    for (i, (_, p)) in all.iter().enumerate().filter(|(_, (_, p))| front(&p[..])) {
+        steps.push((p.iter().map(|p| p.x).sum::<f64>() / p.len() as f64, format_geometry_ref("Part", &names[i])));
+    }
+    steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(steps.len(), 5, "{steps:?}");
+    let steps: Vec<String> = steps.into_iter().map(|(_, e)| e).collect();
+    let made = |s: &mut Session, edges: &[String]| -> (Vec<Move>, Value) {
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "side": "outside", "open_chain": true, "passes": passes(21.0, 0.0)});
+        let op = add_op(s, &setup, kind);
+        let said = run(s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"].clone();
+        (moves_of(s, &op), said)
+    };
+    let foot = vec![front_bottom_edge(&s)];
+    let cut = |m: &[Move]| -> Vec<[f64; 3]> {
+        m.iter().filter(|m| m.kind != MoveKind::Rapid && m.to[2] < 1e-6).map(|m| m.to.map(|v| (v * 1e4).round() / 1e4)).collect()
+    };
+    let (along, said) = made(&mut s, &steps);
+    let (at_foot, _) = made(&mut s, &foot);
+    assert!(!cut(&at_foot).is_empty());
+    let ends = |p: Vec<[f64; 3]>| p.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |x, p| [x[0].min(p[0]), x[1].max(p[0])]);
+    assert_eq!(ends(cut(&along)), ends(cut(&at_foot)));
+    assert!(cut(&along).iter().all(|p| p[1] == -5.0), "{along:?}");
+    assert!(!said.to_string().contains("left_out"), "{said}");
+    // Once down, not once a step.
+    let downs = |m: &[Move]| m.windows(2).filter(|w| w[1].to[2] < 1e-6 && w[0].to[2] > 1.0).count();
+    assert_eq!(downs(&along), downs(&at_foot));
+    // An upright edge alone says why there is nothing to follow.
+    let (_, said) = made(&mut s, &steps[1..2]);
+    assert!(said.to_string().contains("stands upright"), "{said}");
 }

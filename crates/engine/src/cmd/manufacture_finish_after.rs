@@ -186,7 +186,7 @@ impl FinishAfterJob {
                 floors = read.regions;
                 passes
             }
-            whole @ Strategy::Contour2d { passes, open_chain: false, tabs, .. } => {
+            whole @ Strategy::Contour2d { passes, open_chain: false, silhouette: None, tabs, .. } => {
                 let (by_side, _) = contour_by_side(&self.st, bodies, &frame, whole).ok()?;
                 for one in if by_side.is_empty() { std::slice::from_ref(whole) } else { &by_side } {
                     let Strategy::Contour2d { edges, side: side @ (Side::Inside | Side::Outside), .. } = one else { return None };

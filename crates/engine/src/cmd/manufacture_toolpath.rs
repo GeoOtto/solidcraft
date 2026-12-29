@@ -930,6 +930,14 @@ fn fit_of(
                 _ => (r, Side::Inside, None),
             }));
         }
+        Strategy::Contour2d { silhouette: Some(around), .. } => {
+            let seen = super::manufacture_silhouette::seen(st, bodies, around, frame, Stop::on(stop)).ok()?;
+            if let Some(stock) = stock {
+                seen.regions.iter().for_each(|r| more(stock.round(&r.outer)));
+            }
+            tabs = Some(starting_tabs(&seen.bodies, &mut seen.regions.iter()));
+            areas.extend(seen.regions.into_iter().map(|r| (r, Side::Outside, None)));
+        }
         Strategy::Contour2d { edges, .. } if !edges.is_empty() => {
             let (by_side, _) = contour_by_side(st, bodies, frame, strategy).ok()?;
             let mut used = Vec::new();
@@ -1665,8 +1673,9 @@ fn edge_chains_read(
     let near = |a: Vec2, b: Vec2| a.dist(b) < 1e-6;
     let climbing = climbing(st, bodies, frame, edges);
     let mut outlines = Vec::new();
+    let mut on_end = Vec::new();
     for reference in edges {
-        let found = (|| -> std::result::Result<(), String> {
+        let mut found = || -> std::result::Result<(), String> {
             let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
             let all = b.edge_points();
             let (faces, pts) = all.get(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
@@ -1682,6 +1691,11 @@ fn edge_chains_read(
             let (Some(&first), Some(&last)) = (local.first(), local.last()) else {
                 return Err(format!("`{reference}`: the edge has no points"));
             };
+            // One seen on end only leads a chain up or down from one height to the next: a point of it.
+            if climbs && local.iter().all(|p| p.dist(first) < CHAIN_PROBE) {
+                on_end.push(reference.clone());
+                return Ok(());
+            }
             let exact = level_edge(frame, b, index, reference).ok();
             let exact = exact.or_else(|| climbs.then(|| resolve::line_or_arc(&local, resolve::TRUE_SHAPE)).flatten());
             // The outlines the edge may run along, each with how far off them it may lie: the
@@ -1745,12 +1759,16 @@ fn edge_chains_read(
                 return Err(format!("`{reference}` {NO_UPRIGHT_WALL}"));
             }
             Err(format!("`{reference}`: no closed outline of lines and arcs runs through the edge"))
-        })();
-        if let Err(why) = found {
+        };
+        if let Err(why) = found() {
             out.left_out.push((reference.clone(), why));
         }
     }
     if out.z.is_none() {
+        // Nothing beside the edges seen on end.
+        out.left_out.extend(
+            on_end.into_iter().map(|e| (e.clone(), format!("`{e}` stands upright, so there is nothing along it to follow: pick a level edge"))),
+        );
         return Ok(out);
     }
     // Runs of picked segments, end to end along each loop, with the picks they hold. The last
@@ -3904,12 +3922,13 @@ fn geometry_by_side(
     frame: &Frame,
     parts: &[Strategy],
     tool: &Tool,
+    stop: Stop<'_>,
 ) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
     let (mut g, mut used, mut findings) = (Geometry::default(), Vec::new(), Vec::new());
     let mut refused = None;
     for one in parts {
         let Strategy::Contour2d { edges, side, .. } = one else { continue };
-        match geometry_of(st, setup, bodies, frame, one, tool) {
+        match geometry_of(st, setup, bodies, frame, one, tool, stop) {
             Ok((of_side, read, found)) => {
                 g.top = g.top.into_iter().chain(of_side.top).reduce(f64::max);
                 let body = read.first().cloned().unwrap_or_default();
@@ -3955,7 +3974,7 @@ fn asked_geometry(
         super::manufacture_own_model::picked_on(st, &part, strategy)
     });
     let on_part = on_part.transpose()?;
-    geometry_of(st, setup, &setup.part_bodies, frame, on_part.as_ref().map_or(strategy, |(s, _)| s), tool)
+    geometry_of(st, setup, &setup.part_bodies, frame, on_part.as_ref().map_or(strategy, |(s, _)| s), tool, Stop::NEVER)
 }
 
 /// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
@@ -3970,10 +3989,11 @@ fn geometry_of(
     frame: &Frame,
     strategy: &Strategy,
     tool: &Tool,
+    stop: Stop<'_>,
 ) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
     let (by_side, mut findings) = contour_by_side(st, bodies, frame, strategy)?;
     if !by_side.is_empty() {
-        let (g, used, found) = geometry_by_side(st, setup, bodies, frame, &by_side, tool)?;
+        let (g, used, found) = geometry_by_side(st, setup, bodies, frame, &by_side, tool, stop)?;
         findings.extend(found);
         return Ok((g, used, findings));
     }
@@ -4086,6 +4106,21 @@ fn geometry_of(
                     read_notes.extend(open_ends_kept(st, frame, &cut_floors, &g.obstacles, passes.bottom));
                 }
             }
+        }
+        Strategy::Contour2d { silhouette: Some(around), .. } => {
+            let seen = super::manufacture_silhouette::seen(st, bodies, around, frame, stop)?;
+            // Faces picked on a part: what of it stands over the lowest of them is kept off, as over
+            // picked edges. Whole bodies are inside their own outline at every height.
+            if seen.of_faces {
+                let (own, not_kept) = own_part(st, frame, tool, &seen.bodies, &seen.z[..1], false);
+                g.own_part = own;
+                findings.extend(not_kept);
+            }
+            g.top = Some(seen.z[1]);
+            g.region_tops = vec![seen.z[1]; seen.regions.len()];
+            g.region_chamfers = vec![0.0; seen.regions.len()];
+            g.regions = seen.regions;
+            used.extend(seen.bodies);
         }
         Strategy::Contour2d { edges, side, open_chain: true, passes, .. } if !edges.is_empty() => {
             let mut clock = solidcraft_cam_surface::stage_times::Clock::new("open contour's picks");
@@ -5995,7 +6030,7 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
         Some(o) => *o = op,
         None => setup.operations.push(op),
     }
-    let (mut g, _, _) = geometry_of(&st, &setup, &bodies, &frame, strategy, tool).inspect_err(|e| unread(e)).ok()?;
+    let (mut g, _, _) = geometry_of(&st, &setup, &bodies, &frame, strategy, tool, Stop::NEVER).inspect_err(|e| unread(e)).ok()?;
     let known = bore_starts(s, &st, &setup, oi, &frame, strategy, false, &mut g, Stop::NEVER);
     let spec = solidcraft_cam_toolpath::bore::BoreSpec {
         internal: true,
@@ -6037,7 +6072,7 @@ pub fn drill_depths(s: &Session, setup: &str, editing: Option<&str>, tool: &str,
         Some(o) => *o = op,
         None => setup.operations.push(op),
     }
-    let (mut g, _, _) = geometry_of(&st, &setup, &bodies, &frame, strategy, tool).ok()?;
+    let (mut g, _, _) = geometry_of(&st, &setup, &bodies, &frame, strategy, tool, Stop::NEVER).ok()?;
     if !tap_stops(s, &st, &setup, oi, &frame, (strategy, tool), false, (&mut g, &mut Vec::new()), Stop::NEVER) {
         return None;
     }
@@ -8406,7 +8441,7 @@ fn strategy_toolpath(
                 };
                 let op = on_model.as_ref().unwrap_or(op);
                 let strategy = strategy_of(op).unwrap_or(strategy);
-                let (mut geometry, mut used, picks) = geometry_of(st, setup, &model.bodies, frame, strategy, tool)?;
+                let (mut geometry, mut used, picks) = geometry_of(st, setup, &model.bodies, frame, strategy, tool, stop)?;
                 clock.lap("the picks and the part round them read");
                 // A named thread gives the sizes the operation leaves blank.
                 let (named, named_notes) = super::manufacture_thread_name::sized(op);

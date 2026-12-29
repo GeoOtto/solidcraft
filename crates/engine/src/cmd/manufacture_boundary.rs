@@ -231,14 +231,31 @@ fn circle_round(st: &ModelState, machined: &[String], around: &BoundaryAround, f
 }
 
 /// A picked edge or sketch line seen along the tool, end to end, and the Z of its two ends.
-struct Piece {
-    segs: Vec<Seg2>,
+pub(super) struct Piece {
+    pub segs: Vec<Seg2>,
     ends: [[f64; 3]; 2],
-    z: [f64; 2],
+    pub z: [f64; 2],
 }
 
-/// The picked edges as pieces: lines and arcs exactly, others as lines within [`FINE`]. One seen on end
-/// is left out, and one picked twice is there once.
+/// Edge `index` of `b` as a piece: a line or an arc exactly, another as lines within [`FINE`]. `None` for
+/// one seen on end. `reference` is what a refusal calls it.
+pub(super) fn edge_seen(b: &ModelBody, index: usize, reference: &str, frame: &Frame) -> Result<Option<Piece>, String> {
+    let unread = || format!("`{reference}`, an edge its boundary runs along, could not be read");
+    let points = BodyQuery::of(&b.body).edge_points(index, FINE).ok_or_else(unread)?;
+    let points: Vec<[f64; 3]> = points.iter().map(|(_, p)| frame.point_in([p.x, p.y, p.z])).collect();
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return Err(unread()) };
+    let z = points.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |z, p| [z[0].min(p[2]), z[1].max(p[2])]);
+    let mut flat: Vec<Vec2> = points.iter().map(|p| Vec2::new(p[0], p[1])).collect();
+    flat.dedup_by(|a, b| a.dist(*b) <= ON_END);
+    if flat.len() < 2 {
+        return Ok(None);
+    }
+    let lines = || flat.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect();
+    let segs = level_edge(frame, b, index, reference).map_or_else(|_| lines(), |s| vec![s]);
+    Ok(Some(Piece { segs, ends: [*first, *last], z }))
+}
+
+/// The picked edges as pieces ([`edge_seen`]), one picked twice there once.
 fn edges_seen(st: &ModelState, machined: &[String], edges: &[String], frame: &Frame) -> Result<Vec<Piece>, String> {
     let mut pieces = Vec::new();
     let mut had: Vec<(String, usize)> = Vec::new();
@@ -249,19 +266,7 @@ fn edges_seen(st: &ModelState, machined: &[String], edges: &[String], frame: &Fr
             continue;
         }
         had.push(this);
-        let unread = || format!("`{reference}`, an edge its boundary runs along, could not be read");
-        let points = BodyQuery::of(&b.body).edge_points(index, FINE).ok_or_else(unread)?;
-        let points: Vec<[f64; 3]> = points.iter().map(|(_, p)| frame.point_in([p.x, p.y, p.z])).collect();
-        let (Some(first), Some(last)) = (points.first(), points.last()) else { return Err(unread()) };
-        let z = points.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |z, p| [z[0].min(p[2]), z[1].max(p[2])]);
-        let mut flat: Vec<Vec2> = points.iter().map(|p| Vec2::new(p[0], p[1])).collect();
-        flat.dedup_by(|a, b| a.dist(*b) <= ON_END);
-        if flat.len() < 2 {
-            continue;
-        }
-        let lines = || flat.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect();
-        let segs = level_edge(frame, b, index, reference).map_or_else(|_| lines(), |s| vec![s]);
-        pieces.push(Piece { segs, ends: [*first, *last], z });
+        pieces.extend(edge_seen(b, index, reference, frame)?);
     }
     if pieces.is_empty() {
         return Err("no edge is picked for its boundary to run along".into());
@@ -297,6 +302,20 @@ fn looped(pieces: Vec<Piece>, offset: f64, stop: Stop) -> Result<AsCut, NotMade>
     if lines > MAX_REGION_LINES {
         return Err(format!("its boundary has over {MAX_REGION_LINES} lines").into());
     }
+    let (regions, _) = nested(&areas_of(pieces)?).map_err(|e| format!("its boundary can't be used: {e}"))?;
+    let cant = |e: String| format!("its boundary can't be used: {e}");
+    let flag = stop.flag().map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
+    let moved = offset::offset_regions_until(&Solidcore, &regions, offset, flag).map_err(|e| cant(e.to_string()))?;
+    let loops = drawn(&moved, FINE).ok_or_else(|| cant("a curve of it can't be read".into()))?;
+    if loops.is_empty() {
+        return Err("its boundary is moved in so far that nothing is left inside it: make its offset larger".to_string().into());
+    }
+    check_region(&loops).map_err(|e| cant(e.to_string()))?;
+    Ok(AsCut { loops, z })
+}
+
+/// The closed loops `pieces` make seen along the tool, counterclockwise, each with the lines it is read as.
+pub(super) fn areas_of(pieces: Vec<Piece>) -> Result<Vec<(Loop2, Vec<[f64; 2]>)>, NotMade> {
     let mut loops: Vec<(Loop2, Vec<[f64; 2]>)> = Vec::new();
     for segs in closed_loops(pieces)? {
         let unread = || "a curve of its boundary can't be read".to_string();
@@ -311,16 +330,7 @@ fn looped(pieces: Vec<Piece>, offset: f64, stop: Stop) -> Result<AsCut, NotMade>
             loops.push((found, points));
         }
     }
-    let cant = |e: String| format!("its boundary can't be used: {e}");
-    let (regions, _) = nested(&loops).map_err(cant)?;
-    let flag = stop.flag().map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
-    let moved = offset::offset_regions_until(&Solidcore, &regions, offset, flag).map_err(|e| cant(e.to_string()))?;
-    let loops = drawn(&moved, FINE).ok_or_else(|| cant("a curve of it can't be read".into()))?;
-    if loops.is_empty() {
-        return Err("its boundary is moved in so far that nothing is left inside it: make its offset larger".to_string().into());
-    }
-    check_region(&loops).map_err(|e| cant(e.to_string()))?;
-    Ok(AsCut { loops, z })
+    Ok(loops)
 }
 
 /// Whether every one of `a` lies on `b`, as near as ends meet.

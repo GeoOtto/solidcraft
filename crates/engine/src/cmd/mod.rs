@@ -382,6 +382,7 @@ mod manufacture_same_part;
 pub mod manufacture_saw_cut;
 mod manufacture_scribe;
 mod manufacture_shop_defaults;
+mod manufacture_silhouette;
 pub mod manufacture_soft_jaw_piece;
 pub mod manufacture_soft_jaws;
 mod manufacture_stock_body;
