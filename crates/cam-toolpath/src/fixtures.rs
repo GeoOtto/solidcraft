@@ -397,14 +397,13 @@ const NAME_REACH_DOUBLINGS: u32 = 16;
 pub(crate) const LESS_STEP: f64 = 0.0254;
 
 /// For each fixture in the way only because the tool runs close over it, down to `lowest`: the
-/// place of its finding in `findings`, the clearance now and the one that lets it by, whole thousandths, so nobody has to guess it (George's part in low
+/// place of its finding in `findings`, the clearance over it now and the one that lets it by, whole thousandths, so nobody has to guess it (George's part in low
 /// jaws, 2026-12-24: the shop runs .0036" over them and the .100" default left the sides uncut).
 /// A fixture that stands higher than the cut anywhere is left out: how close it may come depends
 /// on the path beside it. Called before [`call_by_piece`], with the fixtures' own names.
 pub(crate) fn cut_with_less(findings: &[Finding], fixtures: &dyn Fixtures, lowest: f64) -> Vec<(usize, [f64; 2])> {
     let off = avoid_of(fixtures);
-    // The one box sets both ways: with two values saved there is no one number to name.
-    let (Some(top), true) = (fixtures.top(), (off.radial - off.axial).abs() < 1e-9) else { return Vec::new() };
+    let Some(top) = fixtures.top() else { return Vec::new() };
     let mut out = Vec::new();
     let mut said: BTreeSet<&str> = BTreeSet::new();
     for (i, f) in findings.iter().enumerate() {
@@ -439,8 +438,9 @@ pub(crate) fn say_less(findings: &mut Vec<Finding>, less: &[(usize, [f64; 2])]) 
         let Some(Finding { at, kind: FindingKind::FixtureBlocked { fixture, .. } }) = findings.get(*i) else { continue };
         // A Note's braces stand for its lengths; a name keeps none.
         let name = fixture.replace(['{', '}'], "");
-        let text =
-            format!("Clearance to fixtures is {{}}. At {{}} the tool runs over {name} and this is cut: set it in the setup, or on this toolpath");
+        let text = format!(
+            "Clearance to fixtures (Floor) is {{}}. At {{}} the tool runs over {name} and this is cut: set it in the setup, or on this toolpath"
+        );
         let note = Finding { at: *at, kind: FindingKind::note(text, lengths) };
         findings.push(note);
     }

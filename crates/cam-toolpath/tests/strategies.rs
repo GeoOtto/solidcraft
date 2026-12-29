@@ -6834,6 +6834,34 @@ fn area_clearing_keeps_the_tool_centre_out_of_a_vise_jaw_and_names_it() {
     }
 }
 
+#[test]
+fn the_wall_clearance_holds_beside_a_jaw_and_the_floor_clearance_over_it() {
+    // George, 2026-12-29: separate Wall and Floor. The pocket's floor runs 2 mm over one jaw's top
+    // (the low one, along Y 0) and 7 mm under the other's (the tall one, along Y 40).
+    use solidcraft_cam_model::FixtureAvoid;
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let (low, tall) = (("low", [-20.0, -10.0, -50.0], [80.0, 1.0, -12.0]), ("tall", [-20.0, 39.0, -50.0], [80.0, 50.0, -3.0]));
+    let r = tool().diameter / 2.0;
+    let mut p = passes(0.0, -10.0, 20.0, 4.0);
+    p.axial_stock_to_leave = 0.0;
+    let s = Strategy::Pocket2d { faces: vec![], passes: p, rest: false };
+    let nearest = |radial: f64, axial: f64| {
+        let fx = Avoiding(Boxes(vec![low, tall], vec![]), FixtureAvoid { radial, axial });
+        let tp = generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+        let ends: Vec<[f64; 3]> =
+            tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -9.99).map(|m| m.to).collect();
+        assert!(!ends.is_empty());
+        let near = |j: (&str, [f64; 3], [f64; 3])| ends.iter().map(|p| outside_box(*p, j.1, j.2)).fold(f64::INFINITY, f64::min);
+        (near(low), near(tall))
+    };
+    // Floor 5 is more than the 2 there are: off the low jaw too, but only by Wall.
+    let (over, beside) = nearest(0.5, 5.0);
+    assert!(over >= r + 0.5 - 1e-6 && beside >= r + 0.5 - 1e-6 && beside < r + 1.5, "low {over}, tall {beside}");
+    // Floor .5 is less: over the low jaw as if it weren't there, still Wall 5 off the tall one.
+    let (over, beside) = nearest(5.0, 0.5);
+    assert!(over < r && beside >= r + 5.0 - 1e-6 && beside < r + 6.0, "low {over}, tall {beside}");
+}
+
 /// [`Avoiding`] whose vise has a name and jaws, as a setup's has.
 struct Named(Avoiding);
 
@@ -6902,7 +6930,7 @@ fn a_cut_kept_off_low_jaws_names_the_clearance_that_cuts_it() {
     };
     let said = |t: &Toolpath| -> Vec<Vec<f64>> {
         let less = t.findings.iter().filter_map(|f| match &f.kind {
-            FindingKind::Note { text, lengths } if text.contains("Clearance to fixtures is {}. At {} the tool runs over vise and this is cut") => Some(lengths.clone()),
+            FindingKind::Note { text, lengths } if text.contains("Clearance to fixtures (Floor) is {}. At {} the tool runs over vise and this is cut") => Some(lengths.clone()),
             _ => None,
         });
         less.collect()

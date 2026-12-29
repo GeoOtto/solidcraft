@@ -4436,3 +4436,72 @@ fn loops_that_share_an_edge_leave_the_space_between_them() {
     }
     assert!(!loops_share_an_edge(&[pocket, sq(10.0, 5.0, 20.0, 15.0)], 1e-4));
 }
+
+/// [`Jaws`] with a clearance of its own.
+struct KeptOff(Jaws, solidcraft_cam_model::FixtureAvoid);
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for KeptOff {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        self.0.section(low, high, tol)
+    }
+    fn top(&self) -> Option<f64> {
+        self.0.top()
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn names(&self) -> Vec<String> {
+        self.0.names()
+    }
+    fn avoid(&self) -> solidcraft_cam_model::FixtureAvoid {
+        self.1
+    }
+}
+
+/// George, 2026-12-29: separate Wall and Floor clearances. A cut less than Floor over a jaw is held
+/// Wall off its side; one that much over it runs across it. In 3D Adaptive, and in a finishing pass
+/// kept clear after it is made (Parallel and the like).
+#[test]
+fn wall_and_floor_clearances_are_kept_apart_in_3d() {
+    use solidcraft_cam_model::{FixtureAvoid, Move, MoveRole};
+    let low_jaws = || Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -18.0, 7.0]), ([-45.0, 18.0, -20.0], [45.0, 40.0, 7.0])]);
+    let tool = flat_tool(10.0);
+    // How near the tool's center comes to a jaw at height `z`, seen from above; negative over it.
+    let nearest = |moves: &[Move], z: f64| {
+        let mut at = moves[0].to;
+        let mut near = f64::INFINITY;
+        for m in moves {
+            if m.role == MoveRole::Cut {
+                near = samples(at, m, 0.25).into_iter().filter(|p| (p[2] - z).abs() < 0.05).map(|p| 18.0 - p[1].abs()).fold(near, f64::min);
+            }
+            at = m.to;
+        }
+        near
+    };
+    let part = boss_on_plate(10.0);
+    let stock = BoxStock { half: 25.0, top: 16.0 };
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    for (radial, axial) in [(0.5, 5.0), (5.0, 0.5)] {
+        let fixtures = KeptOff(low_jaws(), FixtureAvoid { radial, axial });
+        let outside = Outside { stock: &stock, standing: None, fixtures: Some(&fixtures), past_boundary: true };
+        let got =
+            rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap();
+        // The level at 8 is 1 over the jaws, the one at 4 is 3 under their tops.
+        let (over, beside) = (nearest(&got.moves, 8.0), nearest(&got.moves, 4.0));
+        assert!(beside >= 5.0 + radial - 0.02 && beside < 5.0 + radial + 2.0, "wall {radial}, floor {axial}: {beside} beside");
+        assert_eq!(over >= 5.0 + radial - 0.02, axial > 1.0, "wall {radial}, floor {axial}: {over} at 1 over the jaws");
+
+        let pass = |z: f64| {
+            let moves = vec![
+                Move::rapid([0.0, 0.0, 20.0]),
+                Move::linear([0.0, 0.0, z], 300.0, MoveRole::Plunge),
+                Move::linear([0.0, 30.0, z], 1000.0, MoveRole::Cut),
+            ];
+            let made = solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &fixtures, &tool, moves, 15.0, 2.0, 300.0, KeepStop::NEVER);
+            nearest(&made.unwrap().0, z)
+        };
+        assert!((pass(4.0) - (5.0 + radial)).abs() < 0.3, "wall {radial}, floor {axial}: {}", pass(4.0));
+        let over = pass(8.0);
+        assert!(if axial > 1.0 { (over - (5.0 + radial)).abs() < 0.3 } else { (over + 12.0).abs() < 1e-6 }, "wall {radial}, floor {axial}: {over}");
+    }
+}
