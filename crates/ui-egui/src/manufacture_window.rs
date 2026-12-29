@@ -104,6 +104,8 @@ pub struct ManufactureWindow {
     /// it is saved.
     pub(crate) nc_pressed: Option<(usize, bool)>,
     pub form: Option<Form>,
+    /// The other forms open, waiting with what is typed in them.
+    pub(crate) open_forms: crate::manufacture_open_forms::OpenForms,
     pub error: Option<String>,
     /// Something the last command did that is worth knowing; nothing failed.
     pub(crate) note: Option<String>,
@@ -153,7 +155,12 @@ impl ManufactureWindow {
     /// Open `form`. What was said before it opened (no tools yet, no setup) is not about it.
     fn open_form(&mut self, form: Form) {
         self.error = None;
-        self.form = Some(form);
+        self.opened = true;
+        crate::manufacture_open_forms::open(self, form);
+    }
+
+    /// The form is drawn from its top next.
+    pub(crate) fn scroll_to_top(&mut self) {
         self.opened = true;
     }
 }
@@ -195,6 +202,7 @@ pub fn open(app: &mut SolveApp) {
         nc: None,
         nc_pressed: None,
         form: None,
+        open_forms: Default::default(),
         error: None,
         note: None,
         feed_colours: false,
@@ -1096,6 +1104,8 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             if let Some(Form::Operation(f)) = &w.form {
                 w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy, f.nothing_picked());
             }
+            // Only now: the closed one's toolpath is handed over.
+            crate::manufacture_open_forms::after_close(&app.session.doc, &mut w);
         }
     }
     let in_use = w.live.generating() || w.live.shown().is_some_and(|(_, current)| current);
@@ -1162,7 +1172,7 @@ pub const TAB: &str = "MANUFACTURE";
 /// Whether a setup or operation form is open, in its docked panel (right of the view by default,
 /// moved and closed like the drawing settings panel), for the open design.
 pub(crate) fn form_open(app: &SolveApp) -> bool {
-    app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id && w.form.is_some())
+    app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id && (w.form.is_some() || w.open_forms.any()))
 }
 
 /// Close the open form, as Cancel does.
@@ -1226,6 +1236,8 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         app.manufacture = Some(w);
         return;
     }
+    crate::manufacture_open_forms::lines(app, ui, &mut w);
+    crate::manufacture_open_forms::settle(app, &mut w);
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
     let error = w.error.clone();
@@ -1509,7 +1521,7 @@ enum AskedBy {
 
 /// The open form after a command from the list: it stays, with what is typed in it, unless what it
 /// is about is gone. A toolpath dragged to another setup is edited there.
-fn keep_form(doc: &solidcraft_engine::doc::Document, form: Form) -> Option<Form> {
+pub(crate) fn keep_form(doc: &solidcraft_engine::doc::Document, form: Form) -> Option<Form> {
     let has = |setup: &str| doc.manufacture.setups.iter().any(|s| s.id == setup);
     // The setup the form's toolpath is in now; a new one's is the one it was started in.
     let now_in = |editing: Option<&str>, setup: &str| match editing {
@@ -1575,6 +1587,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
         Ok(v) => {
             w.error = None;
             w.note = kept_feeds(&app.session.doc, &v);
+            w.open_forms.keep(&app.session.doc);
             w.form = match by {
                 AskedBy::Form => None,
                 AskedBy::List => w.form.take().and_then(|f| keep_form(&app.session.doc, f)),
@@ -3182,7 +3195,7 @@ pub(crate) fn setup_checks(doc: &solidcraft_engine::doc::Document, f: &SetupForm
 }
 
 /// The name a setup saves under: the one typed, else made from the op number, else from its place.
-fn setup_name(app: &SolveApp, f: &SetupForm) -> String {
+pub(crate) fn setup_name(app: &SolveApp, f: &SetupForm) -> String {
     let typed = f.name.trim();
     if typed.is_empty() { made_setup_name(app, f) } else { typed.to_string() }
 }

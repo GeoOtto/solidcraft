@@ -6405,7 +6405,8 @@ fn a_form_opens_at_its_top_after_a_long_one_was_scrolled_to_its_end() {
             let ctx = new();
             app.start(command);
             let top = first(&mut app, &ctx, vec![]);
-            let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+            // Under the lines of the forms that wait.
+            let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 300.0)), wheel_down()]);
             assert!(end < top, "{command} scrolled: {top} to {end}");
             if close {
                 crate::manufacture_window::close_form(&mut app);

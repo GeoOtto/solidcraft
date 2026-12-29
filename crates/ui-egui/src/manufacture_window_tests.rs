@@ -542,6 +542,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         nc: None,
         nc_pressed: None,
         form: None,
+        open_forms: Default::default(),
         error: None,
         note: None,
         feed_colours: false,

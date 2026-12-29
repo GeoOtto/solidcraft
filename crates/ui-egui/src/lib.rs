@@ -253,6 +253,7 @@ pub mod manufacture_material;
 pub mod manufacture_my_defaults;
 mod manufacture_nc_program;
 mod manufacture_on_machine;
+mod manufacture_open_forms;
 pub mod manufacture_operation_form;
 mod manufacture_operation_layout;
 mod manufacture_page;
