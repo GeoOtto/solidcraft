@@ -331,6 +331,19 @@ pub(crate) fn steered_note(why: &ToolpathError) -> &'static str {
 /// The plain line where more than that stands, the most on any level.
 pub const SLIVER_LEFT_NOTE: &str = "Up to {} of stock is left at height {}, past what was asked: the tool has no room to get in there";
 
+/// Said where a level comes in through stock past the boundary ([`Job::lanes`]). The width it clears.
+pub const LANE_NOTE: &str = "Cuts a lane {} wide past the boundary, to come in from the stock's edge";
+
+/// How far past the boundary, in tool radii, stock is gone through to come in from its edge.
+const LANE_MOST: f64 = 10.0;
+
+/// How far inside the boundary a lane begins, in tool radii: beside a part whose boundary is a tool's
+/// width out there is only a radius of room.
+const LANE_IN: f64 = 0.25;
+
+/// The most lanes looked at from one piece of the boundary at one height, the shortest first.
+const LANES_TRIED: usize = 48;
+
 /// The plain line where a level cut nothing because of one fixture, after the fixture's name.
 pub const UNDER_FIXTURE_NOTE: &str = " is in the way of all there is to cut from height {} to {}";
 
@@ -660,7 +673,7 @@ fn full_width_share(text: &str) -> Option<u32> {
 fn said_once(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     for f in found {
-        let the_most = |t: &str| [SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, STEERED_LEVELS_NOTE, STEERED_FAULT_NOTE].contains(&t);
+        let the_most = |t: &str| [LANE_NOTE, SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, STEERED_LEVELS_NOTE, STEERED_FAULT_NOTE].contains(&t);
         let one_line = |t: &str| the_most(t) || t.ends_with(UNDER_FIXTURE_NOTE);
         let FindingKind::Note { text, lengths } = &f.kind else {
             out.push(f);
@@ -1034,6 +1047,7 @@ fn rough_with<K: Regions + Sync>(
     let sums = Sums::default();
     let rests = Rests::default();
     let standing = Standing::default();
+    let ways = Ways { zs: zs.clone(), got: std::sync::Mutex::new(None) };
     let job = Job {
         kernel,
         part,
@@ -1051,6 +1065,7 @@ fn rough_with<K: Regions + Sync>(
         rests: &rests,
         kept,
         standing: &standing,
+        ways: &ways,
     };
     let wide = job.wide();
     let lowest = zs.iter().copied().fold(f64::INFINITY, f64::min);
@@ -1550,6 +1565,34 @@ pub(crate) fn piece_at(pieces: &[Region2], p: solidcraft_math::Vec2) -> Option<u
     (0..pieces.len()).map(|k| (k, off(&pieces[k]))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
 }
 
+/// Whether `moves` go down at an angle or round a helix, from nearer `from` than `z`, in a piece of
+/// `area` that has some of `air`.
+fn ramps_beside_air(moves: &[Move], area: &[Region2], air: &[Region2], [z, from]: [f64; 2]) -> bool {
+    let open: Vec<usize> = air.iter().filter_map(|a| piece_with(area, a)).collect();
+    moves.windows(2).any(|w| {
+        let [p, m] = w else { return false };
+        let (across, down) = ((m.to[0] - p.to[0]).det_hypot(m.to[1] - p.to[1]), p.to[2] - m.to[2]);
+        matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })
+            && down > TOL_LINK
+            && p.to[2] - z > 0.5 * (from - z)
+            && (across > TOL_LINK || matches!(m.kind, MoveKind::Arc { .. }))
+            && piece_at(area, solidcraft_math::Vec2::new(p.to[0], p.to[1])).is_some_and(|k| open.contains(&k))
+    })
+}
+
+/// The places within `r` of the line from `a` to `b`, square across at `a` and round at `b`.
+fn lane_shape(a: solidcraft_math::Vec2, b: solidcraft_math::Vec2, r: f64) -> Region2 {
+    let along = (b - a).normalized().unwrap_or(solidcraft_math::Vec2::new(1.0, 0.0));
+    let side = solidcraft_math::Vec2::new(along.y, -along.x) * r;
+    let segs = vec![
+        Seg2::Line { a: a + side, b: b + side },
+        Seg2::Arc { center: b, radius: r, start: side.y.det_atan2(side.x), sweep: std::f64::consts::PI },
+        Seg2::Line { a: b - side, b: a - side },
+        Seg2::Line { a: a - side, b: a + side },
+    ];
+    Region2 { outer: Loop2 { segs }, holes: Vec::new() }
+}
+
 /// What [`Job::air`] needs that does not change with the outline tried ([`Job::beside`]).
 struct Beside {
     /// What the tool must stay out of on its way down: each part of it grown by its own radius.
@@ -1717,6 +1760,14 @@ struct Job<'a, K: Regions + Sync> {
     rests: &'a Rests,
     kept: &'a Kept,
     standing: &'a Standing,
+    ways: &'a Ways,
+}
+
+/// The ways in through stock past the boundary ([`Job::ways_in`]), worked out when a level first wants one.
+struct Ways {
+    /// The levels' heights, from the top down.
+    zs: Vec<f64>,
+    got: std::sync::Mutex<Option<Vec<(Region2, solidcraft_math::Vec2)>>>,
 }
 
 impl<K: Regions + Sync> Job<'_, K> {
@@ -2439,8 +2490,16 @@ impl<K: Regions + Sync> Job<'_, K> {
                 (None, Some(o)) => match beside
                     .get_or_insert_with(|| self.beside(o, bounds, z, retract, self.beside_reach(), beside_off).ok().flatten())
                     .as_ref()
-                    .map(|b| self.air(o, b, &area, &here, z, stop, &mut out.findings))
-                {
+                    .map(|b| {
+                        let beside_it = self.air(o, b, &area, &here, z, stop, &mut out.findings)?;
+                        let (got, at) = match self.lanes(o, b, beside_it.clone(), &area, retract, surface_stop) {
+                            Err(e) if e != ToolpathError::Cancelled => (beside_it, None),
+                            got => got?,
+                        };
+                        out.findings
+                            .extend(at.map(|p| Finding { at: [p.x, p.y, z], kind: FindingKind::note(LANE_NOTE, &[4.0 * self.cutter.radius]) }));
+                        Ok::<_, ToolpathError>(got)
+                    }) {
                     Some(Ok(Some((joined, air)))) => {
                         fixtures_off = o.fixtures.is_some();
                         (joined, Some(air), material.clone())
@@ -2523,6 +2582,17 @@ impl<K: Regions + Sync> Job<'_, K> {
                         _ => Ok(new),
                     }
                 }
+                // Down through the stock where the piece has a way in from outside, too tight for them.
+                Some(Ok(new)) if air.as_deref().is_some_and(|a| ramps_beside_air(&new.moves, &area, a, [z, entry.from])) => match todays() {
+                    Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
+                    Ok(laps)
+                        if laps.uncut.len() <= new.uncut.len()
+                            && !ramps_beside_air(&laps.moves, &area, air.as_deref().unwrap_or_default(), [z, entry.from]) =>
+                    {
+                        Ok(laps)
+                    }
+                    _ => Ok(new),
+                },
                 Some(Ok(new)) => Ok(new),
                 _ => todays(),
             };
@@ -3198,6 +3268,137 @@ impl<K: Regions + Sync> Job<'_, K> {
             });
         }
         Ok((*got).clone())
+    }
+
+    /// `found` ([`Job::air`]) with a way in for each piece of `area` that has none: stock standing far
+    /// past the boundary closes off a level that is open there, and the tool would go down into it.
+    /// The lane to the stock's edge ([`Job::ways_in`]) is cut with the piece. With where one was put.
+    #[allow(clippy::type_complexity)]
+    fn lanes(
+        &self,
+        o: Outside<'_>,
+        beside: &Beside,
+        found: Option<(Vec<Region2>, Vec<Region2>)>,
+        area: &[Region2],
+        retract: f64,
+        surface_stop: solidcraft_cam_surface::Stop<'_>,
+    ) -> Result<(Option<(Vec<Region2>, Vec<Region2>)>, Option<solidcraft_math::Vec2>), ToolpathError> {
+        if !o.past_boundary || area.is_empty() || beside.cover.is_empty() {
+            return Ok((found, None));
+        }
+        let kernel = self.kernel;
+        let least = self.cutter.radius * self.cutter.radius;
+        let (mut joined, mut air) = match &found {
+            Some(found) => found.clone(),
+            None if beside.fixture_cover.is_empty() => (area.to_vec(), Vec::new()),
+            None => (crate::remaining::combine(kernel, area, &beside.fixture_cover, BoolOp::Cut)?, Vec::new()),
+        };
+        // Which pieces have a way in already.
+        let open: Vec<usize> = air.iter().filter_map(|a| piece_with(&joined, a)).collect();
+        if (0..joined.len()).all(|k| open.contains(&k)) {
+            return Ok((found, None));
+        }
+        let closed: Vec<Region2> = joined.iter().enumerate().filter(|(k, _)| !open.contains(k)).map(|(_, g)| g.clone()).collect();
+        let mut put = None;
+        for (lane, at) in self.ways_in(o, retract, surface_stop)? {
+            let one = std::slice::from_ref(&lane);
+            // A fixture there, or stock over it the holder would meet.
+            if !beside.fixture_cover.is_empty() && !crate::remaining::meet(kernel, one, &beside.fixture_cover)?.is_empty() {
+                continue;
+            }
+            let clear = crate::remaining::combine(kernel, one, &beside.cover, BoolOp::Cut)?;
+            if area_of(&clear) < least || area_of(&crate::remaining::meet(kernel, &closed, one)?) < 0.1 * least {
+                continue;
+            }
+            joined = crate::remaining::combine(kernel, &joined, one, BoolOp::Union)?;
+            air = if air.is_empty() { clear } else { crate::remaining::combine(kernel, &air, &clear, BoolOp::Union)? };
+            put = put.or(Some(at));
+        }
+        Ok(if put.is_some() { (Some((joined, air)), put) } else { (found, None) })
+    }
+
+    /// The lanes from the boundary to the stock's edge, for the tool's center: one for each piece of
+    /// the boundary, the shortest that is clear of the part and the fixtures as deep down as any is.
+    /// Room at one height is room at every height above, so each level has the same lane and none is
+    /// cut deeper than its own step.
+    fn ways_in(
+        &self,
+        o: Outside<'_>,
+        retract: f64,
+        surface_stop: solidcraft_cam_surface::Stop<'_>,
+    ) -> Result<Vec<(Region2, solidcraft_math::Vec2)>, ToolpathError> {
+        let Ok(mut known) = self.ways.got.lock() else { return Ok(Vec::new()) };
+        if let Some(ways) = &*known {
+            return Ok(ways.clone());
+        }
+        let mut ways = Vec::new();
+        for piece in self.boundary {
+            // The lowest height (they go from the top down) with a lane.
+            let (mut lo, mut hi, mut best) = (0, self.ways.zs.len(), None);
+            while let Some(&z) = self.ways.zs.get((lo + hi) / 2).filter(|_| lo < hi) {
+                let mid = (lo + hi) / 2;
+                match self.way_in(o, piece, z, retract, surface_stop)? {
+                    Some(way) => (best, lo) = (Some(way), mid + 1),
+                    None => hi = mid,
+                }
+            }
+            ways.extend(best);
+        }
+        *known = Some(ways.clone());
+        Ok(ways)
+    }
+
+    /// The shortest lane out of `piece` of the boundary that is clear at the height `z`: straight out
+    /// from its edge, a tool radius to each side for the center.
+    fn way_in(
+        &self,
+        o: Outside<'_>,
+        piece: &Region2,
+        z: f64,
+        retract: f64,
+        surface_stop: solidcraft_cam_surface::Stop<'_>,
+    ) -> Result<Option<(Region2, solidcraft_math::Vec2)>, ToolpathError> {
+        let (kernel, r) = (self.kernel, self.cutter.radius);
+        let one = std::slice::from_ref(piece);
+        let Some(Beside { cover, fixture_cover, .. }) = self.beside(o, one, z, retract, self.beside_reach(), &[])? else { return Ok(None) };
+        let Some((lo, hi)) = extent_of(one) else { return Ok(None) };
+        let holds = |of: &[Region2], p: solidcraft_math::Vec2| of.iter().any(|g| g.outer.contains(p) && !g.holes.iter().any(|h| h.contains(p)));
+        let (most, step) = (LANE_MOST * r, 0.25 * r);
+        let mut ways: Vec<(f64, solidcraft_math::Vec2, solidcraft_math::Vec2)> = Vec::new();
+        for s in &piece.outer.segs {
+            let n = (s.length() / (2.0 * r)).ceil().clamp(1.0, 16.0) as usize;
+            for k in 0..n {
+                let t = (k as f64 + 0.5) / n as f64;
+                let (p, Some(along)) = (s.point_at(t), s.derivative(t).normalized()) else { continue };
+                let out = solidcraft_math::Vec2::new(along.y, -along.x);
+                let clear = (1..=(most / step) as usize).map(|i| i as f64 * step).find(|d| !holds(&cover, p + out * *d));
+                ways.extend(clear.map(|d| (d, p, out)));
+            }
+        }
+        ways.sort_by(|a, b| a.0.total_cmp(&b.0));
+        ways.truncate(LANES_TRIED);
+        if ways.is_empty() {
+            return Ok(None);
+        }
+        let far = most + 3.0 * r;
+        let at = ([lo[0] - far, lo[1] - far], [hi[0] + far, hi[1] + far]);
+        let slack = self.s.tolerance;
+        let here = match self.outline(z, slack, at, surface_stop) {
+            Ok(level) => regions_of(&level.loops, slack, STEPS * self.s.tolerance.max(waterline::MIN_SEGMENT)),
+            Err(Rough3dError::Toolpath(ToolpathError::Cancelled) | Rough3dError::Surface(SurfaceError::Cancelled)) => {
+                return Err(ToolpathError::Cancelled);
+            }
+            Err(_) => return Ok(None),
+        };
+        for (d, p, out) in ways {
+            let lane = lane_shape(p - out * (LANE_IN * r), p + out * (d + r), r);
+            let one = std::slice::from_ref(&lane);
+            let off = |of: &[Region2]| -> Result<bool, ToolpathError> { Ok(of.is_empty() || crate::remaining::meet(kernel, one, of)?.is_empty()) };
+            if off(&fixture_cover)? && area_of(&crate::remaining::combine(kernel, one, &here, BoolOp::Cut)?) < HELD_LEAST {
+                return Ok(Some((lane, p)));
+            }
+        }
+        Ok(None)
     }
 
     /// The area joined to the air beside it, and that air: [`Job::air`], the same at any height.

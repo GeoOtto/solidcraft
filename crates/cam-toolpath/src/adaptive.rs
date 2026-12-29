@@ -513,6 +513,10 @@ pub(crate) fn area_of(region: &Region2) -> f64 {
 /// tool going round the circle clears the floor.
 const BLEND_CENTRE_SHARE: f64 = 0.5;
 
+/// How far from the floor cut or the air a pass of the open stock may begin, in stepovers: one, with
+/// a little for the points it is measured at.
+const BAND_BEGIN: f64 = 1.25;
+
 /// The band round the walls and islands that is cut in blended passes ([`banded`]): this many
 /// tool diameters...
 pub const BAND_DIAMETERS: f64 = 1.0;
@@ -548,6 +552,16 @@ fn odd_fill<K: Regions>(kernel: &K, loops: &[Loop2]) -> Result<Vec<Region2>, Too
         acc = if both.is_empty() { any } else { crate::remaining::combine(kernel, &any, &both, BoolOp::Cut)? };
     }
     Ok(acc)
+}
+
+/// Whether one of `chains` runs all of it farther than `far` from the floor `cut` and the `air`: the
+/// tool would ramp down in the stock there, with its open side a few stepovers off.
+fn begins_alone(chains: &[Chain], cut: &[Region2], air: &[Region2], far: f64) -> bool {
+    let off = |on: &[Region2], q: Vec2| {
+        let inside = on.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q)));
+        if inside { 0.0 } else { crate::link::nearest_inside(on, q).map_or(f64::INFINITY, |p| p.dist(q)) }
+    };
+    chains.iter().any(|c| c.segs.iter().flat_map(|s| [s.start(), s.mid()]).all(|q| off(air, q) > far && off(cut, q) > far))
 }
 
 /// The piece cut in fronts up to a band round its walls and islands ([`BAND_DIAMETERS`] tool
@@ -661,6 +675,9 @@ fn banded<K: Regions>(
             if on.any(|q| gap(q) > BAND_STEPOVERS * ae + TOL) {
                 return Ok(Err(NOT_BLENDED_BEHIND));
             }
+            if begins_alone(&chains, cut, air, BAND_BEGIN * ae) {
+                return Ok(Err(NOT_BLENDED_BEHIND));
+            }
         }
         let region = crate::remaining::combine(kernel, &f.region, &zone, BoolOp::Intersect)?;
         let links = crate::remaining::combine(kernel, &f.region, &clear, BoolOp::Intersect)?;
@@ -688,6 +705,10 @@ fn banded<K: Regions>(
             };
             if chains.is_empty() {
                 continue;
+            }
+            // The open stock between the bands can be scraps no front began in, with the air past a band.
+            if seed.is_some_and(|air| !air.is_empty() && begins_alone(&chains, fronts.last().map_or(&[][..], |f| &f.region), air, BAND_BEGIN * ae)) {
+                return Ok(Err(NOT_BLENDED_BEHIND));
             }
             let chains = order(chains, &mut pos);
             fronts.push(Front { region, chains, width: ae, rounding: 0.0, links: None, post: None });
@@ -1358,6 +1379,15 @@ fn with_channels<K: Regions>(
     }
     let main = cut(kernel, one, &chans.iter().map(|c| c.0.clone()).collect::<Vec<_>>())?;
     let [main] = main.as_slice() else { return Ok(None) };
+    // The air beside the stock is only reached through a channel: it is the way in, not the last cut.
+    if let Some(a) = air {
+        let holds = |of: &Region2| -> Result<bool, ToolpathError> {
+            Ok(crate::remaining::combine(kernel, a, std::slice::from_ref(of), BoolOp::Intersect)?.iter().any(|g| area_of(g) > AIR_MIN_AREA * r * r))
+        };
+        if !holds(main)? && holds(piece)? {
+            return Ok(None);
+        }
+    }
     let walls: Vec<Seg2> = piece.loops().flat_map(|lp| lp.segs.iter().copied()).collect();
     let wall_distance = |q: Vec2| walls.iter().map(|s| s.distance_to(q)).fold(f64::INFINITY, f64::min);
     let main_segs: Vec<Seg2> = main.loops().flat_map(|lp| lp.segs.iter().copied()).collect();
@@ -1516,6 +1546,12 @@ fn by_corridor<K: Regions>(
     let first = cut(kernel, one, &corridors)?;
     if (area(&first) + area(&corridors) - area_of(piece)).abs() > lost {
         return Ok(None);
+    }
+    // A part the air is only reached from through a corridor would be gone down into in the stock.
+    for p in &first {
+        if area(&both(&seed, std::slice::from_ref(p), BoolOp::Intersect)?) <= lost {
+            return Ok(None);
+        }
     }
     let mut out: Vec<_> = first.iter().map(|p| (p.clone(), None)).collect();
     for c in &corridors {
