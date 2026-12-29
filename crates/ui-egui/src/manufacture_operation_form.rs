@@ -550,7 +550,11 @@ pub struct OperationForm {
     pub hole_to: String,
     /// The widest hole of the part the type takes (mm), read once for each type but Drill: the
     /// size range starts at every hole the tool goes in.
-    widest_hole: Option<(StrategyChoice, f64)>,
+    widest_hole: Option<((StrategyChoice, bool), f64)>,
+    /// The design, the way it is looked at and the picks [`read_side`] last read.
+    side_read: Option<SideKey>,
+    /// Whether the picks don't say if they are holes or bosses: the form asks then.
+    pub(crate) side_asked: bool,
     /// The colour last picked from the By colour row, and whether clicks in the view take only
     /// faces of it (pick by colour, George 2026-12-07).
     pub colour: Option<[u8; 3]>,
@@ -1247,6 +1251,8 @@ impl OperationForm {
             hole_from: String::new(),
             hole_to: String::new(),
             widest_hole: None,
+            side_read: None,
+            side_asked: false,
             colour: None,
             colour_only: false,
             colour_cache: ColourCache::default(),
@@ -2597,7 +2603,7 @@ impl OperationForm {
             drive(&mut self.hole_from, &mut self.filled.hole_from, limit_text(doc, least, most.is_some()), typing);
             // A drill's holes are its own size; what is bored or thread milled is wider than the
             // tool, by any amount.
-            let widest = self.widest_hole.filter(|(s, _)| *s == self.strategy).map_or(d, |(_, most)| most.max(d));
+            let widest = self.widest_hole.filter(|(of, _)| *of == (self.strategy, self.internal)).map_or(d, |(_, most)| most.max(d));
             drive(&mut self.hole_to, &mut self.filled.hole_to, limit_text(doc, most.unwrap_or(widest), most.is_some()), typing);
         }
         self.follow_groups(doc);
@@ -5010,6 +5016,7 @@ pub(crate) fn show(
         pick_plane(app, form, PlaneChange::Check);
     }
     crate::frame_watch::step(app, "toolpath form: measured, plane");
+    read_side(app, form);
     form.name_by_default(&app.session.doc, program);
     // A box cleared to type a new number in stays clear until the person leaves it.
     let typing = form.focus.is_some_and(|id| ui.memory(|m| m.has_focus(id)) && egui::TextEdit::load_state(ui.ctx(), id).is_some());
@@ -6718,8 +6725,15 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             match (form.diameters.iter().find(|(r, _)| *r == form.geometry[i]), &z) {
                 _ if holes && *is_edge => (tr!("ui.cam_op_row_hole_top", n = &n).to_string(), RowKind::Hole),
                 (Some((_, d)), _) if holes => {
-                    (tr!("ui.cam_op_row_hole_d", n = &n, diameter = &length_input::shown(doc, *d)).to_string(), RowKind::Hole)
+                    let size = length_input::shown(doc, *d);
+                    let label = if on_bosses(form) {
+                        tr!("ui.cam_op_row_boss_d", n = &n, diameter = &size)
+                    } else {
+                        tr!("ui.cam_op_row_hole_d", n = &n, diameter = &size)
+                    };
+                    (label.to_string(), RowKind::Hole)
                 }
+                _ if holes && on_bosses(form) => (tr!("ui.cam_op_row_boss", n = &n).to_string(), RowKind::Hole),
                 _ if holes => (tr!("ui.cam_op_row_hole", n = &n).to_string(), RowKind::Hole),
                 (_, Some(z)) if edges => (tr!("ui.cam_op_row_edge_z", n = &n, z = z).to_string(), if ring { RowKind::Ring } else { RowKind::Edge }),
                 _ if edges => (tr!("ui.cam_op_row_edge", n = &n).to_string(), if ring { RowKind::Ring } else { RowKind::Edge }),
@@ -7102,6 +7116,7 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
 fn measure_with(app: &mut SolveApp, form: &mut OperationForm, heights: bool) {
     // Holes are measured for their sizes even where the heights come from elsewhere.
     let sizes = form.strategy.geometry() == Geometry::Holes;
+    read_side(app, form);
     if !(heights || sizes) || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
         return;
     }
@@ -7234,15 +7249,16 @@ fn said_for_tool(form: &OperationForm, taps: bool, size: &str) -> String {
 /// Reads [`OperationForm::widest_hole`] for a type that works holes wider than its tool.
 fn read_widest_hole(app: &mut SolveApp, form: &mut OperationForm) {
     let wants = form.strategy.geometry() == Geometry::Holes && form.strategy != StrategyChoice::Drill && form.kept_kind.is_none();
-    if !wants || form.widest_hole.is_some_and(|(s, _)| s == form.strategy) {
+    if !wants || form.widest_hole.is_some_and(|(of, _)| of == (form.strategy, form.internal)) {
         return;
     }
-    form.widest_hole = Some((form.strategy, widest_round(app, form)));
+    form.widest_hole = Some(((form.strategy, form.internal), widest_round(app, form)));
 }
 
-/// The widest of [`all_holes`], read straight off the round walls' surfaces: this is asked as the
+/// The widest of [`all_holes`] (of the bosses, where those are cut), read straight off the round walls' surfaces: this is asked as the
 /// form opens, so it neither names every wall nor measures them.
 fn widest_round(app: &SolveApp, form: &OperationForm) -> f64 {
+    use solidcraft_engine::cmd::manufacture_toolpath::round_inside;
     let Ok(st) = app.session.world_state() else { return 0.0 };
     let Some(setup) = app.session.doc.manufacture.setup(&form.setup) else { return 0.0 };
     let mut widest = 0.0_f64;
@@ -7250,7 +7266,10 @@ fn widest_round(app: &SolveApp, form: &OperationForm) -> f64 {
         for face in 0..body.body.face_count() {
             let surface = solidcraft_engine::cmd::manufacture_true_shape::face_surface(&body.body, face);
             let Some(solidcraft_kernel::FaceSurface::Cylinder { radius, .. }) = surface else { continue };
-            if 2.0 * radius > widest && face_level(&st, &app.session, &form.setup, form.plane(), name, face) == FaceLevel::Along {
+            if 2.0 * radius > widest
+                && face_level(&st, &app.session, &form.setup, form.plane(), name, face) == FaceLevel::Along
+                && round_inside(body, face) != Some(!form.internal)
+            {
                 widest = 2.0 * radius;
             }
         }
@@ -7264,6 +7283,7 @@ const HOLE_SIZE_TOL: f64 = 0.001;
 /// Every hole in the setup's part bodies the strategy can take, with its diameter, as
 /// `cam.geometry.measure` reads them.
 pub(crate) fn all_holes(app: &mut SolveApp, form: &OperationForm) -> Vec<(String, f64)> {
+    use solidcraft_engine::cmd::manufacture_toolpath::{WallSide, wall_sides};
     use solidcraft_engine::doc::naming;
     let Ok(st) = app.session.world_state() else { return Vec::new() };
     let bodies: Vec<String> = app.session.doc.manufacture.setup(&form.setup).map(|s| s.part_bodies.clone()).unwrap_or_default();
@@ -7283,7 +7303,12 @@ pub(crate) fn all_holes(app: &mut SolveApp, form: &OperationForm) -> Vec<(String
             })
             .collect();
         // A wall in two halves is one hole.
-        refs_from_selection(&at, &whole_faces(&st, form, &walls, &form.geometry), Geometry::Holes).refs
+        let mut refs = refs_from_selection(&at, &whole_faces(&st, form, &walls, &form.geometry), Geometry::Holes).refs;
+        // A boss, or an outside corner's round, is no hole; bosses are asked for by one picked.
+        let want = if on_bosses(form) { WallSide::Boss } else { WallSide::Hole };
+        let mut sides = wall_sides(&st, &app.session, &form.setup, form.plane(), &refs).into_iter();
+        refs.retain(|_| sides.next().flatten() == Some(want));
+        refs
     };
     if refs.is_empty() || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
         return Vec::new();
@@ -7297,6 +7322,58 @@ pub(crate) fn all_holes(app: &mut SolveApp, form: &OperationForm) -> Vec<(String
     items.iter().filter_map(|i| Some((i.get("ref")?.as_str()?.to_string(), i.get("diameter")?.as_f64()?))).collect()
 }
 
+/// What [`read_side`] reads: the design's revision, the work plane and the picks.
+type SideKey = (u64, Option<Plane>, Vec<String>);
+
+/// Works out from the picked walls whether a Bore or a Thread Mill cuts inside holes or round
+/// bosses, so nobody has to say it. One toolpath does one of the two: walls of the other kind picked
+/// beside them go out again, and the note says so. Those a saved toolpath came with stay.
+fn read_side(app: &SolveApp, form: &mut OperationForm) {
+    use solidcraft_engine::cmd::manufacture_toolpath::{WallSide, wall_sides};
+    if !matches!(form.strategy, StrategyChoice::Bore | StrategyChoice::ThreadMill) || form.kept_kind.is_some() {
+        form.side_read = None;
+        return;
+    }
+    let (revision, plane) = (app.session.revision, form.plane().copied());
+    if form.side_read.as_ref().is_some_and(|(r, p, g)| *r == revision && *p == plane && *g == form.geometry) {
+        return;
+    }
+    let Ok(st) = app.session.world_state() else { return };
+    let before = match form.side_read.take() {
+        Some((_, _, picks)) => picks,
+        None if form.editing.is_some() => form.geometry.clone(),
+        None => Vec::new(),
+    };
+    let sides = wall_sides(&st, &app.session, &form.setup, plane.as_ref(), &form.geometry);
+    let known = |old: bool| {
+        let mut of = form.geometry.iter().zip(&sides).filter(|(r, _)| !old || before.contains(r));
+        of.find_map(|(_, s)| *s)
+    };
+    let side = known(true).or_else(|| known(false));
+    form.side_asked = side.is_none() && !form.geometry.is_empty();
+    if let Some(side) = side {
+        let internal = side == WallSide::Hole;
+        if internal != form.internal {
+            form.internal = internal;
+            form.thread_series = 0;
+        }
+        let picks = form.geometry.len();
+        let mut each = sides.iter();
+        form.geometry.retain(|r| each.next().copied().flatten().is_none_or(|s| s == side) || before.contains(r));
+        let out = (picks - form.geometry.len()).to_string();
+        if form.geometry.len() < picks {
+            let said = if internal { tr!("ui.cam_op_bosses_left_out", count = &out) } else { tr!("ui.cam_op_holes_left_out", count = &out) };
+            form.note = Some(said.to_string());
+        }
+    }
+    form.side_read = Some((revision, plane, form.geometry.clone()));
+}
+
+/// Whether the form's round walls are bosses.
+fn on_bosses(form: &OperationForm) -> bool {
+    matches!(form.strategy, StrategyChoice::Bore | StrategyChoice::ThreadMill) && !form.internal
+}
+
 /// Add to the picks every hole whose diameter passes `keep`, and say how many came in.
 fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) -> bool) {
     let before = form.geometry.len();
@@ -7306,7 +7383,9 @@ fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) ->
         }
     }
     let added = form.geometry.len() - before;
-    let mut note = tr!("ui.cam_op_holes_added", count = &added.to_string()).to_string();
+    let count = added.to_string();
+    let mut note =
+        if on_bosses(form) { tr!("ui.cam_op_bosses_added", count = &count) } else { tr!("ui.cam_op_holes_added", count = &count) }.to_string();
     measure(app, form);
     // A drill bigger than a hole opens it up: said, since a range typed too wide takes such holes.
     let doc = &app.session.doc;
@@ -7663,6 +7742,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
     form.hole_boxes = None;
     if axis_here || form.strategy.geometry() != Geometry::None {
         let what = match form.strategy.geometry() {
+            Geometry::Holes if on_bosses(form) => tr!("ui.cam_op_row_bosses"),
             Geometry::Holes => tr!("ui.cam_op_section_holes"),
             _ if form.strategy.is_probe() => tr!("ui.cam_op_section_probe"),
             _ => tr!("ui.cam_op_section_cut"),
@@ -7929,6 +8009,7 @@ fn picked_words(form: &OperationForm) -> String {
         Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Blend => tr!("ui.cam_op_need_blend_faces").to_string(),
         Geometry::Surfaces if form.geometry.is_empty() => tr!("ui.cam_op_all_faces").to_string(),
         Geometry::Surfaces => tr!("ui.cam_op_faces_picked", count = &count),
+        _ if on_bosses(form) => tr!("ui.cam_op_bosses_picked", count = &count),
         _ => tr!("ui.cam_op_holes_picked", count = &count),
     }
 }
@@ -7976,7 +8057,8 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             // The band over it says what is picked.
             Geometry::Edges => tip(ui, help.trim_end(), |ui| pick_row(ui, form)),
             Geometry::Holes => tip(ui, help.trim_end(), |ui| {
-                ui_kit::value_row(ui, tr!("ui.cam_op_row_holes"), &picked_words(form));
+                let label = if on_bosses(form) { tr!("ui.cam_op_row_bosses") } else { tr!("ui.cam_op_row_holes") };
+                ui_kit::value_row(ui, label, &picked_words(form));
             }),
             Geometry::None => {}
             _ => tip(ui, help.trim_end(), |ui| {
@@ -8064,16 +8146,17 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         }
         // Holes by size (George, 2026-12-07): every hole the size of those picked, or in a range.
         if form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes {
-            if !form.diameters.is_empty()
-                && tip(ui, tr!("ui.cam_op_tip_same_diameter"), |ui| whole_button(ui, "cam_op_same_diameter", tr!("ui.cam_op_same_diameter")))
-            {
+            let bosses = on_bosses(form);
+            let same = if bosses { tr!("ui.cam_op_same_diameter_bosses") } else { tr!("ui.cam_op_same_diameter") };
+            if !form.diameters.is_empty() && tip(ui, tr!("ui.cam_op_tip_same_diameter"), |ui| whole_button(ui, "cam_op_same_diameter", same)) {
                 press = Press::SameDiameter;
             }
             let none = layout::empty_word(&app.session.doc, form);
+            let size = if bosses { tr!("ui.cam_op_row_size_boss") } else { tr!("ui.cam_op_row_size") };
             let boxes = tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| {
                 ui.scope(|ui| {
                     let units = [tr!("ui.cam_op_unit_from"), tr!("ui.cam_op_unit_to")];
-                    ui_kit::boxes_row(ui, tr!("ui.cam_op_row_size"), &units, |ui, i| {
+                    ui_kit::boxes_row(ui, size, &units, |ui, i| {
                         if i == 0 {
                             ui_kit::hint_row_positive(ui, tr!("ui.cam_op_hole_from"), &mut form.hole_from, none);
                         } else {
@@ -8085,7 +8168,8 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 .rect
             });
             form.hole_boxes = Some(boxes);
-            if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| whole_button(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range"))) {
+            let add = if bosses { tr!("ui.cam_op_hole_range_bosses") } else { tr!("ui.cam_op_hole_range") };
+            if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| whole_button(ui, "cam_op_hole_range", add)) {
                 press = Press::DiameterRange;
             }
         }
@@ -8170,7 +8254,8 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
 /// What a bore or a blend asks beside the faces picked for it.
 fn draw_cut_rows(ui: &mut egui::Ui, form: &mut OperationForm) {
     match form.strategy {
-        StrategyChoice::Bore => {
+        // The picked walls say it (`read_side`); asked only where they don't.
+        StrategyChoice::Bore if form.side_asked => {
             let on = [tr!("ui.cam_op_bore_holes"), tr!("ui.cam_op_bore_bosses")];
             let mut side = usize::from(!form.internal);
             tip(ui, tr!("ui.cam_op_tip_bore_on"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_bore_on"), "cam_op_bore_on", &mut side, &on));
@@ -9305,7 +9390,10 @@ fn draw_thread(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     let doc = &app.session.doc;
     let sides = [tr!("ui.cam_op_thread_inside"), tr!("ui.cam_op_thread_outside")];
     let mut side = usize::from(!form.internal);
-    tip(ui, tr!("ui.cam_op_tip_thread_on"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_thread_on"), "cam_op_thread_on", &mut side, &sides));
+    // The picked walls say it (`read_side`); asked only where they don't.
+    if form.side_asked {
+        tip(ui, tr!("ui.cam_op_tip_thread_on"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_thread_on"), "cam_op_thread_on", &mut side, &sides));
+    }
     if side != usize::from(!form.internal) {
         form.internal = side == 0;
         form.thread_series = 0;

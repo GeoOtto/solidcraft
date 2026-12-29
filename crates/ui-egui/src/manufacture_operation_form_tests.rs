@@ -3641,6 +3641,61 @@ fn a_countersinks_wide_rim_and_its_cone_stand_for_the_hole() {
     }
 }
 
+/// Whether a Bore or a Thread Mill cuts a hole or a boss is read off the walls picked: nobody says it.
+#[test]
+fn the_picked_walls_say_whether_a_bore_cuts_holes_or_bosses() {
+    let (mut app, setup) = job();
+    // A boss as wide as the hole beside it, and an outside corner's round of that size.
+    run(&mut app, "solid.cylinder", json!({"radius": 4, "height": 6, "base": [8, 8, 20], "axis": [0, 0, 1], "operation": "join"}));
+    run(&mut app, "solid.fillet", json!({"edges": [[40, 30, 10]], "radius": 4, "body": "Part"}));
+    let p = program(&mut app);
+    let wall = |app: &SolveApp, x: f64, y: f64| {
+        let along = |s: &Option<FaceSurface>| matches!(s, Some(FaceSurface::Cylinder { origin, .. }) if (origin.x - x).abs() < 1e-6 && (origin.y - y).abs() < 1e-6);
+        faces(app).iter().position(|(_, s)| along(s)).expect("a round wall there")
+    };
+    let click = |app: &mut SolveApp, form: &mut OperationForm, x: f64, y: f64| {
+        let index = wall(app, x, y);
+        run(app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [x + 4.0, y, 15.0]}]}));
+        live_pick(app, form, false);
+    };
+    let (hole, boss, corner) = ((20.0, 15.0), (8.0, 8.0), (36.0, 26.0));
+    for choice in [StrategyChoice::Bore, StrategyChoice::ThreadMill] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        click(&mut app, &mut form, boss.0, boss.1);
+        assert_eq!((form.internal, form.side_asked, form.geometry.len()), (false, false, 1), "{choice:?}: {:?}", form.note);
+        // The other kind goes out again, with a word.
+        click(&mut app, &mut form, hole.0, hole.1);
+        assert_eq!((form.internal, form.geometry.len()), (false, 1), "{choice:?}");
+        assert!(form.note.as_deref().is_some_and(|n| n.starts_with("1 holes left out")), "{:?}", form.note);
+        // By size, bosses come with a boss: not the hole, nor the corner's round.
+        add_holes(&mut app, &mut form, |d| (d - 8.0).abs() < 1e-6);
+        assert_eq!((form.internal, form.geometry.len()), (false, 1), "{choice:?}: {:?}", form.geometry);
+        // Taken out, and a hole picked instead: it cuts holes.
+        click(&mut app, &mut form, boss.0, boss.1);
+        assert!(form.geometry.is_empty(), "{choice:?}");
+        click(&mut app, &mut form, hole.0, hole.1);
+        assert_eq!((form.internal, form.side_asked, form.geometry.len()), (true, false, 1), "{choice:?}: {:?}", form.note);
+        add_holes(&mut app, &mut form, |d| (d - 8.0).abs() < 1e-6);
+        assert_eq!(form.geometry.len(), 1, "{choice:?}: {:?}", form.geometry);
+        // A piece of a round wall bowing out can be either: asked, and what is said stays.
+        form.clear_picks();
+        click(&mut app, &mut form, corner.0, corner.1);
+        assert!(form.side_asked, "{choice:?}: {:?}", form.geometry);
+        form.internal = false;
+        read_side(&app, &mut form);
+        assert!(!form.internal, "{choice:?}");
+    }
+    // Saved, and opened again.
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Bore);
+    click(&mut app, &mut form, boss.0, boss.1);
+    let (command, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["internal"], false);
+    let saved = run(&mut app, &command, params);
+    // A new Drill's holes by size are holes only.
+    let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    assert_eq!(all_holes(&mut app, &form).len(), 1, "{saved}");
+}
+
 /// What a cone in a hole stands for goes by where it is: a chamfered step's is the small hole's under
 /// it and leaves the counterbore its own rim, a drill's point is nothing, and a countersink on the
 /// far side counts in the setup it faces (Vera, 2026-12-25).

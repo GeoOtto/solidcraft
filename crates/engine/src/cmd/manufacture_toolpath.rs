@@ -5099,6 +5099,80 @@ fn round_wall(frame: &Frame, b: &ModelBody, face: usize, reference: &str, at: Ve
     Ok((n[0] * out[0] + n[1] * out[1] < 0.0, full))
 }
 
+/// Where a round wall's metal is, as a Bore or a Thread Mill has to know: it goes inside a hole and
+/// round a boss.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallSide {
+    Hole,
+    Boss,
+}
+
+/// Whether the metal is outside the round face `face` of `b` (a hole's wall, a cone in a hole)
+/// rather than inside it (a boss's, an outside corner's round), read off its exact surface. `None`
+/// where it is not round or can't be read.
+#[must_use]
+pub fn round_inside(b: &ModelBody, face: usize) -> Option<bool> {
+    let edges = b.edge_points();
+    looks_in(b, face, *edges.iter().find(|(fs, pts)| fs.contains(&(face as u32)) && !pts.is_empty())?.1.first()?)
+}
+
+/// [`round_inside`] at `on`, a point of the face: the way out of the metal there against the way out
+/// from the axis.
+fn looks_in(b: &ModelBody, face: usize, on: Vec3) -> Option<bool> {
+    let (origin, axis) = match true_shape::face_surface(&b.body, face)? {
+        FaceSurface::Cylinder { origin, axis, .. } => (origin, axis),
+        FaceSurface::Cone { apex, axis, .. } => (apex, axis),
+        _ => return None,
+    };
+    let normal = arr(b.body.face_normal_at(face, on).ok().flatten()?);
+    let (axis, from) = (arr(axis.vec()), sub(arr(on), arr(origin)));
+    let along = dot(from, axis);
+    Some(dot(normal, sub(from, scale(axis, along))) < 0.0)
+}
+
+/// What each of `refs`, walls along `plane`'s tool axis in `setup` (`None` = its WCS), is to a Bore or
+/// a Thread Mill. A flat wall is a slot's or a pocket's, cut from the inside. `None` where the wall
+/// doesn't say: one bowing out that doesn't go all the way round can be a pocket's corner as well as
+/// a piece of a boss.
+#[must_use]
+pub fn wall_sides(st: &ModelState, s: &Session, setup: &str, plane: Option<&super::manufacture_plane::Plane>, refs: &[String]) -> Vec<Option<WallSide>> {
+    let Some(su) = s.doc.manufacture.setup(setup) else { return vec![None; refs.len()] };
+    let Some(frame) = super::manufacture_plane::frame_of(su, plane) else { return vec![None; refs.len()] };
+    // A point on each face of each body asked about.
+    let mut bodies: Vec<(&ModelBody, HashMap<u32, Vec3>)> = Vec::new();
+    refs.iter()
+        .map(|reference| {
+            let (b, face) = locate(st, &su.part_bodies, reference, RefKind::Face).ok()?;
+            if super::manufacture_plane::flat_wall(&b.body, face, frame.z) {
+                return Some(WallSide::Hole);
+            }
+            let known = bodies.iter().position(|(o, _)| std::ptr::eq(*o, b)).unwrap_or_else(|| {
+                let mut on = HashMap::new();
+                for (faces, points) in b.edge_points().iter() {
+                    let Some(p) = points.get(points.len() / 2) else { continue };
+                    for f in faces {
+                        on.entry(*f).or_insert(*p);
+                    }
+                }
+                bodies.push((b, on));
+                bodies.len() - 1
+            });
+            let on = *bodies.get(known)?.1.get(&(face as u32))?;
+            if looks_in(b, face, on)? {
+                return Some(WallSide::Hole);
+            }
+            let origin = match true_shape::face_surface(&b.body, face)? {
+                FaceSurface::Cylinder { origin, .. } => origin,
+                FaceSurface::Cone { apex, .. } => apex,
+                _ => return None,
+            };
+            let at = frame.point_in(arr(origin));
+            let (_, whole) = round_wall(&frame, b, face, reference, Vec2::new(at[0], at[1])).ok()?;
+            whole.then_some(WallSide::Boss)
+        })
+        .collect()
+}
+
 /// The cone `face` is, opening up the tool axis: its axis in `frame`'s XY plane, and its sizes and
 /// heights there. `None` for any other surface.
 fn cone_of(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Option<(Vec2, Cone)>, String> {
