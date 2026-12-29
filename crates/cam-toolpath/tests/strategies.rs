@@ -6146,8 +6146,9 @@ fn a_rest_pocket_or_adaptive_cuts_nothing_and_says_why_until_generate_is_given_t
 #[test]
 fn generate_with_the_stock_left_cuts_a_rest_pocket_or_adaptive_only_near_it() {
     // The right half of a 60 x 40 pocket is left (x 30..60, full depth): with the stock given,
-    // a rest pocket or adaptive cuts only with its centre within the tool radius of it, and
-    // without rest the same operation cuts the left half too.
+    // a rest pocket cuts only with its centre within the tool radius of it, and without rest the
+    // same operation cuts the left half too. An adaptive comes down on the cut half just clear of
+    // what is left, 2 mm at most, and does no more there than come in.
     use solidcraft_cam_toolpath::remaining::Remaining;
     struct RightHalf;
     impl Remaining for RightHalf {
@@ -6181,10 +6182,17 @@ fn generate_with_the_stock_left_cuts_a_rest_pocket_or_adaptive_only_near_it() {
                 new_passes: false,
             },
         ] {
+            let adaptive = matches!(s, Strategy::Adaptive2d { .. });
             let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, Some(&RightHalf), None, Stop::NEVER).unwrap();
             let x = min_x(&tp.moves);
             assert!(x.is_finite());
-            if rest {
+            if rest && adaptive {
+                assert!(x >= 30.0 - r - 2.0, "rest cut at x {x}");
+                let beside = |m: &Move| m.to[2] < -1e-9 && m.to[0] < 30.0 - r - 0.02;
+                let run = |w: &[Move]| (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]);
+                let out: f64 = tp.moves.windows(2).filter(|w| beside(&w[0]) && beside(&w[1])).map(run).sum();
+                assert!(out < 4.0 * r, "{out} mm of air run beside what is left");
+            } else if rest {
                 assert!(x >= 30.0 - r - 0.02, "rest cut at x {x}");
             } else {
                 assert!(x < 30.0 - r - 1.0, "full cut reached only x {x}");
@@ -12783,4 +12791,124 @@ fn an_open_contour_cut_both_ways_comes_back_along_every_other_pass_and_stays_dow
     assert_eq!((lifts(&one), lifts(&both)), (5, 3), "{both:?}");
     let blocked = |m: &&Move| m.role == solidcraft_cam_model::MoveRole::Link && m.to[2] < 0.0 && m.to[0] > 0.0;
     assert!(!both.iter().any(|m| blocked(&m)));
+}
+
+/// The stock before an operation: one outline from `low` to `high`.
+struct Before(Vec<Region2>, f64, f64);
+
+impl solidcraft_cam_toolpath::remaining::Remaining for Before {
+    fn section(&self, low: f64, high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        Ok(if high >= self.1 && low <= self.2 { self.0.clone() } else { Vec::new() })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.2)
+    }
+}
+
+/// With a ramp angle set, an adaptive cutting what is left goes down a helix only where the stock
+/// is closed all round: else it comes straight down clear of the stock, past the edge of it or
+/// over floor already cut.
+#[test]
+fn an_adaptive_on_what_is_left_ramps_only_where_the_stock_is_closed_all_round() {
+    use solidcraft_cam_toolpath::remaining::Remaining;
+    let area = |x0: f64, y0: f64, x1: f64, y1: f64| region(rect(x0, y0, x1, y1), vec![]);
+    let ring = |outer: [f64; 4], hole: [f64; 4]| {
+        let [a, b] = [outer, hole].map(|[x0, y0, x1, y1]| rect(x0, y0, x1, y1));
+        region(a, vec![b])
+    };
+    let made = |setup: &Setup, geo: &Geometry, tool: &Tool, from_outside: bool, stock: &Before| {
+        let p = Passes { ramp_angle: Some(2f64.to_radians()), ..passes(0.0, -5.0, 2.5, 4.0) };
+        let faces = Vec::new();
+        let s =
+            Strategy::Adaptive2d { faces, passes: p, optimal_load: 2.0, from_outside, heavy_bite: Default::default(), rest: true, new_passes: false };
+        generate_with(&K, setup, &op(s), tool, geo, Some(stock as &dyn Remaining), None, Stop::NEVER).unwrap()
+    };
+    let ramps = |tp: &Toolpath| tp.moves.windows(2).any(|w| matches!(w[1].kind, MoveKind::Arc { .. }) && w[1].to[2] < w[0].to[2] - 1e-9);
+    // Down at each depth, the tool's center at least `clear` from the stock.
+    let clear_of = |tp: &Toolpath, stock: &Before, clear: f64| {
+        let ins = level_entries(tp);
+        assert_eq!(ins.len(), 2, "{ins:?}");
+        for p in ins {
+            let segs = stock.0.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter());
+            let off = segs.map(|s| s.distance_to(v(p[0], p[1]))).fold(f64::INFINITY, f64::min);
+            assert!(off >= clear && stock.0.iter().all(|r| K.region_place(r, v(p[0], p[1])).unwrap() == RegionPlace::Outside), "{p:?}: {off}");
+        }
+    };
+    let r = tool().diameter / 2.0;
+
+    // A step open on three sides, in stock 3 past the part, then with that cut away before.
+    let (setup_step, step) = open_floor(area(0.0, 0.0, 100.0, 30.0), vec![area(0.0, 30.0, 100.0, 50.0)]);
+    for by in [3.0, 0.0] {
+        let stock = Before(vec![area(-by, -by, 100.0 + by, 50.0 + by)], -20.0, 0.0);
+        let tp = made(&setup_step, &step, &tool(), false, &stock);
+        assert!(!ramps(&tp), "{by}");
+        clear_of(&tp, &stock, r);
+    }
+    // Round a boss from outside the stock.
+    let boss = Geometry { regions: vec![area(30.0, 10.0, 70.0, 40.0)], ..Default::default() };
+    let stock = Before(vec![area(0.0, 0.0, 100.0, 50.0)], -20.0, 0.0);
+    let tp = made(&setup(), &boss, &tool(), true, &stock);
+    assert!(!ramps(&tp));
+    clear_of(&tp, &stock, r);
+
+    // A pocket walled all round: the helix while it is full, its cleared middle once it has one.
+    let walls = ring([0.0, 0.0, 100.0, 50.0], [20.0, 5.0, 80.0, 45.0]);
+    let (setup_pocket, pocket) = open_floor(area(20.0, 5.0, 80.0, 45.0), vec![walls]);
+    assert!(ramps(&made(&setup_pocket, &pocket, &tool(), false, &stock)));
+    let cut = Before(vec![ring([0.0, 0.0, 100.0, 50.0], [24.0, 9.0, 76.0, 41.0])], -5.0, 0.0);
+    let tp = made(&setup_pocket, &pocket, &tool(), false, &cut);
+    assert!(!ramps(&tp));
+    clear_of(&tp, &cut, r);
+    // A shank wider than the flutes, reaching under the stock's top, stays off the stock too.
+    let mut wide = tool();
+    (wide.flute_length, wide.shaft_diameter) = (2.0, 4.0 * r);
+    let tp = made(&setup_pocket, &pocket, &wide, false, &cut);
+    let deep = level_entries(&tp).last().copied().unwrap();
+    assert!((24.0 + 2.0 * r..=76.0 - 2.0 * r).contains(&deep[0]) && (9.0 + 2.0 * r..=41.0 - 2.0 * r).contains(&deep[1]), "{deep:?}");
+}
+
+/// Stock left in the four corners of a floor, with a shank that stands wide over the flutes: the tool
+/// comes down where the shank is clear and goes in to each corner by one way, and the air it cuts on
+/// the way stays small.
+#[test]
+fn an_adaptive_on_what_is_left_cuts_little_air_under_a_wide_shank() {
+    let (wide, long, corner) = (62.0, 41.0, 6.5);
+    let left = [(0.0, 0.0), (wide - corner, 0.0), (wide - corner, long - corner), (0.0, long - corner)];
+    let left: Vec<Region2> = left.iter().map(|&(x, y)| region(rect(x, y, x + corner, y + corner), vec![])).collect();
+    let stock = Before(left.clone(), -5.0, 0.0);
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, wide, long), vec![])], top: Some(0.0), ..Default::default() };
+    for new_passes in [false, true] {
+        let cut = |reach: f64| {
+            let mut t = tool();
+            (t.diameter, t.shaft_diameter) = (6.0, 2.0 * reach);
+            t.flute_length = if reach > 3.0 { 2.0 } else { t.flute_length };
+            let p = Passes { ramp_angle: Some(2f64.to_radians()), ..passes(0.0, -5.0, 5.0, 4.0) };
+            let s = Strategy::Adaptive2d {
+                faces: vec![],
+                passes: p,
+                optimal_load: 1.0,
+                from_outside: false,
+                heavy_bite: Default::default(),
+                rest: true,
+                new_passes,
+            };
+            let tp = generate_with(&K, &setup(), &op(s), &t, &geo, Some(&stock), None, Stop::NEVER).unwrap();
+            // The first way down by each corner comes down clear of all that is left: later ones may be
+            // over floor cut since.
+            let downs: Vec<Vec2> =
+                tp.moves.windows(2).filter(|w| w[1].to[2] < -4.9 && w[0].to[2] > -4.9).map(|w| v(w[1].to[0], w[1].to[1])).collect();
+            let off = |r: &Region2, p: Vec2| r.loops().flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+            for corner in &left {
+                let by = downs.iter().find(|p| left.iter().all(|r| off(corner, **p) <= off(r, **p))).unwrap();
+                assert!(off(corner, *by) >= reach, "{reach}: down {} from what is left", off(corner, *by));
+            }
+            let deep = |w: &&[Move]| w[0].to[2] < -4.9 && w[1].to[2] < -4.9;
+            tp.moves.windows(2).filter(deep).map(|w| (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1])).sum::<f64>()
+        };
+        let slim = cut(3.0);
+        for reach in [4.5, 7.0, 12.0] {
+            let run = cut(reach);
+            assert!(run < 1.4 * slim, "{reach}: {run} mm at depth, {slim} with a slim shank");
+        }
+    }
 }

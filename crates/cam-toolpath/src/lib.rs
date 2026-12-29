@@ -1769,7 +1769,10 @@ fn made<K: Regions>(
                             let how = Around::Adaptive { ae: load, style };
                             clear_around(kernel, regions, cutter, passes, &feeds, how, if rest { rem } else { None }, fx, tool, stop)?
                         }
-                        (true, Some(rem), None) => rest::adaptive_rest(kernel, regions, cutter, passes, load, &feeds, style, rem, stop)?,
+                        (true, Some(rem), None) => {
+                            let beside = beside_what_is_left(rem, tool);
+                            rest::adaptive_levels(kernel, regions, cutter, passes, load, &feeds, style, Some(rem), None, beside.as_ref(), stop)?
+                        }
                         _ => adaptive::adaptive_with(kernel, regions, cutter, passes, load, &feeds, style, stop)?,
                     };
                     found.extend(off.note);
@@ -2414,11 +2417,17 @@ fn clear_around<K: Regions>(
             (moves, found)
         }
         (Around::Adaptive { ae, style }, rem, keep) => {
-            rest::adaptive_levels(kernel, floor, cutter, &lifted, ae, feeds, style, rem, keep, None, stop)?
+            let beside = rem.and_then(|rem| beside_what_is_left(rem, tool));
+            rest::adaptive_levels(kernel, floor, cutter, &lifted, ae, feeds, style, rem, keep, beside.as_ref(), stop)?
         }
     };
     findings.extend(found);
     Ok((moves, findings))
+}
+
+/// What an adaptive's rest machining comes down beside: the stock left, and how wide the tool is.
+fn beside_what_is_left(rem: &dyn remaining::Remaining, tool: &Tool) -> Option<rest::Beside<'static>> {
+    rem.top().map(|top| rest::Beside { outline: &[], top, column: fixtures::Column::of(tool) })
 }
 
 /// What a face says when its tool comes down with stock under it: three of [`over_stock`], then its

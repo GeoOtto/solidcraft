@@ -949,6 +949,21 @@ impl<'a> KeepOut<'a> {
         Ok(area)
     }
 
+    /// `area` less `K(z)`, with nothing said of who took any of it.
+    ///
+    /// # Errors
+    /// As [`KeepOut::at`].
+    pub(crate) fn clear_of<K: Regions>(&self, kernel: &K, area: Vec<Region2>, z: f64) -> Result<Vec<Region2>, ToolpathError> {
+        let mut area = area;
+        for (_, k) in self.at(kernel, z)? {
+            if area.is_empty() {
+                break;
+            }
+            area = kernel.region_boolean(&area, &k, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        }
+        Ok(area)
+    }
+
     /// Whether any fixture reaches the tool centres `area` at any of `levels`.
     ///
     /// # Errors
