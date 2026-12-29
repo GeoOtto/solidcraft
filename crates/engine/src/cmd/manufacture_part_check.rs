@@ -135,6 +135,18 @@ pub(crate) struct Framed<'a> {
     pub(crate) frame: Frame,
 }
 
+/// `t` with its moves in its own frame and no more: what is asked of a solid brought into that frame
+/// ([`Framed`]). cam-sim follows a toolpath that has a work plane out of it, into the setup's
+/// coordinates, so a tilted one would be turned by its plane twice, and the tool looked for where it
+/// never goes.
+pub(crate) fn in_its_plane(t: &Toolpath) -> std::borrow::Cow<'_, Toolpath> {
+    use std::borrow::Cow;
+    if t.work_plane.is_none() {
+        return Cow::Borrowed(t);
+    }
+    Cow::Owned(Toolpath { work_plane: None, ..t.clone() })
+}
+
 fn v(a: [f64; 3]) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
 }
@@ -605,6 +617,8 @@ fn check_inner(
         let mut mine = OpFound { on_exact_faces, ..OpFound::default() };
         solidcraft_cam_surface::stage_times::begin(&format!("part check (background check / Simulate): {} ({} moves)", op.name, t.moves.len()));
         let frame = toolpath_frame(&wcs, t);
+        let in_its_plane = in_its_plane(t);
+        let t = &*in_its_plane;
         let placed = Framed { inner: part.as_ref(), frame };
         let fixtures = fixtures.as_ref().map(|(f, _)| Framed { inner: f.as_ref(), frame });
         // A 2D chamfer cuts the corner off on purpose: it is checked against the part less the
