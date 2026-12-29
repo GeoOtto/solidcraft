@@ -143,7 +143,10 @@ fn the_machines_top_speed_holds_the_rpm_and_keeps_the_chip_load() {
 fn materials_are_grouped_and_banded_by_their_words() {
     for (text, want) in [
         ("Aluminum 6061-T6", Some(("Aluminum", "as supplied"))),
-        ("Steel 4140 PHT", Some(("Steel", "as supplied"))),
+        // Pre-heat-treated: the shop's table is made with these jobs in its pre-hard rows.
+        ("Steel 4140 PHT", Some(("Steel", "pre-hard (28-40 HRC)"))),
+        ("4140 PH", Some(("Steel", "pre-hard (28-40 HRC)"))),
+        ("17-4 PH", Some(("Stainless steel", "as supplied"))),
         ("Steel 4140 HT", Some(("Steel", "pre-hard (28-40 HRC)"))),
         ("4140 28-32 HRC", Some(("Steel", "pre-hard (28-40 HRC)"))),
         ("P-20", Some(("Steel", "pre-hard (28-40 HRC)"))),

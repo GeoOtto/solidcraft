@@ -254,6 +254,8 @@ fn band_of(group: &str, t: &str) -> &'static str {
         || t.contains(" ht ")
         || t.contains(" p20 ")
         || t.contains(" p 20 ")
+        // "4140 PH", "4140 PHT", "4140 HTSR". On a stainless "PH" is the grade's own name (17-4 PH).
+        || group == "Steel" && [" ph ", " pht ", " htsr "].iter().any(|w| t.contains(w))
     {
         return "pre-hard (28-40 HRC)";
     }
