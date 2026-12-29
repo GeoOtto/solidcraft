@@ -600,6 +600,9 @@ fn classify_save_all_tab(session: &Session, refreshing: bool, host_busy: bool, s
     if let Some(reason) = solidcraft_engine::save_all_skip_reason(session) {
         return Some(Err(reason));
     }
+    if crate::job_save::is_another_revs(session) {
+        return Some(Err("another_rev"));
+    }
     if refreshing {
         return Some(Err("refreshing"));
     }
@@ -615,6 +618,7 @@ fn save_all_reason_label(app: &SolveApp, reason: &str) -> &'static str {
         "read_only" => tr!(app, "ui.save_all_reason_read_only"),
         "changed_on_disk" => tr!(app, "ui.save_all_reason_changed_on_disk"),
         "active_form" => tr!(app, "ui.save_all_reason_active_form"),
+        "another_rev" => tr!(app, "ui.save_all_reason_another_rev"),
         "uncaptured_position" => tr!(app, "ui.save_all_reason_uncaptured"),
         "refreshing" => tr!(app, "ui.save_all_reason_refreshing"),
         "outside_allowed_paths" => tr!(app, "ui.save_all_reason_outside_scope"),

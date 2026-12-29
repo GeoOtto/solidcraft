@@ -133,7 +133,7 @@ pub fn names_another_rev(stem: &str, part: &str, rev: Option<&str>) -> bool {
     let Some((mark, named)) = rest.split_at_checked(REV_MARK.len()) else { return false };
     let named = named.trim();
     // `B (2)` is a second file of revision B.
-    let same = named.split_at_checked(rev.len()).is_some_and(|(r, after)| r.eq_ignore_ascii_case(&rev) && !after.starts_with(char::is_alphanumeric));
+    let same = named.split_at_checked(rev.len()).is_some_and(|(r, after)| r.eq_ignore_ascii_case(&rev) && (after.is_empty() || after.starts_with(' ')));
     own.eq_ignore_ascii_case(part) && mark.eq_ignore_ascii_case(REV_MARK) && !named.is_empty() && !same
 }
 

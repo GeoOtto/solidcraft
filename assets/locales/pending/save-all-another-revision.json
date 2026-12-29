@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.save_all_reason_another_rev": "another revision's file"
+  },
+  "ar": {
+    "ui.save_all_reason_another_rev": "ملف مراجعة أخرى"
+  },
+  "de": {
+    "ui.save_all_reason_another_rev": "Datei einer anderen Revision"
+  },
+  "he": {
+    "ui.save_all_reason_another_rev": "קובץ של מהדורה אחרת"
+  },
+  "ja": {
+    "ui.save_all_reason_another_rev": "別のリビジョンのファイル"
+  },
+  "ko": {
+    "ui.save_all_reason_another_rev": "다른 리비전의 파일"
+  },
+  "vi": {
+    "ui.save_all_reason_another_rev": "tệp của bản sửa đổi khác"
+  },
+  "zh": {
+    "ui.save_all_reason_another_rev": "另一版本的文件"
+  }
+}
