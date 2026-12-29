@@ -173,6 +173,42 @@ fn the_machine_decides_what_can_be_reached() {
     assert!(e.contains("right angles"), "{e}");
 }
 
+/// Typed angles stand the tool where the machine's own rotaries put it, the same as the face square to
+/// it, and X runs as on a face. A machine with no two rotaries to type takes none.
+#[test]
+fn typed_angles_set_the_tool_axis_as_the_face_does() {
+    let (mut s, setup) = plate();
+    let named = |s: &Session| rotary_addresses(&s.doc.manufacture, &setup);
+    assert_eq!(named(&s), Some(['B', 'C']), "no machine named: the shop's trunnions");
+    add_machine(&mut s, &setup, solidcraft_cam_kinematics::umc_750());
+    assert_eq!(named(&s), Some(['B', 'C']));
+    for normal in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]] {
+        let face = face_named(&s, plane_facing(normal));
+        let by_face = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": face}));
+        let at: Vec<f64> = by_face["rotary"].as_array().unwrap().iter().map(|p| p["degrees"].as_f64().unwrap()).collect();
+        let typed = run(&mut s, "cam.work_plane", json!({"setup": setup, "angles": at}));
+        for key in ["x_axis", "z_axis"] {
+            assert!(close(three(&typed[key]), three(&by_face[key])), "{normal:?} {key}: {typed} and {by_face}");
+        }
+        assert_eq!((three(&typed["origin"]), &typed["reachable"]), ([0.0; 3], &json!(true)));
+        let round = run(&mut s, "cam.work_plane", json!({"setup": setup, "angles": at, "flip": true}));
+        assert!(close(three(&round["x_axis"]), three(&by_face["x_axis"]).map(|c| -c)), "{round}");
+    }
+    let level = run(&mut s, "cam.work_plane", json!({"setup": setup, "angles": [0, 30]}));
+    assert!(close(three(&level["z_axis"]), [0.0, 0.0, 1.0]), "C alone turns the part, not the tool: {level}");
+    let e = unreachable(&mut s, json!({"setup": setup, "angles": [170, 0]}));
+    assert!(e.contains("outside the rotary limits"), "{e}");
+    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "angles": [30, 0], "plane": {"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}}));
+    assert!(e.contains("exactly one"), "{e}");
+    let mut vertical = solidcraft_cam_kinematics::umc_750();
+    vertical.id = "vf2".into();
+    vertical.table_axes.clear();
+    add_machine(&mut s, &setup, vertical);
+    assert_eq!(named(&s), None);
+    let e = refused(&mut s, "cam.work_plane", json!({"setup": setup, "angles": [30, 0]}));
+    assert!(e.contains("no two rotary axes"), "{e}");
+}
+
 #[test]
 fn points_rays_and_levels_follow_the_plane() {
     let (s, setup) = plate();

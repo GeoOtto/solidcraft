@@ -172,7 +172,7 @@ impl StrategyChoice {
 
     /// The cutter compensation choices the strategy offers: the ones that place G41/G42 on their
     /// walls (contour, pocket, chamfer, bore and thread), and Computer alone on every other.
-    fn compensations(self) -> &'static [Compensation] {
+    pub(crate) fn compensations(self) -> &'static [Compensation] {
         let n = match self {
             StrategyChoice::Contour | StrategyChoice::Pocket => 4,
             StrategyChoice::Chamfer | StrategyChoice::Bore | StrategyChoice::ThreadMill => 3,
@@ -543,6 +543,11 @@ pub struct OperationForm {
     pub plane_out_of_reach: bool,
     /// Why the last face or edge pick for the plane did not go through.
     pub plane_note: Option<String>,
+    /// The machine's rotary angles in the tool axis's boxes, as typed, and as the plane has them.
+    pub(crate) plane_angles: [String; 2],
+    pub(crate) plane_angles_set: [String; 2],
+    /// The angles (degrees) the plane was made from, not a face.
+    pub(crate) plane_by_angles: Option<[f64; 2]>,
     /// Where the next click in the view goes.
     pub pick_into: PickInto,
     /// Edge clicks take the edge alone, as Alt-click does: for PCs whose window manager keeps Alt.
@@ -685,9 +690,11 @@ pub struct OperationForm {
     /// What it was read for.
     walls_read: Option<ReadKey>,
     pub break_through: String,
-    /// How far the tool stays off the setup's fixtures, sideways and over them (George, 2026-12-24:
-    /// "where can i overide the clearance to be smaller").
+    /// How far the tool stays off the setup's fixtures beside them (George, 2026-12-24: "where can i
+    /// overide the clearance to be smaller").
     pub fixture_clearance: String,
+    /// The same over them.
+    pub(crate) fixture_floor: String,
     /// What the box stood for when the form opened: the operation's own distances, its setup's or
     /// the built-in ones. The operation gets its own only once the box says something else.
     pub(crate) fixture_avoid: FixtureAvoid,
@@ -1250,6 +1257,9 @@ impl OperationForm {
             plane_info: None,
             plane_out_of_reach: false,
             plane_note: None,
+            plane_angles: ["0", "0"].map(String::from),
+            plane_angles_set: ["0", "0"].map(String::from),
+            plane_by_angles: None,
             pick_into: PickInto::Geometry,
             single_edges: false,
             hole_from: String::new(),
@@ -1345,6 +1355,7 @@ impl OperationForm {
             walls_read: None,
             break_through: len(0.0),
             fixture_clearance: len(FixtureAvoid::DEFAULT.radial),
+            fixture_floor: len(FixtureAvoid::DEFAULT.axial),
             fixture_avoid: FixtureAvoid::DEFAULT,
             setup_clearance: p.setup(setup).is_some_and(|s| s.fixture_avoid.is_some()),
             contour_tabs: crate::manufacture_contour_tabs::TabRows::new(doc),
@@ -1505,7 +1516,7 @@ impl OperationForm {
             rough_passes: Some(form.rough_passes.clone()),
             ..Filled::default()
         };
-        let (suited, others) = tools_for(&p, strategy);
+        let (suited, others) = tools_for(&p, setup, strategy);
         if let Some(tool) = suited.first().or(others.first()) {
             form.take_tool(doc, tool);
         }
@@ -3881,6 +3892,9 @@ impl OperationForm {
             self.plane_info = None;
             self.plane_out_of_reach = false;
             self.plane_note = None;
+            self.plane_by_angles = None;
+            self.plane_angles = ["0", "0"].map(String::from);
+            self.plane_angles_set = self.plane_angles.clone();
         }
         let after = self.plane().copied();
         if before == after {
@@ -3959,6 +3973,7 @@ impl OperationForm {
     /// The clearance to fixtures box as it opens.
     fn stands_off(&mut self, doc: &Document, avoid: FixtureAvoid) {
         self.fixture_clearance = length_input::shown(doc, avoid.radial);
+        self.fixture_floor = length_input::shown(doc, avoid.axial);
         self.fixture_avoid = avoid;
     }
 
@@ -3968,16 +3983,19 @@ impl OperationForm {
         !self.strategy.is_probe() && self.kept_kind.is_none()
     }
 
-    /// The clearance to fixtures typed, both ways; `None` while the box says what it stood for.
+    /// The clearance to fixtures typed, beside them and over them. A box left as it opened keeps its
+    /// exact number; `None` while both do.
     fn own_clearance(&self, doc: &Document) -> Result<Option<FixtureAvoid>, String> {
         let label = tr!("ui.cam_op_fixture_clearance");
         let bad = |reason: &str| tr!("ui.cam_op_bad_value", field = label, reason = reason).to_string();
-        let off = self.eval(doc, &self.fixture_clearance, ValueKind::Length).map_err(|e| bad(&e.to_string()))?;
-        let own = FixtureAvoid { radial: off, axial: off };
-        if !own.is_valid() {
-            return Err(bad(self.fixture_clearance.trim()));
-        }
-        Ok(((off - self.fixture_avoid.radial).abs() > SHOWN_TO).then_some(own))
+        let read = |text: &String, was: f64| {
+            let off = self.eval(doc, text, ValueKind::Length).map_err(|e| bad(&e.to_string()))?;
+            let own = if (off - was).abs() > SHOWN_TO { off } else { was };
+            if (FixtureAvoid { radial: own, axial: own }).is_valid() { Ok(own) } else { Err(bad(text.trim())) }
+        };
+        let was = self.fixture_avoid;
+        let own = FixtureAvoid { radial: read(&self.fixture_clearance, was.radial)?, axial: read(&self.fixture_floor, was.axial)? };
+        Ok((own != was).then_some(own))
     }
 
     /// The light cuts tick box's words: with the fastest feed they reach while it is ticked and
@@ -4889,10 +4907,13 @@ pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut 
     }
 }
 
-/// The program's tools a strategy may use, split into those suited to it and the rest, each in
-/// the program's order.
-pub(crate) fn tools_for(p: &Manufacture, strategy: StrategyChoice) -> (Vec<&Tool>, Vec<&Tool>) {
-    p.tools.iter().filter(|t| strategy.takes_tool(t)).partition(|t| strategy.suits(t))
+/// The program's tools a strategy may use, split into those suited to it on `setup`'s machine and
+/// the rest, each in the program's order. A tool from another machine's library is not suited: it is
+/// in that machine, at that machine's length.
+pub(crate) fn tools_for<'a>(p: &'a Manufacture, setup: &str, strategy: StrategyChoice) -> (Vec<&'a Tool>, Vec<&'a Tool>) {
+    let machine = p.setup(setup).and_then(|s| s.machine.as_ref()).and_then(|id| p.machines.iter().find(|m| m.id == *id));
+    let here = |t: &Tool| t.source.as_ref().is_none_or(|from| !crate::manufacture_tool_shelf::elsewhere(&from.library, machine));
+    p.tools.iter().filter(|t| strategy.takes_tool(t)).partition(|t| strategy.suits(t) && here(t))
 }
 
 /// One tool in the op form's tool list: its type's drawing, then its label (George 2026-12-20:
@@ -5089,7 +5110,9 @@ pub(crate) fn show(
     if enter && does == EnterDoes::HoleRange && matches!(press, Press::None) {
         press = Press::DiameterRange;
     }
-    let save = enter && does == EnterDoes::Save && form.choosing == Choosing::No;
+    // An angle typed as Enter leaves its box turns the tool axis first, which can take the picks
+    // out: the next Enter saves.
+    let save = enter && does == EnterDoes::Save && form.choosing == Choosing::No && !crate::manufacture_tool_axis::typed(form);
     // What Save asked for is there now: its red line goes (Bill, 2026-12-24: "Click the edges to
     // cut" stayed red over the edges picked since).
     if let Some(refused) = form.refused.take() {
@@ -5187,13 +5210,7 @@ pub(crate) fn show(
             }
         }
         Press::LibraryTool(tool) => take_library_tool(app, program, form, tool),
-        Press::Orientation(o) => {
-            form.plane_note = None;
-            turn_to(app, form, o, None);
-            // Asked for a face, the next click is it.
-            form.pick_into = if o == 1 { PickInto::PlaneFace } else { PickInto::Geometry };
-            measure(app, form);
-        }
+        Press::SetupAxis => to_setup_axis(app, form),
         Press::Plane(change) => pick_plane(app, form, change),
         Press::Colour(colour) => pick_colour(app, form, colour),
         Press::AddGroup => {
@@ -5232,7 +5249,7 @@ pub enum PickInto {
     /// The operation's geometry: a click adds what it hits, or takes it out when it is in.
     #[default]
     Geometry,
-    /// The face the tool points at (Tool orientation), then back to the geometry.
+    /// The face the tool points at (Tool axis), then back to the geometry.
     PlaneFace,
     /// The edge X runs along, then back to the geometry.
     PlaneEdge,
@@ -7439,13 +7456,15 @@ fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) ->
     form.note = Some(note);
 }
 
-/// What a Tool orientation button asks of the work plane.
+/// What a Tool axis row asks of the work plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlaneChange {
     /// Make it from the selected flat face.
     Face,
     /// Lay X along the selected edge.
     Edge,
+    /// Stand the tool where the typed rotary angles put it.
+    Angles,
     /// Take X from the WCS again.
     WcsX,
     Flip,
@@ -7512,10 +7531,12 @@ fn turn_to(app: &SolveApp, form: &mut OperationForm, orientation: usize, plane: 
 pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: PlaneChange) {
     let Ok(st) = app.session.world_state() else { return };
     let (mut face, mut edge, mut flip) = (form.plane_face.clone(), form.plane_x_edge.clone(), form.plane_flip);
+    let mut angles = form.plane_by_angles;
     match change {
         PlaneChange::Face => match first_pick(&st, &app.session.selection, false) {
             Some(f) => {
                 face = Some(f);
+                angles = None;
                 edge = None;
                 flip = false;
             }
@@ -7531,11 +7552,33 @@ pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: P
                 return;
             }
         },
+        PlaneChange::Angles => {
+            let doc = &app.session.doc;
+            let read = |text: &String| form.eval(doc, text, ValueKind::Angle).ok().map(|v| (v.to_degrees() * 1e9).round() / 1e9);
+            let read = form.plane_angles.each_ref().map(read);
+            let [Some(first), Some(second)] = read else {
+                form.plane_note = Some(tr!("ui.cam_op_axis_unread").to_string());
+                form.plane_angles = form.plane_angles_set.clone();
+                return;
+            };
+            if form.pick_into == PickInto::PlaneFace {
+                form.pick_into = PickInto::Geometry;
+            }
+            if [first, second] == [0.0, 0.0] {
+                to_setup_axis(app, form);
+                return;
+            }
+            angles = Some([first, second]);
+            face = None;
+            edge = None;
+            flip = false;
+        }
         PlaneChange::WcsX => edge = None,
         PlaneChange::Flip => flip = !flip,
         PlaneChange::Check => {}
     }
     let params = match (&face, form.work_plane) {
+        _ if angles.is_some() && change != PlaneChange::Check => json!({"setup": form.setup, "angles": angles, "x_edge": edge, "flip": flip}),
         (Some(f), _) if change != PlaneChange::Check => json!({"setup": form.setup, "face": f, "x_edge": edge, "flip": flip}),
         (_, Some((origin, x_axis, z_axis))) => {
             // A saved plane (no face to make it from again): flip X in place, keep the rest.
@@ -7559,21 +7602,49 @@ pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: P
             form.plane_face = face;
             form.plane_x_edge = edge;
             form.plane_flip = flip;
+            form.plane_by_angles = angles;
             form.plane_info = Some(plane_info(&answer));
             form.plane_out_of_reach = answer.get("reachable").and_then(Value::as_bool) == Some(false);
             form.plane_note = None;
+            if angles.is_none() {
+                form.plane_angles = angle_texts(&answer);
+            }
+            form.plane_angles_set = form.plane_angles.clone();
             turn_to(app, form, 1, Some((o, x, z)));
             if change != PlaneChange::Check {
                 measure(app, form);
             }
         }
-        Err(e) => form.plane_note = Some(e),
+        Err(e) => {
+            form.plane_angles = form.plane_angles_set.clone();
+            form.plane_note = Some(e);
+        }
+    }
+}
+
+/// The tool axis back to the setup's own.
+fn to_setup_axis(app: &mut SolveApp, form: &mut OperationForm) {
+    form.plane_note = None;
+    turn_to(app, form, 0, None);
+    form.pick_into = PickInto::Geometry;
+    measure(app, form);
+}
+
+/// The rotary angles of a `cam.work_plane` answer for the form's boxes; empty where the machine
+/// can't stand the tool so.
+fn angle_texts(answer: &Value) -> [String; 2] {
+    let turns = answer.get("rotary").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let text = |p: &Value| p.get("degrees").and_then(Value::as_f64).map(|d| trim_number((d * 1e4).round() / 1e4)).unwrap_or_default();
+    match turns {
+        [.., first, second] => [text(first), text(second)],
+        _ => Default::default(),
     }
 }
 
 enum Press {
     None,
-    Orientation(usize),
+    /// The tool axis back to the setup's.
+    SetupAxis,
     Plane(PlaneChange),
     Clear,
     /// Take the picks of this pick list row out (a whole loop at once).
@@ -7650,18 +7721,6 @@ pub(crate) fn light_cuts_row(ui: &mut egui::Ui, text: &str, on: &mut bool) -> eg
     .inner
 }
 
-/// The Compensation row, where the strategy has a choice.
-fn compensation_row(ui: &mut egui::Ui, form: &mut OperationForm) {
-    let names = compensation_names(form.strategy);
-    if names.len() < 2 {
-        return;
-    }
-    form.compensation = form.compensation.min(names.len() - 1);
-    tip(ui, tr!("ui.cam_op_tip_compensation"), |ui| {
-        ui_kit::choice_row(ui, tr!("ui.cam_op_compensation"), "cam_op_compensation", &mut form.compensation, &names)
-    });
-}
-
 /// The pick rows of a contour's loops whose side is a guess, for their walls don't tell it.
 fn unread_loops(form: &OperationForm) -> Vec<usize> {
     if form.strategy != StrategyChoice::Contour || form.contour_open_chain {
@@ -7676,10 +7735,10 @@ fn warns(doc: &Document, form: &OperationForm, key: &str) -> bool {
     use crate::manufacture_height_from::lost;
     let plane = || form.plane_out_of_reach || form.plane_note.is_some();
     match key {
-        "tool" => form.shop_feeds.unreachable() || form.tap_feed_note(doc).is_some(),
+        "tool" => form.shop_feeds.unreachable() || form.tap_feed_note(doc).is_some() || orientation_on_form(doc, form) && plane(),
         "cut" => {
             let fit = tool_fit_lines(doc, form).iter().any(|(_, tone)| *tone != ui_kit::StatusTone::Dim);
-            fit || form.note.is_some() || !unread_loops(form).is_empty() || orientation_on_form(doc, form) && plane()
+            fit || form.note.is_some() || !unread_loops(form).is_empty()
         }
         "depth" if form.strategy == StrategyChoice::Drill => form.not_a_drill(doc).is_some() || !form.hole_chamfer && form.held_by_blind(doc) > 0,
         "depth" => lost(form, Height::Top) || lost(form, Height::Bottom),
@@ -7692,7 +7751,6 @@ fn warns(doc: &Document, form: &OperationForm, key: &str) -> bool {
             StrategyChoice::Engrave => form.engrave_warning(doc).is_some(),
             _ => false,
         },
-        "axis" => plane(),
         "clearance" if form.strategy.has_passes() => {
             let unsure = || form.clear.answer().is_some_and(|c| !crate::manufacture_clear_heights::unsure(c).is_empty());
             lost(form, Height::Clearance) || lost(form, Height::Retract) || unsure()
@@ -7703,7 +7761,7 @@ fn warns(doc: &Document, form: &OperationForm, key: &str) -> bool {
 
 /// The names of the compensations `strategy` offers, in the list's order; Computer alone (or
 /// none) where there is nothing to choose.
-fn compensation_names(strategy: StrategyChoice) -> Vec<&'static str> {
+pub(crate) fn compensation_names(strategy: StrategyChoice) -> Vec<&'static str> {
     let names = [
         tr!("ui.cam_op_compensation_computer"),
         tr!("ui.cam_op_compensation_wear"),
@@ -7755,7 +7813,17 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
 
     // Speeds and feeds change on nearly every toolpath, so they are at the top, by the tool they
     // go with (George, 2026-12-23).
-    if layout::band(ui, "tool", tr!("ui.cam_op_section_tool"), "", || warns(doc, form, "tool")) {
+    crate::manufacture_rows::first_section(ui.ctx());
+    let comp = crate::manufacture_comp::has_button(form);
+    let (open, band) = layout::tool_band(ui, comp, || warns(doc, form, "tool"));
+    if comp {
+        crate::manufacture_comp::button(ui, doc, form, band);
+    }
+    // Folded away with an angle just typed: it counts as left.
+    if !open && crate::manufacture_tool_axis::typed(form) {
+        take(Press::Plane(PlaneChange::Angles));
+    }
+    if open {
         // Probes for probing, anything else for cutting.
         let strategy = if form.kept_kind.is_some() { StrategyChoice::Face } else { form.strategy };
         match crate::manufacture_tool_choice::row(ui, doc, p, form, strategy) {
@@ -7765,6 +7833,15 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         }
         if form.kept_kind.is_some() || !form.strategy.is_probe() {
             draw_feeds(app, ui, form);
+        }
+        if form.kept_kind.is_none() && orientation_on_form(doc, form) {
+            use crate::manufacture_tool_axis::Asked;
+            match crate::manufacture_tool_axis::rows(doc, ui, form) {
+                Some(Asked::Pick(into)) => take(Press::PickInto(into)),
+                Some(Asked::Clear) => take(Press::SetupAxis),
+                Some(Asked::Plane(change)) => take(Press::Plane(change)),
+                None => {}
+            }
         }
     } else if form.kept_kind.is_some() || !form.strategy.is_probe() {
         // Folded away, they still follow the tool and each other, and no box is being typed in.
@@ -7776,12 +7853,9 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         return press;
     }
 
-    // Tool axis: here where the machine can tilt or the toolpath is on a face; on a line of its own
-    // below on a 3-axis machine (lean forms plan, Vera).
-    let axis_here = orientation_on_form(doc, form);
     form.hover_row = None;
     form.hole_boxes = None;
-    if axis_here || form.strategy.geometry() != Geometry::None {
+    if form.strategy.geometry() != Geometry::None {
         let what = match form.strategy.geometry() {
             Geometry::Holes if on_bosses(form) => tr!("ui.cam_op_row_bosses"),
             Geometry::Holes => tr!("ui.cam_op_section_holes"),
@@ -7794,9 +7868,6 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             draw_cut_rows(ui, form);
             if form.strategy == StrategyChoice::Adaptive {
                 from_outside_row(doc, ui, form);
-            }
-            if axis_here && let Some(new) = orientation_rows(ui, form) {
-                take(new);
             }
         }
     }
@@ -7832,7 +7903,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             single_rows(doc, p, ui, form);
         }
     }
-    take(draw_lines(doc, ui, form, axis_here));
+    take(draw_lines(doc, ui, form));
     press
 }
 
@@ -7845,13 +7916,16 @@ fn fold_line(ui: &mut egui::Ui, key: &str, name: &str, summary: &str) -> bool {
 fn fold_line_warned(ui: &mut egui::Ui, key: &str, name: &str, summary: &str, warns: impl FnOnce() -> bool) -> bool {
     let key = format!("cam_op_{key}");
     let warns = crate::manufacture_rows::is_folded(ui.ctx(), &key) && warns();
-    crate::manufacture_rows::fold(ui, &key, crate::manufacture_label_icons::for_label(name), name, summary, warns)
+    crate::manufacture_rows::gap_after_open(ui);
+    let open = crate::manufacture_rows::fold(ui, &key, crate::manufacture_label_icons::for_label(name), name, summary, warns);
+    crate::manufacture_rows::drawn_open(ui, open);
+    open
 }
 
 /// Every line of the form opened, for the tests.
 #[cfg(test)]
 pub(crate) fn open_lines(ctx: &egui::Context) {
-    for key in ["tabs", "thread", "boundary", "groups", "holes", "tolerance", "lead", "axis", "probe", "clearance", "note"] {
+    for key in ["tabs", "thread", "boundary", "groups", "holes", "tolerance", "lead", "probe", "clearance", "note", "sizes"] {
         crate::manufacture_rows::unfold(ctx, &format!("cam_op_{key}"));
     }
 }
@@ -7863,7 +7937,7 @@ fn on_off(on: bool) -> &'static str {
 
 /// Everything rarely changed, each on a line of its own that opens. One holding a value that is not
 /// the shop's opens by itself, once (lean forms plan).
-fn draw_lines(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, axis_here: bool) -> Press {
+fn draw_lines(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
     let mut press = Press::None;
     let s = form.strategy;
     let off = off_shop(doc, form);
@@ -7901,14 +7975,6 @@ fn draw_lines(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, axis_
     }
     if s.has_passes() {
         lead_line(doc, ui, form);
-    }
-    // One list, so it stands on the line itself: a fold would only hide it.
-    compensation_row(ui, form);
-    if !axis_here
-        && fold_line_warned(ui, "axis", tr!("ui.cam_op_orientation"), tr!("ui.cam_op_orientation_wcs"), || warns(doc, form, "axis"))
-        && let Some(new) = orientation_rows(ui, form)
-    {
-        press = new;
     }
     if s.is_probe() && fold_line(ui, "probe", tr!("ui.cam_op_line_probe"), form.probe_clearance.trim()) {
         draw_probe_more(doc, ui, form);
@@ -7988,7 +8054,8 @@ fn clearance_line(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -
         _ if [Height::Clearance, Height::Retract].iter().any(|h| form.still_reading(*h)) => tr!("ui.cam_op_height_reading").to_string(),
         _ if heights => format!("{}, {}", form.clearance.trim(), form.retract.trim()),
         StrategyChoice::Engrave => form.engrave_clearance.trim().to_string(),
-        _ => form.fixture_clearance.trim().to_string(),
+        _ if form.fixture_clearance.trim() == form.fixture_floor.trim() => form.fixture_clearance.trim().to_string(),
+        _ => format!("{}, {}", form.fixture_clearance.trim(), form.fixture_floor.trim()),
     };
     let name = if heights { tr!("ui.cam_op_line_clearance") } else { tr!("ui.cam_op_clearance") };
     let mut press = Press::None;
@@ -8003,12 +8070,19 @@ fn clearance_line(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -
                 })
             });
         }
-        my_defaults::row(doc, ui, form, Own::FixtureClearance, |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_fixture_clearance"), |ui| {
-                ui_kit::boxes_row(ui, tr!("ui.cam_op_row_fixtures"), &[tr!("ui.cam_op_unit_clear")], |ui, _| {
-                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_clearance"), &mut form.fixture_clearance);
+        tip(ui, tr!("ui.cam_op_tip_fixture_wall_floor"), |ui| {
+            ui_kit::boxes_row(ui, tr!("ui.cam_op_row_fixtures"), &[tr!("ui.cam_op_unit_wall"), tr!("ui.cam_op_unit_floor")], |ui, i| {
+                let (own, help) = match i {
+                    0 => (Own::FixtureClearance, tr!("ui.cam_op_tip_fixture_wall")),
+                    _ => (Own::FixtureFloor, tr!("ui.cam_op_tip_fixture_floor")),
+                };
+                my_defaults::row(doc, ui, form, own, |ui, form| {
+                    tip(ui, help, |ui| match i {
+                        0 => ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_wall"), &mut form.fixture_clearance),
+                        _ => ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_floor"), &mut form.fixture_floor),
+                    })
                 });
-            })
+            });
         });
     } else if heights {
         // Folded away, a height that is too low is still said.
@@ -8193,26 +8267,32 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             if !form.diameters.is_empty() && tip(ui, tr!("ui.cam_op_tip_same_diameter"), |ui| whole_button(ui, "cam_op_same_diameter", same)) {
                 press = Press::SameDiameter;
             }
-            let none = layout::empty_word(&app.session.doc, form);
-            let size = if bosses { tr!("ui.cam_op_row_size_boss") } else { tr!("ui.cam_op_row_size") };
-            let boxes = tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| {
-                ui.scope(|ui| {
-                    let units = [tr!("ui.cam_op_unit_from"), tr!("ui.cam_op_unit_to")];
-                    ui_kit::boxes_row(ui, size, &units, |ui, i| {
-                        if i == 0 {
-                            ui_kit::hint_row_positive(ui, tr!("ui.cam_op_hole_from"), &mut form.hole_from, none);
-                        } else {
-                            ui_kit::hint_row_positive(ui, tr!("ui.cam_op_hole_to"), &mut form.hole_to, none);
-                        }
-                    });
-                })
-                .response
-                .rect
-            });
-            form.hole_boxes = Some(boxes);
-            let add = if bosses { tr!("ui.cam_op_hole_range_bosses") } else { tr!("ui.cam_op_hole_range") };
-            if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| whole_button(ui, "cam_op_hole_range", add)) {
-                press = Press::DiameterRange;
+            // A bore or a thread is picked on its wall: a range of sizes is there, folded away.
+            let folds = matches!(form.strategy, StrategyChoice::Bore | StrategyChoice::ThreadMill);
+            let by_size = tr!("ui.cam_op_by_size");
+            let icon = crate::manufacture_label_icons::for_label(by_size);
+            if !folds || crate::manufacture_rows::fold(ui, "cam_op_sizes", icon, by_size, "", false) {
+                let none = layout::empty_word(&app.session.doc, form);
+                let size = if bosses { tr!("ui.cam_op_row_size_boss") } else { tr!("ui.cam_op_row_size") };
+                let boxes = tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| {
+                    ui.scope(|ui| {
+                        let units = [tr!("ui.cam_op_unit_from"), tr!("ui.cam_op_unit_to")];
+                        ui_kit::boxes_row(ui, size, &units, |ui, i| {
+                            if i == 0 {
+                                ui_kit::hint_row_positive(ui, tr!("ui.cam_op_hole_from"), &mut form.hole_from, none);
+                            } else {
+                                ui_kit::hint_row_positive(ui, tr!("ui.cam_op_hole_to"), &mut form.hole_to, none);
+                            }
+                        });
+                    })
+                    .response
+                    .rect
+                });
+                form.hole_boxes = Some(boxes);
+                let add = if bosses { tr!("ui.cam_op_hole_range_bosses") } else { tr!("ui.cam_op_hole_range") };
+                if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| whole_button(ui, "cam_op_hole_range", add)) {
+                    press = Press::DiameterRange;
+                }
             }
             if chamfer && let Some(tap) = chamfer_holes::tap_row(ui, form) {
                 press = Press::TapSize(tap);
@@ -8652,7 +8732,12 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
             stepover_row(doc, ui, form, hot, tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover"));
         }
         // One of the two alone, with the ridge it leaves beside it.
-        S::Contour3d => with_cusp(doc, p, ui, form, hot, Cusp::Walls, tr!("ui.cam_op_tip_stepdown")),
+        S::Contour3d => {
+            with_cusp(doc, p, ui, form, hot, Cusp::Walls, tr!("ui.cam_op_tip_stepdown"));
+            my_defaults::row(doc, ui, form, Own::Spiral, |ui, form| {
+                tip(ui, tr!("ui.cam_op_tip_ramp_walls"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_ramp_walls"), &mut form.spiral))
+            });
+        }
         S::Flow | S::Blend => with_cusp(doc, p, ui, form, hot, Cusp::Floors, tr!("ui.cam_op_tip_flow_stepover")),
         S::Parallel => with_cusp(doc, p, ui, form, hot, Cusp::Floors, tr!("ui.cam_op_tip_stepover")),
         S::Slot => {
@@ -8929,9 +9014,8 @@ fn height_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, which
     pressed.then_some(Press::PickInto(PickInto::Height(which)))
 }
 
-/// Whether the tool orientation rows sit on the form: when the setup's machine has a rotary axis,
-/// when no machine is named (nothing is assumed), or when the operation is already on a face.
-/// On a 3-axis machine they sit in the More fold.
+/// Whether the form has the tool axis: when the setup's machine has a rotary axis, when no machine
+/// is named (nothing is assumed), or when the operation is already tilted. Not on a 3-axis machine.
 pub(crate) fn orientation_on_form(doc: &Document, form: &OperationForm) -> bool {
     use solidcraft_engine::doc::manufacture::model::AxisKind;
     if form.orientation != 0 || form.work_plane.is_some() {
@@ -8942,58 +9026,6 @@ pub(crate) fn orientation_on_form(doc: &Document, form: &OperationForm) -> bool 
         return true;
     };
     machine.head_axes.iter().chain(&machine.table_axes).any(|a| a.kind == AxisKind::Rotary)
-}
-
-/// The tool orientation rows: WCS or a picked face, and the face's X direction.
-fn orientation_rows(ui: &mut egui::Ui, form: &mut OperationForm) -> Option<Press> {
-    let mut press = None;
-    let orientations = [tr!("ui.cam_op_orientation_wcs"), tr!("ui.cam_op_orientation_face")];
-    let mut orientation = form.orientation.min(1);
-    tip(ui, tr!("ui.cam_op_tip_orientation"), |ui| {
-        ui_kit::choice_row(ui, tr!("ui.cam_op_orientation"), "cam_op_orientation", &mut orientation, &orientations)
-    });
-    if orientation != form.orientation {
-        press = Some(Press::Orientation(orientation));
-    }
-    if form.orientation == 1 {
-        let face = match (&form.plane_face, &form.work_plane) {
-            // Which way it looks says more than the face's own name in the design.
-            (Some(_), Some((_, _, z))) => {
-                let deg = (cad_geom::det::DetMath::det_acos(z[2].clamp(-1.0, 1.0)).to_degrees() * 100.0).round() / 100.0;
-                tr!("ui.cam_op_plane_face_at", angle = &trim_number(deg)).to_string()
-            }
-            (None, Some(_)) => tr!("ui.cam_op_plane_saved").to_string(),
-            (_, None) => tr!("ui.cam_op_plane_no_face").to_string(),
-        };
-        tip(ui, tr!("ui.cam_op_tip_plane_face"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_face"), &face));
-        if form.pick_into == PickInto::PlaneFace {
-            ui_kit::status_line(ui, tr!("ui.cam_op_plane_picking_face"), ui_kit::StatusTone::Dim);
-        } else if action(ui, "cam_op_plane_use_face", tr!("ui.cam_op_plane_use_face"), tr!("ui.cam_op_tip_plane_use_face")) {
-            press = Some(Press::PickInto(PickInto::PlaneFace));
-        }
-        let x = if form.plane_x_edge.is_some() { tr!("ui.cam_op_plane_x_edge") } else { tr!("ui.cam_op_plane_x_wcs") };
-        tip(ui, tr!("ui.cam_op_tip_plane_x"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_x"), x));
-        if form.pick_into == PickInto::PlaneEdge {
-            ui_kit::status_line(ui, tr!("ui.cam_op_plane_picking_edge"), ui_kit::StatusTone::Dim);
-        } else if action(ui, "cam_op_plane_use_edge", tr!("ui.cam_op_plane_use_edge"), tr!("ui.cam_op_tip_plane_edge")) {
-            press = Some(Press::PickInto(PickInto::PlaneEdge));
-        }
-        if form.plane_x_edge.is_some() && action(ui, "cam_op_plane_wcs_x", tr!("ui.cam_op_plane_wcs_x"), tr!("ui.cam_op_tip_plane_wcs_x")) {
-            press = Some(Press::Plane(PlaneChange::WcsX));
-        }
-        if form.work_plane.is_some() && action(ui, "cam_op_plane_flip", tr!("ui.cam_op_plane_flip"), tr!("ui.cam_op_tip_plane_flip")) {
-            press = Some(Press::Plane(PlaneChange::Flip));
-        }
-        if let Some(info) = &form.plane_info {
-            let tone = if form.plane_out_of_reach { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Dim };
-            ui_kit::status_line(ui, info, tone);
-        }
-        if let Some(note) = &form.plane_note {
-            ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
-        }
-    }
-
-    press
 }
 
 /// A blank bore pitch is a tenth of the tool's diameter (the contract's meaning, Verify Vera):
@@ -9770,7 +9802,7 @@ fn lines_3d(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off: &[
                     ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_cut_direction", &mut form.cut_direction, &directions)
                 })
             });
-            if matches!(form.strategy, StrategyChoice::SteepShallow | StrategyChoice::Contour3d) {
+            if form.strategy == StrategyChoice::SteepShallow {
                 my_defaults::row(doc, ui, form, Own::Spiral, |ui, form| {
                     tip(ui, tr!("ui.cam_op_tip_spiral"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spiral"), &mut form.spiral))
                 });

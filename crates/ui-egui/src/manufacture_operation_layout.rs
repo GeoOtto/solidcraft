@@ -130,34 +130,43 @@ pub(crate) fn header(ui: &mut egui::Ui, form: &mut OperationForm) -> bool {
 /// A section of the form, under a band that folds it: whether it is open. `count` is said dim after
 /// the title, and a mark on a folded one says that something in it `warns`.
 pub(crate) fn band(ui: &mut egui::Ui, key: &str, title: &str, count: &str, warns: impl FnOnce() -> bool) -> bool {
-    head(ui, key, title, count, "", None, warns).0
+    let title = rows::Band { title, detail: count, ..rows::Band::default() };
+    head(ui, key, title, "", None, warns).0
+}
+
+/// The Tool section, with room at its band's end for a button: whether it is open, and where the
+/// band is.
+pub(crate) fn tool_band(ui: &mut egui::Ui, button: bool, warns: impl FnOnce() -> bool) -> (bool, Rect) {
+    let title = rows::Band { title: tr!("ui.cam_op_section_tool"), end: if button { rows::end_room() } else { 0.0 }, ..rows::Band::default() };
+    let (open, _, band) = head(ui, "tool", title, "", None, warns);
+    (open, band)
 }
 
 /// The Depth section, with the button that shows or hides the drawing of the cut (George,
 /// 2026-12-26: "keep the images as an option"): whether it is open, and whether the drawing shows.
 pub(crate) fn depth_band(ui: &mut egui::Ui, help: &str, warns: impl FnOnce() -> bool) -> (bool, bool) {
     let drawing = rows::Switch { icon: "canvas", help: tr!("ui.cam_op_tip_drawing"), key: "cam:op-picture-switch" };
-    head(ui, "depth", tr!("ui.cam_op_section_depths"), "", help, Some(&drawing), warns)
+    let title = rows::Band { title: tr!("ui.cam_op_section_depths"), ..rows::Band::default() };
+    let (open, shown, _) = head(ui, "depth", title, help, Some(&drawing), warns);
+    (open, shown)
 }
 
 fn head(
     ui: &mut egui::Ui,
     key: &str,
-    title: &str,
-    count: &str,
+    title: rows::Band<'_>,
     help: &str,
     switch: Option<&rows::Switch<'_>>,
     warns: impl FnOnce() -> bool,
-) -> (bool, bool) {
+) -> (bool, bool, Rect) {
     let known = format!("cam_op_{key}");
     let warns = rows::is_section_folded(ui.ctx(), &known) && warns();
-    let icon = crate::manufacture_label_icons::for_label(title);
-    let band = rows::Band { key: &known, title, detail: count, warns, ..rows::Band::default() };
-    ui.add_space(solidcraft_theme::Tokens::get().space_6);
-    let top = ui.cursor().min;
-    let shown = rows::section(ui, band, icon, help, switch);
-    crate::scenario::publish_target(&format!("cam:op-section:{title}"), Rect::from_min_size(top, egui::vec2(ui.available_width(), rows::BAND)));
-    shown
+    let icon = crate::manufacture_label_icons::for_label(title.title);
+    rows::gap_after_open(ui);
+    let drawn = rows::section(ui, rows::Band { key: &known, warns, tight: true, ..title }, icon, help, switch);
+    rows::drawn_open(ui, drawn.0);
+    crate::scenario::publish_target(&format!("cam:op-section:{}", title.title), drawn.2);
+    drawn
 }
 
 /// The drawing of the cut over the boxes that size it; the one pointed at or typed in is lit.

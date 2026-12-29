@@ -765,6 +765,7 @@ fn list_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) {
             picked: false,
             end: 0.0,
             warns: false,
+            tight: false,
         };
         let drawn = rows::band(ui, &band);
         if !finding && (drawn.folded || drawn.row.clicked()) {

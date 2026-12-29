@@ -1,5 +1,5 @@
 //! 3+2 work planes for the operation forms: `cam.work_plane` makes one from a picked flat face
-//! (the tool along its outward normal) and checks that the setup's machine can turn the part to
+//! (the tool along its outward normal) or from typed rotary angles, and checks that the setup's machine can turn the part to
 //! it, and the helpers here place points and pick rays in a work plane and say which faces and
 //! edges sit level to it, so the form never does geometry maths itself.
 //!
@@ -32,7 +32,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.work_plane", "Work
     .output(output_schema_for::<WorkPlaneResult>)
     .noundo()
     .read_only()
-    .params("setup: id; face?: flat face ref (tool along its outward normal); x_edge?: straight edge ref for X; flip?: bool (turn X round); plane?: {origin, x_axis, z_axis} to check; exactly one of face and plane → origin, x_axis, z_axis (WCS), rotary [{address, degrees}], note? (refused when the setup's machine can't reach it)")];
+    .params("setup: id; face?: flat face ref (tool along its outward normal); angles?: [first, second] rotary angles in degrees (B and C) that set the tool axis; x_edge?: straight edge ref for X; flip?: bool (turn X round); plane?: {origin, x_axis, z_axis} to check; exactly one of face, angles and plane → origin, x_axis, z_axis (WCS), rotary [{address, degrees}], note? (refused when the setup's machine can't reach it)")];
 
 /// A work plane in a setup's WCS: origin, X axis, Z axis.
 pub type Plane = ([f64; 3], [f64; 3], [f64; 3]);
@@ -1240,6 +1240,13 @@ fn plane_of_face(st: &ModelState, setup: &Setup, face: &str, x_edge: Option<&str
     let z = unit([dot(n, wcs.x), dot(n, wcs.y), dot(n, wcs.z)], TINY).ok_or_else(|| format!("`{face}` has no normal"))?;
     let on = wcs.point_in(arr(point));
     let origin = scale(z, dot(on, z));
+    let x = x_across(st, setup, &wcs, z, x_edge, flip)?;
+    Ok((tidy(origin), tidy(x), tidy(z)))
+}
+
+/// The plane's X for the tool axis `z` (WCS): along `x_edge`, or the WCS X (else Y) laid into the
+/// plane, turned round by `flip`.
+fn x_across(st: &ModelState, setup: &Setup, wcs: &Frame, z: [f64; 3], x_edge: Option<&str>, flip: bool) -> std::result::Result<[f64; 3], String> {
     let x = match x_edge {
         Some(edge) => {
             let (eb, ei) = locate(st, &setup.part_bodies, edge, RefKind::Edge)?;
@@ -1258,11 +1265,54 @@ fn plane_of_face(st: &ModelState, setup: &Setup, face: &str, x_edge: Option<&str
         }
         None => match unit(flatten([1.0, 0.0, 0.0], z), TINY) {
             Some(x) => x,
-            None => unit(flatten([0.0, 1.0, 0.0], z), TINY).ok_or("the face's normal could not be read")?,
+            None => unit(flatten([0.0, 1.0, 0.0], z), TINY).ok_or("the tool axis could not be read")?,
         },
     };
-    let x = if flip { scale(x, -1.0) } else { x };
-    Ok((tidy(origin), tidy(x), tidy(z)))
+    Ok(if flip { scale(x, -1.0) } else { x })
+}
+
+/// The table's kinematics that typed rotary angles are read by: the setup's machine's, or the
+/// shop's usual B and C trunnion where the setup names none. `None` on a machine that has no two
+/// rotary table axes to type.
+fn turned_by(machine: Option<&Machine>) -> Option<TableTable> {
+    match machine {
+        Some(m) => TableTable::new(m, WorkOffset::default()).ok(),
+        None => TableTable::new(&solidcraft_cam_kinematics::umc_750(), WorkOffset::default()).ok(),
+    }
+}
+
+/// The addresses of the rotary axes a tool axis can be typed by in `setup`, in the order
+/// `cam.work_plane` takes their `angles`: B and C on the shop's trunnions. `None` where there is
+/// nothing to type.
+#[must_use]
+pub fn rotary_addresses(m: &solidcraft_doc::manufacture::Manufacture, setup: &str) -> Option<[char; 2]> {
+    let machine = m.setup(setup)?.machine.as_deref();
+    let machine = machine.and_then(|id| m.machines.iter().find(|x| x.id == id));
+    match turned_by(machine)?.addresses().as_slice() {
+        [.., a, b] => Some([*a, *b]),
+        _ => None,
+    }
+}
+
+/// The plane with the tool where the machine's rotaries at `angles` (degrees) put it: Z that tool
+/// axis, the origin the WCS origin, X as for a face.
+fn plane_at_angles(
+    st: &ModelState,
+    setup: &Setup,
+    machine: Option<&Machine>,
+    angles: [f64; 2],
+    x_edge: Option<&str>,
+    flip: bool,
+) -> std::result::Result<Plane, String> {
+    let wcs = Frame::of_wcs(&setup.wcs)?;
+    let kin = turned_by(machine).ok_or("this machine has no two rotary axes to set the tool axis by: pick a flat face")?;
+    if angles.iter().any(|a| !a.is_finite()) {
+        return Err("an angle is not a number".into());
+    }
+    let axis = kin.tool_axis_at(&angles.map(f64::to_radians)).map_err(|e| e.to_string())?;
+    let z = tidy(unit(axis, TINY).ok_or("the tool axis could not be read")?);
+    let x = x_across(st, setup, &wcs, z, x_edge, flip)?;
+    Ok(([0.0; 3], tidy(x), z))
 }
 
 /// Degrees, rounded to a thousandth, for messages.
@@ -1318,27 +1368,31 @@ fn work_plane(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.work_plane";
     let r: CamWorkPlaneParams = crate::schema::read(CMD, p)?;
     let setup = s.doc.manufacture.setup(&r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?.clone();
-    let (origin, x_axis, z_axis) = match (&r.face, &r.plane) {
-        (Some(face), None) => {
+    let machine = setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| &m.id == id)).cloned();
+    let (origin, x_axis, z_axis) = match (&r.face, &r.angles, &r.plane) {
+        (Some(face), None, None) => {
             let st = s.world_state()?;
             plane_of_face(&st, &setup, face, r.x_edge.as_deref(), r.flip.unwrap_or(false)).map_err(|e| bad(CMD, e))?
         }
-        (None, Some(pl)) => {
+        (None, Some(angles), None) => {
+            let st = s.world_state()?;
+            plane_at_angles(&st, &setup, machine.as_ref(), *angles, r.x_edge.as_deref(), r.flip.unwrap_or(false)).map_err(|e| bad(CMD, e))?
+        }
+        (None, None, Some(pl)) => {
             if r.x_edge.is_some() || r.flip.is_some() {
-                return Err(bad(CMD, "`x_edge` and `flip` go with `face`"));
+                return Err(bad(CMD, "`x_edge` and `flip` go with `face` or `angles`"));
             }
             Frame::new(pl.origin, pl.x_axis, pl.z_axis).map_err(|e| bad(CMD, e))?;
             let z = unit(pl.z_axis, TINY).ok_or_else(|| bad(CMD, "the plane's Z axis has no length"))?;
             let x = unit(pl.x_axis, TINY).ok_or_else(|| bad(CMD, "the plane's X axis has no length"))?;
             (pl.origin, x, z)
         }
-        _ => return Err(bad(CMD, "give exactly one of `face` and `plane`")),
+        _ => return Err(bad(CMD, "give exactly one of `face`, `angles` and `plane`")),
     };
-    let machine = setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| &m.id == id));
     // A plane the machine can't turn to is still given, with why (George's go-through rule,
     // 2026-12-08: the programmer decides; the setup's machine may still change, and Post leaves
     // out an operation it can't turn to, with a red warning). Only unusable input is refused.
-    let reached = match machine {
+    let reached = match &machine {
         Some(m) => reach(m, (origin, x_axis, z_axis)),
         None if z_axis[2] < -LEVEL => Err(DOWN.to_string()),
         None => Ok((Vec::new(), Some("the setup has no machine, so its rotary limits were not checked".to_string()))),

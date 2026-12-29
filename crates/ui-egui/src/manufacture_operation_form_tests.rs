@@ -3137,10 +3137,10 @@ fn every_spacing_a_toolpath_cuts_by_has_its_box() {
     }
 }
 
-/// Cutter comp is one list, so it stands on the form itself and says its choice, on every toolpath
-/// that has one, with no line to open first.
+/// Cutter comp is a button on the Tool section's band, on every toolpath but drilling and probing,
+/// and is set from its list. Where the control has no wall to offset from, the button opens nothing.
 #[test]
-fn cutter_comp_says_its_choice_on_its_row() {
+fn cutter_comp_is_a_button_on_the_tool_section() {
     let (app, setup) = job();
     let mut h = crate::scenario::Harness::new();
     *h.app = app;
@@ -3149,20 +3149,28 @@ fn cutter_comp_says_its_choice_on_its_row() {
     h.call("ui.resize", json!({"width": 1400, "height": 2400}));
     crate::manufacture_window::open(&mut h.app);
     let p = program(&mut h.app);
-    let offered: Vec<_> = StrategyChoice::ALL.iter().copied().filter(|s| s.compensations().len() > 1).collect();
-    assert!(offered.contains(&StrategyChoice::Contour) && offered.contains(&StrategyChoice::Pocket) && offered.contains(&StrategyChoice::Chamfer));
-    for &strategy in &offered {
-        for (compensation, word) in [tr!("ui.cam_op_compensation_computer"), tr!("ui.cam_op_compensation_wear")].into_iter().enumerate() {
-            let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
-            form.compensation = compensation;
-            h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
-            h.settle();
-            let Some(crate::manufacture_window::Form::Operation(form)) = &h.app.manufacture.as_ref().expect("window open").form else {
-                panic!("{strategy:?}: the form is open");
-            };
-            assert_eq!(form.compensation, compensation, "{strategy:?}");
-            assert!(drawn(tr!("ui.cam_op_compensation")), "{strategy:?}: its list is on the form");
-            assert!(h.widget(word).is_some(), "{strategy:?}: {word} is said");
+    let of = |h: &crate::scenario::Harness| match &h.app.manufacture.as_ref().expect("window open").form {
+        Some(crate::manufacture_window::Form::Operation(form)) => form.compensation,
+        _ => panic!("the form is open"),
+    };
+    for &strategy in StrategyChoice::ALL {
+        let form = OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
+        let there = crate::manufacture_comp::has_button(&form);
+        assert_eq!(there, !strategy.is_probe() && strategy != StrategyChoice::Drill, "{strategy:?}");
+        h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+        h.settle();
+        assert_eq!(crate::scenario::handle_at("cam:op-comp").is_some(), there, "{strategy:?}");
+        assert!(!drawn(tr!("ui.cam_op_compensation")), "{strategy:?}: no row of its own");
+        if !there {
+            continue;
+        }
+        let before = of(&h);
+        h.step(&json!({"click": {"handle": "cam:op-comp"}})).unwrap();
+        let choice = strategy.compensations().len() > 1;
+        assert_eq!(crate::scenario::handle_at("menu:cam_comp:1").is_some(), choice, "{strategy:?}");
+        if choice {
+            h.step(&json!({"click": {"handle": "menu:cam_comp:1"}})).unwrap();
+            assert_eq!((before, of(&h)), (0, 1), "{strategy:?}");
         }
     }
 }
@@ -3373,9 +3381,9 @@ fn tools_suited_to_the_operation_come_first_and_a_new_operation_starts_on_one() 
     run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
     let p = program(&mut app);
     let m = program_of(&p);
-    let (suited, others) = tools_for(&m, StrategyChoice::Drill);
+    let (suited, others) = tools_for(&m, "", StrategyChoice::Drill);
     assert_eq!((suited.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), others.len()), (vec!["dr6"], 1));
-    let (suited, _) = tools_for(&m, StrategyChoice::Contour);
+    let (suited, _) = tools_for(&m, "", StrategyChoice::Contour);
     assert_eq!(suited.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["em10"]);
     // The drill, though listed second in the program, is what a new drilling op starts on.
     assert_eq!(OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill).tool, "dr6");
@@ -4303,23 +4311,77 @@ fn a_face_saved_with_its_own_ends_says_so_and_goes_back_to_the_cutters() {
     assert!(last(&p)["kind"]["ends"].is_null(), "{}", last(&p));
 }
 
-/// Lean forms (plan #398, Verify Vera): the tool orientation waits in the More fold on a 3-axis
-/// machine, and stays on the form on a machine that can tilt, with no machine named, or for an
-/// operation already on a face.
+/// The tool axis is always on the form of a machine that tilts and never on a 3-axis one's, whose
+/// setup says it all; with no machine named, or for a toolpath already tilted, it is there.
 #[test]
-fn the_tool_orientation_folds_on_a_3_axis_machine_and_stays_on_a_tilting_one() {
+fn the_tool_axis_is_on_the_form_only_where_the_machine_tilts() {
     let (mut app, no_machine) = job();
     let vertical = run(&mut app, "cam.setup.create", json!({"machine": "haas-vf-2ss"}))["setup"].as_str().unwrap().to_string();
     let tilting = run(&mut app, "cam.setup.create", json!({"machine": "haas-umc-750"}))["setup"].as_str().unwrap().to_string();
     let p = program(&mut app);
     let doc = &app.session.doc;
     let form = |setup: &str| OperationForm::new(doc, &p, setup, StrategyChoice::Pocket);
-    assert!(!orientation_on_form(doc, &form(&vertical)), "a 3-axis machine: in the fold");
+    assert!(!orientation_on_form(doc, &form(&vertical)), "a 3-axis machine: not there");
     assert!(orientation_on_form(doc, &form(&tilting)), "a machine that tilts: on the form");
     assert!(orientation_on_form(doc, &form(&no_machine)), "no machine named: nothing assumed");
     let mut on_face = form(&vertical);
     on_face.orientation = 1;
     assert!(orientation_on_form(doc, &on_face), "already on a face: on the form");
+
+    // Drawn: no row of it on the 3-axis machine; on the other, a box that says it goes with the setup.
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 2400}));
+    crate::manufacture_window::open(&mut h.app);
+    let row = format!("cam:pick-box:{}", tr!("ui.cam_op_orientation"));
+    for (setup, there) in [(&vertical, false), (&tilting, true)] {
+        let form = OperationForm::new(&h.app.session.doc, &p, setup, StrategyChoice::Pocket);
+        h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+        h.settle();
+        assert_eq!(crate::scenario::handle_at(&row).is_some(), there, "{setup}");
+        assert_eq!(h.widget(tr!("ui.cam_op_orientation")).is_some(), there, "{setup}");
+    }
+    // One click arms the box, another gives the clicks back to the geometry.
+    let into = |h: &crate::scenario::Harness| match &h.app.manufacture.as_ref().expect("window open").form {
+        Some(crate::manufacture_window::Form::Operation(form)) => form.pick_into,
+        _ => panic!("the form is open"),
+    };
+    h.step(&json!({"click": {"handle": row}})).unwrap();
+    assert_eq!(into(&h), PickInto::PlaneFace);
+    h.step(&json!({"click": {"handle": row}})).unwrap();
+    assert_eq!(into(&h), PickInto::Geometry);
+}
+
+/// The two rotary angles stand the tool as a click on the face does, show the face's own angles,
+/// and none at all is the setup's axis.
+#[test]
+fn typed_angles_stand_the_tool_as_the_face_does() {
+    let (mut app, _) = job();
+    let setup = run(&mut app, "cam.setup.create", json!({"machine": "haas-umc-750"}))["setup"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let right = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal.x > 0.99)).unwrap().0;
+    let mut by_face = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    app.session.selection = vec![right];
+    pick_plane(&mut app, &mut by_face, PlaneChange::Face);
+    assert!(by_face.plane_angles.iter().all(|a| !a.is_empty()), "the face's angles: {:?}", by_face.plane_angles);
+    assert!(!crate::manufacture_tool_axis::typed(&by_face));
+
+    let mut typed = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    typed.plane_angles = by_face.plane_angles.clone();
+    assert!(crate::manufacture_tool_axis::typed(&typed));
+    pick_plane(&mut app, &mut typed, PlaneChange::Angles);
+    let z = |form: &OperationForm| form.work_plane.expect("tilted").2;
+    assert!(z(&typed).iter().zip(z(&by_face)).all(|(a, b)| (a - b).abs() < 1e-6), "{:?} {:?}", z(&typed), z(&by_face));
+    assert_eq!((typed.orientation, typed.plane_face.clone()), (1, None));
+
+    typed.plane_angles = ["not a number".into(), "0".into()];
+    pick_plane(&mut app, &mut typed, PlaneChange::Angles);
+    assert_eq!(typed.plane_note.as_deref(), Some(tr!("ui.cam_op_axis_unread")));
+    assert!(typed.work_plane.is_some() && !crate::manufacture_tool_axis::typed(&typed), "it stands as it did");
+    typed.plane_angles = ["0".into(), "0".into()];
+    pick_plane(&mut app, &mut typed, PlaneChange::Angles);
+    assert_eq!((typed.orientation, typed.work_plane), (0, None));
 }
 
 /// A saved operation whose rarely changed value is not the shop default shows it: the row in the
@@ -5701,10 +5763,14 @@ fn the_clearance_to_fixtures_is_the_toolpaths_own_once_it_is_changed() {
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
     form.tool = "dr8".into();
     holes_for_tool(&mut app, &mut form);
-    assert_eq!(form.fixture_clearance, "0.1 in");
+    assert_eq!((form.fixture_clearance.as_str(), form.fixture_floor.as_str()), ("0.1 in", "0.1 in"));
     let sent = |form: &OperationForm, app: &SolveApp| form.command(&app.session.doc).unwrap().1.get("fixture_avoid").cloned();
     assert_eq!(sent(&form, &app), None, "left alone, it follows the setup");
+    // One box typed in leaves the other at the setup's.
     form.fixture_clearance = ".02".into();
+    let one = sent(&form, &app).unwrap();
+    assert!((one["set"]["radial"].as_f64().unwrap() - 0.508).abs() < 1e-9 && (one["set"]["axial"].as_f64().unwrap() - 2.54).abs() < 1e-9, "{one}");
+    form.fixture_floor = ".02".into();
     let near = |v: &Value| (v["radial"].as_f64().unwrap() - 0.508).abs() < 1e-9 && (v["axial"].as_f64().unwrap() - 0.508).abs() < 1e-9;
     let own = sent(&form, &app).unwrap();
     assert!(near(&own["set"]), "{own}");
@@ -5715,7 +5781,7 @@ fn the_clearance_to_fixtures_is_the_toolpaths_own_once_it_is_changed() {
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let p = program(&mut app);
     let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
-    assert_eq!(again.fixture_clearance, "0.02 in");
+    assert_eq!((again.fixture_clearance.as_str(), again.fixture_floor.as_str()), ("0.02 in", "0.02 in"));
     assert_eq!(sent(&again, &app), None, "opened and saved as it is");
     // Less than none is refused by name; none at all is fine.
     let mut form = again;
@@ -5724,10 +5790,13 @@ fn the_clearance_to_fixtures_is_the_toolpaths_own_once_it_is_changed() {
     form.fixture_clearance = "0".into();
     assert_eq!(sent(&form, &app).unwrap()["set"]["radial"], 0.0);
     // A setup's own distance shows in a new form.
-    run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_avoid": {"set": {"radial": 1.27, "axial": 1.27}}}));
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_avoid": {"set": {"radial": 1.27, "axial": 5.08}}}));
     let p = program(&mut app);
-    let new = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
-    assert_eq!(new.fixture_clearance, "0.05 in");
+    let mut new = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    assert_eq!((new.fixture_clearance.as_str(), new.fixture_floor.as_str()), ("0.05 in", "0.2 in"));
+    new.tool = "dr8".into();
+    holes_for_tool(&mut app, &mut new);
+    assert_eq!(sent(&new, &app), None, "opened and left: the wall's is not made the floor's");
     assert!(!OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Probe).keeps_off_fixtures());
 }
 

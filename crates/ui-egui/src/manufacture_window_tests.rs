@@ -743,7 +743,7 @@ fn a_long_setup_line_is_cut_short_before_its_eye() {
     let detail = "G54 · a machine with a very long name indeed";
     let mut row = None;
     let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-        let band = rows::Band { key: "s1", title: "OP10", detail, open: Some(true), fold_help: "", picked: false, end, warns: false };
+        let band = rows::Band { key: "s1", title: "OP10", detail, open: Some(true), fold_help: "", picked: false, end, warns: false, tight: false };
         row = Some(rows::band(ui, &band).row.rect);
     });
     out.textures_delta.clear();

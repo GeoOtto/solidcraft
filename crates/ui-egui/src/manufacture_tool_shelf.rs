@@ -242,6 +242,15 @@ pub(crate) fn rank(library: &str, machine: Option<&Machine>) -> u8 {
     }
 }
 
+/// Whether `library` holds another of the shop's machines' tools, and not this one's: its tools are
+/// set up for a spindle, a length and a pocket `machine` doesn't have.
+pub(crate) fn elsewhere(library: &str, machine: Option<&Machine>) -> bool {
+    static SHOP: OnceLock<Vec<Machine>> = OnceLock::new();
+    let Some(here) = machine else { return false };
+    let shop = SHOP.get_or_init(solidcraft_engine::cmd::shop_machines);
+    rank(library, machine) == OTHER && shop.iter().any(|m| m.id != here.id && rank(library, Some(m)) != OTHER)
+}
+
 /// [`rank`] of a library that isn't the machine's.
 pub(crate) const OTHER: u8 = 3;
 

@@ -121,6 +121,7 @@ pub(crate) enum Field {
     BreakThrough,
     SpotEdge,
     FixtureClearance,
+    FixtureFloor,
     Dwell,
     RigidTap,
     TipOffset,
@@ -184,6 +185,7 @@ impl Field {
         F::BreakThrough,
         F::SpotEdge,
         F::FixtureClearance,
+        F::FixtureFloor,
         F::Dwell,
         F::RigidTap,
         F::TipOffset,
@@ -245,6 +247,7 @@ impl Field {
             F::BreakThrough => "break_through",
             F::SpotEdge => "spot_edge",
             F::FixtureClearance => "fixture_clearance",
+            F::FixtureFloor => "fixture_clearance_floor",
             F::Dwell => "dwell",
             F::RigidTap => "rigid_tap",
             F::TipOffset => "tip_offset",
@@ -306,7 +309,8 @@ impl Field {
             F::TipThrough => tr!("ui.cam_op_tip_through"),
             F::BreakThrough => tr!("ui.cam_op_break_through"),
             F::SpotEdge => tr!("ui.cam_op_spot_edge"),
-            F::FixtureClearance => tr!("ui.cam_op_fixture_clearance"),
+            F::FixtureClearance => tr!("ui.cam_op_fixture_wall"),
+            F::FixtureFloor => tr!("ui.cam_op_fixture_floor"),
             F::Dwell => tr!("ui.cam_op_dwell"),
             F::RigidTap => tr!("ui.cam_op_rigid"),
             F::TipOffset => tr!("ui.cam_op_tip_offset"),
@@ -362,7 +366,7 @@ impl Field {
                 over(0.0)
             }
             F::Clearance | F::Retract | F::TenonHeight => over(0.0),
-            F::StockRoundTo | F::ParallelsHeight | F::FixtureClearance => from(0.0),
+            F::StockRoundTo | F::ParallelsHeight | F::FixtureClearance | F::FixtureFloor => from(0.0),
             F::Tolerance => Measure::Length { zero: false, most: MAX_TOLERANCE, share: 0.0 },
             F::SizeTolerance | F::CorrectionLimit => Measure::Length { zero: false, most: MAX_SIZE_ERROR, share: 0.0 },
             F::RampAngle => Measure::Angle(0.1, 90.0),
@@ -422,7 +426,7 @@ impl Field {
             F::RoughPasses | F::FinishPasses | F::FinishStepover => s == S::Contour,
             F::LightCuts | F::BothWays => matches!(s, S::Adaptive | S::Adaptive3d),
             F::Peck | F::DrillFeedHeight | F::TipThrough | F::BreakThrough | F::SpotEdge | F::Dwell | F::RigidTap => s == S::Drill,
-            F::FixtureClearance => !s.is_probe(),
+            F::FixtureClearance | F::FixtureFloor => !s.is_probe(),
             F::TipOffset => s == S::Chamfer,
             F::BelowLine => s == S::Trace,
             F::BorePitch | F::BoreFinish | F::BoreDirection => s == S::Bore,
@@ -461,6 +465,7 @@ impl Field {
             F::BreakThrough => &mut f.break_through,
             F::SpotEdge => &mut f.hole_chamfer_size,
             F::FixtureClearance => &mut f.fixture_clearance,
+            F::FixtureFloor => &mut f.fixture_floor,
             F::Dwell => &mut f.dwell,
             F::TipOffset => &mut f.tip_offset,
             F::BelowLine => &mut f.axial_offset,
@@ -650,7 +655,9 @@ pub(crate) fn of_key(key: &str) -> Option<(Group, Field)> {
 
 /// A default the person set that can be used as it stands.
 fn usable(doc: &Document, saved: &Saved, field: Field, s: StrategyChoice) -> Option<Amount> {
-    saved.get(&key(field, s)).filter(|a| field.refuses(doc, a).is_none()).cloned()
+    let own = saved.get(&key(field, s)).filter(|a| field.refuses(doc, a).is_none()).cloned();
+    // One number was both clearances before the floor had its own box.
+    own.or_else(|| if field == F::FixtureFloor { usable(doc, saved, F::FixtureClearance, s) } else { None })
 }
 
 /// An amount as words, for a menu or the Preferences list.
@@ -798,7 +805,7 @@ pub(crate) fn follow(doc: &Document, form: &mut OperationForm, saved: &Saved) {
     }
     for &field in Field::ALL {
         // The setup's own clearance to fixtures is typed for this job: a default never undoes it.
-        if (field == F::FixtureClearance && form.setup_clearance)
+        if (matches!(field, F::FixtureClearance | F::FixtureFloor) && form.setup_clearance)
             || field.every()
             || !field.applies(now.1)
             || form.mine.typed.contains(&field)

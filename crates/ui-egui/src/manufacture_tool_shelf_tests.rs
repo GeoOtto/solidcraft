@@ -25,6 +25,16 @@ fn a_library_goes_with_the_machine_its_name_says() {
     assert_eq!(rank("Library", Some(&named)), 0, "the library a machine names itself comes first");
 }
 
+/// A tool from another machine's library goes under Other however well its shape suits the toolpath:
+/// it stands in that machine. A library that names no machine, or a job with none picked, says nothing.
+#[test]
+fn a_tool_from_another_machines_library_does_not_suit_the_toolpath() {
+    let umc = machine("haas-umc-500");
+    assert!(elsewhere("750 - In Machine-750", Some(&umc)) && elsewhere("_VF2ss", Some(&umc)));
+    assert!(!elsewhere("500 - In Machine - 500", Some(&umc)) && !elsewhere("M Tools", Some(&umc)));
+    assert!(!elsewhere("_VF2ss", None));
+}
+
 /// With no folder set, every frame of an open form asks whether the shop's drive has one. The
 /// drive is looked at once, on a thread: a frame never waits for it, and later frames don't look.
 #[test]

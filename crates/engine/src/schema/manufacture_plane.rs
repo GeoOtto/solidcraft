@@ -1,4 +1,4 @@
-//! Typed contract for `cam.work_plane`: a 3+2 work plane from a picked face, or a given plane
+//! Typed contract for `cam.work_plane`: a 3+2 work plane from a picked face or typed angles, or a given plane
 //! checked against the setup's machine.
 
 use schemars::JsonSchema;
@@ -14,8 +14,8 @@ pub struct WorkPlaneValue {
     pub z_axis: [f64; 3],
 }
 
-/// Make a work plane from a flat face (`face`, with `x_edge` and `flip`), or check a given one
-/// (`plane`). Give exactly one of `face` and `plane`.
+/// Make a work plane from a flat face (`face`) or from typed rotary angles (`angles`), either with
+/// `x_edge` and `flip`, or check a given one (`plane`). Give exactly one of the three.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct CamWorkPlaneParams {
@@ -25,6 +25,12 @@ pub struct CamWorkPlaneParams {
     /// is its outward normal, the origin the WCS origin moved onto the face along that axis.
     #[serde(default)]
     pub face: Option<String>,
+    /// The setup's machine's two rotary table axes in degrees, in its own order (B and C on a
+    /// trunnion; read as the UMC-750's where the setup names no machine): the tool axis is where they
+    /// put the tool on the part, the origin the WCS origin. The machine may be sent to another pair
+    /// of angles that stands the tool the same way.
+    #[serde(default)]
+    pub angles: Option<[f64; 2]>,
     /// A straight edge whose direction, laid into the plane, is the plane's X axis. Without it, X
     /// is the WCS X laid into the plane (the WCS Y where X is along the tool axis).
     #[serde(default)]

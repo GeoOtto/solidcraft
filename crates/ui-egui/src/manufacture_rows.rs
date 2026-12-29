@@ -29,6 +29,9 @@ pub(crate) struct Band<'a> {
     pub end: f32,
     /// Something in it is in orange or red: a folded one has a mark.
     pub warns: bool,
+    /// As high as a [`line`], with a hairline over it and no room round it: a form's sections and
+    /// lines under each other are evenly spaced.
+    pub tight: bool,
 }
 
 /// A drawn [`Band`]: the whole of it, and whether its arrow was pressed.
@@ -46,10 +49,15 @@ pub(crate) fn band(ui: &mut egui::Ui, band: &Band<'_>) -> Banded {
 /// [`band`] with a picture before its title (George, 2026-12-26: "you lost a lot of the icons").
 pub(crate) fn band_with(ui: &mut egui::Ui, band: &Band<'_>, icon: Option<&str>) -> Banded {
     let t = Tokens::get();
-    ui.add_space(t.space_4);
+    if !band.tight {
+        ui.add_space(t.space_4);
+    }
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAND), Sense::hover());
     let row = ui.interact(rect, ui.scope_id().with(band.key), Sense::click_and_drag());
     fill(ui, rect, if band.picked { t.selected_bg } else { t.control_fill.lerp_to_gamma(t.hover, 0.5) }, band.picked);
+    if band.tight {
+        ui.painter().hline(ui.clip_rect().x_range(), rect.top(), egui::Stroke::new(1.0, t.border));
+    }
     let arrow = ui_kit::row_height() * 0.8;
     let mut left = rect.left();
     let mut folded = false;
@@ -82,7 +90,9 @@ pub(crate) fn band_with(ui: &mut egui::Ui, band: &Band<'_>, icon: Option<&str>) 
     let said = if band.detail.is_empty() { band.title.to_string() } else { format!("{} · {}", band.title, band.detail) };
     let said = if warns { format!("{said} · {}", tr!("ui.cam_op_folded_warns")) } else { said };
     row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, band.picked, &said));
-    ui.add_space(t.space_2);
+    if !band.tight {
+        ui.add_space(t.space_2);
+    }
     Banded { row, folded }
 }
 
@@ -252,15 +262,14 @@ pub(crate) struct Switch<'a> {
 }
 
 /// A form's section: its [`band`], open at first and kept as it was left, which a press anywhere
-/// on it folds. Whether it is open, and whether its `switch` is on (on at first, kept too).
-/// `said` is the band's hover.
-pub(crate) fn section(ui: &mut egui::Ui, title: Band<'_>, icon: Option<&str>, said: &str, switch: Option<&Switch<'_>>) -> (bool, bool) {
+/// on it folds. Whether it is open, whether its `switch` is on (on at first, kept too), and where
+/// the band is, for what the caller draws at its [`Band::end`]. `said` is the band's hover.
+pub(crate) fn section(ui: &mut egui::Ui, title: Band<'_>, icon: Option<&str>, said: &str, switch: Option<&Switch<'_>>) -> (bool, bool, Rect) {
     let id = egui::Id::unique("sc_cam_band_folded").with(title.key);
     let mut folded = is_section_folded(ui.ctx(), title.key);
-    let side = ui_kit::row_height() * 0.9;
-    let end = if switch.is_some() { side + Tokens::get().space_4 } else { 0.0 };
+    let end = if switch.is_some() { end_room() } else { title.end };
     let drawn = band_with(ui, &Band { open: Some(!folded), end, ..title }, icon);
-    let at = Rect::from_min_size(pos2(drawn.row.rect.right() - side, drawn.row.rect.center().y - side / 2.0), vec2(side, side));
+    let band = drawn.row.rect;
     let pressed = drawn.folded || drawn.row.clicked();
     if !said.is_empty() {
         drawn.row.on_hover_text(said);
@@ -269,8 +278,41 @@ pub(crate) fn section(ui: &mut egui::Ui, title: Band<'_>, icon: Option<&str>, sa
         folded = !folded;
         ui.data_mut(|d| d.insert_persisted(id, folded));
     }
-    let shown = switch.is_none_or(|switch| switched(ui, at, switch));
-    (!folded, shown)
+    let shown = switch.is_none_or(|switch| switched(ui, end_button(band), switch));
+    (!folded, shown, band)
+}
+
+/// The room a small button at the end of a [`section`]'s band takes, points.
+pub(crate) fn end_room() -> f32 {
+    ui_kit::row_height() * 0.9 + Tokens::get().space_4
+}
+
+/// Where that button is in `band`.
+pub(crate) fn end_button(band: Rect) -> Rect {
+    let side = ui_kit::row_height() * 0.9;
+    Rect::from_min_size(pos2(band.right() - side, band.center().y - side / 2.0), vec2(side, side))
+}
+
+fn after_open() -> egui::Id {
+    egui::Id::unique("sc_cam_after_open_section")
+}
+
+/// Before a form's first section: nothing is open over it.
+pub(crate) fn first_section(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<bool>(after_open()));
+}
+
+/// Room under the rows of an open section or line before the next one; closed ones stand under each
+/// other with none.
+pub(crate) fn gap_after_open(ui: &mut egui::Ui) {
+    if ui.data(|d| d.get_temp::<bool>(after_open())).unwrap_or_default() {
+        ui.add_space(Tokens::get().space_8);
+    }
+}
+
+/// Whether the section or line just drawn is `open`, for [`gap_after_open`].
+pub(crate) fn drawn_open(ui: &egui::Ui, open: bool) {
+    ui.data_mut(|d| d.insert_temp(after_open(), open));
 }
 
 /// The button of a [`Switch`] in `at`; whether it is on.

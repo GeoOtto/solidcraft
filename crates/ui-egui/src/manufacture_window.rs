@@ -2373,6 +2373,7 @@ fn program_view(
             picked: picked && w.nc.is_none(),
             end,
             warns: false,
+            tight: false,
         };
         let drawn = rows::band_with(ui, &band, icon);
         let row = drawn.row;

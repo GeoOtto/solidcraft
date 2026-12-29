@@ -7,7 +7,7 @@
     "ui.cam_op_drill_spot": "At Hole depth this tool goes to the bottom of each hole. Tick Chamfer the top edge to give it its own depth.",
     "ui.cam_op_drill_tap": "This is a tap. On this cycle it comes out without turning back, and breaks.",
     "ui.cam_op_drill_thread_mill": "This is a thread mill. Under Drill it plunges straight down each hole. Change the type to Thread mill.",
-    "ui.cam_op_hole_for_tool_tilted": "The {size} hole here is tilted {angle}° from the tool. Set Tool orientation to the face it goes into.",
+    "ui.cam_op_hole_for_tool_tilted": "The {size} hole here is tilted {angle}° from the tool. Set Tool axis to the face it goes into.",
     "ui.cam_op_holes_covered": "Left out: {count} of size {size}, with part over them. Turn the part over, or click them to pick them anyway.",
     "ui.cam_op_holes_for_tap": "{count} holes drilled for this {size} tap, picked. Click a hole to add it or take it out.",
     "ui.cam_op_no_hole_for_tap": "No hole here is drilled for this {size} tap ({from} to {to}). Click the holes to tap.",

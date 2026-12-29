@@ -165,7 +165,10 @@ fn a_setups_own_clearance_to_fixtures_stands_over_the_persons_default() {
     let opened = |app: &mut SolveApp| {
         let mut form = new_form(app, &setup, S::Pocket, "half");
         follow(&app.session.doc, &mut form, &mine);
-        mm(&app.session.doc, &form.fixture_clearance)
+        // One number saved before the floor had its own stands for both.
+        let read = |text: &str| mm(&app.session.doc, text);
+        near(read(&form.fixture_floor), read(&form.fixture_clearance));
+        read(&form.fixture_clearance)
     };
     near(opened(&mut app), 2.0);
     let avoid = |set: Value| json!({"setup": setup.as_str(), "fixture_avoid": {"set": set}});
@@ -173,6 +176,10 @@ fn a_setups_own_clearance_to_fixtures_stands_over_the_persons_default() {
     assert!((opened(&mut app) - 0.0762).abs() < 1e-6);
     app.run("cam.setup.update", avoid(Value::Null)).unwrap();
     near(opened(&mut app), 2.0);
+    let mine = saved(&[(F::FixtureClearance, S::Pocket, Amount::Mm(2.0)), (F::FixtureFloor, S::Pocket, Amount::Mm(3.0))]);
+    let mut form = new_form(&mut app, &setup, S::Pocket, "half");
+    follow(&app.session.doc, &mut form, &mine);
+    near(mm(&app.session.doc, &form.fixture_floor), 3.0);
 }
 
 #[test]

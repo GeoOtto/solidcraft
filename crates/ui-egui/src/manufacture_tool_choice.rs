@@ -129,7 +129,7 @@ pub(crate) fn offered<'a>(
 /// The Tool row; what was picked in it. With no tool yet, the job's first suited one is taken, so
 /// the form opens filled in; a job with no tools says to pick one.
 pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut OperationForm, strategy: StrategyChoice) -> Option<Picked> {
-    let (suited, others) = tools_for(p, strategy);
+    let (suited, others) = tools_for(p, &form.setup, strategy);
     let current = suited.iter().chain(&others).find(|t| t.id == form.tool);
     let shown = current.map_or_else(|| tr!("ui.cam_op_tool_none").to_string(), |t| tool_label(doc, t));
     let machine = p.setup(&form.setup).and_then(|s| s.machine.as_ref()).and_then(|id| p.machines.iter().find(|m| m.id == *id));
