@@ -107,6 +107,15 @@ pub(crate) struct Framed<'a> {
     pub(crate) frame: Frame,
 }
 
+/// `t` with its moves in its own frame and no more: what is asked of a solid brought into that frame
+/// ([`Framed`]). cam-sim follows a toolpath that has a work plane out of it, into the setup's
+/// coordinates, so a tilted one would be turned by its plane twice, and the tool looked for where it
+/// never goes.
+pub(crate) fn in_its_plane(t: &Toolpath) -> std::borrow::Cow<'_, Toolpath> {
+    use std::borrow::Cow;
+    if t.work_plane.is_none() { Cow::Borrowed(t) } else { Cow::Owned(Toolpath { work_plane: None, ..t.clone() }) }
+}
+
 fn v(a: [f64; 3]) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
 }
@@ -552,7 +561,7 @@ fn check_inner(
         let trusted = !base.flutes_on_feeds && made_against_the_part(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, flutes_on_feeds: !trusted, ..base.clone() };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
-        match check_part_on_cores(t, tool, Some(part_now), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel) {
+        match check_part_on_cores(&in_its_plane(t), tool, Some(part_now), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel) {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).
@@ -780,8 +789,9 @@ fn ask_all(
     cancel: &dyn Fn() -> bool,
     out: &mut PartCheck,
 ) -> bool {
+    let t = in_its_plane(t);
     for (met, obstacle, to_design) in asks {
-        match check_part_on_cores(t, tool, None, Some(obstacle.as_ref()), options, cancel) {
+        match check_part_on_cores(&t, tool, None, Some(obstacle.as_ref()), options, cancel) {
             Ok(report) if report.cancelled => {
                 out.partly.push((op_id.to_string(), "the part check was stopped partway through this operation".into()));
                 out.cancelled = true;
