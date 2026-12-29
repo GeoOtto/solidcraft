@@ -15,6 +15,8 @@ fn known<R>(app: &SolveApp, f: impl FnOnce(&Known) -> R) -> R {
 fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
     let _one = one_at_a_time();
     let (mut h, plane, folder) = plate_with_print("dims");
+    // Its words left over show with all of the dimensions alone.
+    labels::set_show(Show::All);
     h.app.preferences.dimension_dual_units = true;
     h.frames(2);
     // Read, not laid: each callout stands as its note, drawn here and not as a note.
@@ -86,6 +88,7 @@ fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
     assert_eq!(manufacture_print_rows::row_open(&h.app), Some(keys[0]));
     assert!(clicked().is_none(), "a click is told once");
     manufacture_print_rows::close(&mut h.app);
+    labels::set_show(Show::Picked);
     let _ = std::fs::remove_dir_all(folder);
 }
 
@@ -205,6 +208,8 @@ fn waiting(number: u64, on_view: Option<OnView>, on_faces: Vec<Place>) -> Dim {
         numbered: Vec::new(),
         note: None,
         annotation: None,
+        faces: Vec::new(),
+        own_size: false,
     }
 }
 
@@ -345,6 +350,8 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
         numbered,
         note: None,
         annotation: None,
+        faces: Vec::new(),
+        own_size: false,
     };
     let known = Known {
         document: String::new(),
@@ -365,7 +372,7 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
         (app.cam.target, app.cam.pitch, app.cam.yaw) = (Vec3::new(20.0, 20.0, 10.0), pitch, 0.3);
         let proj = Proj { cam: app.cam, vp: app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
         let mut sight = Sight::of(app, &proj, tile, &[]);
-        let found = place_tags(&proj, &known, axis, &mut sight, open, &[], &[]);
+        let found = place_tags(&proj, &known, axis, &mut sight, open, &[], &[], &|_| true);
         for (i, a) in found.iter().enumerate() {
             assert!(found[..i].iter().all(|b| !b.rect.intersects(a.rect)), "{} on another tag", a.label);
         }
@@ -380,15 +387,15 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
     // Off a callout's words when there is room beside them.
     let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
     let mut sight = Sight::of(&h.app, &proj, tile, &[]);
-    let first = place_tags(&proj, &known, None, &mut sight, None, &[], &[])[0].rect;
-    let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, corners_of(first))], &[])[0].rect;
+    let first = place_tags(&proj, &known, None, &mut sight, None, &[], &[], &|_| true)[0].rect;
+    let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, corners_of(first))], &[], &|_| true)[0].rect;
     assert!(!moved.intersects(first), "{first:?} {moved:?}");
     // Words at a slant are kept off by their own box: beside them there is room, though the upright
     // box round them reaches over every corner.
     let (a, b) = (first.center(), first.center() + vec2(80.0, 80.0));
     let slanted = [a + vec2(-3.0, 3.0), b + vec2(-3.0, 3.0), b + vec2(3.0, -3.0), a + vec2(3.0, -3.0)];
     let wide = |q: [Pos2; 4]| q.map(|p| p - vec2(50.0, 50.0));
-    let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, wide(slanted))], &[])[0].rect;
+    let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, wide(slanted))], &[], &|_| true)[0].rect;
     assert!(!moved.intersects(first) && Rect::from_points(&wide(slanted)).intersects(moved), "{first:?} {moved:?}");
     // Along the tool: only what the tool looks at.
     assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::new(1.0, 0.0, 0.0)), None), named([0, 1], &[]));
@@ -416,6 +423,7 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
 fn a_prints_picture_never_shows_backward_nor_its_words_upside_down() {
     let _one = one_at_a_time();
     let (mut h, plane, folder) = plate_with_print("reads");
+    labels::set_show(Show::All);
     ask(Ask::Lay { plane });
     manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
     h.frames(1);
@@ -454,6 +462,69 @@ fn a_prints_picture_never_shows_backward_nor_its_words_upside_down() {
     assert!(laid.contains(&view.0) && !picture_reads(&h.app, view.0, view.1), "backward from behind");
     // Any other canvas shows from everywhere.
     assert!(picture_reads(&h.app, u64::MAX, view.1));
+    labels::set_show(Show::Picked);
+    manufacture_print_rows::close(&mut h.app);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// All at once they are too many to read: none shows until the face it is for is pointed at, or its
+/// line in the list is; the other two choices show the side looked at, and all.
+#[test]
+fn only_the_dimensions_of_what_is_pointed_at_show_until_more_are_asked_for() {
+    let _one = one_at_a_time();
+    let (mut h, plane, folder) = plate_with_print("picked");
+    ask(Ask::Lay { plane });
+    manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
+    h.frames(1);
+    settle(&mut h);
+    h.frames(2);
+    let dims: Vec<(Key, Vec<labels::Face>, bool)> =
+        known(&h.app, |k| k.dims.iter().map(|d| (d.key, d.faces.clone(), !d.on_faces.is_empty())).collect());
+    assert!(dims.iter().any(|(_, faces, placed)| *placed && !faces.is_empty()), "{dims:?}");
+    let sides = known(&h.app, |k| k.dims.iter().flat_map(|d| &d.on_faces).map(|p| p.sheet().toward()).collect::<Vec<_>>());
+    let toward = sides.first().copied().unwrap();
+    // Square to the side a callout is read from, so nothing stands in front of it.
+    let half = std::f64::consts::FRAC_PI_2;
+    let ways = (0..4).flat_map(|y| (-1..=1).map(move |p| (f64::from(y) * half, f64::from(p) * half)));
+    let back = |(yaw, pitch): (f64, f64)| solidcraft_viewport::Camera { yaw, pitch, ..h.app.cam.clone() }.back();
+    let (yaw, pitch) = ways.max_by(|a, b| back(*a).dot(toward).total_cmp(&back(*b).dot(toward))).unwrap();
+    let tile = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+    // What is written with `pointed` under the pointer.
+    let written = |h: &mut crate::scenario::Harness, pointed: Option<&labels::Face>| -> HashSet<u64> {
+        (h.app.cam.yaw, h.app.cam.pitch, h.app.cam.roll) = (yaw, pitch, 0.0);
+        h.app.viewport.hover = pointed.map(|(body, index)| crate::viewport::Hit::Face { body: body.clone(), index: *index, point: Vec3::ZERO });
+        let boxes = crate::viewport::body_bounds(&h.app, &h.app.session.model.state());
+        let b = boxes.first().unwrap().1;
+        h.app.cam.target = (b.min + b.max) * 0.5;
+        let proj = Proj { cam: h.app.cam.clone(), vp: h.app.cam.view_proj(900.0 / 700.0, 100.0), rect: tile, bounds: None };
+        DRAWN.with(|d| d.borrow_mut().clear());
+        HOVERED.with(|o| *o.borrow_mut() = None);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(tile), ..Default::default() }, |ui| {
+            paint(&h.app, &ui.ctx().layer_painter(egui::LayerId::background()).with_clip_rect(tile), &proj);
+        });
+        out.textures_delta.clear();
+        DRAWN.with(|d| d.borrow().iter().map(|(_, (key, _), _)| key.1).collect())
+    };
+    assert_eq!(labels::show(), Show::Picked);
+    assert_eq!(written(&mut h, None), HashSet::new(), "nothing is pointed at");
+    labels::set_show(Show::All);
+    let all = written(&mut h, None);
+    assert!(!all.is_empty());
+    labels::set_show(Show::Picked);
+    for (key, faces, _) in dims.iter().filter(|(key, faces, placed)| *placed && !faces.is_empty() && all.contains(&key.1)) {
+        let on = written(&mut h, faces.first());
+        let meant: HashSet<u64> = dims.iter().filter(|(_, f, _)| f.contains(&faces[0])).map(|(k, ..)| k.1).collect();
+        assert!(on.contains(&key.1) && on.is_subset(&meant), "{on:?} of {meant:?}");
+    }
+    // The side looked at: sizes of one thing alone.
+    labels::set_show(Show::Side);
+    h.app.viewport.hover = None;
+    h.app.session.revision += 1;
+    KNOWN.with(|k| k.borrow_mut().as_mut().unwrap().revision += 1);
+    let own: HashSet<u64> = known(&h.app, |k| k.dims.iter().filter(|d| d.own_size).map(|d| d.key.1).collect());
+    assert_eq!(written(&mut h, None), all.intersection(&own).copied().collect());
+    labels::set_show(Show::Picked);
     manufacture_print_rows::close(&mut h.app);
     let _ = std::fs::remove_dir_all(folder);
 }

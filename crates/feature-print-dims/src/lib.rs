@@ -15,6 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod labels;
+
 #[cfg(test)]
 mod tests;
 

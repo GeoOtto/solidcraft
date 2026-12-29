@@ -26,6 +26,13 @@ fn edge(fade: f32) -> Color32 {
     Color32::from_rgb(r, g, b).gamma_multiply(EDGE_ALPHA * fade)
 }
 
+/// The plate behind words in `ink` that face the reader: dark behind light ink, light behind dark.
+pub(crate) fn plate(ink: Color32) -> Color32 {
+    let light = u32::from(ink.r()) * 3 + u32::from(ink.g()) * 6 + u32::from(ink.b()) > 1275;
+    let [r, g, b] = if light { EDGE } else { INK };
+    Color32::from_rgb(r, g, b).gamma_multiply(0.92)
+}
+
 /// A line in the print's look: the ink over its dark edge.
 pub(crate) fn line(painter: &egui::Painter, points: Vec<Pos2>, width: f32, ink: Color32, fade: f32) {
     painter.add(Shape::line(points.clone(), Stroke::new(width + 1.6, edge(fade))));

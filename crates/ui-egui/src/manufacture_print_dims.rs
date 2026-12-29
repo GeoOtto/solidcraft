@@ -14,6 +14,9 @@
 //!   measures can be seen ("hiding and showing dimensions, based on what you can actually see"). The
 //!   view's picture then shows only its other texts ([`picture_shows`]); the panel's "Print lines"
 //!   brings the whole picture back.
+//! - They don't all show at once, and their words face the reader, never backward nor on their heads
+//!   (George, 2026-12-29: "Too much many dims and upside down and backwards"; his card: only what is
+//!   pointed at to start with, or the sizes of the side looked at): [`crate::manufacture_print_labels`].
 //! - Any other callout is drawn in the same ink ([`crate::print_look`]): one waiting for a person
 //!   beside its point on the part, an accepted one as its dimension.
 //! - Each has its tag number, in the colour its tag has in the list. The callout under the pointer
@@ -44,6 +47,7 @@ use solidcraft_engine::geom::{Vec2Geom as _, Vec3Geom as _};
 use solidcraft_kernel::affine::{loop_distance, loop_holds, loop_signed_area};
 use solidcraft_theme::Tokens;
 
+use crate::manufacture_print_labels::{self as labels, At, Show};
 use crate::view_pick::InTheWay;
 use crate::viewport::Proj;
 use crate::{SolveApp, manufacture_print_rows, print_look};
@@ -65,6 +69,8 @@ const APART: f32 = 5.0;
 const PLACE_OFF: f32 = 14.0;
 /// Most view tiles whose sight is kept.
 const MAX_TILES: usize = 8;
+/// What a size on the model measures when it is of one thing, not a distance between two.
+const OWN_SIZES: [&str; 6] = ["hole", "diameter", "counterbore", "countersink", "radius", "chamfer"];
 /// The kinds of callout that are a length, to give in the other unit as well.
 const LENGTHS: [&str; 4] = ["linear", "diameter", "radius", "chamfer"];
 
@@ -99,6 +105,10 @@ struct Dim {
     /// The note standing for it, while it waits or once it is accepted as a note.
     note: Option<u64>,
     annotation: Option<PrintAnnotation>,
+    /// The faces of the model it is for, and whether it is the size of one thing: a hole, a radius,
+    /// a chamfer.
+    faces: Vec<labels::Face>,
+    own_size: bool,
 }
 
 /// One place of a callout with several: its sub-number, its label (24.3), where it is and the way
@@ -162,6 +172,11 @@ impl OnView {
 impl Dim {
     fn placed(&self) -> bool {
         self.on_view.is_some() || self.note.is_some() || self.annotation.is_some()
+    }
+
+    /// Its words, its size in the other unit after them.
+    fn words(&self) -> String {
+        self.other.as_ref().map_or_else(|| self.text.clone(), |o| format!("{} {o}", self.text))
     }
 }
 
@@ -311,7 +326,20 @@ pub(crate) enum Shows {
 /// What shows of a laid view's picture; none when all of it does.
 pub(crate) fn picture_shows(app: &SolveApp, canvas: u64) -> Option<Shows> {
     let axis = only_along(app);
-    with_known(app, |k| k.texts.get(&canvas).cloned().map(Shows::Only).or_else(|| section_along(k, canvas, axis?))).flatten()
+    with_known(app, |k| {
+        let whole = || section_upside_down(k, canvas, &app.cam).or_else(|| section_along(k, canvas, axis?));
+        k.texts.get(&canvas).cloned().map(Shows::Only).or_else(whole)
+    })
+    .flatten()
+}
+
+/// A section's picture without any of its texts while they would stand on their heads: its callouts
+/// are written the right way up instead.
+fn section_upside_down(k: &Known, canvas: u64, cam: &solidcraft_viewport::Camera) -> Option<Shows> {
+    let texts = k.section_texts.get(&canvas)?;
+    let on = k.dims.iter().filter_map(|d| d.on_view.as_ref()).find(|v| v.canvas == canvas)?;
+    let strips = || Arc::new(texts.iter().flat_map(|t| t.strips.iter().copied()).collect());
+    upside_down(cam, on.corners.map(Vec3::from)).then(|| Shows::Without(strips(), Arc::default()))
 }
 
 /// Whether only the words left over of a laid view show.
@@ -321,12 +349,15 @@ pub(crate) fn words_only(app: &SolveApp, canvas: u64) -> bool {
 
 /// Whether the picture of a laid view, its corners bottom left, bottom right, top right, top left,
 /// can be read from where the view is seen: not from behind, where all of it is backward, nor its
-/// leftover words upside down. Any other canvas always shows.
+/// leftover words upside down. Those show only with all of the print's dimensions. Any other canvas
+/// always shows.
 pub(crate) fn picture_reads(app: &SolveApp, canvas: u64, corners: [Vec3; 4]) -> bool {
     if !app.session.doc.manufacture.prints.iter().flat_map(|r| &r.laid).any(|v| v.canvas == canvas) {
         return true;
     }
-    callout_place::seen_from_front(callout_place::front(corners), -app.cam.back()) && !(words_only(app, canvas) && upside_down(&app.cam, corners))
+    let leftover = words_only(app, canvas);
+    callout_place::seen_from_front(callout_place::front(corners), -app.cam.back())
+        && !(leftover && (labels::show() != Show::All || upside_down(&app.cam, corners)))
 }
 
 /// Whether words set along a box with these corners read upside down on the screen.
@@ -456,6 +487,8 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
                 numbered: if off { Vec::new() } else { numbered(kept, &far_ends) },
                 note,
                 annotation,
+                faces: faces_of(kept),
+                own_size: kept.size.as_ref().and_then(|z| z.candidates.first()).is_some_and(|c| OWN_SIZES.contains(&c.what.as_str())),
             });
         }
         for view in print.laid.iter().filter(|v| solidcraft_engine::cmd::print_view_is_section(v)) {
@@ -471,6 +504,13 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
         }
     }
     known
+}
+
+/// The faces a callout is for: those its size was measured on, and those of its places.
+fn faces_of(row: &PrintRow) -> Vec<labels::Face> {
+    let measured = row.size.as_ref().and_then(|z| z.candidates.first()).into_iter().flat_map(|c| &c.faces);
+    let faces = measured.chain(row.places.iter().flat_map(|p| &p.faces));
+    faces.map(|f| (f.body.clone(), f.index)).collect::<HashSet<_>>().into_iter().collect()
 }
 
 /// Where each callout lies on the views that show.
@@ -551,17 +591,29 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let mut sight = Sight::of(app, proj, tile, &cuts);
     let mut drawn: Vec<(usize, [Pos2; 4])> = Vec::new();
     with_known(app, |k| {
+        let open = manufacture_print_rows::row_open(app);
+        let show = labels::show();
+        let meant =
+            Meant { faces: labels::faces_meant(app), keys: [open, manufacture_print_rows::row_under_pointer(app), hovered().map(|(key, _)| key)] };
+        let side = (show == Show::Side).then(|| side_faced(k, proj)).flatten();
+        let mut callouts: Vec<labels::Callout> = Vec::new();
+        let mut shown: HashSet<Key> = HashSet::new();
         for (i, dim) in k.dims.iter().enumerate() {
+            let on = show == Show::All || meant.has(dim) || side.is_some_and(|s| dim.of_side(s));
+            if on {
+                shown.insert(dim.key);
+            }
             if !dim.on_faces.is_empty() {
-                for (at, p) in dim.on_faces.iter().enumerate() {
-                    if axis.is_none_or(|a| p.in_line(a)) {
-                        drawn.extend(on_face(app, painter, proj, dim, at, &mut sight, ink).map(|q| (i, q)));
-                    }
-                }
+                callouts.extend(on.then(|| on_face(app, proj, i, dim, axis, &mut sight)).flatten());
                 continue;
             }
             let own = match (&dim.on_view, &dim.annotation) {
                 (Some(v), _) if off_the_tool(app, v.canvas, v.out()) || axis.is_some_and(|a| v.across(a)) => None,
+                // Its words were in a picture that is put away.
+                (Some(v), _) if show != Show::All && k.texts.contains_key(&v.canvas) => {
+                    callouts.extend(on.then(|| on_print(app, proj, i, dim, v, &cuts)).flatten());
+                    None
+                }
                 (Some(v), _) => on_view(app, painter, proj, dim, v, &cuts, ink),
                 (None, Some(PrintAnnotation::Dimension { plane, constraint })) => {
                     values.iter().find(|(_, p, id, _)| p == plane && id == constraint).map(|(.., q)| *q)
@@ -573,10 +625,13 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             };
             drawn.extend(own.map(|q| (i, q)));
         }
-        beside_points(app, painter, proj, k, ink, &mut drawn);
-        let tags = tag_places(&drawn.iter().map(|(_, q)| *q).collect::<Vec<_>>());
-        let open = manufacture_print_rows::row_open(app);
-        let subs = place_tags(proj, k, axis, &mut sight, open, &drawn, &tags);
+        beside_points(app, painter, proj, k, &shown, ink, &mut drawn);
+        let mut tags = tag_places(&drawn.iter().map(|(_, q)| *q).collect::<Vec<_>>());
+        for (i, q, at) in labels::write(painter, on_screen(app, proj), callouts, ink) {
+            drawn.push((i, q));
+            tags.push(at);
+        }
+        let subs = place_tags(proj, k, axis, &mut sight, open, &drawn, &tags, &|key| show == Show::All || meant.keys.contains(&Some(key)));
         // The pointer, and what the list has lit or open.
         let ctx = painter.ctx();
         let pointer = ctx.pointer_hover_pos().filter(|p| tile.contains(*p) && ctx.layer_id_at(*p).is_none_or(|l| l == painter.layer_id()));
@@ -674,7 +729,7 @@ fn on_view(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, v: &
         return None;
     }
     // Its picture is put away while its words would stand on their heads: they are written instead.
-    if words_only(app, v.canvas) && upside_down(&proj.cam, v.corners.map(Vec3::from)) {
+    if (v.on_section || words_only(app, v.canvas)) && upside_down(&proj.cam, v.corners.map(Vec3::from)) {
         return Some(flat_text::padded(words(painter, dim, &read, v.lines, ink), 0.0, 2.0).map(seen));
     }
     let read = plain(&read);
@@ -727,49 +782,99 @@ fn words(painter: &egui::Painter, dim: &Dim, read: &[Pos2; 4], lines: f32, ink: 
     flat_text::grown(read, f64::from(reach * scale), down, f64::from(foot))
 }
 
-/// A callout drawn on the face it is for: its text, lines and arrows, and its corners on screen as
-/// [`on_view`] gives them. None from behind, too small to read, or with what it measures out of
-/// sight; one for something inside the part, which its view shows by hidden lines, stays on that side.
-fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, at_place: usize, sight: &mut Sight, ink: Color32) -> Option<[Pos2; 4]> {
-    let (view, p) = (dim.on_view.as_ref()?, dim.on_faces.get(at_place)?);
-    let sheet = p.sheet();
-    // Off its own face, as far as the slider being dragged takes the view off the part.
-    #[cfg(not(target_arch = "wasm32"))]
-    let by = callout_place::slid_along(sheet.toward(), view.out(), crate::manufacture_print_on_part::slid_by(app, view.canvas));
-    #[cfg(target_arch = "wasm32")]
-    let by = Vec3::ZERO;
-    let at = |c: Vec3| proj.to_screen(c + by);
-    let on_screen = |[a, b, c, d]: [Vec3; 4]| Some([at(a)?, at(b)?, at(c)?, at(d)?]);
-    if !toward_us(&on_screen(sheet.corners())?) {
-        return None;
+/// What is meant by the pointer, the selection and the list: faces of the model, and callouts.
+struct Meant {
+    faces: HashSet<labels::Face>,
+    keys: [Option<Key>; 3],
+}
+
+impl Meant {
+    fn has(&self, dim: &Dim) -> bool {
+        self.keys.contains(&Some(dim.key)) || dim.faces.iter().any(|f| self.faces.contains(f))
     }
-    // As the callout reads: bottom left, bottom right, top right, top left.
-    let read = on_screen(sheet.read(view.upright))?;
-    let (wide, high) = wide_high(&read);
-    let line_high = high / view.lines;
-    if line_high.min(wide) < LEAST_TEXT || !(sight.shows(proj, dim.key, at_place, p) || (sheet.toward().dot(view.out()) > 0.0 && sight.inside(dim))) {
-        return None;
+}
+
+/// The way the side of the part looked at most squarely faces, of the sides that have dimensions.
+fn side_faced(k: &Known, proj: &Proj) -> Option<Vec3> {
+    let back = proj.cam.back();
+    let sides = k.dims.iter().flat_map(|d| &d.on_faces).filter_map(|p| p.sheet().toward().normalized());
+    sides.max_by(|a, b| a.dot(back).total_cmp(&b.dot(back))).filter(|s| s.dot(back) > 0.0)
+}
+
+impl Dim {
+    /// Whether it is the size of something on the side that faces `side`.
+    fn of_side(&self, side: Vec3) -> bool {
+        self.own_size && self.on_faces.iter().any(|p| callout_place::faces_along(p.sheet().toward(), side))
     }
-    let taken = words(painter, dim, &read, view.lines, ink);
-    let width = (line_high * 0.09).clamp(0.9, 1.6);
-    for l in &p.lines {
-        let points: Vec<Vec2> = l.iter().filter_map(|c| at(Vec3::from(*c))).map(plain_point).collect();
-        if points.len() == l.len() {
-            // Never through its words: the size in the other unit is not on the print.
-            for piece in points.windows(2).flat_map(|w| flat_text::outside_box([w[0], w[1]], taken)) {
-                print_look::line(painter, piece.map(seen).to_vec(), width, ink, 1.0);
+}
+
+/// The part on the screen: the bodies that show.
+fn on_screen(app: &SolveApp, proj: &Proj) -> Rect {
+    let boxes = crate::viewport::body_bounds(app, &crate::open_meshing::session_world(&app.session));
+    let mut on = Rect::NOTHING;
+    for b in boxes.iter().filter(|(name, b)| !b.is_empty() && crate::viewport::body_shown(app, name)).map(|(_, b)| b) {
+        for i in 0..8 {
+            let pick = |bit: usize, low: f64, high: f64| if i & bit == 0 { low } else { high };
+            let corner = Vec3::new(pick(1, b.min.x, b.max.x), pick(2, b.min.y, b.max.y), pick(4, b.min.z, b.max.z));
+            if let Some(p) = proj.to_screen(corner) {
+                on.extend_with(p);
             }
         }
     }
-    // An arrow is as long as a letter is high, in its face.
-    let letter = if view.upright { p.wide } else { p.high } / f64::from(view.lines);
-    for arrow in &p.arrows {
-        let Some([a, b, c]) = sheet.arrow(arrow.map(Vec3::from), letter) else { continue };
-        if let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c)) {
-            painter.add(egui::Shape::convex_polygon(vec![a, b, c], ink, Stroke::NONE));
+    if on.is_positive() { on } else { Rect::from_center_size(proj.rect.center(), egui::Vec2::ZERO) }
+}
+
+/// A callout for the face it is for, at the place of it seen most squarely: its lines and arrows
+/// there, its words the reader's way up ([`labels`]). None from behind, or with what it measures out
+/// of sight; one for something inside the part, which its view shows by hidden lines, stays on that
+/// side.
+fn on_face(app: &SolveApp, proj: &Proj, i: usize, dim: &Dim, axis: Option<Vec3>, sight: &mut Sight) -> Option<labels::Callout> {
+    let view = dim.on_view.as_ref()?;
+    let square = |p: &Place| p.sheet().toward().normalized().map_or(-1.0, |t| t.dot(proj.cam.back()));
+    let mut places: Vec<(usize, &Place)> = dim.on_faces.iter().enumerate().filter(|(_, p)| axis.is_none_or(|a| p.in_line(a))).collect();
+    places.sort_by(|(_, a), (_, b)| square(b).total_cmp(&square(a)));
+    places.into_iter().find_map(|(at_place, p)| {
+        let sheet = p.sheet();
+        // Off its own face, as far as the slider being dragged takes the view off the part.
+        #[cfg(not(target_arch = "wasm32"))]
+        let by = callout_place::slid_along(sheet.toward(), view.out(), crate::manufacture_print_on_part::slid_by(app, view.canvas));
+        #[cfg(target_arch = "wasm32")]
+        let by = Vec3::ZERO;
+        let at = |c: Vec3| proj.to_screen(c + by);
+        let [a, b, c, d] = sheet.corners();
+        let faces_us = toward_us(&[at(a)?, at(b)?, at(c)?, at(d)?]);
+        if !faces_us || !(sight.shows(proj, dim.key, at_place, p) || (sheet.toward().dot(view.out()) > 0.0 && sight.inside(dim))) {
+            return None;
         }
+        let points = |l: &Vec<[f64; 3]>| l.iter().map(|c| at(Vec3::from(*c))).collect::<Option<Vec<Pos2>>>();
+        let arrows = p.arrows.iter().filter_map(|[tip, from]| Some([at(Vec3::from(*tip))?, at(Vec3::from(*from))?]));
+        let arrows: Vec<[Pos2; 2]> = arrows.collect();
+        // A distance has an arrow at each end; one arrow alone is a leader, drawn anew to the words.
+        let (lines, arrows, at) = match arrows.as_slice() {
+            [[tip, _]] => {
+                let around = p.seen.first().and_then(points).unwrap_or_default();
+                let rings = p.lines.iter().filter(|l| l.len() > 2).filter_map(points).collect();
+                (rings, Vec::new(), At::Beside(std::iter::once(*tip).chain(around).collect()))
+            }
+            _ => (p.lines.iter().filter_map(points).collect(), arrows, At::Line(at(sheet.middle)?)),
+        };
+        Some(labels::Callout { dim: i, number: dim.key.1, text: dim.words(), at, lines, arrows })
+    })
+}
+
+/// A callout with no face of its own, where its view has it on the part. None from behind.
+fn on_print(app: &SolveApp, proj: &Proj, i: usize, dim: &Dim, v: &OnView, cuts: &[SectionPlane]) -> Option<labels::Callout> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let by = crate::manufacture_print_on_part::slid_by(app, v.canvas);
+    #[cfg(target_arch = "wasm32")]
+    let by = Vec3::ZERO;
+    let [a, b, c, d] = v.corners.map(|c| proj.to_screen(Vec3::from(c) + by));
+    let q = [a?, b?, c?, d?];
+    if v.cut_away(by, cuts) || !toward_us(&q) {
+        return None;
     }
-    Some(flat_text::padded(taken, 0.0, 2.0).map(seen))
+    let at = At::Here(q[0] + (q[2] - q[0]) * 0.5);
+    Some(labels::Callout { dim: i, number: dim.key.1, text: dim.words(), at, lines: Vec::new(), arrows: Vec::new() })
 }
 
 /// What can be seen in one view tile, kept until something that decides it changes: a mouse moving
@@ -897,21 +1002,28 @@ fn square(r: Rect) -> [Pos2; 4] {
 
 /// The callouts no view shows that stand as a note: the text up and to the right of its point,
 /// moved up past what is already there, a leader back to the point.
-fn beside_points(app: &SolveApp, painter: &egui::Painter, proj: &Proj, k: &Known, ink: Color32, drawn: &mut Vec<(usize, [Pos2; 4])>) {
+fn beside_points(
+    app: &SolveApp,
+    painter: &egui::Painter,
+    proj: &Proj,
+    k: &Known,
+    shown: &HashSet<Key>,
+    ink: Color32,
+    drawn: &mut Vec<(usize, [Pos2; 4])>,
+) {
     let font = FontId::proportional(Tokens::get().font_small);
     let mut waiting: Vec<_> = k
         .dims
         .iter()
         .enumerate()
-        .filter(|(_, d)| d.on_view.is_none())
+        .filter(|(_, d)| d.on_view.is_none() && shown.contains(&d.key))
         .filter_map(|(i, d)| {
             let note = app.session.doc.notes.iter().find(|n| Some(n.id) == d.note)?;
             if note.hidden || !crate::model_annotations::note_shown(app, note) {
                 return None;
             }
             let point = proj.to_screen(note.anchor)?;
-            let text = d.other.as_ref().map_or_else(|| d.text.clone(), |o| format!("{} {o}", d.text));
-            Some((i, point, painter.layout(text, font.clone(), ink, WRAP)))
+            Some((i, point, painter.layout(d.words(), font.clone(), ink, WRAP)))
         })
         .collect();
     waiting.sort_by(|a, b| b.1.y.total_cmp(&a.1.y));
@@ -966,7 +1078,7 @@ struct SubTag<'a> {
 }
 
 /// The tags of the callouts' numbered places that can be seen, each beside its place, off the
-/// callouts' words where there is room for it. One with no room among the tags is left out: zoomed
+/// callouts' words where there is room for it. Only of the callouts `shown` says. One with no room among the tags is left out: zoomed
 /// in it is there, and the callout itself still shows. The open callout's come first, so they are
 /// the ones that stay.
 fn place_tags<'a>(
@@ -977,6 +1089,7 @@ fn place_tags<'a>(
     open: Option<Key>,
     drawn: &[(usize, [Pos2; 4])],
     tags: &[(Pos2, f32)],
+    shown: &dyn Fn(Key) -> bool,
 ) -> Vec<SubTag<'a>> {
     // At a slant the words lean, so a tag keeps off their own box, not the upright one round it.
     let words: Vec<(Rect, Loop2)> = drawn.iter().map(|(_, q)| (Rect::from_points(q), outline(q))).collect();
@@ -989,7 +1102,7 @@ fn place_tags<'a>(
     let radius = TAGS.radius as f32;
     let mut taken: Vec<Rect> = tags.iter().map(|(at, r)| Rect::from_center_size(*at, vec2(*r, *r) * 2.0)).collect();
     let mut out: Vec<SubTag> = Vec::new();
-    let (first, rest): (Vec<_>, Vec<_>) = k.dims.iter().enumerate().partition(|(_, d)| Some(d.key) == open);
+    let (first, rest): (Vec<_>, Vec<_>) = k.dims.iter().enumerate().filter(|(_, d)| shown(d.key)).partition(|(_, d)| Some(d.key) == open);
     for (dim, d) in first.into_iter().chain(rest) {
         for n in &d.numbered {
             for (far, at, way) in [(false, Some(n.at), n.out), (true, n.far, -n.out)] {

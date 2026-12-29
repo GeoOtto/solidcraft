@@ -49,6 +49,7 @@ solidcraft-feature-weld = { workspace = true }
 solidcraft-feature-frames = { workspace = true }
 solidcraft-feature-cell-grid = { workspace = true }
 solidcraft-feature-drawing = { workspace = true }
+solidcraft-feature-print-dims = { workspace = true }
 # The engraving text box the Engrave form drags in the view
 solidcraft-cam-engrave = { workspace = true }
 solidcraft-cam-library = { workspace = true }

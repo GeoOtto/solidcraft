@@ -260,6 +260,7 @@ mod manufacture_part_stock;
 mod manufacture_playback_view;
 mod manufacture_post_as;
 mod manufacture_print_dims;
+mod manufacture_print_labels;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_on_part;
 pub mod manufacture_print_rows;
