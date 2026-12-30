@@ -1268,6 +1268,16 @@ fn parallel_passes_leave_a_sharp_outside_edge_but_cut_a_small_fillet() {
     assert!(rolled(&parallel_moves(&plan.moves)) > 0, "the fillet is not cut");
 }
 
+/// Under the bottom height nothing is cut on purpose: no gap is named there, however far the ground
+/// is from a pass.
+#[test]
+fn no_gap_is_named_under_the_bottom_height() {
+    let part = boss_on_plate(0.5);
+    let set = SteepShallow { stepdown: 2.0, floor: 1.0, edge_band: Some(EdgeBand { width: 0.3, tool_diameter: 10.0 }), ..settings() };
+    let plan = steep_shallow(&part, &ball(10.0), &square(20.0), &set, Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(gap), "a gap under the bottom: {:?}", plan.findings);
+}
+
 /// A block with sharp upright corners on a plate: the contours go round each corner (the ball
 /// rolls round it) with no gap named there.
 #[test]
@@ -1960,4 +1970,33 @@ fn a_pass_just_past_a_sharp_edge_stays_where_the_face_beside_it_needs_it() {
     let mid = |p: [f64; 3]| (p[0] * turn.det_cos() + p[1] * turn.det_sin() - 3.0).abs() < 0.2;
     let idle: f64 = densely(&plan.moves).windows(2).filter(|w| mid(w[0]) && mid(w[1])).map(|w| (w[1][0] - w[0][0]).abs()).sum();
     assert!(idle < 10.0, "{idle} mm down the middle");
+}
+
+/// Past the edge of a step lower than the ball's radius no pass is kept for what the tool moved over
+/// still stands on: the edge itself, near it, or the floor under it, farther out.
+#[test]
+fn no_pass_is_kept_past_a_sharp_edge_for_the_floor_under_it() {
+    let turn = 87f64.to_radians();
+    let at = |u: f64, v: f64, z: f64| [u * turn.det_cos() - v * turn.det_sin(), u * turn.det_sin() + v * turn.det_cos(), z];
+    let line = [[-60.0, 0.0], [0.0, 0.0], [0.0, -2.0], [60.0, -2.0]];
+    let faces = line.windows(2).flat_map(|w| {
+        let [a, b] = [w[0], w[1]];
+        let (p, q, r, s) = (at(a[0], -60.0, a[1]), at(a[0], 60.0, a[1]), at(b[0], -60.0, b[1]), at(b[0], 60.0, b[1]));
+        [([p, r, q], 0usize), ([q, r, s], 0)]
+    });
+    let part = solidcraft_cam_surface::facets::Facets::new(faces, 0.125 * TOL).unwrap();
+    let s = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepover: 1.27,
+        shallow_angle: 0.0,
+        floor: -30.0,
+        link_z: 45.0,
+        edge_band: Some(EdgeBand { width: 0.15, tool_diameter: 12.7 }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &ball(12.7), &square(25.0), &s, Stop::NEVER).unwrap();
+    // The ball clears the wall 4.6 from it; closer than that it rolls.
+    let rolls = |p: [f64; 3]| (1.0..4.4).contains(&(p[0] * turn.det_cos() + p[1] * turn.det_sin())) && p[2] < 1.0;
+    let idle: f64 = densely(&plan.moves).windows(2).filter(|w| rolls(w[0]) && rolls(w[1])).map(|w| (w[1][0] - w[0][0]).abs()).sum();
+    assert!(idle < 1.0, "{idle} mm rolling over the edge");
 }

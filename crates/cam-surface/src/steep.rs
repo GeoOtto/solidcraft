@@ -2548,8 +2548,9 @@ fn shallow_passes(
             if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).hypot(m[1] - c[1]) > 2.0 * s.stepover) {
                 let d = part.drop(stack, c[0], c[1], s.tolerance, stop)?;
                 let tip = [c[0], c[1], d.z.map_or(s.floor, |z| z.max(s.floor))];
-                // Above the top the passes stop on purpose (the person's heights): not a gap.
-                if tip[2] > s.top + s.tolerance {
+                // Above the top and down at the bottom the passes stop on purpose (the person's
+                // heights): not a gap.
+                if tip[2] > s.top + s.tolerance || d.z.is_none_or(|z| z <= s.floor) {
                     continue;
                 }
                 // Where the tool only rolls over a sharp outside edge it cuts nothing, so the
@@ -2583,7 +2584,7 @@ const BARE: f64 = 1.45;
 const MAX_GAP_FINDINGS: usize = 50;
 
 /// Said where no pass runs within half a stepover of a shallow spot.
-pub const GAP_LEFT: &str = "The passes are too far apart here, so a small ridge stays. A smaller stepover takes it off";
+pub const GAP_LEFT: &str = "The passes are too far apart here, so stock stays between them. A smaller stepover may take it off";
 
 /// A pass within 45 degrees of an edge runs along it (the cosine of its angle to straight across).
 const ALONG_EDGE: f64 = 0.707;
@@ -2875,7 +2876,10 @@ impl Roll {
     /// Whether a pass over `tip`, where the tool rolls over an edge, runs along that edge no further
     /// than `beside` from a face: moved over by that much, either way (across a slot the face can be
     /// on the far side), it cuts the face. Left out, the last pass on the face stands further than
-    /// that from the edge, and a ridge stays along it.
+    /// that from the edge, and a ridge stays along it. A face the tool falls to, as past the foot of
+    /// the wall under the edge, is none of that edge's: the passes on it reach the wall themselves.
+    /// Nor is the edge itself a face, touched there with the tool over it by less than tells the two
+    /// apart: the pass over the face is then as near the edge as this one is to it.
     fn finishes_edge(
         &self,
         part: &dyn Surface,
@@ -2893,10 +2897,14 @@ impl Roll {
         if !(l > 0.0 && r > 0.0) || (to[0] * run[0] + to[1] * run[1]).abs() > ALONG_EDGE * l * r {
             return Ok(false);
         }
+        // As far as the touch may stand from where it is.
+        let slack = (2.0 * self.corner * self.touch_tol).sqrt();
         for way in [beside, -beside] {
             let at = [tip[0] + way * to[0] / l, tip[1] + way * to[1] / l];
             let t = part.drop_touching(stack, at[0], at[1], self.touch_tol, stop)?;
             if let Some(z) = t.drop.z
+                && tip[2] - z <= beside
+                && t.at.is_some_and(|p| (p[0] - q[0]).det_hypot(p[1] - q[1]) > slack)
                 && self.meets([at[0], at[1], z], &t).is_some_and(|m| !m.edge)
             {
                 return Ok(true);
