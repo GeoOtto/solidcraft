@@ -1038,7 +1038,7 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     // point above the flat floor: this is 1 mm past the floor.
     let point = 3.1 / 59f64.to_radians().tan();
     let (made, deeper) = as_made_and_shifted(&mut s, &setup, &tapped, [0.0, 0.0, -(point + 2.0)]);
-    assert!(made.hits.is_empty() && made.unchecked.is_empty(), "{made:?}");
+    assert!(made.hits.is_empty() && made.partly.is_empty() && made.unchecked.is_empty(), "{made:?}");
     assert!(gouges(&deeper) > 0, "a millimetre past the floor: {deeper:?}");
     let (_, beside) = as_made_and_shifted(&mut s, &setup, &tapped, [-10.0, 0.0, 0.0]);
     assert!(gouges(&beside) > 0, "not in its hole: {beside:?}");
