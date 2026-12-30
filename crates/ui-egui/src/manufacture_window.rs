@@ -164,6 +164,19 @@ pub struct ManufactureWindow {
     pub folded: Vec<String>,
     /// The setups whose tab is on, of the ops programmed for more than one machine.
     pub(crate) tabs: Vec<String>,
+    /// While a new toolpath's form is open: what was picked in the list before it.
+    aside: Option<Aside>,
+}
+
+/// What was picked in the list when a new toolpath's form opened. The new one is the one picked
+/// while its form is open, in the row it will have, and nothing else is highlighted or drawn.
+struct Aside {
+    /// The form it was put aside for, as the open forms count them.
+    form: u64,
+    pick: Option<Pick>,
+    also: Vec<String>,
+    /// The setup's own row was clicked since: its toolpaths show.
+    looked: bool,
 }
 
 /// A drag over the tree that picks every operation it crosses.
@@ -250,6 +263,7 @@ pub fn open(app: &mut SolveApp) {
 
         folded: Vec::new(),
         tabs: Vec::new(),
+        aside: None,
         asked: Vec::new(),
     });
 }
@@ -2579,6 +2593,94 @@ fn setup_mark(app: &SolveApp, ui: &egui::Ui, row: &egui::Response, lines: &[crat
     }
 }
 
+/// The open form of a new toolpath, when that is the form worked in.
+fn new_toolpath(w: &ManufactureWindow) -> Option<&crate::manufacture_operation_form::OperationForm> {
+    match &w.form {
+        Some(Form::Operation(f)) if f.editing.is_none() => Some(f),
+        _ => None,
+    }
+}
+
+/// Puts what is picked in the list aside while a new toolpath's form is open, and back once it
+/// closes with nothing saved or picked.
+fn put_aside(w: &mut ManufactureWindow) {
+    let Some(setup) = new_toolpath(w).map(|f| f.setup.clone()) else {
+        if let Some(aside) = w.aside.take()
+            && !aside.looked
+            && matches!(w.pick, Some(Pick::Setup(_)))
+            && w.also.is_empty()
+        {
+            (w.pick, w.also) = (aside.pick, aside.also);
+        }
+        return;
+    };
+    let form = w.open_forms.opened();
+    if w.aside.as_ref().is_some_and(|a| a.form == form) {
+        return;
+    }
+    // Another new one over the first: what was picked before them both comes back.
+    let (pick, also) = match w.aside.take() {
+        Some(aside) if matches!(w.pick, Some(Pick::Setup(_))) => (aside.pick, aside.also),
+        _ => (w.pick.take(), std::mem::take(&mut w.also)),
+    };
+    w.pick = Some(Pick::Setup(setup));
+    w.also.clear();
+    w.aside = Some(Aside { form, pick, also, looked: false });
+}
+
+/// Whether the new toolpath whose form is open is what is picked in the list.
+fn new_picked(w: &ManufactureWindow) -> bool {
+    w.aside.as_ref().is_some_and(|a| !a.looked) && matches!(w.pick, Some(Pick::Setup(_)))
+}
+
+/// A setup's own row was clicked: its toolpaths show, with a new toolpath's form open too.
+fn look_at_setup(w: &mut ManufactureWindow, id: &str) {
+    w.pick = Some(Pick::Setup(id.to_string()));
+    w.nc = None;
+    w.also.clear();
+    if let Some(aside) = &mut w.aside {
+        aside.looked = true;
+    }
+}
+
+/// The row of the toolpath being made, where it will be once saved: last in its setup.
+fn new_row(app: &SolveApp, ui: &mut egui::Ui, setup: &str, w: &mut ManufactureWindow) {
+    let Some(f) = new_toolpath(w).filter(|f| f.setup == setup) else { return };
+    let first = f.choosing == crate::manufacture_operation_layout::Choosing::First;
+    let tool = app.session.doc.manufacture.tool(&f.tool).filter(|_| !first).map(|t| format!("T{}", t.number)).unwrap_or_default();
+    let name = match f.name.trim() {
+        _ if first => tr!("cmd.cam.operation.create").to_string(),
+        "" => f.strategy.label().to_string(),
+        name => name.to_string(),
+    };
+    let row = crate::manufacture_tree_row::Row {
+        key: "cam_new_toolpath",
+        icon: if first { "cam_tool_flat_end_mill" } else { crate::manufacture_operation_layout::picture(f.strategy) },
+        name: &name,
+        tool: &tool,
+        tool_wrong: false,
+        kind: if first { "" } else { f.strategy.label() },
+        time: "",
+        note: false,
+        picked: new_picked(w),
+        cutting: false,
+        dim: false,
+        marks: 0.0,
+        two_lines: app.preferences.cam_two_lines,
+        eye: false,
+    };
+    let (row, _) = crate::manufacture_tree_row::toolpath(ui, &row, &mut true);
+    let row = row.on_hover_text(tr!("ui.cam.new_toolpath_row"));
+    crate::scenario::publish_target("cam:new-toolpath-row", row.rect);
+    if row.clicked()
+        && let Some(aside) = &mut w.aside
+    {
+        aside.looked = false;
+        w.pick = Some(Pick::Setup(setup.to_string()));
+        w.also.clear();
+    }
+}
+
 fn program_view(
     app: &mut SolveApp,
     ui: &mut egui::Ui,
@@ -2586,6 +2688,7 @@ fn program_view(
     w: &mut ManufactureWindow,
     run: &mut Option<(&'static str, Value)>,
 ) {
+    put_aside(w);
     let setups = program["setups"].as_array().cloned().unwrap_or_default();
     if setups.is_empty() {
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
@@ -2702,6 +2805,7 @@ fn program_view(
     }
     // Toolpaths show for what is selected: the picked operations, or a picked setup's operations.
     let selected: Vec<String> = match &w.pick {
+        _ if new_picked(w) => Vec::new(),
         Some(Pick::Setup(id)) => setups
             .iter()
             .filter(|s| s["id"] == id.as_str())
@@ -2783,7 +2887,7 @@ fn setup_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, 
     let Some(s) = tree.setups.get(si) else { return egui::Rect::NOTHING };
     let id = text(&s["id"]).to_string();
     let folds = !matches!(look, Look::Column { .. });
-    let picked = w.pick == Some(Pick::Setup(id.clone()));
+    let picked = w.pick == Some(Pick::Setup(id.clone())) && !new_picked(w);
     let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
     let was = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
     let mut eye = was;
@@ -2876,9 +2980,7 @@ fn setup_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, 
         }
     }
     if row.clicked() || row.secondary_clicked() {
-        w.pick = Some(Pick::Setup(id.clone()));
-        w.nc = None;
-        w.also.clear();
+        look_at_setup(w, &id);
     }
     // A setup is not dragged anywhere, so a drag from its row picks operations.
     if row.drag_started_by(egui::PointerButton::Primary) {
@@ -2974,6 +3076,7 @@ fn toolpath_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, (si, oi)
             dim: suppressed,
             marks: mark,
             two_lines: app.preferences.cam_two_lines,
+            eye: true,
         },
         &mut eye,
     );
@@ -3100,6 +3203,7 @@ fn setup_end(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, 
     let id = text(&s["id"]).to_string();
     let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
     let under = under_a_name();
+    new_row(app, ui, &id, w);
     if ops.is_empty() && w.form.is_none() {
         ui.horizontal(|ui| {
             ui.add_space(under);
@@ -3147,9 +3251,7 @@ fn side_by_side(
         w.folded.push(id.clone());
     }
     if drawn.row.clicked() || drawn.row.secondary_clicked() {
-        w.pick = Some(Pick::Setup(id.clone()));
-        w.nc = None;
-        w.also.clear();
+        look_at_setup(w, &id);
     }
     if drawn.row.double_clicked() {
         out.asked = Some(RowAction::EditSetup(id.clone()));

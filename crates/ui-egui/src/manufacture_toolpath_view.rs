@@ -66,6 +66,11 @@ fn selected(ctx: &egui::Context) -> Ops {
     ctx.data(|d| d.get_temp::<Ops>(selected_id()).unwrap_or_default())
 }
 
+#[cfg(test)]
+pub(crate) fn selected_operations(ctx: &egui::Context) -> Vec<String> {
+    selected(ctx).into_iter().collect()
+}
+
 fn hidden(ctx: &egui::Context) -> Ops {
     ctx.data(|d| d.get_temp::<Ops>(hidden_id()).unwrap_or_default())
 }

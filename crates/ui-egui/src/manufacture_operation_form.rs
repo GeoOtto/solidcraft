@@ -229,6 +229,15 @@ impl StrategyChoice {
         kinds.contains(&tool.kind)
     }
 
+    /// Whether a new toolpath may start on `tool` with nothing better in the job. Holes and chamfers
+    /// start only on a tool made for them: a drill cycle under a face mill goes through the part.
+    /// No other type starts on a tool that only goes down.
+    fn starts_on(self, tool: &Tool) -> bool {
+        use ToolKind as K;
+        let holes = [K::Drill, K::SpotDrill, K::CenterDrill, K::Tap, K::Reamer, K::CounterBore, K::CounterSink, K::BoringBar, K::ThreadMill];
+        self.suits(tool) || self.geometry() != Geometry::Holes && self != StrategyChoice::Chamfer && !holes.contains(&tool.kind)
+    }
+
     /// Whether the strategy follows the part's 3D faces (tolerance, boundary, surface groups).
     pub(crate) fn is_3d(self) -> bool {
         matches!(
@@ -2179,6 +2188,34 @@ impl OperationForm {
         self.shop_feeds = Default::default();
         self.shop_as_saved = false;
         self.speed_base = None;
+    }
+
+    /// After a new toolpath's type is picked: its first type (`first`) starts on a tool as if its
+    /// form had opened on it. Changed later, the tool stays unless the new type can't start on it.
+    pub(crate) fn tool_for_type(&mut self, doc: &Document, program: &Value, first: bool) {
+        let p = program_of(program);
+        let stays = |t: &Tool| !first && self.strategy.starts_on(t);
+        if self.editing.is_some() || p.tool(&self.tool).is_none_or(stays) {
+            return;
+        }
+        let (suited, others) = tools_for(&p, &self.setup, self.strategy);
+        match starting_tool(self.strategy, &suited, &others) {
+            Some(tool) if tool.id == self.tool => {}
+            Some(tool) => self.take_tool(doc, tool),
+            // What the form filled in from the tool goes with it.
+            None => {
+                self.tool.clear();
+                for text in [&mut self.spindle_rpm, &mut self.cutting_feed, &mut self.plunge_feed] {
+                    text.clear();
+                }
+                for (text, last) in [(&mut self.hole_from, &mut self.filled.hole_from), (&mut self.hole_to, &mut self.filled.hole_to)] {
+                    if last.as_ref() == Some(&*text) {
+                        text.clear();
+                        *last = Some(String::new());
+                    }
+                }
+            }
+        }
     }
 
     /// The cycle of the tool just picked: a tap taps, since under any other cycle it is pulled out of
@@ -5007,9 +5044,10 @@ pub(crate) fn tools_for<'a>(p: &'a Manufacture, setup: &str, strategy: StrategyC
 }
 
 /// The tool a new toolpath starts with, of [`tools_for`]'s two lists: one of the right type from
-/// another machine's library comes before one of another type.
+/// another machine's library comes before one of another type. None where the job has only tools
+/// that can't make it: the Tool box then asks for one.
 pub(crate) fn starting_tool<'a>(strategy: StrategyChoice, suited: &[&'a Tool], others: &[&'a Tool]) -> Option<&'a Tool> {
-    suited.first().or_else(|| others.iter().find(|t| strategy.suits(t))).or(others.first()).copied()
+    suited.first().or_else(|| others.iter().find(|t| strategy.suits(t))).or_else(|| others.iter().find(|t| strategy.starts_on(t))).copied()
 }
 
 /// One tool in the op form's tool list: its type's drawing, then its label (George 2026-12-20:
@@ -5334,7 +5372,7 @@ pub(crate) fn show(
         }
         Press::ChangeType => form.choosing = Choosing::Change,
         Press::Strategy(choice) => {
-            form.choosing = Choosing::No;
+            let first = std::mem::replace(&mut form.choosing, Choosing::No) == Choosing::First;
             form.find_type.clear();
             *error = None;
             if choice == form.strategy {
@@ -5342,6 +5380,7 @@ pub(crate) fn show(
             }
             let tool = program_of(program).tool(&form.tool).cloned();
             form.switch_strategy(&app.session.doc, tool.as_ref(), choice);
+            form.tool_for_type(&app.session.doc, program, first);
             if matches!(choice, StrategyChoice::Drill | StrategyChoice::Bore) {
                 // The holes carried over are read for what lies under them, or for each its own bottom.
                 measure(app, form);

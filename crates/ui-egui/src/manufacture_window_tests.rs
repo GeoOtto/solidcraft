@@ -665,6 +665,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         saved_toolpaths: Default::default(),
         folded: Vec::new(),
         tabs: Vec::new(),
+        aside: None,
         asked: Vec::new(),
     };
     let order = ["a", "b", "c", "d", "e"];
@@ -890,6 +891,7 @@ fn a_toolpath_name_cut_short_reads_whole_on_hover() {
             let mut out = ctx.run_ui(input, |ui| {
                 let mut shown = true;
                 let row = crate::manufacture_tree_row::Row {
+                    eye: true,
                     key: "op",
                     icon: "cam_setup",
                     name: label,
@@ -976,6 +978,7 @@ fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave(
             let room = m.room(ui);
             // One word: a cut falls between two words where it can, which hides a few points.
             let row = Row {
+                eye: true,
                 key: "op",
                 icon: "cam_setup",
                 name: "Roughingtheoutsideoftheplatealltheway",
@@ -1435,6 +1438,7 @@ fn a_rows_second_line_shortens_the_kind_and_never_the_time() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
             let row = crate::manufacture_tree_row::Row {
+                eye: true,
                 key: "op",
                 icon: "cam_setup",
                 name: "Rough",
@@ -1473,6 +1477,7 @@ fn a_rows_tool_gives_way_to_its_name_and_the_time_never_does() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
             let row = crate::manufacture_tree_row::Row {
+                eye: true,
                 key: "op",
                 icon: "cam_setup",
                 name: "Face the far side",
@@ -3371,4 +3376,80 @@ fn a_wide_panel_has_an_ops_machines_beside_each_other() {
             assert_eq!(at(&mut h.app, wide, "cam:under"), still, "{row} at {wide}");
         }
     }
+}
+
+/// A new toolpath has its row in the list from the start, last in its setup, and is the one picked:
+/// the one before it is neither highlighted nor drawn meanwhile. Closed without saving, what was
+/// picked is back.
+#[test]
+fn a_new_toolpath_is_the_one_picked_in_the_list_while_its_form_is_open() {
+    use crate::manufacture_toolpath_view as view;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let setup = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let tool = json!({"id": "fm2", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "face_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 50.8, "corner_radius": 0.0, "tip_angle": null, "flute_length": 10.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 20.0, "flutes": 5,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    let passes = json!({"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0});
+    let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+    let (first, last) = (face_made(&mut h.app, &setup, &kind), face_made(&mut h.app, &setup, &kind));
+    h.frames(2);
+    let click = |h: &mut Harness, on: &str| {
+        h.step(&json!({"click": {"handle": on}})).unwrap();
+        h.frames(2);
+    };
+    click(&mut h, &format!("cam:{last}"));
+    let picked = |h: &Harness| h.app.manufacture.as_ref().unwrap().pick.clone();
+    let drawn = |h: &Harness| (view::picked(&h.ctx), view::selected_operations(&h.ctx));
+    assert_eq!(drawn(&h), (Some(last.clone()), vec![last.clone()]));
+
+    h.app.start("cam.operation.drill");
+    h.frames(3);
+    let new = crate::scenario::rect_of("cam:new-toolpath-row").expect("its row");
+    let before = solidcraft_ui_registry::handle_at(&format!("cam:{last}")).unwrap();
+    assert!(new.top() > before.y, "under the one before it: {new:?} {before:?}");
+    assert_eq!(drawn(&h), (None, Vec::new()), "the one before is not drawn");
+    assert!(new_picked(h.app.manufacture.as_ref().unwrap()));
+    assert_eq!(picked(&h), Some(Pick::Setup(setup.clone())), "another new one goes in the same setup");
+    // The job has no drill, and a face mill drills no hole.
+    let form = |h: &Harness| match &h.app.manufacture.as_ref().unwrap().form {
+        Some(Form::Operation(f)) => (f.tool.clone(), f.hole_from.clone(), f.hole_to.clone()),
+        _ => panic!("no toolpath form"),
+    };
+    assert_eq!(form(&h), Default::default(), "no tool, and no hole size from one");
+
+    // Any other row can still be looked at meanwhile, and the setup with all of its toolpaths.
+    click(&mut h, &format!("cam:{first}"));
+    assert_eq!(drawn(&h), (Some(first.clone()), vec![first.clone()]));
+    assert!(!new_picked(h.app.manufacture.as_ref().unwrap()));
+    click(&mut h, "cam:new-toolpath-row");
+    assert_eq!(drawn(&h), (None, Vec::new()));
+    click(&mut h, &format!("cam:{setup}"));
+    assert_eq!(drawn(&h), (None, vec![first.clone(), last.clone()]));
+    click(&mut h, "cam:new-toolpath-row");
+
+    h.app.manufacture.as_mut().unwrap().form = None;
+    h.frames(2);
+    assert_eq!(drawn(&h), (Some(last.clone()), vec![last.clone()]), "closed: what was picked is back");
+    assert!(crate::scenario::rect_of("cam:new-toolpath-row").is_none());
+
+    // Saved, the new one is the one picked, and the next new one puts it aside in its turn.
+    h.app.start("cam.operation.pocket");
+    h.frames(2);
+    let made = face_made(&mut h.app, &setup, &kind);
+    let w = h.app.manufacture.as_mut().unwrap();
+    (w.form, w.pick) = (None, Some(Pick::Operation(made.clone())));
+    h.frames(2);
+    assert_eq!(drawn(&h), (Some(made.clone()), vec![made]));
+}
+
+fn face_made(app: &mut crate::SolveApp, setup: &str, kind: &Value) -> String {
+    let made = app.run("cam.operation.create", json!({"setup": setup, "tool": "fm2", "kind": kind})).unwrap();
+    made["operation"].as_str().unwrap().to_string()
 }

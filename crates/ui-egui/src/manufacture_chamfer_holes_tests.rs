@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::manufacture_operation_form::tests::{job, program, run};
+use crate::manufacture_operation_form::tests::{end_mill_picked, job, program, run};
 
 const IN: f64 = 25.4;
 
@@ -14,7 +14,9 @@ fn hole(app: &mut SolveApp, x: f64, y: f64, radius: f64) {
 
 fn form(app: &mut SolveApp, setup: &str) -> OperationForm {
     let p = program(app);
-    OperationForm::new(&app.session.doc, &p, setup, StrategyChoice::Chamfer)
+    let mut form = OperationForm::new(&app.session.doc, &p, setup, StrategyChoice::Chamfer);
+    end_mill_picked(app, &mut form);
+    form
 }
 
 /// The radius of the hole each picked edge goes round.

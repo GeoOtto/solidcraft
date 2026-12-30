@@ -1,0 +1,42 @@
+{
+  "en": {
+    "ui.cam.new_toolpath_row": "Being made in its form. It stays here once you save it.",
+    "ui.cam_op_tool_none_drill": "Pick a drill",
+    "ui.cam_op_tool_none_thread_mill": "Pick a thread mill"
+  },
+  "ar": {
+    "ui.cam.new_toolpath_row": "يُنشأ الآن في نموذجه. يبقى هنا بعد حفظه.",
+    "ui.cam_op_tool_none_drill": "اختر مثقابًا",
+    "ui.cam_op_tool_none_thread_mill": "اختر فريزة لولب"
+  },
+  "de": {
+    "ui.cam.new_toolpath_row": "Entsteht gerade im Formular. Nach dem Speichern bleibt er hier.",
+    "ui.cam_op_tool_none_drill": "Bohrer wählen",
+    "ui.cam_op_tool_none_thread_mill": "Gewindefräser wählen"
+  },
+  "he": {
+    "ui.cam.new_toolpath_row": "נוצר עכשיו בטופס שלו. לאחר השמירה הוא נשאר כאן.",
+    "ui.cam_op_tool_none_drill": "בחרו מקדח",
+    "ui.cam_op_tool_none_thread_mill": "בחרו כרסום הברגה"
+  },
+  "ja": {
+    "ui.cam.new_toolpath_row": "フォームで作成中です。保存するとここに残ります。",
+    "ui.cam_op_tool_none_drill": "ドリルを選択",
+    "ui.cam_op_tool_none_thread_mill": "ねじ切りカッターを選択"
+  },
+  "ko": {
+    "ui.cam.new_toolpath_row": "양식에서 만드는 중입니다. 저장하면 여기에 남습니다.",
+    "ui.cam_op_tool_none_drill": "드릴 선택",
+    "ui.cam_op_tool_none_thread_mill": "나사 밀 선택"
+  },
+  "vi": {
+    "ui.cam.new_toolpath_row": "Đang được tạo trong biểu mẫu. Sau khi lưu, nó nằm ở đây.",
+    "ui.cam_op_tool_none_drill": "Chọn mũi khoan",
+    "ui.cam_op_tool_none_thread_mill": "Chọn dao phay ren"
+  },
+  "zh": {
+    "ui.cam.new_toolpath_row": "正在表单中创建。保存后会留在这里。",
+    "ui.cam_op_tool_none_drill": "选择钻头",
+    "ui.cam_op_tool_none_thread_mill": "选择螺纹铣刀"
+  }
+}

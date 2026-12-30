@@ -81,6 +81,11 @@ impl OpenForms {
         !self.waiting.is_empty()
     }
 
+    /// Which opened form is worked in: each one has a number of its own.
+    pub(crate) fn opened(&self) -> u64 {
+        self.opened
+    }
+
     fn next(&mut self) -> u64 {
         self.count += 1;
         self.count

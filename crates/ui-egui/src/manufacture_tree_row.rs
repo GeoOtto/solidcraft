@@ -36,6 +36,8 @@ pub(crate) struct Row<'a> {
     /// Room for its marks at its end, points.
     pub marks: f32,
     pub two_lines: bool,
+    /// Whether its toolpath can be hidden: one still being made in its form can't.
+    pub eye: bool,
 }
 
 /// How far a toolpath's row starts from its setup's, points. A drag from here picks rows.
@@ -91,7 +93,7 @@ pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (R
         ui.painter().text(pos2(right, rect.center().y), egui::Align2::RIGHT_CENTER, row.time, label.clone(), ink);
         right -= if tight { wide(row.time) } else { wide("00:00").max(wide(row.time)) } + t.space_4;
     }
-    let eye_shows = under_pointer || !*shown;
+    let eye_shows = row.eye && (under_pointer || !*shown);
     // The tool gives way to a name it would cut short: it is still said on hover.
     let tool_shows = !tight || font_width(row.name) <= right - wide(row.tool) - t.space_4 - start;
     let slot = Rect::from_min_max(pos2(right - side, rect.center().y - side / 2.0), pos2(right, rect.center().y + side / 2.0));

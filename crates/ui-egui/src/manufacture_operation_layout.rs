@@ -356,14 +356,23 @@ fn take_chip(doc: &Document, form: &mut OperationForm, size: ToolSize) {
     form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
 }
 
+/// What a type with no tool yet asks for.
+pub(crate) fn no_tool_word(strategy: StrategyChoice) -> &'static str {
+    match strategy {
+        StrategyChoice::Drill => tr!("ui.cam_op_tool_none_drill"),
+        StrategyChoice::ThreadMill => tr!("ui.cam_op_tool_none_thread_mill"),
+        _ => tr!("ui.cam_op_tool_none"),
+    }
+}
+
 /// The word in an empty box that a tool sets: George, 2026-12-23: "nothing is blank by default".
 pub(crate) fn empty_word(doc: &Document, form: &OperationForm) -> &'static str {
-    if doc.manufacture.tool(&form.tool).is_none() { tr!("ui.cam_op_tool_none") } else { tr!("ui.cam_op_no_value") }
+    if doc.manufacture.tool(&form.tool).is_none() { no_tool_word(form.strategy) } else { tr!("ui.cam_op_no_value") }
 }
 
 /// What a speed that needs the tool's size says without it.
 fn no_size_word(doc: &Document, form: &OperationForm) -> &'static str {
-    if doc.manufacture.tool(&form.tool).is_none() { tr!("ui.cam_op_tool_none") } else { tr!("ui.cam_feeds_unavailable") }
+    if doc.manufacture.tool(&form.tool).is_none() { no_tool_word(form.strategy) } else { tr!("ui.cam_feeds_unavailable") }
 }
 
 /// A linked box, marked while it doesn't read. True while the keyboard is in it.

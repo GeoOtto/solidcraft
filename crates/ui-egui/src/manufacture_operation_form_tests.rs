@@ -31,6 +31,15 @@ fn end_mill() -> Value {
     })
 }
 
+/// Picks [`job`]'s end mill in a form that started with no tool: a new Drill, Thread Mill or Chamfer
+/// doesn't take one by itself.
+pub(crate) fn end_mill_picked(app: &SolveApp, form: &mut OperationForm) {
+    if form.tool.is_empty() {
+        let tool = app.session.doc.manufacture.tool("em10").cloned().expect("the job's end mill");
+        form.take_tool(&app.session.doc, &tool);
+    }
+}
+
 /// A 40 x 30 x 20 mm block named Part with an 8 mm hole through it, one tool, and one setup with
 /// stock 1 mm over the top: the app and the setup's id.
 pub(crate) fn job() -> (SolveApp, String) {
@@ -234,6 +243,7 @@ fn every_strategy_makes_an_operation_the_program_takes() {
             continue; // needs a probe: its own test
         }
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        end_mill_picked(&app, &mut form);
         form.bottom = "15 mm".into();
         form.text = "OP 20".into();
         form.geometry = match choice.geometry() {
@@ -1758,6 +1768,7 @@ fn a_chamfer_saved_before_width_meant_past_the_model_keeps_it_until_width_is_cha
     let (mut app, setup) = job();
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    end_mill_picked(&app, &mut form);
     click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9);
     live_pick(&mut app, &mut form, false);
     assert!(!form.geometry.is_empty(), "{:?}", form.note);
@@ -2200,6 +2211,7 @@ fn a_thread_mill_takes_the_thread_named_on_the_print_or_a_typed_pitch() {
     let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
     let holes = refs_from_selection(&wcs(&app, &st, &setup), &all, Geometry::Holes).refs;
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::ThreadMill);
+    end_mill_picked(&app, &mut form);
     form.geometry = holes.clone();
 
     // The catalogue lists hole sizes by series; a size fills the thread.
@@ -3470,7 +3482,47 @@ fn tools_suited_to_the_operation_come_first_and_a_new_operation_starts_on_one() 
     let drill = tools_for(&m, "", StrategyChoice::Drill).0;
     let away = [drill[0], suited[0]];
     assert_eq!(starting_tool(StrategyChoice::Contour, &[], &away).map(|t| t.id.as_str()), Some("em10"));
-    assert_eq!(starting_tool(StrategyChoice::Contour, &[], &others).map(|t| t.id.as_str()), Some("dr6"), "nothing else in the job");
+    assert_eq!(starting_tool(StrategyChoice::Contour, &[], &others).map(|t| t.id.as_str()), None, "a drill cuts no contour");
+}
+
+/// New Toolpath picks its type after the form has opened on Face: the tool is the type's own then,
+/// not the face mill Face started on, and with no drill in the job a Drill asks for one.
+#[test]
+fn a_type_picked_first_starts_on_a_tool_of_its_own() {
+    use crate::manufacture_operation_layout::no_tool_word;
+    let (mut app, setup) = job();
+    let tool = |id: &str, number: u32, kind: &str| {
+        let mut t = end_mill();
+        (t["id"], t["number"], t["kind"], t["diameter"]) = (json!(id), json!(number), json!(kind), json!(50.8));
+        t["tip_angle"] = if kind == "drill" { json!(2.0) } else { Value::Null };
+        t
+    };
+    let form_for = |app: &mut SolveApp, first: StrategyChoice, then: StrategyChoice, fresh: bool| {
+        let p = program(app);
+        let doc = &app.session.doc;
+        let mut form = OperationForm::new(doc, &p, &setup, first);
+        form.take_tool(doc, program_of(&p).tool("fm2").expect("the face mill"));
+        form.follow_values(doc, false);
+        let was = program_of(&p).tool(&form.tool).cloned();
+        form.switch_strategy(doc, was.as_ref(), then);
+        form.tool_for_type(doc, &p, fresh);
+        form.follow_values(doc, false);
+        form
+    };
+    run(&mut app, "cam.tools.add", json!({"tools": [tool("fm2", 1, "face_mill")]}));
+    assert_eq!(form_for(&mut app, StrategyChoice::Face, StrategyChoice::Contour, true).tool, "em10", "an end mill's work");
+    assert_eq!(form_for(&mut app, StrategyChoice::Face, StrategyChoice::Contour, false).tool, "fm2", "changed later: the tool stays");
+    for fresh in [true, false] {
+        let form = form_for(&mut app, StrategyChoice::Face, StrategyChoice::Drill, fresh);
+        assert_eq!((form.tool.as_str(), form.spindle_rpm.as_str()), ("", ""));
+        assert_eq!((form.hole_from.as_str(), form.hole_to.as_str()), ("", ""), "no hole size from a face mill");
+        assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_tool"));
+    }
+    assert_ne!(no_tool_word(StrategyChoice::Drill), no_tool_word(StrategyChoice::Contour));
+    run(&mut app, "cam.tools.add", json!({"tools": [tool("dr", 9, "drill")]}));
+    for fresh in [true, false] {
+        assert_eq!(form_for(&mut app, StrategyChoice::Face, StrategyChoice::Drill, fresh).tool, "dr");
+    }
 }
 
 /// A saved Drill opened again has its holes' sizes, and a face left selected in the view is no click
@@ -3481,6 +3533,7 @@ fn a_saved_drill_opened_again_has_its_holes_and_their_sizes() {
         let (mut app, setup) = job();
         let p = program(&mut app);
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+        end_mill_picked(&app, &mut form);
         let holes = all_holes(&mut app, &form);
         form.geometry = vec![holes[0].0.clone()];
         measure(&mut app, &mut form);
@@ -4397,6 +4450,7 @@ fn a_new_chamfer_leads_on_and_off_and_a_saved_one_keeps_what_it_had() {
     let (mut app, setup) = job();
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    end_mill_picked(&app, &mut form);
     click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9);
     live_pick(&mut app, &mut form, false);
     let leads = form.kind(&app.session.doc).unwrap()["leads"].clone();
