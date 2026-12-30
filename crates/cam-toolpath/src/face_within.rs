@@ -24,11 +24,15 @@ const CHORD: f64 = 0.02;
 pub(crate) const DOWN_BESIDE: &str = "Stock stands beside the picked outline here, so the tool comes down on it. A face mill can't do that: pick a wider outline, or cut that stock away first";
 
 /// Said in red where a pass running on past the picked outline cuts into the part beside it.
-const INTO_WALL: &str =
+pub(crate) const INTO_WALL: &str =
     "stands higher than the picked face here, and the passes run past the outline into it. Use 2D Pocket or 2D Adaptive for a floor beside a wall";
 
-/// Where `moves` cut deepest into `walls`, what of the picked bodies stands over the face.
-pub(crate) fn into_walls(moves: &[Move], walls: &[OwnSection], tool: &Tool, stop: Stop) -> Result<Option<Finding>, ToolpathError> {
+/// Said in red where a contour round picked faces goes down into the part beside them.
+pub(crate) const INTO_BELOW: &str =
+    "reaches out past the picked faces here, over the Bottom, and the passes cut into it. Set Bottom to where the walls under those faces end";
+
+/// Where `moves` cut deepest into `walls`, what of the picked bodies stands over the cut, and `said` of it.
+pub(crate) fn into_walls(moves: &[Move], walls: &[OwnSection], said: &str, tool: &Tool, stop: Stop) -> Result<Option<Finding>, ToolpathError> {
     let mut deepest: Option<(f64, Finding)> = None;
     for s in walls {
         stop.check()?;
@@ -53,7 +57,7 @@ pub(crate) fn into_walls(moves: &[Move], walls: &[OwnSection], tool: &Tool, stop
                 None => continue,
             };
             if into > PART_TOUCH && deepest.as_ref().is_none_or(|(had, _)| into > *had) {
-                let kind = FindingKind::PartNotKept { body: s.name.clone(), why: format!("{} {INTO_WALL}", s.name) };
+                let kind = FindingKind::PartNotKept { body: s.name.clone(), why: format!("{} {said}", s.name) };
                 deepest = Some((into, Finding { at: [at.x, at.y, z], kind }));
             }
         }

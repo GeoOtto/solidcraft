@@ -4107,7 +4107,7 @@ fn geometry_of(
                 }
             }
         }
-        Strategy::Contour2d { silhouette: Some(around), .. } => {
+        Strategy::Contour2d { silhouette: Some(around), passes, .. } => {
             let seen = super::manufacture_silhouette::seen(st, bodies, around, frame, stop)?;
             // Faces picked on a part: what of it stands over the lowest of them is kept off, as over
             // picked edges. Whole bodies are inside their own outline at every height.
@@ -4115,6 +4115,18 @@ fn geometry_of(
                 let (own, not_kept) = own_part(st, frame, tool, &seen.bodies, &seen.z[..1], false);
                 g.own_part = own;
                 findings.extend(not_kept);
+                // Beside them the part may reach out lower down: cut where the bottom is under that, and said.
+                let bottom = solidcraft_cam_toolpath::lowest_cut(passes);
+                for b in seen.bodies.iter().filter(|_| bottom < seen.z[0] - THIN_SLAB).filter_map(|name| st.body(name)) {
+                    match standing_over(frame, b, bottom, tool.round_end()) {
+                        Ok((sections, _)) => g.under_picks.extend(sections.into_iter().filter(|s| s.bottom < seen.z[0] - THIN_SLAB)),
+                        Err(e) => {
+                            let name = &b.name;
+                            let why = format!("{name} could not be read under the picked faces ({e}): check in Simulate that none of it is cut");
+                            findings.push(Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: b.name.clone(), why } });
+                        }
+                    }
+                }
             }
             g.top = Some(seen.z[1]);
             g.region_tops = vec![seen.z[1]; seen.regions.len()];

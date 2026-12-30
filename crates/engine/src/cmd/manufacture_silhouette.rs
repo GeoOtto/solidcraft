@@ -760,4 +760,23 @@ mod tests {
         near(y1, 45.0, 1e-3);
         assert!(!said.contains("part_blocked") && !said.contains("not_made"), "{said}");
     }
+
+    /// A block with a shelf lower down beside it, its top picked: where the bottom is under that
+    /// shelf the pass round the top goes through it, and says so.
+    #[test]
+    fn a_bottom_under_a_shelf_beside_the_picked_faces_is_cut_and_said() {
+        let (mut s, setup) = plate();
+        run(&mut s, "solid.box", json!({"length": 20, "width": 12, "height": 6, "corner": [20, -12, 0], "operation": "join", "targets": ["Part"]}));
+        let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
+        for (bottom, over) in [(6.0, 0), (5.0, 1), (0.0, 1)] {
+            let around = json!({"what": "faces", "faces": [top]});
+            let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [], "side": "outside", "silhouette": around, "passes": passes(21.0, bottom)});
+            let op = add_op(&mut s, &setup, kind);
+            let said = run(&mut s, "cam.operation.generate", json!({"operation": op})).to_string();
+            assert_eq!(said.matches("reaches out past the picked faces").count(), over, "{bottom}: {said}");
+            assert!(!said.contains("part_blocked"), "{bottom}: {said}");
+            let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+            near(low, bottom, 1e-9);
+        }
+    }
 }
