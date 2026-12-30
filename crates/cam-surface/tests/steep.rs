@@ -2000,3 +2000,90 @@ fn no_pass_is_kept_past_a_sharp_edge_for_the_floor_under_it() {
     let idle: f64 = densely(&plan.moves).windows(2).filter(|w| rolls(w[0]) && rolls(w[1])).map(|w| (w[1][0] - w[0][0]).abs()).sum();
     assert!(idle < 1.0, "{idle} mm rolling over the edge");
 }
+
+/// By the foot of a step so low that the ball comes down on the ledge under it while still touching the
+/// step's edge, the pass there stays: the ledge is cut from it, and the next one stands too far out.
+#[test]
+fn the_pass_at_the_foot_of_a_low_step_stays() {
+    let line = [[-60.0, 0.0], [0.3475, 0.0], [0.3475, -1.0], [5.3475, -1.0], [5.3475, -20.0], [60.0, -20.0]];
+    let faces = line.windows(2).flat_map(|w| {
+        let [a, b] = [w[0], w[1]];
+        let (p, q, r, s) = ([60.0, a[0], a[1]], [-60.0, a[0], a[1]], [60.0, b[0], b[1]], [-60.0, b[0], b[1]]);
+        [([p, r, q], 0usize), ([q, r, s], 0)]
+    });
+    let part = solidcraft_cam_surface::facets::Facets::new(faces, 0.125 * TOL).unwrap();
+    let s = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: 1.27,
+        stepover: 1.27,
+        overlap: 0.635,
+        shallow_angle: 0.0,
+        floor: -30.0,
+        tolerance: 0.00508,
+        link_z: 45.0,
+        edge_band: Some(EdgeBand { width: 0.15, tool_diameter: 12.7 }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &ball(12.7), &square(25.0), &s, Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(gap), "{:?}", plan.findings);
+    let at_the_foot = |w: &[[f64; 3]]| w.iter().all(|p| (3.2..4.4).contains(&(p[1] - 0.3475)) && p[2] < 0.0);
+    let cut: f64 = densely(&plan.moves).windows(2).filter(|w| at_the_foot(w)).map(|w| (w[1][0] - w[0][0]).abs()).sum();
+    assert!(cut > 49.0, "{cut} mm of pass along the foot of the step");
+}
+
+/// A block's face down to a sharp edge at `o` across the rows, falling to it by `slope`, over a ledge
+/// and a deep drop, all of it climbing along the edge by `climb`; rows .762 apart along the edge.
+fn along_a_ledge(o: f64, slope: f64, climb: f64, [deep, wide]: [f64; 2]) -> solidcraft_cam_surface::parallel::Planned {
+    let line = [[-60.0, 60.0 * slope], [o, -o * slope], [o, -o * slope - deep], [o + wide, -o * slope - deep], [o + wide, -20.0], [60.0, -20.0]];
+    let at = |u: f64, v: f64, z: f64| [-v, u, z + climb * v];
+    let faces = line.windows(2).flat_map(|w| {
+        let [a, b] = [w[0], w[1]];
+        let (p, q, r, s) = (at(a[0], -60.0, a[1]), at(a[0], 60.0, a[1]), at(b[0], -60.0, b[1]), at(b[0], 60.0, b[1]));
+        [([p, r, q], 0usize), ([q, r, s], 0)]
+    });
+    let part = solidcraft_cam_surface::facets::Facets::new(faces, 0.125 * TOL).unwrap();
+    let s = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepover: 0.762,
+        shallow_angle: 0.0,
+        floor: -30.0,
+        link_z: 45.0,
+        edge_band: Some(EdgeBand { width: 0.15, tool_diameter: 12.7 }),
+        ..settings()
+    };
+    steep_shallow(&part, &ball(12.7), &square(25.0), &s, Stop::NEVER).unwrap()
+}
+
+/// The strip just past a sharp edge, where the ball already rolls but by too little to tell: with the
+/// pass there left out as more than half a stepover past the edge, the one on the face is near
+/// enough, and no gap is named. It was, all along the edge.
+#[test]
+fn no_gap_is_named_just_past_a_sharp_edge() {
+    for (o, slope, ledge) in [(0.2205, 0.0, [6.2, 5.0]), (0.3475, 0.1, [6.2, 5.0]), (0.2205, 0.0, [18.0, 1.5])] {
+        let plan = along_a_ledge(o, slope, 0.0, ledge);
+        assert_eq!(plan.findings.iter().filter(|f| gap(f)).count(), 0, "edge at {o}, slope {slope}: {:?}", plan.findings.first());
+    }
+}
+
+/// The pass just past a sharp edge stays where the edge climbs along the pass too: the ball touches
+/// it ahead of the tip, and the pass read as one across the edge and was left out.
+#[test]
+fn a_pass_just_past_a_sharp_edge_that_climbs_stays() {
+    // Climbing, falling and level along the pass.
+    for (o, slope, climb) in [(0.1, -0.1, 0.04), (0.1, -0.1, -0.04), (0.1, -0.1, 0.0), (0.4, 0.0, 0.05), (0.4, 0.1, -0.08)] {
+        let plan = along_a_ledge(o, slope, climb, [6.2, 5.0]);
+        assert_eq!(plan.findings.iter().filter(|f| gap(f)).count(), 0, "edge at {o}, climb {climb}: {:?}", plan.findings.first());
+        // Cut along its whole length by a pass no more than half a stepover from where the ball, its touch up
+        // the slope from its tip, comes to the edge.
+        let to = o + 6.35 * slope / (1.0 + slope * slope + climb * climb).sqrt();
+        let mut cut = [false; 40];
+        for w in densely(&plan.moves).windows(2) {
+            let near = |p: [f64; 3]| (p[1] - to).abs() <= 0.381 + 0.02 && p[2] < climb * -p[0] + 0.1;
+            let i = w[0][0] + 20.0;
+            if near(w[0]) && near(w[1]) && (0.0..40.0).contains(&i) {
+                cut[i as usize] = true;
+            }
+        }
+        assert!(cut.iter().all(|c| *c), "edge at {o}, climb {climb}: {cut:?}");
+    }
+}

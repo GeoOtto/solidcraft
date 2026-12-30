@@ -2556,7 +2556,10 @@ fn shallow_passes(
                 // Where the tool only rolls over a sharp outside edge it cuts nothing, so the
                 // passes leave it on purpose: not a gap.
                 let rolls = match roll {
-                    Some(r) if d.z.is_some() => r.rolls(part, stack, tip, stop)?,
+                    Some(r) if d.z.is_some() => {
+                        r.rolls(part, stack, tip, stop)?
+                            || r.cut_from_beside(part, stack, tip, &|p, less| all.near(p, reach - less, &|_| false).is_finite(), stop)?
+                    }
                     _ => false,
                 };
                 if rolls {
@@ -2890,27 +2893,87 @@ impl Roll {
         stop: Stop,
     ) -> Result<bool, SurfaceError> {
         let Some(q) = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?.at else { return Ok(false) };
-        let to = [q[0] - tip[0], q[1] - tip[1]];
+        let Some(e) = self.edge_run(part, stack, tip, q, stop)? else { return Ok(false) };
         let run = [along[1][0] - along[0][0], along[1][1] - along[0][1]];
-        let (l, r) = (to[0].det_hypot(to[1]), run[0].det_hypot(run[1]));
         // Across the edge rather than along it: the passes beside it reach the edge themselves.
-        if !(l > 0.0 && r > 0.0) || (to[0] * run[0] + to[1] * run[1]).abs() > ALONG_EDGE * l * r {
+        if (e[0] * run[0] + e[1] * run[1]).abs() <= ALONG_EDGE * run[0].det_hypot(run[1]) {
             return Ok(false);
         }
-        // As far as the touch may stand from where it is.
-        let slack = (2.0 * self.corner * self.touch_tol).sqrt();
-        for way in [beside, -beside] {
-            let at = [tip[0] + way * to[0] / l, tip[1] + way * to[1] / l];
+        // Over by the touch's own slack more, or a pass a hair within reach of the face would go too.
+        let slack = self.slack();
+        for way in [beside, -beside, beside + slack, -beside - slack] {
+            let at = [tip[0] - way * e[1], tip[1] + way * e[0]];
             let t = part.drop_touching(stack, at[0], at[1], self.touch_tol, stop)?;
+            // The face stands no lower than the pass is moved over; or, by the foot of a low step, the tool
+            // all but stands on the lower one already.
+            let near = |p: [f64; 3], z: f64| if way.abs() > beside { (p[2] - q[2]).abs() <= way.abs() } else { tip[2] - z <= beside };
             if let Some(z) = t.drop.z
-                && tip[2] - z <= beside
-                && t.at.is_some_and(|p| (p[0] - q[0]).det_hypot(p[1] - q[1]) > slack)
+                && t.at.is_some_and(|p| near(p, z) && (p[0] - q[0]).det_hypot(p[1] - q[1]) > slack)
                 && self.meets([at[0], at[1], z], &t).is_some_and(|m| !m.edge)
             {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// Whether what the tool touches from `tip` is cut from a place beside it: the tool stands just past
+    /// a sharp edge, by too little to read as a roll over it, or on a tight outside bend. There the touch
+    /// moves less than the tool does, and the ridge goes by the touches. `near`: whether a pass runs by a
+    /// place within the reach less so much.
+    fn cut_from_beside(
+        &self,
+        part: &dyn Surface,
+        stack: &Stack,
+        tip: [f64; 3],
+        near: &dyn Fn([f64; 2], f64) -> bool,
+        stop: Stop,
+    ) -> Result<bool, SurfaceError> {
+        let Some(q) = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?.at else { return Ok(false) };
+        let Some(e) = self.edge_run(part, stack, tip, q, stop)? else { return Ok(false) };
+        // As far as the tool can stand past an edge that still reads as a face.
+        let over = self.corner * (1.0 - self.cos * self.cos).max(0.0).sqrt();
+        for way in [over, -over] {
+            let at = [tip[0] - way * e[1], tip[1] + way * e[0]];
+            let Some(p) = part.drop_touching(stack, at[0], at[1], self.touch_tol, stop)?.at else { continue };
+            let moved = (p[0] - q[0]).det_hypot(p[1] - q[1]);
+            if near(at, (moved - self.slack()).max(0.0)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Which way the edge touched at `q` from `tip` runs, seen from above: moved a little any way, the tool
+    /// takes its touch along the edge only. (The way to the touch doesn't tell it: on an edge that climbs,
+    /// the touch lies ahead along it.) On a face it's the way the touch moves most.
+    fn edge_run(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], q: [f64; 3], stop: Stop) -> Result<Option<[f64; 2]>, SurfaceError> {
+        let step = 2.0 * self.slack();
+        let mut most: Option<(f64, [f64; 2])> = None;
+        for by in [[step, 0.0], [0.0, step]] {
+            // By a corner one way goes over to the other edge, far off: the way that stays on this one counts.
+            let mut least: Option<(f64, [f64; 2])> = None;
+            for by in [by, [-by[0], -by[1]]] {
+                let Some(p) = part.drop_touching(stack, tip[0] + by[0], tip[1] + by[1], self.touch_tol, stop)?.at else { continue };
+                let to = [p[0] - q[0], p[1] - q[1]];
+                let l = to[0].det_hypot(to[1]);
+                if least.is_none_or(|(m, _)| l < m) {
+                    least = Some((l, to));
+                }
+            }
+            if let Some((l, to)) = least
+                && l > 0.0
+                && most.is_none_or(|(m, _)| l > m)
+            {
+                most = Some((l, [to[0] / l, to[1] / l]));
+            }
+        }
+        Ok(most.map(|(_, e)| e))
+    }
+
+    /// How far the touch may stand from where the tool really touches (mm).
+    fn slack(&self) -> f64 {
+        (2.0 * self.corner * self.touch_tol).sqrt()
     }
 
     /// What the tool, let down over `tip` to the touch `t`, rests on. `None`: it can't be told.
@@ -3325,6 +3388,57 @@ mod tests {
         }
         let rim = [[4.343, 10.0, 13.5], [4.343, 0.0, 13.5]];
         assert!(roll.rolls_on(&part, &stack, &rim, 1, Stop::NEVER).unwrap(), "the top rim");
+    }
+
+    /// Near a pocket's corner the edge the tool touches is told from the other one beside it.
+    #[test]
+    fn the_edge_touched_by_a_pockets_corner_runs_its_own_way() {
+        // Level at Z 0 but for a pocket from X 0 and Y 0 on.
+        let flat = |a: [f64; 2], b: [f64; 2]| {
+            let (p, q, r, s) = ([a[0], a[1], 0.0], [b[0], a[1], 0.0], [b[0], b[1], 0.0], [a[0], b[1], 0.0]);
+            [([p, q, r], 0usize), ([p, r, s], 0)]
+        };
+        let faces = flat([-40.0, -40.0], [40.0, 0.0]).into_iter().chain(flat([-40.0, 0.0], [0.0, 40.0]));
+        let part = crate::facets::Facets::new(faces, 1e-3).unwrap();
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 3.0, slope: 0.0, radius: 3.0, part: Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: vec![] };
+        let roll = Roll::of(&stack, 0.05).unwrap();
+        for (x, y, runs) in [(2.188, 2.0, [1.0, 0.0]), (2.0, 2.188, [0.0, 1.0]), (2.8, 2.0, [1.0, 0.0]), (9.0, 2.0, [1.0, 0.0])] {
+            let t = part.drop_touching(&stack, x, y, roll.touch_tol, Stop::NEVER).unwrap();
+            let e = roll.edge_run(&part, &stack, [x, y, t.drop.z.unwrap()], t.at.unwrap(), Stop::NEVER).unwrap().unwrap();
+            assert!((e[0] * runs[0] + e[1] * runs[1]).abs() > 0.99, "at {x} {y}: {e:?}");
+        }
+    }
+
+    /// Just past a sharp edge the ground is cut from the face beside it; out on the open face it is not.
+    #[test]
+    fn a_place_past_a_sharp_edge_is_cut_from_beside_and_one_on_a_face_is_not() {
+        // A face that falls to the edge at X 0 and climbs along it, over a deep drop.
+        let at = |x: f64, y: f64, z: f64| [x, y, z + 0.1 * y];
+        let side = [[-40.0, 4.0], [0.0, 0.0], [0.0, -20.0], [40.0, -20.0]];
+        let faces = side.windows(2).flat_map(|w| {
+            let (p, q, r, s) = (at(w[0][0], -40.0, w[0][1]), at(w[0][0], 40.0, w[0][1]), at(w[1][0], -40.0, w[1][1]), at(w[1][0], 40.0, w[1][1]));
+            [([p, r, q], 0usize), ([q, r, s], 0)]
+        });
+        let part = crate::facets::Facets::new(faces, 1e-3).unwrap();
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 6.0, slope: 0.0, radius: 6.0, part: Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: vec![] };
+        let roll = Roll::of(&stack, 0.005).unwrap();
+        // The touch, up the slope from the tip, comes to the edge when the tip is here.
+        let edge = 6.0 * 0.1 / (1.0f64 + 0.01 + 0.01).sqrt();
+        // One pass, `off` before the edge; whether the place at `x` is cut by it, .4 being its reach.
+        let cut = |x: f64, off: f64| {
+            let z = part.drop(&stack, x, 0.0, 1e-4, Stop::NEVER).unwrap().z.unwrap();
+            roll.cut_from_beside(&part, &stack, [x, 0.0, z], &|p, less| (p[0] - (edge - off)).abs() <= 0.4 - less, Stop::NEVER).unwrap()
+        };
+        assert!(cut(edge + 0.35, 0.3), "past the edge");
+        assert!(!cut(edge + 0.35, 0.9), "the face before the edge has no pass near enough");
+        assert!(!cut(-10.0, edge + 9.0), "out on the face");
+        let on = [edge + 0.55, 0.0, part.drop(&stack, edge + 0.55, 0.0, 1e-4, Stop::NEVER).unwrap().z.unwrap()];
+        let keeps = |along: [f64; 3], beside: f64| roll.finishes_edge(&part, &stack, on, [on, along], beside, Stop::NEVER).unwrap();
+        assert!(keeps([on[0], 1.0, on[2]], 0.6), "a pass along an edge that climbs");
+        assert!(!keeps([on[0], 1.0, on[2]], 0.4), "too far past it");
+        assert!(!keeps([on[0] + 1.0, 0.0, on[2]], 0.6), "a pass across it");
     }
 
     /// Only what lies between two passes comes back, joined to what was kept.

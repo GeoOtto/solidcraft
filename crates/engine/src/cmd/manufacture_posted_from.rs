@@ -51,7 +51,7 @@ mod what {
 /// have gouged, crashed or left stock. Whoever makes such a fix adds a name here for every kind it
 /// touches, and never takes one away. A program posted from a toolpath without one says so.
 const FIXES: &[(&str, &[&str])] = &[
-    ("steep_shallow3d", &["last_pass_at_a_sharp_edge"]),
+    ("steep_shallow3d", &["last_pass_at_a_sharp_edge", "and_at_one_that_climbs"]),
     ("adaptive3d", &["comes_in_past_the_holder"]),
     // A side, corner or angle of a changed stock was probed where it had been cut away.
     ("probe", &["side_of_a_changed_stock"]),
