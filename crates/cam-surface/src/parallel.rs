@@ -54,6 +54,9 @@ pub struct Parallel {
 pub struct Planned {
     pub moves: Vec<Move>,
     pub findings: Vec<Finding>,
+    /// How far apart in height (mm) contours down a wall were made, and where the first cuts. `None`
+    /// where none were.
+    pub stepped: Option<(f64, [f64; 3])>,
 }
 
 const AXIS: [f64; 3] = [0.0, 0.0, 1.0];

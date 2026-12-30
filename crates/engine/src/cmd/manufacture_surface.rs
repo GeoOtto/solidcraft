@@ -887,6 +887,8 @@ fn make_3d(
             let got = if shallow { steep::steep_shallow(part, &stack, &region, &s, stop) } else { steep::contours(part, &stack, &region, &s, stop) }
                 .map_err(|e| e.to_string())?;
             let mut findings = got.findings;
+            // By how far apart the contours came out, never more than the stepdown.
+            findings.extend(got.stepped.and_then(|(apart, at)| rough3d::past_flutes(tool, apart).map(|kind| Finding { at, kind })));
             // A scallop height the tool can't space by exactly (a flat end mill, or a ridge as
             // tall as the round end) is named at the first cut.
             if warn && let Some(m) = got.moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid)) {

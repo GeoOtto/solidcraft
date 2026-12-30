@@ -2654,29 +2654,32 @@ fn a_3d_adaptive_stays_out_of_a_loop_inside_its_boundary() {
     assert!(lengths[0] > 0 && lengths[1..] == [0, 0], "{lengths:?}");
 }
 
-/// A stepdown deeper than the flutes is one red line in 3D Adaptive, whatever the tool's shape, and one
-/// as deep as they are none.
+/// A stepdown deeper than the flutes is one red line where the tool steps down a wall, whatever its
+/// shape, and one as deep as they are none.
 #[test]
-fn a_3d_adaptive_stepping_down_past_the_flutes_says_so_in_red() {
-    let (mut s, setup) = boss();
-    let mut kind = adaptive(json!([]));
-    kind["passes"]["stepdown"] = json!(8.0);
-    let op = add_op(&mut s, &setup, kind);
-    let mut said = |flutes: f64, corner: f64| {
-        let tool = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0];
-        (tool.flute_length, tool.corner_radius) = (flutes, corner);
-        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
-        assert!(!t.moves.is_empty());
-        let deep = |f: &solidcraft_doc::manufacture::model::Finding| match f.kind {
-            FindingKind::DeeperThanFlutes { cut, flutes } => Some([cut, flutes]),
-            _ => None,
-        };
-        t.findings.iter().filter_map(deep).collect::<Vec<_>>()
+fn stepping_down_past_the_flutes_is_said_in_red_in_3d() {
+    let deep = |f: &solidcraft_doc::manufacture::model::Finding| match f.kind {
+        FindingKind::DeeperThanFlutes { cut, flutes } => Some([cut, flutes]),
+        _ => None,
     };
-    let deepest = said(4.0, 0.0);
-    assert!(matches!(deepest[..], [[cut, 4.0]] if cut > 4.1 && cut <= 8.0 + 1e-6), "{deepest:?}");
-    assert_eq!(said(4.0, 1.0), deepest);
-    assert_eq!(said(deepest[0][0], 0.0), Vec::<[f64; 2]>::new());
+    let mut contour = steep_shallow();
+    contour["strategy"] = json!("contour3d");
+    for mut kind in [adaptive(json!([])), contour, steep_shallow()] {
+        let (mut s, setup) = boss();
+        kind["passes"]["stepdown"] = json!(8.0);
+        let op = add_op(&mut s, &setup, kind.clone());
+        let mut said = |flutes: f64, corner: f64| {
+            let tool = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0];
+            (tool.flute_length, tool.corner_radius) = (flutes, corner);
+            let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+            assert!(!t.moves.is_empty());
+            t.findings.iter().filter_map(deep).collect::<Vec<_>>()
+        };
+        let deepest = said(4.0, 0.0);
+        assert!(matches!(deepest[..], [[cut, 4.0]] if cut > 4.1 && cut <= 8.0 + 1e-6), "{kind}: {deepest:?}");
+        assert!(matches!(said(4.0, 1.0)[..], [[cut, 4.0]] if cut > 4.1 && cut <= 8.0 + 1e-6), "{kind}");
+        assert_eq!(said(deepest[0][0], 0.0), Vec::<[f64; 2]>::new(), "{kind}");
+    }
 }
 
 /// A drawn boundary by the contact point: the boss's sides are cut where the tool touches them

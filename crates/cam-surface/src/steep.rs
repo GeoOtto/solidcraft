@@ -298,7 +298,10 @@ fn plan(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepSh
     // Slopes asked for all on one side of the split leave the other kind nothing to cut.
     let [flattest, steepest] = part.touched_slopes().unwrap_or([0.0, std::f64::consts::FRAC_PI_2]);
     if steepest > s.slope {
-        steep_passes(part, stack, region, &sp, s, !shallow, link_z, &mut out, &mut at, stop)?;
+        let before = out.moves.len();
+        let apart = steep_passes(part, stack, region, &sp, s, !shallow, link_z, &mut out, &mut at, stop)?;
+        let first = out.moves.iter().skip(before).find(|m| m.kind != MoveKind::Rapid);
+        out.stepped = apart.zip(first.map(|m| m.to));
     }
     clock.lap("steep contours, all");
     named(&mut out, from, "Steep contours");
@@ -1223,6 +1226,7 @@ fn normals(lp: &[[f64; 2]]) -> Vec<[f64; 2]> {
         .collect()
 }
 
+/// Says how far apart in height the contours are, where there are any.
 #[allow(clippy::too_many_arguments)]
 fn steep_passes(
     part: &dyn Surface,
@@ -1235,12 +1239,12 @@ fn steep_passes(
     out: &mut Planned,
     at: &mut Option<[f64; 3]>,
     stop: Stop,
-) -> Result<(), SurfaceError> {
-    let Some((zlo, zhi)) = sp.steep_z else { return Ok(()) };
+) -> Result<Option<f64>, SurfaceError> {
+    let Some((zlo, zhi)) = sp.steep_z else { return Ok(None) };
     let zhi = zhi.min(s.top);
     let zlo = zlo.max(s.floor);
     if !(zhi > zlo) {
-        return Ok(());
+        return Ok(None);
     }
     // Heights a stepdown apart at most, from one below the top (the top itself only touches an
     // edge) down to the bottom of the steep part.
@@ -1636,7 +1640,7 @@ fn steep_passes(
     keep_all(part, stack, region, s, link_z, groups, &[2.0 * room, 4.0 * resolve], true, out, at, stop)?;
     clock.lap("link and smooth");
     clock.report();
-    Ok(())
+    Ok(Some(dz))
 }
 
 /// How close (mm) two contours of one level or another run at least ([`SteepShallow::wall_left`] says more) for them to count as one
