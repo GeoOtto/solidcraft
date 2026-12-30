@@ -1205,6 +1205,30 @@ pub(crate) fn show_more(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFiel
 /// What the component a drawn stock is made in is called.
 const DRAWN_STOCK: &str = "Stock";
 
+/// The design's bodies that are only a saved setup's stock: no setup's part and no fixture.
+pub(crate) fn stock_only(app: &SolveApp) -> Vec<&str> {
+    use solidcraft_engine::doc::manufacture::model::Stock;
+    let setups = &app.session.doc.manufacture.setups;
+    let used = |b: &String| setups.iter().any(|s| s.part_bodies.contains(b) || s.fixture_bodies.contains(b));
+    let of = setups.iter().filter_map(|s| match &s.stock {
+        Stock::Body { body, also } => Some(std::iter::once(body).chain(also)),
+        _ => None,
+    });
+    of.flatten().filter(|b| !used(b)).map(String::as_str).collect()
+}
+
+/// The bodies the view leaves out in the Manufacture tab, because the setup's stock is drawn in
+/// their place: solid, they hide the part and take the clicks meant for it. They are back in the
+/// design's own tabs, and while a setup's form is on picked bodies for its stock.
+pub(crate) fn left_to_the_stock(app: &SolveApp) -> Vec<&str> {
+    use crate::manufacture_window::{Form, TAB};
+    let Some(w) = app.manufacture.as_ref().filter(|w| app.ui.tab == TAB && w.is_on(&app.session.document_id)) else { return Vec::new() };
+    if matches!(&w.form, Some(Form::Setup(f)) if matches!(f.stock.stock_type(), StockType::Body | StockType::Casting)) {
+        return Vec::new();
+    }
+    stock_only(app)
+}
+
 /// Draws the stock with the design's own tools (George, 2026-12-29): a new component for it is
 /// made, the design's tab opened and a sketch started. The setup form stays as it is behind the tab.
 pub(crate) fn draw_stock(app: &mut SolveApp, f: &mut StockFields) {

@@ -5085,6 +5085,9 @@ impl SolveApp {
     /// at 0% that the open dialog takes its source from is drawn so too.
     #[inline]
     pub(crate) fn display_opacity(&self, name: &str) -> f64 {
+        if manufacture_stock::left_to_the_stock(self).contains(&name) && !self.edits_source(name) {
+            return 0.0;
+        }
         if self.session.visibility.opacity.is_empty() || render_workspace::active(self) {
             return 1.0;
         }

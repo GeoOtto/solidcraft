@@ -206,3 +206,101 @@ fn a_stock_is_drawn_in_every_frame_of_a_pick_and_of_simulates_start() {
     }
     assert!(playback::draws_stock(&h.ctx) && of(&h).is_none());
 }
+
+/// Seen on the home PC, 2026-12-30: a stock drawn in the design stayed solid over the part after
+/// Save, so its edges couldn't be seen or picked. Once its setup is saved it is drawn like every
+/// other stock and takes no click; the body is back while its setup's form or the design is open.
+#[test]
+fn a_body_that_is_a_saved_setups_stock_is_drawn_as_stock_and_takes_no_click() {
+    use crate::manufacture_window::{TAB, tests::add_face, tests::wait_for};
+    use serde_json::json;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    // In a component of its own, as Draw the Stock makes it.
+    h.app.run("component.create", json!({"name": "Stock"})).unwrap();
+    h.app.run("solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Bar"})).unwrap();
+    h.app.run("component.activate", json!({"component": 0})).unwrap();
+    let bodies = crate::manufacture_window::design_bodies(&h.app);
+    let bar = bodies.iter().find(|b| *b != "Part").unwrap().clone();
+    let bar = bar.as_str();
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let cam = solidcraft_viewport::Camera { target: Vec3::new(20.0, 15.0, 20.0), ..Default::default() };
+    let proj = Proj { cam, vp: cam.view_proj(4.0 / 3.0, 400.0), rect, bounds: None };
+    let on_top = proj.to_screen(Vec3::new(20.0, 15.0, 20.0)).unwrap();
+    let clicked = |h: &Harness| match crate::viewport::pick_3d(&h.app, &proj, on_top).into_iter().next() {
+        Some(crate::viewport::Hit::Face { body, .. }) => body,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(clicked(&h), bar, "with no setup it is a body like any other");
+
+    let made = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock": {"kind": "body", "body": bar}})).unwrap();
+    let setup = made["setup"].as_str().unwrap().to_string();
+    h.frames(3);
+    assert!(!h.app.body_drawn(bar) && h.app.body_drawn("Part"));
+    assert!(h.app.session.body_visible(bar), "the design's own eye is left alone");
+    assert_eq!(clicked(&h), "Part");
+    // No toolpath yet: its uncut stock is the body itself, see-through, and goes with the tick box.
+    let stock = still(&h.app, &h.ctx).expect("the stock is drawn");
+    let top = stock.positions.iter().map(|p| p[2]).fold(f64::MIN, f64::max);
+    assert!((top - 30.0).abs() < 1e-6 && stock.edges.len() >= 12 && stock.triangles.len() == stock.normals.len());
+    assert!(Arc::ptr_eq(&stock, &still(&h.app, &h.ctx).unwrap()), "made once, not in every frame");
+    set_shown(&h.ctx, false);
+    assert!(still(&h.app, &h.ctx).is_none() && !h.app.body_drawn(bar));
+    set_shown(&h.ctx, true);
+
+    // Another setup's form, or a toolpath's, leaves it so; its own brings the body back to be picked.
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let stock_type = |h: &Harness| match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+        Some(crate::manufacture_window::Form::Setup(f)) => (f.stock.stock_type(), f.place.part.clone()),
+        _ => panic!("no setup form"),
+    };
+    let (kind, part) = stock_type(&h);
+    assert_ne!(kind, crate::manufacture_stock::StockType::Body);
+    assert_eq!(part, ["Part"], "the stock is not taken for the next setup's part");
+    assert!(!h.app.body_drawn(bar));
+    let program = crate::manufacture_window::program(&mut h.app);
+    let editing = crate::manufacture_window::edit_setup(&mut h.app, &program, &setup);
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.form = editing;
+    }
+    h.frames(2);
+    assert_eq!(stock_type(&h).0, crate::manufacture_stock::StockType::Body);
+    assert!(h.app.body_drawn(bar), "editing the stock brings it back");
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.form = None;
+    }
+    h.app.ui.tab = "MODEL".into();
+    assert!(h.app.body_drawn(bar), "the design's tab shows it");
+    h.app.ui.tab = TAB.into();
+
+    // With a toolpath it is the stock left after it, as for a box.
+    let tool = json!({"id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    add_face(&mut h, &setup, 20.5);
+    let op = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
+    wait_for(&mut h, "the toolpath's stock", &|h| still(&h.app, &h.ctx).is_some_and(|s| s.operation == op));
+    assert!(!h.app.body_drawn(bar));
+    assert_eq!(clicked(&h), "Part");
+}
+
+/// A body that is another setup's part is a part: it stays in the view.
+#[test]
+fn a_stock_that_is_also_a_part_stays_in_the_view() {
+    use serde_json::json;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app.run("solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Blank"})).unwrap();
+    h.app.ui.tab = crate::manufacture_window::TAB.into();
+    h.app.run("cam.setup.create", json!({"part_bodies": ["Blank"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap();
+    h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}})).unwrap();
+    h.frames(3);
+    assert!(h.app.body_drawn("Blank") && h.app.body_drawn("Part"));
+}

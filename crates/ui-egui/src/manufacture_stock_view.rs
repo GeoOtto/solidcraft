@@ -414,7 +414,12 @@ struct ScenePlan {
 thread_local! {
     /// The window thread's plan: the frame that prepares it builds the model scene on it.
     static SCENE_PLAN: std::cell::RefCell<Option<ScenePlan>> = const { std::cell::RefCell::new(None) };
+    /// The last [`uncut`] stock: the session, its design's revision and the bodies it is of.
+    static UNCUT: std::cell::RefCell<Option<(UncutKey, Arc<ShownStock>)>> = const { std::cell::RefCell::new(None) };
 }
+
+/// What an [`uncut`] stock is of: the session, its design's revision and the bodies.
+type UncutKey = (u64, u64, Vec<String>);
 
 /// The still stock to draw now: none with the Manufacture window closed, while the playback draws
 /// its own stock, as cut so far, or while an open setup form draws the stock being typed in. It
@@ -424,7 +429,64 @@ pub(crate) fn still(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStoc
     if crate::manufacture_playback_view::draws_stock(ctx) || crate::manufacture_setup::draws_stock(app) {
         return None;
     }
-    current(ctx)
+    if target(ctx).is_some() { current(ctx) } else { uncut(app, ctx) }
+}
+
+/// The body a setup with no toolpath yet has for its stock, as a stock: the design's body itself
+/// is not drawn then ([`crate::manufacture_stock::left_to_the_stock`]). The picked setup's, else
+/// the program's last one's.
+fn uncut(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
+    use crate::manufacture_window::Pick;
+    let left = crate::manufacture_stock::left_to_the_stock(app);
+    if left.is_empty() || !shown(ctx) {
+        return None;
+    }
+    let setups = &app.session.doc.manufacture.setups;
+    let setup = match app.manufacture.as_ref().and_then(|w| w.pick.as_ref()) {
+        Some(Pick::Setup(id)) => setups.iter().find(|s| s.id == *id),
+        _ => setups.last(),
+    }?;
+    let mut bodies = setup.stock.bodies();
+    bodies.retain(|b| left.contains(&b.as_str()));
+    if bodies.is_empty() {
+        return None;
+    }
+    let key = (app.session.uid, app.session.work_revision(), bodies);
+    if let Some(kept) = UNCUT.with_borrow(|u| u.as_ref().filter(|(k, _)| *k == key).map(|(_, stock)| stock.clone())) {
+        return Some(kept);
+    }
+    let st = crate::open_meshing::shown_world(app);
+    let (mut positions, mut triangles, mut normals, mut edges) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for b in key.2.iter().filter_map(|name| st.body(name)) {
+        let m = b.mesh();
+        let from = u32::try_from(positions.len()).ok()?;
+        positions.extend(m.positions.iter().map(|p| [p.x, p.y, p.z]));
+        for t in m.triangle_indices() {
+            triangles.push(t.map(|k| k + from));
+            normals.push(t.map(|k| m.normals.get(k as usize).map_or([0.0; 3], |n| n.to_f32())));
+        }
+        for (_, line) in m.edges.iter().enumerate().filter(|(i, _)| m.shaded_edge_visible(*i)) {
+            edges.extend(line.windows(2).filter_map(|w| match w {
+                [a, b] => Some([[a.x, a.y, a.z], [b.x, b.y, b.z]]),
+                _ => None,
+            }));
+        }
+    }
+    if triangles.is_empty() {
+        return None;
+    }
+    let stock = Arc::new(ShownStock {
+        operation: String::new(),
+        positions: positions.into(),
+        triangles: triangles.into(),
+        normals: normals.into(),
+        struck: Arc::default(),
+        edges: edges.into(),
+        cell: 0.0,
+        notes: Vec::new(),
+    });
+    UNCUT.set(Some((key, stock.clone())));
+    Some(stock)
 }
 
 /// Works out which stock this frame's model scene draws ([`add_to_scene`]); call it before the

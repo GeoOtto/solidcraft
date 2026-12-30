@@ -2006,8 +2006,9 @@ fn at_display_key(key: u64, display: f64) -> u64 {
 }
 
 /// What a body's display opacity changes in the scenes and picks ([`SolveApp::display_opacity`]).
-fn display_opacity_key(app: &SolveApp) -> Option<&solidcraft_engine::doc::display_opacity::DisplayOpacity> {
-    Some(&*app.session.visibility.opacity).filter(|set| !set.is_empty() && !crate::render_workspace::active(app))
+fn display_opacity_key(app: &SolveApp) -> (Option<&solidcraft_engine::doc::display_opacity::DisplayOpacity>, Vec<&str>) {
+    let set = Some(&*app.session.visibility.opacity).filter(|set| !set.is_empty() && !crate::render_workspace::active(app));
+    (set, crate::manufacture_stock::left_to_the_stock(app))
 }
 
 /// Is the Frame Member dialog open with Ghost Frame Members ticked (#15705)?
