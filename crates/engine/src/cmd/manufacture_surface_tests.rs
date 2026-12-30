@@ -1320,3 +1320,29 @@ fn how_long_a_stop_takes() {
         at += v("STEP", 0.5);
     }
 }
+
+/// 3D Adaptive stays out of a loop drawn inside its boundary, whichever way round that loop runs.
+#[test]
+fn a_3d_adaptive_stays_out_of_a_loop_inside_its_boundary() {
+    let (mut s, setup) = boss();
+    let mut lengths = Vec::new();
+    for turned in [None, Some(false), Some(true)] {
+        let mut loops = vec![vec![[-3.0, -3.0], [43.0, -3.0], [43.0, 43.0], [-3.0, 43.0]]];
+        let mut inner = vec![[1.0, 12.0], [8.0, 12.0], [8.0, 28.0], [1.0, 28.0]];
+        if turned == Some(true) {
+            inner.reverse();
+        }
+        if turned.is_some() {
+            loops.push(inner);
+        }
+        let mut kind = adaptive(json!([]));
+        kind["boundary"] = json!({"boundary": "region", "loops": loops});
+        let op = add_op(&mut s, &setup, kind);
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let low = t.moves.iter().map(|m| m.to[2]).fold(f64::MAX, f64::min);
+        let cut = |m: &&solidcraft_doc::manufacture::model::Move| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < low + 0.01;
+        let within = t.moves.iter().filter(cut).filter(|m| m.to[0] > 1.1 && m.to[0] < 7.9 && m.to[1] > 12.1 && m.to[1] < 27.9).count();
+        lengths.push(within);
+    }
+    assert!(lengths[0] > 0 && lengths[1..] == [0, 0], "{lengths:?}");
+}
