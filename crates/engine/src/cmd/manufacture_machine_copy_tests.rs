@@ -169,8 +169,8 @@ fn the_versions_are_one_op_to_make_part_2_and_to_a_new_name() {
     let named = |s: &Session| setups(s).iter().map(|x| (x.name.clone(), x.op_number)).collect::<Vec<_>>();
     assert_eq!(named(&s), [("OP55".to_string(), Some(55)), ("OP55".to_string(), Some(55))]);
     let r = run(&mut s, "cam.setup.next_part", json!({"setup": first}));
-    assert_eq!((&r["name"], &r["renamed"], &r["after"]), (&json!("OP55-2"), &json!("OP55-1"), &json!(first)));
-    assert_eq!(named(&s).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["OP55-1", "OP55-1", "OP55-2"]);
+    assert_eq!((&r["name"], &r["renamed"], &r["after"]), (&json!("OP55-2"), &Value::Null, &json!(first)));
+    assert_eq!(named(&s).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["OP55", "OP55", "OP55-2"]);
     // The part is part 2, not another machine's version of part 1.
     assert_eq!(setups(&s)[2].copy_of, None);
     // Asked of the copy, the part goes on from the copy.

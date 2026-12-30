@@ -94,6 +94,8 @@ fn kept(dir: Option<&Path>, key: &str, draw: impl FnOnce() -> Option<Vec<u8>>) -
     // Not kept is only drawn again. Written beside and renamed, so no reader meets half of one.
     let beside = dir.join(format!("{name}.{}.tmp", std::process::id()));
     if std::fs::create_dir_all(dir).is_ok() {
+        // The browser has no folder to keep them in, and no sweep.
+        #[cfg(not(target_arch = "wasm32"))]
         crate::slicer_files::sweep(dir, SystemTime::now(), KEEP);
         if std::fs::write(&beside, &png).and_then(|()| std::fs::rename(&beside, &file)).is_err() {
             let _ = std::fs::remove_file(&beside);
