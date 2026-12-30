@@ -119,7 +119,8 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
     let piece = letter_of(setup);
     // The versions of one op for several machines share its name and number, each in a folder of its
     // own (George, 2026-12-27): the job counts one of them, the setup asked about before the others.
-    // Two that would post into one folder are both counted, so they are told apart.
+    // Two that would post into one folder are both counted, so they are told apart, and so is a version's
+    // program with another number than the counted ones have: another op could want that one.
     let folder = |x: &Setup| version_folder(m, x);
     let made = |x: &Setup| x.operations.iter().any(|o| !o.suppressed);
     let counted_already = |x: &Setup| {
@@ -127,10 +128,9 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
         let mine = x.id != setup.id && x.op_id() == setup.op_id() && folder(x) != folder(setup);
         mine || (x.op_id() != setup.op_id() && before.any(|y| folder(y) != folder(x)))
     };
-    let job: Vec<Named<'_>> = m
+    let mut job: Vec<Named<'_>> = m
         .setups
         .iter()
-        .filter(|x| !counted_already(x))
         .filter(|x| x.id == setup.id || (x.operations.iter().any(|o| !o.suppressed) && letter_of(x) == piece))
         .flat_map(|x| {
             // A setup with saved programs posts each of them; one with none posts as it stands. A try
@@ -155,6 +155,8 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
             Named { setup: x, program, name: Some(name), notes, standard }
         })
         .collect();
+    let counted: Vec<(&str, u32)> = job.iter().filter(|x| !counted_already(x.setup)).map(|x| (x.setup.op_id(), x.wanted())).collect();
+    job.retain(|x| !counted_already(x.setup) || !counted.contains(&(x.setup.op_id(), x.wanted())));
     let mut given = filing::job_numbers(&job.iter().map(|x| (x.wanted(), programs_of(m, x.setup, x.program))).collect::<Vec<_>>());
     let mut out = ProgramNames::default();
     let saved = program.and_then(|id| m.nc_programs.iter().find(|p| p.id == id));
@@ -226,18 +228,20 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
     };
     out.notes.extend(this.notes.iter().cloned());
     if asked.is_none() {
+        let (typed, wanted) = (this.program.and_then(|p| p.number), this.wanted());
         match &this.standard {
-            Err(why) => out.notes.push(format!("{why} (posted as {})", filing::o_word(number))),
-            Ok(n) if *n != number => out.notes.push(format!(
+            Err(why) if typed.is_none() => out.notes.push(format!("{why} (posted as {})", filing::o_word(number))),
+            _ if wanted != number => out.notes.push(format!(
                 "{} is already another setup's program number in this job, so {} is posted as {}",
-                filing::o_word(*n),
+                filing::o_word(wanted),
                 setup.name,
                 filing::o_word(number)
             )),
-            Ok(_) => {}
+            _ => {}
         }
     }
-    let same = |x: &&Named<'_>| !own(x) && x.name.as_ref().is_some_and(|n| n.is(name));
+    let version = |x: &Named<'_>| x.setup.op_id() == setup.op_id() && folder(x.setup) != folder(setup);
+    let same = |x: &&Named<'_>| !own(x) && !version(x) && x.name.as_ref().is_some_and(|n| n.is(name));
     if let Some(other) = job.iter().find(same) {
         let op = &name.op;
         out.alerts.push(format!(

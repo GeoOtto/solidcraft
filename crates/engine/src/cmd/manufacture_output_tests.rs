@@ -325,6 +325,17 @@ fn a_copy_of_an_op_for_another_machine_posts_in_a_folder_of_its_machine() {
     let r = run(&mut s, "cam.post", json!({"setup": "last"}));
     assert!(quiet(&r) && std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap().contains("O06001"), "{r}");
 
+    // A number typed for the second machine's is one more of the job's: the op that would have it gets
+    // another and says so, and the first machine's keeps its own.
+    run(&mut s, "cam.program.create", json!({"setup": second, "name": "", "number": 6001}));
+    let r = run(&mut s, "cam.post", json!({"setup": "last"}));
+    assert!(says(&r, "warnings", "O06001 is already another setup's"), "{r}");
+    assert!(!std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap().contains("O06001"), "{r}");
+    for (id, number) in [(&setup, "O05001"), (&second, "O06001")] {
+        let r = run(&mut s, "cam.post", json!({"setup": id}));
+        assert!(quiet(&r) && std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap().contains(number), "{r}");
+    }
+
     // A copy with no machine has no folder of its own: it would post over the first, and that is said.
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[1].machine = None;
     let r = run(&mut s, "cam.post", json!({"setup": setup}));
