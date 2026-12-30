@@ -1049,6 +1049,12 @@ fn folder_setting(value: &str) -> Option<std::path::PathBuf> {
     (!value.is_empty()).then(|| std::path::PathBuf::from(value))
 }
 
+/// `folder` with the system's own separators. Windows' file dialogs take no `K:/Parts` and would open
+/// in the folder last used, with nothing said.
+fn for_dialog(folder: &std::path::Path) -> std::path::PathBuf {
+    folder.components().collect()
+}
+
 /// The parent folder of a file, when it names one.
 fn parent_folder(file: &std::path::Path) -> Option<std::path::PathBuf> {
     file.parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf)
@@ -1168,7 +1174,7 @@ impl DialogFolder {
     /// The dialog, opening in the folder for its kind when there is one.
     fn start(&self, kind: DialogKind, dialog: rfd::AsyncFileDialog) -> rfd::AsyncFileDialog {
         match self.folder_for(kind, std::path::Path::is_dir) {
-            Some(folder) => dialog.set_directory(folder),
+            Some(folder) => dialog.set_directory(for_dialog(&folder)),
             None => dialog,
         }
     }
@@ -1381,7 +1387,7 @@ fn services(cc: &eframe::CreationContext<'_>, native_window: Option<&winit::wind
         pick_folder: Some(Box::new(move |current: &str| {
             let dialog = folder_parent.clone().set_title("Choose a folder");
             let dialog = match folder_setting(current).filter(|f| f.is_dir()) {
-                Some(folder) => dialog.set_directory(folder),
+                Some(folder) => dialog.set_directory(for_dialog(&folder)),
                 None => browse_folder.start(DialogKind::Open, dialog),
             };
             let future = dialog.pick_folder();
@@ -1401,7 +1407,7 @@ fn services(cc: &eframe::CreationContext<'_>, native_window: Option<&winit::wind
             let bare = named.file_name().filter(|_| named.is_absolute()).map_or(name.into(), |file| file.to_string_lossy());
             let dialog = match (named.parent().filter(|d| !d.as_os_str().is_empty() && d.is_dir()), named.file_name()) {
                 (Some(folder), Some(file)) => {
-                    save_folder.start(kind, parent.clone()).set_directory(folder).set_file_name(file.to_string_lossy())
+                    save_folder.start(kind, parent.clone()).set_directory(for_dialog(folder)).set_file_name(file.to_string_lossy())
                 }
                 _ => save_folder.start(kind, parent.clone()).set_file_name(bare),
             };
@@ -3886,6 +3892,13 @@ mod dialog_folder_tests {
         // A bare file name has no folder to remember.
         folder.chosen(Path::new("bracket.step"));
         assert_eq!(folder.folder(), Some(PathBuf::from("/work/prints")));
+    }
+
+    #[test]
+    fn a_folder_reaches_the_dialog_with_the_systems_own_separators() {
+        for (typed, shown) in [("Parts/7//G-Code/", ["Parts", "7", "G-Code"]), ("K:/Parts/7", ["K:", "Parts", "7"])] {
+            assert_eq!(super::for_dialog(std::path::Path::new(typed)).to_string_lossy(), shown.join(std::path::MAIN_SEPARATOR_STR));
+        }
     }
 
     /// A folder picker remembers the folder itself. Remembering its parent would open the next
