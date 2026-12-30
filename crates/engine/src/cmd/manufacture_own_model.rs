@@ -4,7 +4,7 @@
 //! holds is the setup's `part_bodies`, which the part check, a probe, the stock and the zero read.
 
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, Operation, OperationKind, Setup, Strategy, Toolpath};
+use solidcraft_doc::manufacture::model::{BoundaryAround, Finding, FindingKind, Operation, OperationKind, Setup, Strategy, Toolpath};
 
 /// What a toolpath is made from.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +93,7 @@ pub(super) fn picked_on(st: &ModelState, model: &ModelOf, strategy: &Strategy) -
     let mut on = strategy.clone();
     let mut out = Vec::new();
     let picks = match &mut on {
+        Strategy::Contour2d { silhouette: Some(BoundaryAround::Faces { faces: p }), .. } => p,
         Strategy::Pocket2d { faces: p, .. }
         | Strategy::Adaptive2d { faces: p, .. }
         | Strategy::Contour2d { edges: p, .. }
@@ -243,6 +244,16 @@ mod tests {
         assert_eq!(one_gone.bodies, ["Part", "Foot"]);
         assert_eq!(one_gone.left_out.len(), 1);
         assert!(of(&["Gone"], true).is_part);
+        // Faces picked for a contour to go round are asked for like any other pick, and followed.
+        let round = json!({"what": "faces", "faces": ["Foot::top", "Lug::top"]});
+        let kind =
+            json!({"kind": "three_axis", "strategy": "contour2d", "edges": [], "side": "outside", "silhouette": round, "passes": passes(4.0, 0.0)});
+        let mut op = su.operations[0].clone();
+        op.kind = serde_json::from_value(kind).unwrap();
+        assert_eq!(super::super::manufacture_boundary::bodies_read(&op), ["Foot", "Lug"]);
+        let (on, said) = picked_on(&st, &of(&["Foot"], false), op.kind.strategy().unwrap()).unwrap();
+        assert!(matches!(on, Strategy::Contour2d { silhouette: Some(BoundaryAround::Faces { faces }), .. } if faces == ["Foot::top"]));
+        assert_eq!(said.len(), 1);
         // The part named beside its own body is there once.
         assert_eq!(of(&["Part", "Foot"], false).bodies, ["Part", "Foot"]);
     }

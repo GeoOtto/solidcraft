@@ -28,6 +28,12 @@ const LEAN: f64 = 0.02;
 /// upright, and a round that runs out into an upright wall doesn't turn over.
 const SEEN: f64 = 2e-3;
 
+/// The least a facet leans to count at all, where what leans under [`SEEN`] is not covered by the rest.
+const LEAST_LEAN: f64 = 1e-6;
+/// How far what is picked may stand out of the outline read for it, mm: facets and the arcs along them
+/// stand off it by as much.
+const OFF: f64 = 4.0 * FINE;
+
 /// The fewest sides of facets in a row read as one line or arc: a part's own corners are left alone.
 const LEAST_SIDES: usize = 6;
 
@@ -69,7 +75,7 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
     }
     let mut out = Seen { regions: Vec::new(), z: [f64::INFINITY, f64::NEG_INFINITY], bodies: Vec::new(), of_faces: false };
     let mut all: Vec<Area> = Vec::new();
-    let mut unread = Vec::new();
+    let mut reaches: Vec<(&ModelBody, Reach)> = Vec::new();
     for (b, faces) in on {
         if b.body.is_mesh() {
             return Err(format!("{} is a mesh, so its outline can't be followed", b.name));
@@ -78,21 +84,48 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
         out.bodies.push(b.name.clone());
         let read = areas(b, faces.as_deref(), frame, &mut out.z, stop);
         going(stop)?;
-        let (found, not_read) = read.map_err(|e| format!("the outline of {} can't be read: {e}", b.name))?;
-        unread.extend(not_read.into_iter().map(|(points, why)| (points, format!("the outline of {} can't be read: {why}", b.name))));
+        let (found, reached) = read.map_err(|e| format!("the outline of {} can't be read: {e}", b.name))?;
+        reaches.extend(reached.into_iter().map(|r| (b, r)));
         for area in found {
             if let Err(why) = join(&mut all, &area) {
-                unread.push((area.points, format!("the outline of {} can't be joined: {why}", b.name)));
+                reaches.push((b, Reach { sides: sides(&area.points).collect(), face: None, why: Some(why) }));
             }
             going(stop)?;
         }
     }
-    // A face not read for sure is no matter where all it reaches is covered, as a thread down a hole.
-    if let Some((_, why)) = unread.into_iter().find(|(points, _)| !points.iter().all(|p| all.iter().any(|a| covers(&a.points, *p)))) {
-        return Err(why);
-    }
     if all.is_empty() {
         return Err("there is nothing to go round: what is picked stands upright, seen along the tool".into());
+    }
+    // All that is picked has to be covered, however its faces were read: a face not read for sure is no
+    // matter where the others cover it, as a thread down a hole. Those that aren't are read off their
+    // facets, the ones that hardly lean too, and asked for again once all of those are joined on.
+    let mut out_of_it = Vec::new();
+    for (b, mut reach) in reaches {
+        going(stop)?;
+        if covered(&all, &reach.sides) {
+            continue;
+        }
+        if let Some(face) = reach.face {
+            let of_body = facets(b, frame, FINE)?;
+            let of_face: &[Facet] = of_body.get(&face).map_or(&[], Vec::as_slice);
+            for up in [true, false] {
+                let leaning = of_face.iter().filter(|t| if up { lean(t) > LEAST_LEAN } else { lean(t) < -LEAST_LEAN });
+                for area in facet_areas(leaning, up).into_iter().flatten() {
+                    if let Err(why) = join(&mut all, &area) {
+                        reach.why.get_or_insert(why);
+                    }
+                }
+            }
+            reach.sides.extend(seen_sides(of_face));
+        }
+        out_of_it.push((b, reach));
+    }
+    for (b, reach) in out_of_it {
+        going(stop)?;
+        if !covered(&all, &reach.sides) {
+            let why = reach.why.unwrap_or_else(|| "a face of it stands out past the rest".into());
+            return Err(format!("the outline of {} can't be read: {why}", b.name));
+        }
     }
     out.regions = all.into_iter().map(|a| Region2 { outer: on_curves(a.outer), holes: Vec::new() }).collect();
     Ok(out)
@@ -125,7 +158,7 @@ fn line(a: [f64; 2], b: [f64; 2]) -> Seg2 {
     Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(b[0], b[1]) }
 }
 
-fn sides(points: &[[f64; 2]]) -> impl Iterator<Item = ([f64; 2], [f64; 2])> {
+fn sides(points: &[[f64; 2]]) -> impl Iterator<Item = Side> {
     points.iter().copied().zip(points.iter().copied().cycle().skip(1))
 }
 
@@ -190,9 +223,33 @@ fn along_all(run: &[Seg2]) -> Option<Seg2> {
     (radius.is_finite() && holds(&arc)).then_some(arc)
 }
 
-/// Whether `p` is inside the loop `round`, or as near it as facets and the arcs along them can stand off.
-fn covers(round: &[[f64; 2]], p: [f64; 2]) -> bool {
-    inside(round, p) || sides(round).any(|(a, b)| line(a, b).distance_to(Vec2::new(p[0], p[1])) <= 4.0 * FINE)
+type Side = ([f64; 2], [f64; 2]);
+
+/// Whether each of `sides`, all along it, is inside one of `all` or within [`OFF`] of its edge.
+fn covered(all: &[Area], sides: &[Side]) -> bool {
+    let rounds: Vec<Vec<Side>> = all.iter().map(|a| self::sides(&a.points).collect()).collect();
+    sides.iter().all(|m| all.iter().zip(&rounds).any(|(a, round)| covers(&a.points, round.iter().copied(), *m)))
+}
+
+/// Whether `m` is inside the loop `points` all along it, or as near it as [`OFF`]; `near` are the sides of
+/// the loop that may be by it.
+fn covers(points: &[[f64; 2]], near: impl Iterator<Item = Side>, m: Side) -> bool {
+    let at = |p: [f64; 2]| Vec2::new(p[0], p[1]);
+    let apart = |(a, b): Side| (0..2).any(|k| a[k].max(b[k]) + OFF < m.0[k].min(m.1[k]) || m.0[k].max(m.1[k]) + OFF < a[k].min(b[k]));
+    let near: Vec<Side> = near.filter(|w| !apart(*w)).collect();
+    // How far a point of `m` is from a side is the most at one of its ends.
+    if near.iter().any(|(a, b)| [m.0, m.1].iter().all(|p| line(*a, *b).distance_to(at(*p)) <= OFF)) {
+        return true;
+    }
+    let left = |a: [f64; 2], b: [f64; 2], p: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+    let crossed = |w: &Side| left(w.0, w.1, m.0) * left(w.0, w.1, m.1) <= 0.0 && left(m.0, m.1, w.0) * left(m.0, m.1, w.1) <= 0.0;
+    if !near.iter().any(crossed) && inside(points, m.0) {
+        return true;
+    }
+    let mid = [f64::midpoint(m.0[0], m.1[0]), f64::midpoint(m.0[1], m.1[1])];
+    let holds = inside(points, mid) || near.iter().any(|(a, b)| line(*a, *b).distance_to(at(mid)) <= OFF);
+    // Down to a length that can't be farther out than its middle by more than the lines are read to.
+    holds && (at(m.0).dist(at(m.1)) <= FINE || [(m.0, mid), (mid, m.1)].iter().all(|half| covers(points, near.iter().copied(), *half)))
 }
 
 /// Whether the loop `points` lies inside the loop `round`, clear of it all along.
@@ -211,12 +268,24 @@ fn well_inside(round: &[[f64; 2]], points: &[[f64; 2]]) -> bool {
         })
 }
 
-/// What a face that couldn't be read for sure reaches, seen along the tool, and why it couldn't.
-type Unread = (Vec<[f64; 2]>, String);
+/// What a face reaches, seen along the tool.
+struct Reach {
+    sides: Vec<Side>,
+    /// The face, where its facets may tell more of it.
+    face: Option<usize>,
+    /// Why it couldn't be read for sure.
+    why: Option<String>,
+}
+
+/// The sides of `facets` seen along the tool.
+fn seen_sides(facets: &[Facet]) -> Vec<Side> {
+    let flat = |p: [f64; 3]| [p[0], p[1]];
+    facets.iter().flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]).map(|(a, b)| (flat(a), flat(b))).collect()
+}
 
 /// The areas the faces of `b` (all, or `only` these) cover seen along the tool, the largest first, and
-/// `z` widened to their heights.
-fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2], stop: Stop<'_>) -> Result<(Vec<Area>, Vec<Unread>), String> {
+/// `z` widened to their heights; and what every face reaches, for [`covered`].
+fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2], stop: Stop<'_>) -> Result<(Vec<Area>, Vec<Reach>), String> {
     let q = BodyQuery::of(&b.body);
     let along = |v: &Vec3| (v.x * frame.z[0] + v.y * frame.z[1] + v.z * frame.z[2]).abs();
     // Each edge with the faces it bounds; one on the same face twice is its seam, not its border.
@@ -241,19 +310,41 @@ fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2],
         *z = heights;
         Some(Area { outer, points })
     };
+    // The edges of a face, those seen on end left out; `None` where one can't be read.
+    let edges = |f: usize| -> Option<Vec<Side>> {
+        let mut out = Vec::new();
+        for e in borders.get(&f).into_iter().flatten() {
+            for s in edge_seen(b, *e, "", frame).ok()?.into_iter().flat_map(|p| p.segs) {
+                let n = pieces_of(&s);
+                let at = |k: usize| s.point_at(k as f64 / n as f64);
+                out.extend((0..n).map(|k| ([at(k).x, at(k).y], [at(k + 1).x, at(k + 1).y])));
+            }
+        }
+        Some(out)
+    };
     let faces: Vec<usize> = only.map_or_else(|| (0..q.face_count()).collect(), <[usize]>::to_vec);
     let (mut found, mut to_ask, mut turned) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut by_edge, mut nearly) = (Vec::new(), Vec::new());
     for f in faces {
         going(stop)?;
         let level = match true_shape::face_surface(&b.body, f) {
-            Some(FaceSurface::Plane { normal, .. }) if along(&normal) < 1e-9 => continue,
-            Some(FaceSurface::Cylinder { axis, .. }) if along(&axis) > 1.0 - 1e-9 => continue,
+            Some(FaceSurface::Plane { normal, .. }) if along(&normal) < 1e-9 => {
+                by_edge.push(f);
+                continue;
+            }
+            Some(FaceSurface::Cylinder { axis, .. }) if along(&axis) > 1.0 - 1e-9 => {
+                by_edge.push(f);
+                continue;
+            }
             Some(FaceSurface::Plane { .. }) => true,
             Some(FaceSurface::Cone { axis, .. }) => along(&axis) > 1.0 - 1e-9,
             _ => false,
         };
         match if level { by_edges(f, z) } else { None } {
-            Some(area) => found.push(area),
+            Some(area) => {
+                found.push(area);
+                by_edge.push(f);
+            }
             None if level => turned.push(f),
             None => to_ask.push(f),
         }
@@ -263,20 +354,35 @@ fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2],
         for f in to_ask {
             going(stop)?;
             let mut each = leans.get(&f).into_iter().flatten().map(lean);
-            let (up, down) = (each.clone().any(|n| n > SEEN), each.any(|n| n < -SEEN));
+            let (up, down) = (each.clone().any(|n| n > SEEN), each.clone().any(|n| n < -SEEN));
             if !up && !down {
+                // Its edges are all of it only where it stands upright all over.
+                if each.any(|n| n.abs() > LEAST_LEAN) {
+                    nearly.push(f)
+                } else {
+                    by_edge.push(f)
+                }
                 continue;
             }
             // Where it winds over itself its edges cross, seen from here.
             let area = if up && down { None } else { by_edges(f, z).filter(|a| check_region(std::slice::from_ref(&a.points)).is_ok()) };
             match area {
-                Some(area) => found.push(area),
+                Some(area) => {
+                    found.push(area);
+                    by_edge.push(f);
+                }
                 None => turned.push(f),
             }
         }
     }
-    let mut unread = Vec::new();
-    if !turned.is_empty() {
+    let mut reached = Vec::new();
+    for f in by_edge {
+        match edges(f) {
+            Some(sides) => reached.push(Reach { sides, face: Some(f), why: None }),
+            None => nearly.push(f),
+        }
+    }
+    if !turned.is_empty() || !nearly.is_empty() {
         let fine = facets(b, frame, FINE)?;
         for f in turned {
             going(stop)?;
@@ -297,17 +403,27 @@ fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2],
                 }
             }
             found.extend(face);
-            if let Some(why) = why {
-                let leaning = of_face.iter().filter(|t| lean(t).abs() > SEEN);
-                unread.push((leaning.flatten().map(|p| [p[0], p[1]]).collect(), why));
-            }
+            reached.push(Reach { sides: seen_sides(of_face), face: Some(f), why });
+        }
+        for f in nearly {
+            reached.push(Reach { sides: seen_sides(fine.get(&f).map_or(&[], Vec::as_slice)), face: Some(f), why: None });
         }
     }
     found.sort_by(|a, b| area2(&b.points).total_cmp(&area2(&a.points)));
-    Ok((found, unread))
+    Ok((found, reached))
 }
 
 type Facet = [[f64; 3]; 3];
+
+/// How many straight pieces stand within [`FINE`] of `s`; plenty for a free curve.
+fn pieces_of(s: &Seg2) -> usize {
+    match s {
+        Seg2::Line { .. } => 1,
+        // The middle of a chord stands off its arc by the angle across it squared, an eighth of the radius.
+        Seg2::Arc { radius, sweep, .. } => (sweep.abs() * (radius / (8.0 * FINE)).sqrt()).ceil().clamp(2.0, 4096.0) as usize,
+        _ => 256,
+    }
+}
 
 /// The facets of `b` in `frame`, face by face, within `bound` of it.
 fn facets(b: &ModelBody, frame: &Frame, bound: f64) -> Result<BTreeMap<usize, Vec<Facet>>, String> {
@@ -517,10 +633,32 @@ mod tests {
     #[test]
     fn a_point_on_the_outline_or_inside_it_is_covered() {
         let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
-        assert!(covers(&square, [5.0, 5.0]) && covers(&square, [10.0 + FINE, 5.0]) && !covers(&square, [10.1, 5.0]));
+        let held = |points: &[[f64; 2]], a: [f64; 2], b: [f64; 2]| covers(points, sides(points), (a, b));
+        assert!(held(&square, [5.0, 5.0], [6.0, 5.0]) && held(&square, [5.0, 5.0], [10.0 + FINE, 5.0]) && !held(&square, [5.0, 5.0], [10.1, 5.0]));
+        // Across a notch: both its ends are on the outline and its middle is not; nor a hair past the edge.
+        let notched = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [6.0, 10.0], [6.0, 5.0], [4.0, 5.0], [4.0, 10.0], [0.0, 10.0]];
+        assert!(!held(&notched, [1.0, 9.0], [9.0, 9.0]) && !held(&notched, [0.0, 10.0], [10.0, 10.0]) && held(&notched, [1.0, 4.0], [9.0, 4.0]));
+        assert!(held(&notched, [0.0, 10.0 + FINE], [4.0, 10.0 + FINE]) && !held(&notched, [0.0, 10.0 + 2.0 * OFF], [4.0, 10.0 + 2.0 * OFF]));
         let small = [[2.0, 2.0], [4.0, 2.0], [4.0, 4.0]];
         assert!(well_inside(&square, &small) && !well_inside(&small, &square));
         assert!(!well_inside(&square, &[[2.0, 0.0], [4.0, 2.0], [4.0, 4.0]]), "it touches, so it is joined");
+    }
+
+    /// A wall that bulges so little that it counts as upright stands past the edges over and under it.
+    #[test]
+    fn a_wall_that_bulges_a_hair_is_gone_round_at_its_widest() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 60, "width": 30, "height": 100, "corner": [-20, 0, -50], "operation": "new", "body_name": "Part"}));
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": 26000, "height": 60, "base": [20.0 - 26000.0, -10, 0], "axis": [0, 1, 0], "operation": "intersect", "targets": ["Part"]}),
+        );
+        let out = read(&s, &["Part"], &BoundaryAround::Part).unwrap();
+        assert_eq!(out.regions.len(), 1);
+        let (_, segs, around) = shape(&out.regions[0]);
+        assert!((around[1] - 20.0).abs() <= OFF, "{around:?}: its edges are .048 further in");
+        assert!(segs < 40, "{segs}");
     }
 
     #[test]

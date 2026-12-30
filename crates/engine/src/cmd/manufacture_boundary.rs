@@ -137,9 +137,17 @@ pub(super) fn boundary_of(op: &Operation) -> Option<&Boundary3d> {
     }
 }
 
-/// The bodies the boundary of `op` names, or whose faces it does: a change to one changes the toolpath.
-/// (A face named with no body is on one of the bodies machined.)
+/// The bodies the boundary of `op` names, or the outline its contour goes round, or whose faces they do: a
+/// change to one changes the toolpath. (A face named with no body is on one of the bodies machined.)
 pub(super) fn bodies_read(op: &Operation) -> Vec<String> {
+    let of = |picked: &[String]| picked.iter().filter_map(|f| parse_geometry_ref(f).0.map(String::from)).collect();
+    if let Some(Strategy::Contour2d { silhouette: Some(around), .. }) = op.kind.strategy() {
+        return match around {
+            BoundaryAround::Bodies { bodies } => bodies.clone(),
+            BoundaryAround::Faces { faces } => of(faces),
+            BoundaryAround::Part => Vec::new(),
+        };
+    }
     match boundary_of(op) {
         Some(
             Boundary3d::Box { around: BoundaryAround::Bodies { bodies }, .. } | Boundary3d::Circle { around: BoundaryAround::Bodies { bodies }, .. },
@@ -149,7 +157,7 @@ pub(super) fn bodies_read(op: &Operation) -> Vec<String> {
             | Boundary3d::Circle { around: BoundaryAround::Faces { faces: picked }, .. }
             | Boundary3d::Faces { faces: picked }
             | Boundary3d::Chain { edges: picked, .. },
-        ) => picked.iter().filter_map(|f| parse_geometry_ref(f).0.map(String::from)).collect(),
+        ) => of(picked),
         _ => Vec::new(),
     }
 }

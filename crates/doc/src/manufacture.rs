@@ -69,7 +69,7 @@ fn model_version() -> u32 {
 }
 
 /// The keys a design body's bare name is saved under in a setup. (`bodies` is a fixture model's own,
-/// but for the ones in an operation's `model` and in what its boundary's box goes round.)
+/// but for the ones in an operation's `model` and in what its boundary's box or its contour goes round.)
 const BODY_KEYS: [&str; 4] = ["part_bodies", "fixture_bodies", "body", "also"];
 
 /// Puts the new names of `renames` in `saved`, a part of a saved setup kept under `key`: a body's bare
@@ -96,10 +96,9 @@ fn follow_bodies(saved: &mut serde_json::Value, key: &str, renames: &std::collec
         Value::Array(items) => items.iter_mut().fold(false, |any, v| follow_bodies(v, key, renames) | any),
         Value::Object(fields) => {
             let on_library = fields.contains_key("fixture");
-            fields
-                .iter_mut()
-                .filter(|(k, _)| k.as_str() != "workholding" && !(on_library && k.as_str() == "body"))
-                .fold(false, |any, (k, v)| follow_bodies(v, if ["model", "around"].contains(&key) && k == "bodies" { "part_bodies" } else { k }, renames) | any)
+            fields.iter_mut().filter(|(k, _)| k.as_str() != "workholding" && !(on_library && k.as_str() == "body")).fold(false, |any, (k, v)| {
+                follow_bodies(v, if ["model", "around", "silhouette"].contains(&key) && k == "bodies" { "part_bodies" } else { k }, renames) | any
+            })
         }
         _ => false,
     }
@@ -1829,7 +1828,7 @@ mod tests {
             "name": "A",
             "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
             "wcs": [zero("fixture"), {"on": "part", "body": "A"}],
-            "operations": [{"faces": ["A::F1:top", "F2:side", "B::A|B"], "model": {"bodies": ["A"]}, "boundary": {"around": {"what": "bodies", "bodies": ["A"]}}}],
+            "operations": [{"faces": ["A::F1:top", "F2:side", "B::A|B"], "model": {"bodies": ["A"]}, "boundary": {"around": {"what": "bodies", "bodies": ["A"]}}, "silhouette": {"what": "bodies", "bodies": ["A"]}}],
         });
         let renames = std::collections::HashMap::from([("A", "B"), ("B", "A")]);
         assert!(follow_bodies(&mut saved, "", &renames));
@@ -1842,7 +1841,7 @@ mod tests {
                 "name": "A",
                 "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
                 "wcs": [zero("fixture"), {"on": "part", "body": "B"}],
-                "operations": [{"faces": ["B::F1:top", "F2:side", "A::A|B"], "model": {"bodies": ["B"]}, "boundary": {"around": {"what": "bodies", "bodies": ["B"]}}}],
+                "operations": [{"faces": ["B::F1:top", "F2:side", "A::A|B"], "model": {"bodies": ["B"]}, "boundary": {"around": {"what": "bodies", "bodies": ["B"]}}, "silhouette": {"what": "bodies", "bodies": ["B"]}}],
             })
         );
         assert!(!follow_bodies(&mut saved, "", &std::collections::HashMap::from([("D", "E")])));
