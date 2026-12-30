@@ -28,9 +28,9 @@ use solidcraft_engine::doc::manufacture::model::probe::{
     DEFAULT_CORRECTION_LIMIT, DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED, DEFAULT_SIZE_TOLERANCE, WALL_MARGIN,
 };
 use solidcraft_engine::doc::manufacture::model::{
-    AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
+    AngleSettings, Boundary3d, BoundaryBy, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
     Engrave, EngraveContent, FaceEnds, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Leads, LoopSide, Operation, OperationKind, Passes,
-    Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs, ThreadDirection, ThreadFeed, ThreadHand, Tool,
+    Probe, ProbeKind, ProbeUpdate, Setup, ShallowPasses, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs, ThreadDirection, ThreadFeed, ThreadHand, Tool,
     ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
@@ -746,6 +746,13 @@ pub struct OperationForm {
     pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
     /// The box, circle, chain or sketch a saved toolpath is held in (choice 3), kept as saved.
     pub boundary_picks: Option<Boundary3d>,
+    /// What a drawn boundary holds: the tool's center, or where it touches the part.
+    pub boundary_by: BoundaryBy,
+    /// The slopes a 3D finish cuts, from flat.
+    pub slope_from: String,
+    pub slope_to: String,
+    /// Steep and Shallow: how the passes over the shallow areas run.
+    pub shallow_passes: ShallowPasses,
     pub groups: Vec<GroupForm>,
     /// Probing: the type (index into [`PROBE_KINDS`]), the overtravel and clearance (lengths)
     /// and the feed (per minute, as the other feeds).
@@ -1215,6 +1222,10 @@ impl OperationForm {
             boundary_faces: Vec::new(),
             boundary_region: None,
             boundary_picks: None,
+            boundary_by: BoundaryBy::Contact,
+            slope_from: "0 deg".into(),
+            slope_to: "90 deg".into(),
+            shallow_passes: ShallowPasses::Straight,
             groups: Vec::new(),
             probe_kind: if strategy == StrategyChoice::ProbeGeometry { SIZE_KIND } else { 0 },
             probe_kind_picked: None,
@@ -1592,11 +1603,16 @@ impl OperationForm {
                 self.flats = *flats;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
-            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction } => {
+            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction, boundary_by, slope_from, slope_to } => {
+                self.boundary_by = *boundary_by;
+                self.read_slopes(*slope_from, *slope_to);
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cusp, overlap, shallow_angle, edge_band } => {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cusp, overlap, shallow_angle, edge_band, boundary_by, slope_from, slope_to, shallow_passes } => {
+                self.boundary_by = *boundary_by;
+                self.read_slopes(*slope_from, *slope_to);
+                self.shallow_passes = *shallow_passes;
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
                 self.steep_extras = SteepExtras { cusp: *cusp, overlap: *overlap, shallow_angle: *shallow_angle, edge_band: *edge_band };
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
@@ -2703,7 +2719,19 @@ impl OperationForm {
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_parallel_angle"), reason = &e.to_string()))?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
-                Strategy::Parallel3d { faces: geometry, passes: passes()?, angle, tolerance, boundary, surfaces, direction }
+                let (slope_from, slope_to) = self.slopes(doc)?;
+                Strategy::Parallel3d {
+                    faces: geometry,
+                    passes: passes()?,
+                    angle,
+                    tolerance,
+                    boundary,
+                    surfaces,
+                    direction,
+                    boundary_by: self.boundary_by,
+                    slope_from,
+                    slope_to,
+                }
             }
             StrategyChoice::SteepShallow => {
                 if self.slope.trim().is_empty() {
@@ -2715,6 +2743,7 @@ impl OperationForm {
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
                 let SteepExtras { cusp, overlap, shallow_angle, edge_band } = self.steep_extras;
+                let (slope_from, slope_to) = self.slopes(doc)?;
                 Strategy::SteepShallow3d {
                     faces: geometry,
                     passes: passes()?,
@@ -2727,6 +2756,10 @@ impl OperationForm {
                     overlap,
                     shallow_angle,
                     edge_band,
+                    boundary_by: self.boundary_by,
+                    slope_from,
+                    slope_to,
+                    shallow_passes: self.shallow_passes,
                 }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
@@ -3345,6 +3378,26 @@ fn blank_passes() -> Passes {
         feed_height: None,
         height_refs: None,
         leads: None,
+    }
+}
+
+impl OperationForm {
+    /// The range of slopes to finish, radians from flat.
+    fn slopes(&self, doc: &Document) -> Result<(f64, f64), String> {
+        use std::f64::consts::FRAC_PI_2;
+        let angle = |text: &str| {
+            self.eval(doc, text, ValueKind::Angle)
+                .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slopes"), reason = &e.to_string()).to_string())
+        };
+        let (from, to) = (angle(&self.slope_from)?, angle(&self.slope_to)?);
+        // Upright to the last digit, which a file leaves out.
+        let to = if (to - FRAC_PI_2).abs() < 1e-9 { FRAC_PI_2 } else { to };
+        if from >= 0.0 && from < to && to <= FRAC_PI_2 { Ok((from, to)) } else { Err(tr!("ui.cam_op_bad_slopes").to_string()) }
+    }
+
+    fn read_slopes(&mut self, from: f64, to: f64) {
+        let shown = |angle: f64| format!("{} deg", trim_number(angle.to_degrees()));
+        (self.slope_from, self.slope_to) = (shown(from), shown(to));
     }
 }
 
@@ -6185,6 +6238,36 @@ fn whole_button(ui: &mut egui::Ui, key: &str, words: &str) -> bool {
     ui_kit::with_control_room(ui, room, |ui| ui_kit::action_row(ui, key, words))
 }
 
+/// A choice in the boxes' column, wider where one of its choices needs it.
+fn whole_choice_row(ui: &mut egui::Ui, label: &str, key: &str, at: &mut usize, names: &[&str]) {
+    let room = ui_kit::ContentWidth::dropdown(ui, names) + solidcraft_theme::Tokens::get().space_24;
+    ui_kit::with_control_room(ui, room, |ui| ui_kit::choice_row(ui, label, key, at, names));
+}
+
+/// The slopes a 3D finish cuts, from and to.
+fn slopes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    tip(ui, tr!("ui.cam_op_tip_slopes"), |ui| {
+        ui_kit::boxes_row(ui, tr!("ui.cam_op_slopes"), &[tr!("ui.cam_op_unit_from"), tr!("ui.cam_op_unit_to")], |ui, i| match i {
+            0 => {
+                ui_kit::text_row(ui, tr!("ui.cam_op_slope_from"), &mut form.slope_from, "0 deg");
+            }
+            _ => {
+                ui_kit::text_row(ui, tr!("ui.cam_op_slope_to"), &mut form.slope_to, "90 deg");
+            }
+        });
+    });
+}
+
+/// How Steep and Shallow's passes run over the shallow areas.
+fn shallow_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let names = [tr!("ui.cam_op_shallow_straight"), tr!("ui.cam_op_shallow_follow")];
+    let mut at = usize::from(form.shallow_passes == ShallowPasses::FollowEdge);
+    tip(ui, tr!("ui.cam_op_tip_shallow_passes"), |ui| {
+        whole_choice_row(ui, tr!("ui.cam_op_shallow_passes"), "cam_op_shallow_passes", &mut at, &names)
+    });
+    form.shallow_passes = if at == 1 { ShallowPasses::FollowEdge } else { ShallowPasses::Straight };
+}
+
 /// The pick rows of a contour's loops whose side is a guess, for their walls don't tell it.
 fn unread_loops(form: &OperationForm) -> Vec<usize> {
     if form.strategy != StrategyChoice::Contour || form.contour_open_chain {
@@ -6272,9 +6355,12 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                     form.pick_into = PickInto::Geometry;
                 }
             }
+            slopes_row(ui, form);
         }
         StrategyChoice::SteepShallow => {
             tip(ui, tr!("ui.cam_op_tip_slope"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_slope"), &mut form.slope, tr!("ui.cam_op_slope_hint")));
+            slopes_row(ui, form);
+            shallow_passes_row(ui, form);
         }
         _ => {}
     }
@@ -7192,6 +7278,13 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> 
     });
     if form.boundary != before && form.pick_into == PickInto::Boundary {
         press = Press::PickInto(PickInto::Geometry);
+    }
+    // The stock's and the part's outline are held by the center: there is no line drawn to cut up to.
+    if matches!(form.strategy, StrategyChoice::Parallel | StrategyChoice::SteepShallow) && matches!(form.boundary, 1 | 3) {
+        let names = [tr!("ui.cam_op_limit_contact"), tr!("ui.cam_op_limit_center")];
+        let mut at = usize::from(form.boundary_by == BoundaryBy::Center);
+        tip(ui, tr!("ui.cam_op_tip_limit_by"), |ui| whole_choice_row(ui, tr!("ui.cam_op_limit_by"), "cam_op_limit_by", &mut at, &names));
+        form.boundary_by = if at == 1 { BoundaryBy::Center } else { BoundaryBy::Contact };
     }
     if form.boundary == 1 {
         let count = form.boundary_faces.len().to_string();

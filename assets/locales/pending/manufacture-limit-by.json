@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam_op_limit_by": "Limit by",
+    "ui.cam_op_limit_center": "Tool center",
+    "ui.cam_op_limit_contact": "Contact point",
+    "ui.cam_op_tip_limit_by": "Contact point: cuts wherever the tool touches the part inside the boundary, and the tool's center may go past the line. Tool center: the center stays inside it."
+  },
+  "ar": {
+    "ui.cam_op_limit_by": "التقييد حسب",
+    "ui.cam_op_limit_center": "مركز الأداة",
+    "ui.cam_op_limit_contact": "نقطة التلامس",
+    "ui.cam_op_tip_limit_by": "نقطة التلامس: تقطع حيث تلامس الأداة القطعة داخل الحد، وقد يتجاوز مركز الأداة الخط. مركز الأداة: يبقى المركز داخله."
+  },
+  "de": {
+    "ui.cam_op_limit_by": "Begrenzen nach",
+    "ui.cam_op_limit_center": "Werkzeugmitte",
+    "ui.cam_op_limit_contact": "Berührpunkt",
+    "ui.cam_op_tip_limit_by": "Berührpunkt: schneidet überall, wo das Werkzeug das Teil innerhalb der Begrenzung berührt; die Werkzeugmitte darf über die Linie hinaus. Werkzeugmitte: die Mitte bleibt innerhalb."
+  },
+  "he": {
+    "ui.cam_op_limit_by": "הגבלה לפי",
+    "ui.cam_op_limit_center": "מרכז הכלי",
+    "ui.cam_op_limit_contact": "נקודת מגע",
+    "ui.cam_op_tip_limit_by": "נקודת מגע: חותך בכל מקום שבו הכלי נוגע בחלק בתוך הגבול, ומרכז הכלי יכול לעבור את הקו. מרכז הכלי: המרכז נשאר בתוכו."
+  },
+  "ja": {
+    "ui.cam_op_limit_by": "制限の基準",
+    "ui.cam_op_limit_center": "工具中心",
+    "ui.cam_op_limit_contact": "接触点",
+    "ui.cam_op_tip_limit_by": "接触点: 境界の内側で工具が部品に触れる所を削り、工具中心は線を越えることがあります。工具中心: 中心は境界の内側に留まります。"
+  },
+  "ko": {
+    "ui.cam_op_limit_by": "제한 기준",
+    "ui.cam_op_limit_center": "공구 중심",
+    "ui.cam_op_limit_contact": "접촉점",
+    "ui.cam_op_tip_limit_by": "접촉점: 경계 안에서 공구가 부품에 닿는 곳을 모두 깎으며, 공구 중심은 선을 넘을 수 있습니다. 공구 중심: 중심이 경계 안에 머뭅니다."
+  },
+  "vi": {
+    "ui.cam_op_limit_by": "Giới hạn theo",
+    "ui.cam_op_limit_center": "Tâm dao",
+    "ui.cam_op_limit_contact": "Điểm tiếp xúc",
+    "ui.cam_op_tip_limit_by": "Điểm tiếp xúc: cắt ở mọi nơi dao chạm chi tiết bên trong biên, và tâm dao có thể vượt qua đường biên. Tâm dao: tâm luôn ở bên trong."
+  },
+  "zh": {
+    "ui.cam_op_limit_by": "限制依据",
+    "ui.cam_op_limit_center": "刀具中心",
+    "ui.cam_op_limit_contact": "接触点",
+    "ui.cam_op_tip_limit_by": "接触点：刀具在边界内接触零件的地方都切削，刀具中心可以越过边界线。刀具中心：中心保持在边界内。"
+  }
+}

@@ -544,6 +544,17 @@ pub trait Surface: Sync + std::fmt::Debug {
     fn picked(&self) -> Option<&Part3d> {
         None
     }
+    /// Straight-sided loops, seen from above, in which the tool must touch the part
+    /// ([`crate::picked::TouchedWithin`]): the passes are cut only where it does. `None`: wherever
+    /// the tool's center may go.
+    fn touched_within(&self) -> Option<&[Vec<[f64; 2]>]> {
+        None
+    }
+    /// The flattest and the steepest surface (radians from flat) the passes are cut on
+    /// ([`crate::picked::TouchedWithin`]). `None`: any.
+    fn touched_slopes(&self) -> Option<[f64; 2]> {
+        None
+    }
 }
 
 impl Surface for Part3d {

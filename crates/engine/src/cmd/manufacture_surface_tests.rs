@@ -1427,14 +1427,28 @@ fn a_sketched_boundary_holds_the_tool_and_follows_the_sketch() {
     let mut kind = steep_shallow();
     kind["boundary"] = json!({"boundary": "sketch", "sketch_curves": [{"sketch": sketch, "curves": []}], "offset": 1.0});
     let op = add_op(&mut s, &setup, kind);
-    let cut = |s: &crate::Session| {
-        let (t, _) = made(s, &op).unwrap().expect("a 3D strategy");
+    let cut = |s: &crate::Session, op: &str| {
+        let (t, _) = made(s, op).unwrap().expect("a 3D strategy");
         let away = |m: &Move| cad_geom::det::hypot(m.to[0] - 20.0, m.to[1] - 20.0);
         let far = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(away);
         far.fold([f64::MAX, f64::MIN], |a, d| [a[0].min(d), a[1].max(d)])
     };
-    let [near, far] = cut(&s);
+    let [near, far] = cut(&s, &op);
     assert!(near > 3.99 && far < 16.01 && far > 14.0, "{near} to {far}");
+    // By where the tool touches, its center may go past the loop: 5 past the boss' corners, which
+    // are 7.07 from its middle.
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Close"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [20, 20], "radius": 8}));
+    run(&mut s, "sketch.finish", json!({}));
+    let close = s.world_state().unwrap().sketches.last().unwrap().feature;
+    let [by_center, by_contact] = ["center", "contact"].map(|by| {
+        let mut kind = steep_shallow();
+        kind["boundary"] = json!({"boundary": "sketch", "sketch_curves": [{"sketch": close, "curves": []}], "offset": 0.0});
+        kind["boundary_by"] = json!(by);
+        let op = add_op(&mut s, &setup, kind);
+        cut(&s, &op)[1]
+    });
+    assert!(by_center < 8.01 && by_contact > 11.5 && by_contact < 13.0, "{by_center}, {by_contact}");
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let current = |s: &crate::Session| crate::cmd::manufacture_toolpath::shown_toolpaths(s).iter().any(|t| t.operation == op);
     assert!(current(&s));
@@ -1829,4 +1843,106 @@ fn a_3d_finish_that_cuts_nothing_says_why() {
             t.findings.iter().filter_map(|f| if let FindingKind::NotMade { why, .. } = &f.kind { Some(why) } else { None }).collect();
         assert!(why.len() == 1 && why[0].starts_with("Nothing cut") && why[0].contains(whose), "{whose}: {why:?}");
     }
+}
+
+/// A drawn boundary by the contact point: the boss's sides are cut where the tool touches them
+/// inside the line, its center a radius past it; the same boundary for the center cuts none of
+/// them. A file says which only where it isn't the center.
+#[test]
+fn a_boundary_by_the_contact_point_cuts_the_walls_that_stand_inside_it() {
+    let (mut s, setup) = boss();
+    let region = json!({"boundary": "region", "loops": [[[14.0, 14.0], [26.0, 14.0], [26.0, 20.0], [14.0, 20.0]]]});
+    let mut kind = steep_shallow();
+    kind["boundary"] = region;
+    let mut sides = |by: Option<&str>| -> Vec<[f64; 3]> {
+        let mut kind = kind.clone();
+        if let Some(by) = by {
+            kind["boundary_by"] = json!(by);
+        }
+        let op = add_op(&mut s, &setup, kind);
+        let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+        let saved = serde_json::to_value(&s.doc.manufacture.setups[si].operations[oi]).unwrap().to_string();
+        assert_eq!(saved.contains("boundary_by"), by == Some("contact"), "{saved}");
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to).filter(|p| off_boss(*p) > 4.9).collect()
+    };
+    assert!(sides(None).is_empty() && sides(Some("center")).is_empty(), "the center stays inside the line");
+    let cut = sides(Some("contact"));
+    let far = |k: usize| cut.iter().fold([f64::MAX, f64::MIN], |b, p| [b[0].min(p[k]), b[1].max(p[k])]);
+    let ([x0, x1], [y0, y1]) = (far(0), far(1));
+    assert!((x0 - 10.0).abs() < 0.1 && (x1 - 30.0).abs() < 0.1 && (y0 - 10.0).abs() < 0.1 && (y1 - 20.0).abs() < 0.2, "{x0} {x1} {y0} {y1}");
+}
+
+/// Slopes from 85 to 90 degrees finish the boss's sides alone, from 0 to 30 only what is flat, with
+/// every strategy that has them; a file says the slopes only where not all of them are asked for.
+#[test]
+fn a_finish_held_to_steep_or_to_flat_slopes_leaves_the_rest_alone() {
+    let (mut s, setup) = boss();
+    for strategy in ["steep_shallow3d", "parallel3d"] {
+        for (from, to) in [(0.0f64, 90.0f64), (85.0, 90.0), (0.0, 30.0)] {
+            let mut kind = steep_shallow();
+            kind["strategy"] = json!(strategy);
+            if strategy == "parallel3d" {
+                kind.as_object_mut().unwrap().remove("slope");
+                kind["angle"] = json!(0.0);
+            }
+            if from > 0.0 {
+                kind["slope_from"] = json!(from.to_radians());
+            }
+            if to < 90.0 {
+                kind["slope_to"] = json!(to.to_radians());
+            }
+            let op = add_op(&mut s, &setup, kind);
+            let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+            let saved = serde_json::to_value(&s.doc.manufacture.setups[si].operations[oi]).unwrap().to_string();
+            assert_eq!([saved.contains("slope_from"), saved.contains("slope_to")], [from > 0.0, to < 90.0], "{saved}");
+            let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+            let cut: Vec<[f64; 3]> = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to).collect();
+            // Beside a side, between the plate and the boss's top; on the plate well off the boss; over its top.
+            let side = cut.iter().filter(|p| (off_boss(**p) - 5.0).abs() < 0.3 && p[2] > 11.0 && p[2] < 19.0).count();
+            let plate = cut.iter().filter(|p| off_boss(**p) > 7.0 && p[2] < 10.2).count();
+            // A row over the top may be one straight cut with both its ends past the edge.
+            let over_top = |w: &&[Move]| {
+                let (a, b) = (w[0].to, w[1].to);
+                let level = [a, b].iter().all(|p| (p[2] - 20.0).abs() < 0.2);
+                w[1].kind == MoveKind::Linear && level && off_boss([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 20.0]) < 4.0
+            };
+            let top = t.moves.windows(2).filter(over_top).count();
+            let what = format!("{strategy} from {from} to {to}: {side} beside, {plate} on the plate, {top} on top");
+            assert_eq!([plate > 0, top > 0], [from == 0.0; 2], "{what}");
+            // Parallel climbs a side only where its rows cross it.
+            assert!(if to < 90.0 { side == 0 } else { side > 0 || strategy == "parallel3d" }, "{what}");
+        }
+    }
+    // A range the wrong way round is refused.
+    let mut kind = steep_shallow();
+    kind["slope_from"] = json!(1.0);
+    kind["slope_to"] = json!(0.5);
+    let op = json!({"setup": setup, "tool": "T1", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    assert!(s.execute("cam.operation.create", &op).is_err());
+}
+
+/// Shallow passes that follow the edge go round the boss in loops, not in straight rows across.
+#[test]
+fn shallow_passes_that_follow_the_edge_go_round_the_boss() {
+    let (mut s, setup) = boss();
+    let mut round = |follow: bool| {
+        let mut kind = steep_shallow();
+        if follow {
+            kind["shallow_passes"] = json!("follow_edge");
+        }
+        let op = add_op(&mut s, &setup, kind);
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        // Of the feed on the plate: how much runs along Y beside the boss's two sides in X.
+        let (mut along, mut all) = (0.0, 0.0);
+        for w in t.moves.windows(2).filter(|w| w[1].kind == MoveKind::Linear && w[1].to[2] < 10.2 && w[0].to[2] < 10.2) {
+            let (dx, dy) = ((w[1].to[0] - w[0].to[0]).abs(), (w[1].to[1] - w[0].to[1]).abs());
+            all += dx.det_hypot(dy);
+            along += dy;
+        }
+        assert!(all > 100.0, "{follow}: {all} mm on the plate");
+        along / all
+    };
+    let (rows, loops) = (round(false), round(true));
+    assert!(rows < 0.4 && loops > 0.4 && loops < 0.6, "straight {rows}, round {loops}");
 }

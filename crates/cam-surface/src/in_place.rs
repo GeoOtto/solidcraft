@@ -8,7 +8,7 @@ use solidcraft_math::prelude::*;
 
 use crate::search::{Drop, Fit, MoveCheck, Surface, Touching};
 use crate::stack::Part;
-use crate::{Box3, Stack, Stop, SurfaceError};
+use crate::{Box3, Part3d, Stack, Stop, SurfaceError};
 
 /// The bodies machined, and the real part they stand in for.
 #[derive(Clone, Copy, Debug)]
@@ -72,6 +72,15 @@ impl Surface for InPlace<'_> {
         let Some(over) = over_flutes(stack) else { return Some(on_model) };
         let on_part = self.part.level_cells(&over, z, origin, cell, n, m)?;
         Some(on_model.into_iter().zip(on_part).map(|(a, b)| a && b).collect())
+    }
+    fn picked(&self) -> Option<&Part3d> {
+        self.model.picked()
+    }
+    fn touched_within(&self) -> Option<&[Vec<[f64; 2]>]> {
+        self.model.touched_within()
+    }
+    fn touched_slopes(&self) -> Option<[f64; 2]> {
+        self.model.touched_slopes()
     }
 }
 

@@ -554,6 +554,18 @@ pub enum Strategy {
         surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         direction: CutDirection,
+        /// What a drawn boundary holds: the tool's center, or where it touches the part. Saved files
+        /// without it hold the center.
+        #[serde(default, skip_serializing_if = "BoundaryBy::is_center")]
+        boundary_by: BoundaryBy,
+        /// Only faces at least this steep are finished (radians from flat), judged where the tool
+        /// touches. Saved files without it start at flat.
+        #[serde(default, skip_serializing_if = "is_flat")]
+        slope_from: f64,
+        /// Only faces no steeper than this are finished (radians from flat), an upright wall being a
+        /// right angle. Saved files without it go to upright.
+        #[serde(default = "upright", skip_serializing_if = "is_upright")]
+        slope_to: f64,
     },
     /// Flow finishing (aka Flowline): passes that follow the picked faces' own lines, one way or
     /// the other (`along`), no more than `passes.stepover` apart measured on the face, each
@@ -677,6 +689,22 @@ pub enum Strategy {
         /// only. At most [`MAX_EDGE_BAND`].
         #[serde(default)]
         edge_band: f64,
+        /// What a drawn boundary holds: the tool's center, or where it touches the part. Saved files
+        /// without it hold the center.
+        #[serde(default, skip_serializing_if = "BoundaryBy::is_center")]
+        boundary_by: BoundaryBy,
+        /// Only faces at least this steep are finished (radians from flat), judged where the tool
+        /// touches. Saved files without it start at flat.
+        #[serde(default, skip_serializing_if = "is_flat")]
+        slope_from: f64,
+        /// Only faces no steeper than this are finished (radians from flat), an upright wall being a
+        /// right angle. Saved files without it go to upright.
+        #[serde(default = "upright", skip_serializing_if = "is_upright")]
+        slope_to: f64,
+        /// How the shallow passes run: straight across, or in from the edge. Saved files without it
+        /// run straight.
+        #[serde(default, skip_serializing_if = "ShallowPasses::is_straight")]
+        shallow_passes: ShallowPasses,
     },
     Engrave(Engrave),
     /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
@@ -919,6 +947,55 @@ pub struct SketchCurves {
     /// followed when its words change). Empty: every line drawn in the sketch but construction.
     #[serde(default)]
     pub curves: Vec<String>,
+}
+
+/// How Steep and shallow's passes run over the shallow areas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShallowPasses {
+    /// Straight rows, after the band along the edge where one is asked for.
+    #[default]
+    Straight,
+    /// Each a step in from the one before, starting at the area's steep edge: they follow the curve
+    /// of a pocket's floor.
+    FollowEdge,
+}
+
+impl ShallowPasses {
+    /// Whether it is the straight rows a file need not name.
+    #[must_use]
+    pub fn is_straight(&self) -> bool {
+        *self == Self::Straight
+    }
+}
+
+fn is_flat(slope: &f64) -> bool {
+    *slope == 0.0
+}
+
+fn upright() -> f64 {
+    std::f64::consts::FRAC_PI_2
+}
+
+fn is_upright(slope: &f64) -> bool {
+    *slope == upright()
+}
+
+/// What a drawn boundary ([`Boundary3d::Region`]) holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundaryBy {
+    /// The tool's center stays inside it.
+    #[default]
+    Center,
+    /// The tool cuts where it touches the part inside it; its center may go past the line.
+    Contact,
+}
+
+impl BoundaryBy {
+    pub fn is_center(&self) -> bool {
+        *self == BoundaryBy::Center
+    }
 }
 
 /// Faces a 3D strategy treats their own way, instead of as `faces` and `passes` say (George,

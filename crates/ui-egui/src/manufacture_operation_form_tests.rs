@@ -388,6 +388,40 @@ fn a_bore_and_a_trace_save_and_read_back() {
     assert_eq!(back.geometry, edges);
 }
 
+/// The 3D finishes' slopes, what limits them in a drawn boundary and how the shallow passes run: what a
+/// new form starts with, saved and read back.
+#[test]
+fn slopes_and_what_limits_a_3d_finish_are_saved_and_read_back() {
+    use solidcraft_engine::doc::manufacture::model::{BoundaryBy, ShallowPasses};
+    use std::f64::consts::FRAC_PI_2;
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    for choice in [StrategyChoice::Parallel, StrategyChoice::SteepShallow] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        assert_eq!((form.slope_from.as_str(), form.slope_to.as_str()), ("0 deg", "90 deg"), "every slope");
+        assert_eq!((form.boundary_by, form.shallow_passes), (BoundaryBy::Contact, ShallowPasses::Straight));
+        let kind = form.command(&app.session.doc).unwrap().1["kind"].clone();
+        let of = |kind: &Value, name: &str, usual: f64| kind.get(name).and_then(Value::as_f64).unwrap_or(usual);
+        assert_eq!((of(&kind, "slope_from", 0.0), of(&kind, "slope_to", FRAC_PI_2)), (0.0, FRAC_PI_2), "{choice:?}");
+        (form.slope_from, form.slope_to) = ("30 deg".into(), "60 deg".into());
+        form.boundary_by = BoundaryBy::Center;
+        form.shallow_passes = ShallowPasses::FollowEdge;
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        let op = run(&mut app, id, params.clone())["operation"].as_str().unwrap().to_string();
+        let now = program(&mut app);
+        let back = OperationForm::edit(&app.session.doc, &now, &op).unwrap();
+        assert!((of(&params["kind"], "slope_to", 0.0) - 60_f64.to_radians()).abs() < 1e-9, "{choice:?}: {params}");
+        assert_eq!((back.slope_from.as_str(), back.slope_to.as_str(), back.boundary_by), ("30 deg", "60 deg", BoundaryBy::Center), "{choice:?}");
+        let follows = choice == StrategyChoice::SteepShallow;
+        assert_eq!(back.shallow_passes, if follows { ShallowPasses::FollowEdge } else { ShallowPasses::Straight });
+        // From must be under to, and to at most upright.
+        for wrong in ["30 deg", "95 deg"] {
+            form.slope_to = wrong.into();
+            assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_bad_slopes"), "{choice:?}");
+        }
+    }
+}
+
 /// A new contour comes straight down in one full-depth pass (George, 2026-12-07): no ramp, and
 /// a blank or 0 stepdown is the whole depth. A preset's stepdown still counts.
 #[test]
@@ -4143,6 +4177,8 @@ fn narrow_panel_evidence() {
         (StrategyChoice::Pocket, tr!("ui.cam_op_stepdown")),
         (StrategyChoice::Face, tr!("ui.cam_op_top")),
         (StrategyChoice::Contour, tr!("ui.cam_op_tab_width")),
+        (StrategyChoice::Parallel, tr!("ui.cam_op_limit_by")),
+        (StrategyChoice::SteepShallow, tr!("ui.cam_op_slopes")),
     ] {
         for width in [250.0, 300.0, 340.0, 368.0, 440.0_f32] {
             let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(
@@ -4151,6 +4187,7 @@ fn narrow_panel_evidence() {
                 Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()),
             );
             form.contour_tabs.on = true;
+            form.boundary = 1;
             if kind == StrategyChoice::Pocket {
                 // The through hole has no floor: an edge of it is picked.
                 let edges = app.session.world_state().unwrap().body("Part").unwrap().edge_points();

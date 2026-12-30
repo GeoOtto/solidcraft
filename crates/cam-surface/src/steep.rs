@@ -279,12 +279,18 @@ pub fn steep_shallow(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>]
     let sp = split(part, stack, min, max, s, stop)?;
     let mut out = Planned::default();
     let mut at: Option<[f64; 3]> = None;
-    let from = out.moves.len();
-    let apart = steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
-    let first = out.moves.iter().find(|m| m.kind != MoveKind::Rapid);
-    out.stepped = apart.zip(first.map(|m| m.to));
-    named(&mut out, from, "Steep contours");
-    shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    // Slopes asked for all on one side of the split leave the other kind nothing to cut.
+    let [flattest, steepest] = part.touched_slopes().unwrap_or([0.0, std::f64::consts::FRAC_PI_2]);
+    if steepest > s.slope {
+        let from = out.moves.len();
+        let apart = steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+        let first = out.moves.iter().find(|m| m.kind != MoveKind::Rapid);
+        out.stepped = apart.zip(first.map(|m| m.to));
+        named(&mut out, from, "Steep contours");
+    }
+    if flattest < s.slope {
+        shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    }
     if let Some(end) = at
         && end[2] < link_z
     {
@@ -1754,6 +1760,9 @@ fn seen_from_above(from: [f64; 3], m: &Move, tolerance: f64) -> Vec<[f64; 2]> {
     out
 }
 
+/// The note where the shallow passes were to follow the steep edges and there are none.
+pub const NO_EDGE_NOTE: &str = "There is no steep edge here to follow, so the shallow passes are straight rows";
+
 #[allow(clippy::too_many_arguments)]
 fn shallow_passes(
     part: &dyn Surface,
@@ -1979,6 +1988,12 @@ fn shallow_passes(
     // another pass too.
     if let Some(b) = &edge {
         lines = without_micro_moves(lines, b, region, sp, s.stepover, s.tolerance);
+    }
+    if s.edge_band.as_ref().is_some_and(|e| e.width.is_infinite())
+        && edge.as_ref().is_some_and(|b| b.runs.is_empty())
+        && let Some(&(a, _)) = lines.first()
+    {
+        out.findings.push(Finding { at: [a[0], a[1], s.floor], kind: FindingKind::note(NO_EDGE_NOTE, &[]) });
     }
     // The band's runs, each followed over the part piece by piece on every core at once, cut in
     // their order before the parallel passes.

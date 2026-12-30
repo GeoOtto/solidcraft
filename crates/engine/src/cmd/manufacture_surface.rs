@@ -38,8 +38,8 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, SurfaceGroup,
-    SurfaceRole, Tool, ToolKind, Toolpath,
+    BlendOrder, Boundary3d, BoundaryBy, Finding, FindingKind, FlowLines, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy,
+    SurfaceGroup, SurfaceRole, Tool, ToolKind, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 use solidcraft_math::Vec3;
@@ -277,10 +277,15 @@ pub(crate) fn generate_3d_with(
     let past_line = if matches!(strategy, Strategy::Adaptive3d { .. }) { tool.diameter } else { 0.5 * tool.diameter + 2.0 * tolerance };
     let past_line = past_line + passes.radial_stock_to_leave.max(0.0);
     let stack = tool_stack(tool, passes, surfaces)?;
+    let by_contact = matches!(
+        strategy,
+        Strategy::Parallel3d { boundary_by: BoundaryBy::Contact, .. } | Strategy::SteepShallow3d { boundary_by: BoundaryBy::Contact, .. }
+    );
     // Made from what is picked in the design, a boundary holds the tool as one drawn there would.
     let picked = match boundary {
         Boundary3d::Faces { faces } => {
-            Some(super::manufacture_boundary::outline_of(st, &model.bodies, faces, &frame, FACET_SHARE * tolerance, past_line, stop)?)
+            let grow = if by_contact { 0.0 } else { past_line };
+            Some(super::manufacture_boundary::outline_of(st, &model.bodies, faces, &frame, FACET_SHARE * tolerance, grow, stop)?)
         }
         _ => match super::manufacture_boundary::from_picks(st, &model.bodies, boundary, &frame, stop) {
             Some(read) => Some(Boundary3d::Region { loops: read.map_err(|e| e.why)?.loops }),
@@ -288,6 +293,20 @@ pub(crate) fn generate_3d_with(
         },
     };
     let boundary = picked.as_ref().unwrap_or(boundary);
+    // A drawn boundary by the contact point: cut only where the tool touches inside its loops.
+    let within = match boundary {
+        Boundary3d::Region { loops } if by_contact && !loops.is_empty() => Some(loops.as_slice()),
+        _ => None,
+    };
+    // Only some slopes: cut only where the tool touches a face that steep.
+    let slopes = match strategy {
+        Strategy::Parallel3d { slope_from, slope_to, .. } | Strategy::SteepShallow3d { slope_from, slope_to, .. } => [*slope_from, *slope_to],
+        _ => [0.0, std::f64::consts::FRAC_PI_2],
+    };
+    let slopes = (slopes[0] > 0.0 || slopes[1] < std::f64::consts::FRAC_PI_2).then_some(slopes);
+    let touched =
+        (within.is_some() || slopes.is_some()).then_some(solidcraft_cam_surface::picked::TouchedWithin { whole: part, region: within, slopes });
+    let part: &dyn Surface = touched.as_ref().map_or(part, |t| t);
     let region = match boundary {
         // Flow's passes run on the picked faces and nowhere else: no outline is needed.
         _ if is_flow => Vec::new(),
@@ -317,7 +336,18 @@ pub(crate) fn generate_3d_with(
                 loops
             }
         }
-        _ => boundary_loops(setup, boundary, work_plane.as_ref())?,
+        _ => {
+            let loops = boundary_loops(setup, boundary, work_plane.as_ref())?;
+            match within {
+                // The center goes as far past the line as the tool reaches to touch inside it.
+                Some(_) => {
+                    solidcraft_cam_surface::region::check_region(&loops).map_err(|e| e.to_string())?;
+                    let reach = 0.5 * tool.diameter + passes.radial_stock_to_leave.max(0.0) + 2.0 * tolerance;
+                    solidcraft_cam_surface::silhouette::grown(&loops, reach, stop).map_err(|e| e.to_string())?
+                }
+                None => loops,
+            }
+        }
     };
     let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
     // Finishing passes link over the stock and the fixtures as well as the part (Verify Vera,
@@ -561,7 +591,7 @@ pub(crate) fn generate_3d_with(
             }
             (got.moves, got.findings)
         }
-        Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, .. } => {
+        Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, shallow_passes, .. } => {
             // Smoothed at half the tolerance as parallel is. A scallop height spaces the passes
             // for a round-ended tool; a flat end mill keeps the typed spacing and says so.
             let smoothing = 0.5 * tolerance;
@@ -591,7 +621,11 @@ pub(crate) fn generate_3d_with(
                 smoothing: Some(smoothing),
                 // George's "Blend": a band this share of the tool's diameter wide along the
                 // fillets, chamfers and walls, finished first by passes that follow them.
-                edge_band: (*edge_band > 0.0).then_some(EdgeBand { width: edge_band * tool.diameter, tool_diameter: tool.diameter }),
+                // Passes that follow the edge are a band that goes all the way in.
+                edge_band: (*edge_band > 0.0 || !shallow_passes.is_straight()).then_some(EdgeBand {
+                    width: if shallow_passes.is_straight() { edge_band * tool.diameter } else { f64::INFINITY },
+                    tool_diameter: tool.diameter,
+                }),
                 wall_left: setup
                     .operations
                     .iter()
