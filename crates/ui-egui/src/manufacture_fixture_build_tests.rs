@@ -362,10 +362,15 @@ fn a_lone_vises_own_offset_and_opening_stay_in_sight() {
     crate::i18n::install();
     let mut h = setup_open(false);
     h.step(&json!({"call": "ui.resize", "params": {"width": 1600, "height": 3000}})).unwrap();
-    let shown = |h: &mut crate::scenario::Harness| {
+    // The setup's own offset row has the same name.
+    let rows = |h: &mut crate::scenario::Harness| {
         h.frames(4);
-        [tr!("ui.cam.fix_opening"), tr!("ui.cam.fix_offset")]
-            .map(|row| solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).is_some_and(|r| r.is_positive()))
+        [tr!("ui.cam.fix_opening"), tr!("ui.cam.fix_offset")].map(|row| h.widgets(row).len())
+    };
+    let none = rows(&mut h);
+    let shown = |h: &mut crate::scenario::Harness| {
+        let now = rows(h);
+        [now[0] > none[0], now[1] > none[1]]
     };
     typed(&mut h, |doc, f| add(doc, &mut f.workholding, &vise()));
     assert_eq!(shown(&mut h), [false, false], "the usual ones are folded");
