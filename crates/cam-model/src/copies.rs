@@ -170,3 +170,47 @@ pub fn differing<'a>(here: &'a Setup, there: &'a Setup) -> Vec<Difference<'a>> {
     let theirs = there.operations.iter().filter(|o| of(here, o).is_none()).map(Difference::OnlyThere);
     mine.chain(theirs).collect()
 }
+
+/// The toolpaths of an op's `versions` line by line, so that the copies of one toolpath stand beside
+/// each other: for each version the place of its toolpath on that line, if it has one there. Every
+/// version keeps its own order; where two run the same toolpaths in another order, one of them has a
+/// line of its own.
+pub fn lined_up(versions: &[&Setup]) -> Vec<Vec<Option<usize>>> {
+    let Some((first, others)) = versions.split_first() else { return Vec::new() };
+    // The toolpaths each version runs before the first one's toolpath, for each of those, and after the last.
+    let mut lines = Vec::new();
+    let mut next = vec![0; others.len()];
+    let none = || vec![None; versions.len()];
+    let up_to = |next: &mut Vec<usize>, ends: Vec<usize>, lines: &mut Vec<Vec<Option<usize>>>| {
+        let more = ends.iter().zip(next.iter()).map(|(end, at)| end.saturating_sub(*at)).max().unwrap_or(0);
+        for k in 0..more {
+            let mut line = none();
+            for (v, (end, at)) in ends.iter().zip(next.iter()).enumerate() {
+                line[v + 1] = Some(at + k).filter(|p| p < end);
+            }
+            lines.push(line);
+        }
+        for (at, end) in next.iter_mut().zip(ends) {
+            *at = end.max(*at);
+        }
+    };
+    for (i, o) in first.operations.iter().enumerate() {
+        let same: Vec<Option<usize>> = others
+            .iter()
+            .zip(&next)
+            .map(|(x, from)| x.operations.iter().skip(*from).position(|y| y.first_id() == o.first_id()).map(|p| p + from))
+            .collect();
+        let ends = same.iter().zip(&next).map(|(p, at)| p.unwrap_or(*at)).collect();
+        up_to(&mut next, ends, &mut lines);
+        let mut line = none();
+        line[0] = Some(i);
+        for (v, p) in same.iter().enumerate().filter(|(_, p)| p.is_some()) {
+            line[v + 1] = *p;
+            next[v] += 1;
+        }
+        lines.push(line);
+    }
+    let ends = others.iter().map(|x| x.operations.len()).collect();
+    up_to(&mut next, ends, &mut lines);
+    lines
+}

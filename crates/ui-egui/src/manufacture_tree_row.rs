@@ -177,7 +177,9 @@ fn shortened(words: &str, fits: impl Fn(&str) -> bool) -> String {
 /// The eye of a toolpath or a setup in `at`: shows and hides its lines in the view.
 pub(crate) fn eye(ui: &mut egui::Ui, at: Rect, key: &str, shown: &mut bool) {
     let (icon, label) = if *shown { ("eye", tr!("ui.cam.hide_toolpaths")) } else { ("suppress", tr!("ui.cam.show_toolpaths")) };
-    if ui.push_id(("cam_eye", key), |ui| ui_kit::icon_button_at(ui, at, icon, label)).inner.clicked() {
+    // Drawn over the row, in no line of its own: it comes and goes with the pointer, and the rows stay put.
+    let mut over = ui.new_child(egui::UiBuilder::new().id_salt(("cam_eye", key)).max_rect(at));
+    if ui_kit::icon_button_at(&mut over, at, icon, label).clicked() {
         *shown = !*shown;
     }
     solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), at.center());

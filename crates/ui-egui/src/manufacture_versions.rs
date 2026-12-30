@@ -92,7 +92,6 @@ pub(crate) fn tabs(app: &SolveApp, ui: &mut egui::Ui, shown: &str, w: &mut Manuf
         let [from, now]: [Vec<&str>; 2] = [&from, &now].map(|x| x.iter().map(String::as_str).collect());
         if !from.is_empty() && !now.is_empty() {
             let eye = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &from);
-            crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &from, false);
             crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &now, eye);
         }
         w.pick = Some(Pick::Setup(to.id.clone()));
@@ -102,21 +101,108 @@ pub(crate) fn tabs(app: &SolveApp, ui: &mut egui::Ui, shown: &str, w: &mut Manuf
         return;
     }
     // Said on every version but the first, against the first.
-    let Some(first) = all.first().filter(|x| x.id != shown) else { return };
-    let count = copies::differing(on, first).iter().filter(|d| !matches!(d, Difference::Changed { how, .. } if !how.cut)).count();
+    if let Some(first) = all.first().filter(|x| x.id != shown) {
+        let machine = machine_of(m, first);
+        differ(ui, first, on, w, |count| {
+            let line = if count == "1" {
+                tr!("ui.cam.versions_differ_one", machine = &machine)
+            } else {
+                tr!("ui.cam.versions_differ", machine = &machine, count = count)
+            };
+            [line.to_string(), tr!("ui.cam.versions_differ_short", machine = &machine, count = count).to_string()]
+        });
+    }
+}
+
+/// Whether `d` is worth a line: more than a speed, a feed or a tool, which each machine has its own of.
+fn counts(d: &Difference<'_>) -> bool {
+    !matches!(d, Difference::Changed { how, .. } if !how.cut)
+}
+
+/// The line that says how many toolpaths of `on` differ from the `first` version's, in the `words` for
+/// that count, long and short; pressed, it opens the list that brings changes over.
+fn differ(ui: &mut egui::Ui, first: &Setup, on: &Setup, w: &mut ManufactureWindow, words: impl Fn(&str) -> [String; 2]) {
+    let count = copies::differing(on, first).iter().filter(|d| counts(d)).count();
     if count == 0 {
         return;
     }
-    let machine = machine_of(m, first);
-    let line = if count == 1 {
-        tr!("ui.cam.versions_differ_one", machine = &machine).to_string()
-    } else {
-        tr!("ui.cam.versions_differ", machine = &machine, count = &count.to_string()).to_string()
-    };
-    let short = tr!("ui.cam.versions_differ_short", machine = &machine, count = &count.to_string());
+    let [line, short] = words(&count.to_string());
     if differ_line(ui, [&line, &short], &on.id) {
         w.form = Some(Form::BringOver(Box::new(BringOver::new(first, on))));
         w.error = None;
+    }
+}
+
+/// One op's versions beside each other.
+pub(crate) struct Columns {
+    pub setups: Vec<Column>,
+    /// The toolpaths from the top down, those of one line beside each other: for each column, which
+    /// of its toolpaths, if it has one there.
+    pub lines: Vec<Vec<Option<usize>>>,
+}
+
+/// One machine's column.
+pub(crate) struct Column {
+    pub id: String,
+    /// Its place in the program.
+    pub at: usize,
+    pub machine: String,
+    /// A later setup goes on from what it leaves.
+    pub goes_on: bool,
+    /// Its toolpaths that aren't alike on every machine.
+    pub differ: Vec<usize>,
+}
+
+/// The least a column is wide, in rows' heights: a toolpath's name, its time and its marks.
+const COLUMN: f32 = 7.5;
+
+/// The versions of `shown`'s op as columns, where its op is on more than one machine and `width`
+/// has the room.
+pub(crate) fn columns(m: &Manufacture, shown: &str, width: f32) -> Option<Columns> {
+    let on = m.setup(shown)?;
+    let all: Vec<(usize, &Setup)> = m.setups.iter().enumerate().filter(|(_, x)| x.op_id() == on.op_id()).collect();
+    if all.len() < 2 || width < all.len() as f32 * COLUMN * ui_kit::row_height() {
+        return None;
+    }
+    let setups: Vec<&Setup> = all.iter().map(|(_, x)| *x).collect();
+    let first = *setups.first()?;
+    let place = |x: &Setup, o: &Operation| x.operations.iter().position(|y| y.id == o.id);
+    let mut differ = vec![Vec::new(); setups.len()];
+    for (at, x) in setups.iter().enumerate().skip(1) {
+        for d in copies::differing(x, first).iter().filter(|d| counts(d)) {
+            let (here, there) = match d {
+                Difference::Changed { here, there, .. } => (Some(*here), Some(*there)),
+                Difference::OnlyHere(o) => (Some(*o), None),
+                Difference::OnlyThere(o) => (None, Some(*o)),
+            };
+            differ[at].extend(here.and_then(|o| place(x, o)));
+            differ[0].extend(there.and_then(|o| place(first, o)));
+        }
+    }
+    let columns = all.iter().zip(differ).map(|((at, x), differ)| Column {
+        id: x.id.clone(),
+        at: *at,
+        machine: machine_of(m, x),
+        goes_on: goes_on(m, &x.id),
+        differ,
+    });
+    Some(Columns { setups: columns.collect(), lines: copies::lined_up(&setups) })
+}
+
+/// The lines over the columns that say how many toolpaths differ: with more than two machines, one
+/// for each that isn't the first.
+pub(crate) fn side_differ(app: &SolveApp, ui: &mut egui::Ui, columns: &Columns, w: &mut ManufactureWindow) {
+    let m = &app.session.doc.manufacture;
+    let mut all = columns.setups.iter().filter_map(|c| m.setup(&c.id));
+    let Some(first) = all.next() else { return };
+    for x in all {
+        let machine = (columns.setups.len() > 2).then(|| machine_of(m, x));
+        differ(ui, first, x, w, |count| {
+            let line =
+                if count == "1" { tr!("ui.cam.versions_side_one").to_string() } else { tr!("ui.cam.versions_side", count = count).to_string() };
+            let line = machine.as_ref().map_or(line.clone(), |machine| format!("{machine} · {line}"));
+            [line.clone(), line]
+        });
     }
 }
 
@@ -203,9 +289,7 @@ pub(crate) fn stock_words(m: &Manufacture, setup: &Setup, made: impl Fn(&Setup) 
     let Stock::FromSetup { setup: from, .. } = &setup.stock else { return None };
     let from = m.setup(from).filter(|x| has_others(m, x))?;
     let line = tr!("ui.cam.versions_stock_from", name = &named(m, from)).to_string();
-    let other = |x: &&Setup| {
-        x.id != from.id && made(x) && copies::differing(from, x).iter().any(|d| !matches!(d, Difference::Changed { how, .. } if !how.cut))
-    };
+    let other = |x: &&Setup| x.id != from.id && made(x) && copies::differing(from, x).iter().any(counts);
     let differs = made(from) && copies::versions(&m.setups, from).any(|x| other(&x));
     Some((line, differs.then(|| tr!("ui.cam.versions_other_stock", name = from.name.as_str()).to_string())))
 }

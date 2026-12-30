@@ -2064,10 +2064,24 @@ pub(crate) fn drop_before(ops: &[&str], slot: usize, moving: &[String]) -> Optio
 pub(crate) type DropRow = (egui::Rect, (usize, usize), (usize, usize));
 
 /// The setup and slot a drag lands in, and the height of the line that shows it, from the rows
-/// drawn this frame and the pointer's height.
-pub(crate) fn drop_slot(rows: &[DropRow], y: f32) -> Option<(usize, usize, f32)> {
-    let (rect, above, below) = rows.iter().find(|r| r.0.top() <= y && y < r.0.bottom()).or_else(|| rows.last().filter(|r| y >= r.0.bottom()))?;
-    if y < rect.center().y { Some((above.0, above.1, rect.top())) } else { Some((below.0, below.1, rect.bottom())) }
+/// drawn this frame and the pointer: of rows beside each other, the ones it is over or nearest to.
+pub(crate) fn drop_slot(rows: &[DropRow], at: egui::Pos2) -> Option<(usize, usize, [egui::Pos2; 2])> {
+    let whole = rows.first()?.0.x_range();
+    let under = |r: &&DropRow| in_column(r.0, whole, at.x);
+    let y = at.y;
+    let (rect, above, below) =
+        rows.iter().filter(under).find(|r| r.0.top() <= y && y < r.0.bottom()).or_else(|| rows.iter().rfind(under).filter(|r| y >= r.0.bottom()))?;
+    if y < rect.center().y {
+        Some((above.0, above.1, [rect.left_top(), rect.right_top()]))
+    } else {
+        Some((below.0, below.1, [rect.left_bottom(), rect.right_bottom()]))
+    }
+}
+
+/// Whether `row` is in the column that `x` is in; past either side of the `whole` list, the column there.
+fn in_column(row: egui::Rect, whole: egui::Rangef, x: f32) -> bool {
+    let x = x.clamp(whole.min, whole.max.max(whole.min));
+    row.left() <= x && (x < row.right() || row.right() >= whole.max)
 }
 
 /// What a row's menu or double-click asks for.
@@ -2606,7 +2620,12 @@ fn program_view(
         };
         let m = &app.session.doc.manufacture;
         let versions = m.setup(id).is_some_and(|x| crate::manufacture_versions::has_others(m, x));
-        let row = setup_row(app, ui, &tree, si, versions, w, &mut out);
+        let columns = crate::manufacture_versions::columns(m, id, ui.available_width()).filter(|_| !w.folded.iter().any(|f| f == id));
+        if let Some(columns) = columns {
+            side_by_side(app, ui, &tree, si, &columns, above, w, &mut out);
+            continue;
+        }
+        let row = setup_row(app, ui, &tree, si, if versions { Look::Tabs } else { Look::Whole }, w, &mut out);
         if versions {
             crate::manufacture_versions::tabs(app, ui, id, w, |x| tree.short_time(x));
         }
@@ -2726,10 +2745,22 @@ struct Rows {
     drops: Vec<DropRow>,
 }
 
-/// The row of setup `si`, over its op's tabs when there are `versions` of it; where it is.
-fn setup_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, versions: bool, w: &mut ManufactureWindow, out: &mut Rows) -> egui::Rect {
+/// How a setup's row looks.
+#[derive(Clone, Debug, PartialEq)]
+enum Look {
+    /// The one version of its op.
+    Whole,
+    /// Over the tabs of its op's machines.
+    Tabs,
+    /// The heading of its machine's column.
+    Column { machine: String, goes_on: bool },
+}
+
+/// The row of setup `si`; where it is.
+fn setup_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, look: Look, w: &mut ManufactureWindow, out: &mut Rows) -> egui::Rect {
     let Some(s) = tree.setups.get(si) else { return egui::Rect::NOTHING };
     let id = text(&s["id"]).to_string();
+    let folds = !matches!(look, Look::Column { .. });
     let picked = w.pick == Some(Pick::Setup(id.clone()));
     let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
     let was = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
@@ -2749,27 +2780,36 @@ fn setup_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, 
         red => Marks::width(ui, red),
     };
     let (name, detail) = setup_words(tree.program, s);
-    // With a tab for each machine the band has no need to name one.
-    let detail = if versions { offset_text(&s["wcs"]["offset"]) } else { detail };
+    // With a tab or a column for each machine the band has no need to name one.
+    let detail = if look == Look::Whole { detail } else { offset_text(&s["wcs"]["offset"]) };
     let open = !w.folded.contains(&id);
     let icon = Some("cam_setup");
+    // In a column the machine is the title, with the stock's picture where the next op goes on from it.
+    let (title, icon) = match &look {
+        Look::Column { machine, goes_on } => (machine.as_str(), goes_on.then_some("cam_stock")),
+        _ => (name.as_str(), icon),
+    };
+    let named = match &look {
+        Look::Column { machine, .. } => tr!("ui.cam.versions_named", name = &name, machine = machine).to_string(),
+        _ => name.clone(),
+    };
     let time_room = cut_time_room(ui, cut_time.as_ref());
     let out_of_date = crate::manufacture_out_of_date::of_setup(app, tree.nc_rows, &id);
     let out_room = if out_of_date.is_empty() { 0.0 } else { crate::manufacture_out_of_date::room() };
     let end = mark + time_room + out_room + ui_kit::row_height();
     // A machine's name there is no room for is left out, not cut: it is on hover.
-    let fits = rows::band_width(ui, &name, &detail, icon) + end <= ui.available_width();
+    let fits = rows::band_width(ui, title, &detail, icon) + end <= ui.available_width();
     let beside = if fits { detail.clone() } else { offset_text(&s["wcs"]["offset"]) };
     let band = rows::Band {
         key: &id,
-        title: &name,
+        title,
         detail: &beside,
-        open: Some(open),
+        open: folds.then_some(open),
         fold_help: tr!("ui.cam.fold_setup"),
         picked: picked && w.nc.is_none(),
         end,
         warns: false,
-        tight: false,
+        tight: !folds,
     };
     let drawn = rows::band_with(ui, &band, icon);
     let row = drawn.row;
@@ -2793,7 +2833,7 @@ fn setup_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, 
     }
     // Hovering a row says what its cut time counts and how long its toolpaths took to generate
     // (a setup: all of its).
-    let count = tr!("ui.cam.setup_line", name = &name, offset = &detail, count = &ops.len().to_string()).to_string();
+    let count = tr!("ui.cam.setup_line", name = &named, offset = &detail, count = &ops.len().to_string()).to_string();
     let mut said = tree.made.generated_in(&ops).map_or(count.clone(), |time| format!("{count}\n{time}"));
     for p in &out_of_date {
         let name = p.name.as_deref().unwrap_or(&name);
@@ -3054,6 +3094,105 @@ fn setup_end(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, 
     }
 }
 
+/// The versions of one op beside each other in a wide panel: a column for each machine, the same
+/// toolpath on one line, and what differs shaded. `si` is the version whose tab would be on: the column
+/// clicked in last. `above` is where a drop over it lands.
+fn side_by_side(
+    app: &mut SolveApp,
+    ui: &mut egui::Ui,
+    tree: &Tree<'_>,
+    si: usize,
+    columns: &crate::manufacture_versions::Columns,
+    above: (usize, usize),
+    w: &mut ManufactureWindow,
+    out: &mut Rows,
+) {
+    let Some(s) = tree.setups.get(si) else { return };
+    let id = text(&s["id"]).to_string();
+    // The other columns are folded and opened with this one.
+    w.folded.retain(|f| !columns.setups.iter().any(|c| c.id == *f));
+    let name = text(&s["name"]);
+    let key = format!("op:{id}");
+    let band = rows::Band { key: &key, title: name, open: Some(true), fold_help: tr!("ui.cam.fold_setup"), ..Default::default() };
+    let drawn = rows::band_with(ui, &band, Some("cam_setup"));
+    solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), drawn.row.rect.center());
+    out.drops.push((drawn.row.rect, above, above));
+    if drawn.folded {
+        w.folded.push(id.clone());
+    }
+    if drawn.row.clicked() {
+        w.pick = Some(Pick::Setup(id));
+        w.nc = None;
+        w.also.clear();
+    }
+    out.sweep_from |= drawn.row.drag_started_by(egui::PointerButton::Primary);
+    drawn.row.on_hover_text(tr!("ui.cam.versions_side_by_side.about"));
+    crate::manufacture_versions::side_differ(app, ui, columns, w);
+
+    let place = ui.available_rect_before_wrap();
+    let width = place.width() / columns.setups.len().max(1) as f32;
+    let top = place.top();
+    let t = solidcraft_theme::Tokens::get();
+    let last = columns.setups.len().saturating_sub(1);
+    // One column's part of a line, from `top` down; how far down it goes.
+    let cell = |ui: &mut egui::Ui, at: usize, line: usize, top: f32, draw: &mut dyn FnMut(&mut egui::Ui)| {
+        let x = egui::Rangef::new(place.left() + at as f32 * width, place.left() + (at + 1) as f32 * width);
+        // A heading's name keeps off the line before its column.
+        let from = if line == 0 && at > 0 { x.min + t.space_8 } else { x.min };
+        let rect = egui::Rect::from_x_y_ranges(egui::Rangef::new(from, x.max), egui::Rangef::new(top, top.max(place.bottom())));
+        let salt = ("cam_side", &columns.setups[at].id, line);
+        let mut part = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        // A row fills what it is clipped to: its own column, and the panel's edge beside the outer ones.
+        let clip = ui.clip_rect();
+        let sides = egui::Rangef::new(if at == 0 { clip.left() } else { x.min }, if at == last { clip.right() } else { x.max });
+        part.set_clip_rect(egui::Rect::from_x_y_ranges(sides, clip.y_range()));
+        draw(&mut part);
+        // Where its next row would start: an eye drawn over a row reaches past it.
+        part.next_widget_position().y.max(top)
+    };
+    let mut y = top;
+    let mut bottom = y;
+    for (at, column) in columns.setups.iter().enumerate() {
+        let look = Look::Column { machine: column.machine.clone(), goes_on: column.goes_on };
+        let end = cell(ui, at, 0, y, &mut |ui| {
+            let row = setup_row(app, ui, tree, column.at, look.clone(), w, out);
+            crate::scenario::publish_target(&format!("cam:version:{}", column.id), row);
+            out.drops.push((row.with_min_x(place.left() + at as f32 * width), (column.at, 0), (column.at, 0)));
+            stock_lines(app, ui, tree, &column.id);
+        });
+        bottom = bottom.max(end);
+    }
+    for (n, line) in columns.lines.iter().enumerate() {
+        y = bottom;
+        for (at, (column, op)) in columns.setups.iter().zip(line).enumerate() {
+            let Some(op) = *op else { continue };
+            let shade = ui.painter().add(egui::Shape::Noop);
+            let end = cell(ui, at, n + 1, y, &mut |ui| toolpath_row(app, ui, tree, (column.at, op), w, out));
+            if column.differ.contains(&op) {
+                let x = egui::Rangef::new(place.left() + at as f32 * width, place.left() + (at + 1) as f32 * width);
+                let row = egui::Rect::from_x_y_ranges(x, egui::Rangef::new(y, end));
+                ui.painter().set(shade, egui::Shape::rect_filled(row, 0.0, t.warning.gamma_multiply(0.12)));
+            }
+            bottom = bottom.max(end);
+        }
+        // Where this version has no such toolpath a drop lands between its neighbors.
+        for (at, (column, _)) in columns.setups.iter().zip(line).enumerate().filter(|(_, (_, op))| op.is_none()) {
+            let next = columns.lines[n..].iter().find_map(|l| l[at]).unwrap_or(tree.op_count(column.at));
+            let x = egui::Rangef::new(place.left() + at as f32 * width, place.left() + (at + 1) as f32 * width);
+            out.drops.push((egui::Rect::from_x_y_ranges(x, egui::Rangef::new(y, bottom)), (column.at, next), (column.at, next)));
+        }
+    }
+    y = bottom;
+    for (at, column) in columns.setups.iter().enumerate() {
+        let end = cell(ui, at, columns.lines.len() + 1, y, &mut |ui| setup_end(app, ui, tree, column.at, w, out));
+        bottom = bottom.max(end);
+    }
+    for at in 1..columns.setups.len() {
+        ui.painter().vline(place.left() + at as f32 * width, top..=bottom, egui::Stroke::new(1.0, t.border));
+    }
+    ui.allocate_rect(egui::Rect::from_x_y_ranges(place.x_range(), egui::Rangef::new(top, bottom)), egui::Sense::hover());
+}
+
 /// How far what is said under a row starts from the tree's side: under its name.
 fn under_a_name() -> f32 {
     crate::manufacture_tree_row::indent() + ui_kit::row_height()
@@ -3078,7 +3217,8 @@ fn pick_operation(w: &mut ManufactureWindow, id: &str, how: PickHow, order: &[&s
     };
     let more = match how {
         PickHow::One => false,
-        PickHow::Toggle => true,
+        // One of another machine's column is picked alone.
+        PickHow::Toggle => order.contains(&id),
         PickHow::Range => {
             if let (Some(a), Some(b)) = (anchor, order.iter().position(|o| *o == id)) {
                 let (lo, hi) = (a.min(b), a.max(b));
@@ -3138,7 +3278,10 @@ fn sweep_operations(ui: &mut egui::Ui, top: Option<egui::Pos2>, rows: &[(String,
             }
             picks.extend(sweep.before.1.iter().cloned());
         }
-        for id in swept(rows, from.y, to.y) {
+        // Of columns beside each other, the one it started in.
+        let whole = rows.iter().map(|r| r.1.x_range()).reduce(|a, b| egui::Rangef::new(a.min.min(b.min), a.max.max(b.max)));
+        let column: Vec<_> = rows.iter().filter(|r| whole.is_some_and(|whole| in_column(r.1, whole, from.x))).cloned().collect();
+        for id in swept(&column, from.y, to.y) {
             if !picks.contains(&id) {
                 picks.push(id);
             }
@@ -3177,11 +3320,13 @@ fn drag_operations(ui: &mut egui::Ui, setups: &[Value], drops: &[DropRow], w: &m
         return;
     }
     let pointer = ui.input(|i| i.pointer.interact_pos());
-    let target = pointer.and_then(|p| drop_slot(drops, p.y));
-    if let Some((_, _, y)) = target {
-        let x = drops.first().map_or(ui.max_rect().left(), |r| r.0.left());
-        let line = egui::Stroke::new(2.0, solidcraft_theme::Tokens::get().accent);
-        ui.painter().hline(x..=ui.max_rect().right(), y, line);
+    // Not from one machine's version of an op to another's: that would take it off the first machine.
+    let op_of = |s: &Value| text(if s["copy_of"].is_string() { &s["copy_of"] } else { &s["id"] }).to_string();
+    let has = |s: &Value| s["operations"].as_array().into_iter().flatten().any(|o| moving.iter().any(|m| o["id"] == m.as_str()));
+    let other_machine = |to: &Value| setups.iter().any(|from| has(from) && from["id"] != to["id"] && op_of(from) == op_of(to));
+    let target = pointer.and_then(|p| drop_slot(drops, p)).filter(|(si, ..)| setups.get(*si).is_some_and(|to| !other_machine(to)));
+    if let Some((_, _, line)) = target {
+        ui.painter().line_segment(line, egui::Stroke::new(2.0, solidcraft_theme::Tokens::get().accent));
     }
     if !ui.input(|i| i.pointer.any_released()) {
         ui.ctx().request_repaint();

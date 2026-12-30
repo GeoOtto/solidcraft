@@ -29,6 +29,9 @@
     "ui.cam.versions_removed": "Not on the other machine: taken out",
     "ui.cam.versions_same_cuts": "The toolpaths are the same",
     "ui.cam.versions_settings": "Other settings",
+    "ui.cam.versions_side": "{count} toolpaths differ",
+    "ui.cam.versions_side_by_side.about": "Pulled narrow, the machines are tabs again",
+    "ui.cam.versions_side_one": "1 toolpath differs",
     "ui.cam.versions_stock_from": "Stock from {name}",
     "ui.cam.versions_to": "To the {machine}"
   },
@@ -62,6 +65,9 @@
     "ui.cam.versions_removed": "غير موجود على الماكينة الأخرى: يُزال",
     "ui.cam.versions_same_cuts": "مسارات الأداة متطابقة",
     "ui.cam.versions_settings": "إعدادات أخرى",
+    "ui.cam.versions_side": "{count} من مسارات الأداة مختلفة",
+    "ui.cam.versions_side_by_side.about": "عند تضييق اللوحة تعود الآلات علامات تبويب",
+    "ui.cam.versions_side_one": "مسار أداة واحد مختلف",
     "ui.cam.versions_stock_from": "الخامة من {name}",
     "ui.cam.versions_to": "إلى {machine}"
   },
@@ -95,6 +101,9 @@
     "ui.cam.versions_removed": "Auf der anderen Maschine nicht da: kommt heraus",
     "ui.cam.versions_same_cuts": "Die Werkzeugwege sind gleich",
     "ui.cam.versions_settings": "Andere Einstellungen",
+    "ui.cam.versions_side": "{count} Werkzeugwege sind anders",
+    "ui.cam.versions_side_by_side.about": "Schmal gezogen sind die Maschinen wieder Register",
+    "ui.cam.versions_side_one": "1 Werkzeugweg ist anders",
     "ui.cam.versions_stock_from": "Rohmaterial aus {name}",
     "ui.cam.versions_to": "Zur {machine}"
   },
@@ -128,6 +137,9 @@
     "ui.cam.versions_removed": "לא קיים במכונה השנייה: יוסר",
     "ui.cam.versions_same_cuts": "מסלולי הכלי זהים",
     "ui.cam.versions_settings": "הגדרות אחרות",
+    "ui.cam.versions_side": "{count} מסלולי כלי שונים",
+    "ui.cam.versions_side_by_side.about": "כשהלוח צר, המכונות חוזרות להיות לשוניות",
+    "ui.cam.versions_side_one": "מסלול כלי אחד שונה",
     "ui.cam.versions_stock_from": "חומר גלם מ-{name}",
     "ui.cam.versions_to": "אל {machine}"
   },
@@ -161,6 +173,9 @@
     "ui.cam.versions_removed": "もう一方の機械にはありません: 削除します",
     "ui.cam.versions_same_cuts": "ツールパスは同じです",
     "ui.cam.versions_settings": "そのほかの設定",
+    "ui.cam.versions_side": "ツールパス {count} 件に違いがあります",
+    "ui.cam.versions_side_by_side.about": "幅を狭めると機械ごとのタブに戻ります",
+    "ui.cam.versions_side_one": "ツールパス 1 件に違いがあります",
     "ui.cam.versions_stock_from": "素材: {name}",
     "ui.cam.versions_to": "{machine} へ"
   },
@@ -194,6 +209,9 @@
     "ui.cam.versions_removed": "다른 기계에는 없음: 제거합니다",
     "ui.cam.versions_same_cuts": "툴패스가 같습니다",
     "ui.cam.versions_settings": "기타 설정",
+    "ui.cam.versions_side": "툴패스 {count}개가 다릅니다",
+    "ui.cam.versions_side_by_side.about": "폭을 좁히면 기계별 탭으로 돌아갑니다",
+    "ui.cam.versions_side_one": "툴패스 1개가 다릅니다",
     "ui.cam.versions_stock_from": "소재: {name}",
     "ui.cam.versions_to": "{machine}(으)로"
   },
@@ -227,6 +245,9 @@
     "ui.cam.versions_removed": "Không có trên máy kia: bỏ ra",
     "ui.cam.versions_same_cuts": "Các đường chạy dao giống nhau",
     "ui.cam.versions_settings": "Thiết lập khác",
+    "ui.cam.versions_side": "{count} đường chạy dao khác nhau",
+    "ui.cam.versions_side_by_side.about": "Kéo hẹp lại, các máy trở về dạng thẻ",
+    "ui.cam.versions_side_one": "1 đường chạy dao khác nhau",
     "ui.cam.versions_stock_from": "Phôi từ {name}",
     "ui.cam.versions_to": "Sang {machine}"
   },
@@ -260,6 +281,9 @@
     "ui.cam.versions_removed": "另一台机床上没有：将移除",
     "ui.cam.versions_same_cuts": "刀具路径相同",
     "ui.cam.versions_settings": "其他设置",
+    "ui.cam.versions_side": "{count} 个刀路不同",
+    "ui.cam.versions_side_by_side.about": "拉窄后，各机床恢复为标签页",
+    "ui.cam.versions_side_one": "1 个刀路不同",
     "ui.cam.versions_stock_from": "毛坯来自 {name}",
     "ui.cam.versions_to": "到 {machine}"
   }

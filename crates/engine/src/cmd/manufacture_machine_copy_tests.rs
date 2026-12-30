@@ -295,3 +295,28 @@ fn two_versions_say_what_they_do_not_have_alike_and_which_one_takes_over() {
     assert_eq!(over(&s, &first), None);
     assert!(s.execute("cam.setup.delete", &json!({"setup": first})).is_err());
 }
+
+#[test]
+fn the_copies_of_a_toolpath_stand_on_one_line() {
+    let (mut s, first, _) = job();
+    face(&mut s, &first);
+    face(&mut s, &first);
+    let second = copy(&mut s, &first);
+    let lines = |s: &Session| copies::lined_up(&[of(s, &first), of(s, &second)]).into_iter().map(|l| (l[0], l[1])).collect::<Vec<_>>();
+    assert_eq!(lines(&s), [(Some(0), Some(0)), (Some(1), Some(1)), (Some(2), Some(2))]);
+    // One more on each, and the copy's second taken out.
+    let ops = |s: &Session, id: &str| of(s, id).operations.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
+    let (one, two) = (ops(&s, &first), ops(&s, &second));
+    run(&mut s, "cam.operation.delete", json!({"operation": two[1]}));
+    let extra = face(&mut s, &second);
+    run(&mut s, "cam.operation.move", json!({"operation": extra, "setup": second, "before": two[0]}));
+    face(&mut s, &second);
+    assert_eq!(lines(&s), [(None, Some(0)), (Some(0), Some(1)), (Some(1), None), (Some(2), Some(2)), (None, Some(3))]);
+    // In another order every toolpath is still there once, each version's in its own order.
+    run(&mut s, "cam.operation.move", json!({"operation": one[2], "setup": first, "before": one[0]}));
+    let all = lines(&s);
+    assert_eq!(all.iter().filter_map(|l| l.0).collect::<Vec<_>>(), [0, 1, 2]);
+    assert_eq!(all.iter().filter_map(|l| l.1).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    assert!(all.contains(&(Some(0), Some(2))), "{all:?}");
+    assert!(copies::lined_up(&[]).is_empty());
+}

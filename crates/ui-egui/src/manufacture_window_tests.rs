@@ -617,15 +617,28 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     let row = |top: f32| egui::Rect::from_min_size(egui::pos2(0.0, top), egui::vec2(100.0, 20.0));
     // Setup 0 with two operations, then setup 1 with none.
     let rows = [(row(0.0), (0, 0), (0, 0)), (row(20.0), (0, 0), (0, 1)), (row(40.0), (0, 1), (0, 2)), (row(60.0), (0, 2), (1, 0))];
-    let at = |y: f32| drop_slot(&rows, y).map(|(s, k, _)| (s, k));
+    let at = |y: f32| drop_slot(&rows, egui::pos2(50.0, y)).map(|(s, k, _)| (s, k));
     assert_eq!(at(5.0), Some((0, 0)), "above the first setup's row: its start");
     assert_eq!(at(25.0), Some((0, 0)), "upper half: before the row");
     assert_eq!(at(35.0), Some((0, 1)), "lower half: after it");
     assert_eq!(at(65.0), Some((0, 2)), "above the next setup's row: the end of the setup before");
     assert_eq!(at(75.0), Some((1, 0)), "below a setup's row: its start");
     assert_eq!(at(200.0), Some((1, 0)), "below the tree: after the last row");
-    assert_eq!(drop_slot(&rows, 65.0).map(|(_, _, y)| y), Some(60.0), "the line is drawn where it lands");
-    assert_eq!(drop_slot(&[], 5.0), None);
+    let line = drop_slot(&rows, egui::pos2(50.0, 65.0)).map(|(_, _, line)| line.map(|p| (p.x, p.y)));
+    assert_eq!(line, Some([(0.0, 60.0), (100.0, 60.0)]), "the line is drawn where it lands");
+    assert_eq!(drop_slot(&[], egui::pos2(50.0, 5.0)), None);
+    // Two versions of an op beside each other, the second with one operation more.
+    let half = |left: f32, top: f32| egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(50.0, 20.0));
+    let beside = [
+        (row(0.0), (0, 0), (0, 0)),
+        (half(0.0, 20.0), (0, 0), (0, 1)),
+        (half(50.0, 20.0), (1, 0), (1, 1)),
+        (half(50.0, 40.0), (1, 1), (1, 2)),
+        (row(60.0), (0, 1), (2, 0)),
+    ];
+    let at = |x: f32, y: f32| drop_slot(&beside, egui::pos2(x, y)).map(|(s, k, _)| (s, k));
+    assert_eq!([at(20.0, 35.0), at(70.0, 35.0), at(70.0, 55.0)], [Some((0, 1)), Some((1, 1)), Some((1, 2))]);
+    assert_eq!([at(-9.0, 35.0), at(120.0, 55.0)], [Some((0, 1)), Some((1, 2))], "past the sides");
     let mut w = ManufactureWindow {
         document: String::new(),
         pick: None,
@@ -3157,11 +3170,9 @@ fn a_stock_changed_in_design_is_locked_in_the_form_until_its_button_puts_it_back
     assert_eq!(now(&h.app), changed);
 }
 
-/// One op on two machines is one row with a tab for each; the line under the tabs opens the list
-/// that brings a change over, and deleting the version OP60 goes on from asks first.
-#[test]
-fn an_op_on_two_machines_is_one_row_with_a_tab_for_each() {
-    let mut h = Harness::new();
+/// OP50 with one toolpath on two machines, cut deeper a step on the first, and OP60 after it; the
+/// setups' ids, OP60's last.
+fn op_on_two_machines(h: &mut Harness) -> [String; 3] {
     h.app.home.open = false;
     h.app.preferences.default_units = "in".into();
     h.app.session.doc_mut().units = "in".into();
@@ -3180,7 +3191,7 @@ fn an_op_on_two_machines_is_one_row_with_a_tab_for_each() {
         h.app.run("cam.machine.add", json!({"machine": machine})).unwrap();
     }
     let setup = |h: &mut Harness, command: &str, p: serde_json::Value| h.app.run(command, p).unwrap()["setup"].as_str().unwrap().to_string();
-    let first = setup(&mut h, "cam.setup.create", json!({"name": "OP50", "machine": one}));
+    let first = setup(h, "cam.setup.create", json!({"name": "OP50", "machine": one}));
     let kind = |stepdown: f64| {
         let passes = json!({"top": 25.4, "bottom": 24.4, "stepdown": stepdown, "stepover": 6.0, "radial_stock_to_leave": 0.0,
             "axial_stock_to_leave": 0.0, "clearance_height": 45.0, "retract_height": 35.0, "ramp_angle": null, "lead_radius": 0.0});
@@ -3188,11 +3199,21 @@ fn an_op_on_two_machines_is_one_row_with_a_tab_for_each() {
     };
     let op = json!({"setup": first, "tool": "em", "kind": kind(1.0), "spindle_rpm": 5000.0, "cutting_feed": 500.0, "plunge_feed": 200.0});
     h.app.run("cam.operation.create", op).unwrap();
-    let after = setup(&mut h, "cam.setup.create", json!({"name": "OP60", "stock": {"kind": "from_setup", "setup": first}}));
-    let second = setup(&mut h, "cam.setup.copy_for_machine", json!({"setup": first, "machine": two}));
+    let after = setup(h, "cam.setup.create", json!({"name": "OP60", "stock": {"kind": "from_setup", "setup": first}}));
+    let second = setup(h, "cam.setup.copy_for_machine", json!({"setup": first, "machine": two}));
+    let copied = h.app.session.doc.manufacture.setup(&second).unwrap().operations[0].id.clone();
+    h.app.run("cam.operation.update", json!({"operation": copied, "kind": kind(0.5)})).unwrap();
+    [first, second, after]
+}
+
+/// One op on two machines is one row with a tab for each; the line under the tabs opens the list
+/// that brings a change over, and deleting the version OP60 goes on from asks first.
+#[test]
+fn an_op_on_two_machines_is_one_row_with_a_tab_for_each() {
+    let mut h = Harness::new();
+    let [first, second, after] = op_on_two_machines(&mut h);
     let ops = |h: &Harness, id: &str| h.app.session.doc.manufacture.setup(id).unwrap().operations.clone();
     let copied = ops(&h, &second)[0].id.clone();
-    h.app.run("cam.operation.update", json!({"operation": copied, "kind": kind(0.5)})).unwrap();
     h.frames(3);
     h.app.manufacture.as_mut().unwrap().pick = None;
     h.frames(3);
@@ -3245,4 +3266,77 @@ fn an_op_on_two_machines_is_one_row_with_a_tab_for_each() {
     assert_eq!(apart(&h), None);
     h.app.run("cam.setup.update", json!({"setup": second, "wcs": {"origin_at": {"at": "model", "x": "max", "y": "max", "z": "min"}}})).unwrap();
     assert!(apart(&h).is_some_and(|line| line.contains("zero") && !line.contains("fixtures")), "{:?}", apart(&h));
+}
+
+/// Pulled wide, the panel has the op's machines beside each other: the same toolpath on one line, and
+/// the column pressed is the one meant. Narrow again it has the tabs, on that machine.
+#[test]
+fn a_wide_panel_has_an_ops_machines_beside_each_other() {
+    let mut h = Harness::new();
+    let [first, second, after] = op_on_two_machines(&mut h);
+    h.app.start("cam.program");
+    let op = |h: &Harness, id: &str| h.app.session.doc.manufacture.setup(id).unwrap().operations[0].id.clone();
+    let (own, copied) = (op(&h, &first), op(&h, &second));
+    let ctx = egui::Context::default();
+    let frame = |app: &mut SolveApp, wide: f32, events: Vec<egui::Event>| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(wide, 1200.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| panel_content(app, ui));
+        out.textures_delta.clear();
+    };
+    let at = |app: &mut SolveApp, wide: f32, name: &str| {
+        (0..3).for_each(|_| frame(app, wide, Vec::new()));
+        crate::scenario::handle_at(name).unwrap_or_else(|| panic!("{name} is drawn"))
+    };
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let press = |app: &mut SolveApp, wide: f32, name: &str| {
+        let pos = at(app, wide, name);
+        frame(app, wide, vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+        frame(app, wide, vec![button(pos, false)]);
+    };
+    let picked = |app: &SolveApp| app.manufacture.as_ref().unwrap().pick.clone();
+    const WIDE: f32 = 760.0;
+    let [one, two] = [&own, &copied].map(|o| at(&mut h.app, WIDE, &format!("cam:{o}")));
+    assert!((one.y - two.y).abs() < 0.5 && one.x < WIDE / 2.0 && two.x > WIDE / 2.0, "{one} {two}");
+    let [one, two, next] = [&first, &second, &after].map(|x| at(&mut h.app, WIDE, &format!("cam:{x}")));
+    assert!((one.y - two.y).abs() < 0.5 && next.y > one.y, "{one} {two} {next}");
+    press(&mut h.app, WIDE, &format!("cam:{copied}"));
+    assert_eq!(picked(&h.app), Some(Pick::Operation(copied.clone())));
+    press(&mut h.app, WIDE, &format!("cam:version:{first}"));
+    assert_eq!(picked(&h.app), Some(Pick::Setup(first.clone())));
+    // The line over them opens the list of what differs.
+    press(&mut h.app, WIDE, &format!("cam:versions-differ:{second}"));
+    assert!(matches!(h.app.manufacture.as_mut().unwrap().form.take(), Some(Form::BringOver(_))));
+    // A toolpath dragged onto the other machine's stays where it is.
+    let drag = |app: &mut SolveApp, from: &str, to: egui::Pos2| {
+        let pos = at(app, WIDE, from);
+        frame(app, WIDE, vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+        frame(app, WIDE, vec![egui::Event::PointerMoved(pos + (to - pos) * 0.5)]);
+        frame(app, WIDE, vec![egui::Event::PointerMoved(to)]);
+        assert!(app.manufacture.as_ref().unwrap().drag.is_some(), "it is being dragged");
+        frame(app, WIDE, vec![button(to, false)]);
+    };
+    let before = h.app.session.doc.manufacture.setups.clone();
+    let other = at(&mut h.app, WIDE, &format!("cam:{copied}"));
+    drag(&mut h.app, &format!("cam:{own}"), other + egui::vec2(0.0, 6.0));
+    assert_eq!(h.app.session.doc.manufacture.setups, before);
+    // Folded they are one row with the tabs, and open again beside each other.
+    press(&mut h.app, WIDE, &format!("cam:version:{second}"));
+    press(&mut h.app, WIDE, &format!("cam:fold:op:{second}"));
+    assert_eq!(h.app.manufacture.as_ref().unwrap().folded, [second.clone()]);
+    press(&mut h.app, WIDE, &format!("cam:fold:{second}"));
+    let [one, two] = [&own, &copied].map(|o| at(&mut h.app, WIDE, &format!("cam:{o}")));
+    assert!((one.y - two.y).abs() < 0.5, "{one} {two}");
+    // Narrow, the machine picked last has its tab on.
+    let narrow = at(&mut h.app, 360.0, &format!("cam:{copied}"));
+    assert!(narrow.x < 180.0, "{narrow}");
+    // The eye that comes with the pointer moves no row, in either.
+    for wide in [WIDE, 360.0] {
+        frame(&mut h.app, wide, vec![egui::Event::PointerGone]);
+        let still = at(&mut h.app, wide, "cam:under");
+        for row in [&copied, &second] {
+            let on = at(&mut h.app, wide, &format!("cam:{row}"));
+            frame(&mut h.app, wide, vec![egui::Event::PointerMoved(on)]);
+            assert_eq!(at(&mut h.app, wide, "cam:under"), still, "{row} at {wide}");
+        }
+    }
 }
