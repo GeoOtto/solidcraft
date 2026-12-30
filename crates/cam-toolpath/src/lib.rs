@@ -1748,8 +1748,9 @@ fn made<K: Regions>(
                 false => None,
             };
             // `wide`: the passes that stay farthest from the walls, which say how far out past the stock
-            // the area runs. `foot`: how far off the walls it is cut already, to step a radius up from.
-            let clear = |passes: &Passes, wide: &Passes, foot: Option<&corner::Before>| match outside {
+            // the area runs. `foot`: how far off the walls it is cut already, to step a radius up from. The
+            // area cleared goes in `area`.
+            let clear = |passes: &Passes, wide: &Passes, foot: Option<&corner::Before>, area: &mut Vec<Region2>| match outside {
                 Some(outline) => {
                     let stock = vec![rect_region(outline)];
                     let beside = rest::Beside {
@@ -1788,6 +1789,7 @@ fn made<K: Regions>(
                             .region_boolean(&grown, &part, solidcraft_kernel_api::BoolOp::Cut, offset::BOOLEAN_TOLERANCE)
                             .map_err(ToolpathError::kernel)?,
                     };
+                    area.clone_from(&floor);
                     let left = foot
                         .map(|f| {
                             f.left(
@@ -1817,6 +1819,7 @@ fn made<K: Regions>(
                 None => {
                     let off = floors_run_off(kernel, geometry, setup, work_plane.as_ref(), cutter, wide, Some(tool))?;
                     let regions = off.regions.as_slice();
+                    *area = regions.to_vec();
                     // Run off its open sides past stock of a known size: entered straight down in
                     // the air there, as from outside.
                     let stock = off.outline.filter(|_| off.ran_off).map(|o| vec![rect_region(o)]);
@@ -1911,12 +1914,12 @@ fn made<K: Regions>(
             let (moves, found) = match (asked, own) {
                 (Some(radius), None) => corner::stepped_up(passes, radius, tool.round_end(), tool.diameter, clear)?,
                 (Some(_), Some(text)) => {
-                    let (moves, mut found) = clear(passes, passes, None)?;
+                    let (moves, mut found) = clear(passes, passes, None, &mut Vec::new())?;
                     let at = moves.iter().find(|m| !m.kind.is_marker()).map_or([0.0, 0.0, passes.top], |m| m.to);
                     found.push(Finding { at, kind: FindingKind::note(text, &[corner_to_leave.unwrap_or_default()]) });
                     (moves, found)
                 }
-                (None, _) => clear(passes, passes, None)?,
+                (None, _) => clear(passes, passes, None, &mut Vec::new())?,
             };
             findings = found;
             if over {

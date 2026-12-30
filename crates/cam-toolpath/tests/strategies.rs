@@ -13590,3 +13590,106 @@ fn a_corner_radius_to_leave_in_a_narrow_pocket_and_where_the_part_has_its_own() 
     assert_eq!(through.moves, plain.moves);
     assert!(notes(&through).iter().any(|n| n.contains("no floor")), "{:?}", through.findings);
 }
+
+#[test]
+fn a_low_ledge_round_the_foot_is_not_read_as_cut_by_a_step_up() {
+    use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
+    // A boss 30 x 14 on a ledge 4 (then 12) wide all round and `tall` high over the bottom.
+    for (wide, tall) in [(4.0, 1.0), (12.0, 1.0), (4.0, 2.0), (12.0, 2.0), (1.5, 1.0)] {
+        for steered in [false, true] {
+            let prism = |r: Region2, bottom: f64, top: f64| Obstacle { name: "Part".into(), kind: ObstacleKind::Part, regions: vec![r], bottom, top };
+            let ledge = region(rect(35.0 - wide, 18.0 - wide, 65.0 + wide, 32.0 + wide), vec![]);
+            let boss = region(rect(35.0, 18.0, 65.0, 32.0), vec![]);
+            let geo = Geometry {
+                regions: vec![boss.clone()],
+                obstacles: vec![prism(ledge, -20.0, -10.0 + tall), prism(boss, -10.0 + tall, 1.0)],
+                ..Default::default()
+            };
+            let mut s = leaving(passes(1.0, -10.0, 11.0, 4.0), 3.0);
+            if let Strategy::Adaptive2d { from_outside, new_passes, .. } = &mut s {
+                *from_outside = true;
+                *new_passes = steered;
+            }
+            let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+            let air = |p: [f64; 2]| if (0.0..100.0).contains(&p[0]) && (0.0..50.0).contains(&p[1]) { 1.0 } else { -20.0 };
+            let (stock, bad) = cut_heights(&tp.moves, 5.0, air, [-20.0, -20.0], [120.0, 70.0]);
+            assert!(bad.is_empty(), "ledge {wide} x {tall}: {bad:?}");
+            // Nothing stands over the ledge at the full height of the stock.
+            for i in 0..80 {
+                let d = 0.3 + 0.2 * i as f64;
+                let z = stock.at([35.0 - d, 25.0]) + 10.0;
+                assert!(
+                    z < tall + 3.2,
+                    "ledge {wide} x {tall}, steered {steered}: {z} left standing {d} off the boss, and only {:?} said",
+                    tp.findings
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_foot_drawn_with_its_own_radius_and_a_low_ledge_by_an_open_floor_leave_no_stock_unsaid() {
+    use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
+    let prism = |r: Region2, bottom: f64, top: f64| Obstacle { name: "Part".into(), kind: ObstacleKind::Part, regions: vec![r], bottom, top };
+    let steered = |s: &Strategy, on: bool| {
+        let mut s = s.clone();
+        if let Strategy::Adaptive2d { new_passes, .. } = &mut s {
+            *new_passes = on;
+        }
+        s
+    };
+    // A boss cut from outside, its foot drawn with a 2 mm radius, read as slabs: 3 mm go on top of it.
+    let round = |z: f64, m: f64| m - (m * m - (m - z).max(0.0).powi(2)).sqrt();
+    let boss = |by: f64| region(rect(35.0 - by, 18.0 - by, 65.0 + by, 32.0 + by), vec![]);
+    let slabs = 8;
+    let height = |k: usize| 2.0 * k as f64 / slabs as f64;
+    let mut obstacles: Vec<Obstacle> =
+        (0..slabs).map(|k| prism(boss(round(height(k), 2.0).min(1.99)), -10.0 + height(k), -10.0 + height(k + 1))).collect();
+    obstacles.push(prism(boss(0.0), -8.0, 1.0));
+    let geo = Geometry { regions: vec![boss(0.0)], obstacles, ..Default::default() };
+    let mut s = leaving(passes(1.0, -10.0, 11.0, 4.0), 3.0);
+    if let Strategy::Adaptive2d { from_outside, .. } = &mut s {
+        *from_outside = true;
+    }
+    let air = |p: [f64; 2]| if (0.0..100.0).contains(&p[0]) && (0.0..50.0).contains(&p[1]) { 1.0 } else { -20.0 };
+    for on in [false, true] {
+        let tp = generate(&K, &setup(), &op(steered(&s, on)), &tool(), &geo).unwrap();
+        let (stock, bad) = cut_heights(&tp.moves, 5.0, air, [-20.0, -20.0], [120.0, 70.0]);
+        assert!(bad.is_empty(), "{bad:?}");
+        for i in 0..80 {
+            let d = 0.3 + 0.2 * i as f64;
+            let z = stock.at([35.0 - d, 25.0]) + 10.0;
+            assert!(z >= radius_height(2.0, d + CELL) - 1e-6, "steered {on}: {z} at {d} is into the part's own radius");
+            // Both radii at once, with the slabs' and the steps' heights over them.
+            let most = (0..300).map(|k| k as f64 * 0.01).rfind(|h| round((h - 0.25).max(0.0), 2.0) + round(*h, 3.0) >= d - 2.0 * CELL).unwrap_or(0.0);
+            assert!(z <= most + 0.6, "steered {on}: {z} left standing at {d}, {most} at the most");
+        }
+    }
+
+    // A picked open floor whose wall stands on a ledge 6 wide and 1 high: the ledge is not this floor's,
+    // so what stands on it is what stands there with no radius left.
+    let (setup, mut geo) = open_floor(region(rect(0.0, 0.0, 100.0, 24.0), vec![]), vec![region(rect(0.0, 30.0, 100.0, 50.0), vec![])]);
+    geo.obstacles.push(prism(region(rect(0.0, 24.0, 100.0, 30.0), vec![]), -5.0, -4.0));
+    let air = |p: [f64; 2]| if (-3.0..103.0).contains(&p[0]) && (-3.0..53.0).contains(&p[1]) { 0.0 } else { -20.0 };
+    let made = |s: Strategy| {
+        let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+        let (stock, bad) = cut_heights(&tp.moves, 5.0, air, [-20.0, -20.0], [120.0, 70.0]);
+        assert!(bad.is_empty(), "{bad:?}");
+        stock
+    };
+    let s = leaving(passes(0.0, -5.0, 5.0, 4.0), 2.0);
+    for on in [false, true] {
+        let (plain, stock) = (made(steered(&leaving(passes(0.0, -5.0, 5.0, 4.0), 0.0), on)), made(steered(&s, on)));
+        like_a_radius(&stock, [50.0, 24.0], [0.0, -1.0], -5.0, 2.0, 0.15);
+        for i in 0..28 {
+            let at = [50.0, 24.3 + 0.2 * i as f64];
+            assert!(
+                stock.at(at) >= -4.0 - 1e-6 && stock.at(at) <= plain.at(at) + 1e-6,
+                "steered {on}, at {at:?}: {} and {}",
+                stock.at(at),
+                plain.at(at)
+            );
+        }
+    }
+}

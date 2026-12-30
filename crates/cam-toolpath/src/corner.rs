@@ -30,6 +30,9 @@ const AROUND_CORNER: f64 = 2.0;
 /// How the walls were left by the cut before a step up.
 #[derive(Clone, Debug)]
 pub(crate) struct Before {
+    /// The area it cleared, the walls' own lines and not the tool's. A step up can have a bigger one: what
+    /// the part has low at the foot of a wall no longer stands in its way.
+    area: Vec<Region2>,
     /// How far the cutter's side stayed off the wall (mm).
     off: f64,
     /// The height it was cut at.
@@ -59,8 +62,8 @@ impl Remaining for Left {
 }
 
 impl Before {
-    /// What is left of `floor` and round it for the step up with `passes`. `outline`: the stock's, where it
-    /// is known; past it is air. `rest`: what the operations before left, where only that is cut.
+    /// What is left of `floor`, the area of the step up with `passes`, and round it. `outline`: the stock's,
+    /// where it is known; past it is air. `rest`: what the operations before left, where only that is cut.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn left<K: Regions>(
         &self,
@@ -73,9 +76,9 @@ impl Before {
         passes: &Passes,
         stop: Stop,
     ) -> Result<Left, ToolpathError> {
-        let mut centres = offset_regions_until(kernel, floor, -(cutter.radius + self.off), stop)?;
+        let mut centres = offset_regions_until(kernel, &self.area, -(cutter.radius + self.off), stop)?;
         let narrow = match self.leave {
-            Some(leave) => self.narrow(kernel, floor, &centres, cutter.radius, leave, stop)?,
+            Some(leave) => self.narrow(kernel, &centres, cutter.radius, leave, stop)?,
             None => None,
         };
         // Nor the pieces it couldn't clear.
@@ -106,18 +109,17 @@ impl Before {
         Ok(Left { section, top: passes.top, narrow })
     }
 
-    /// A place of `floor` the tool reaches over the radius and not down on the floor, where its middle
+    /// A place of the area the tool reaches over the radius and not down on the floor, where its middle
     /// kept to `centres`. The inside corners don't count: the radius turns there.
     fn narrow<K: Regions>(
         &self,
         kernel: &K,
-        floor: &[Region2],
         centres: &[Region2],
         radius: f64,
         leave: f64,
         stop: Stop,
     ) -> Result<Option<Finding>, ToolpathError> {
-        let reached = offset_regions_until(kernel, floor, -(radius + leave), stop)?;
+        let reached = offset_regions_until(kernel, &self.area, -(radius + leave), stop)?;
         let missed = match centres.is_empty() {
             true => reached,
             false => combine(kernel, &reached, &grown(kernel, centres, AROUND_CORNER * (self.off - leave))?, BoolOp::Cut)?,
@@ -137,7 +139,8 @@ fn off_at(h: f64, more: f64) -> f64 {
 
 /// The moves of `clear`, which cuts the area with the passes it is given, so that `radius` (mm) is left
 /// where the walls meet the floor. `corner`: the tool's own; `across`: its diameter. `clear` takes the
-/// passes, those that stay the farthest off the walls, and for a step up how they were left before it.
+/// passes, those that stay the farthest off the walls, for a step up how they were left before it, and
+/// where to put the area it clears, also when the tool doesn't fit in it.
 ///
 /// Depths that end over the radius go right up to the wall. Those below stay off it by what the radius is
 /// more than the tool's corner, and are then stepped up from the floor.
@@ -146,7 +149,7 @@ pub(crate) fn stepped_up(
     radius: f64,
     corner: f64,
     across: f64,
-    clear: impl Fn(&Passes, &Passes, Option<&Before>) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError>,
+    clear: impl Fn(&Passes, &Passes, Option<&Before>, &mut Vec<Region2>) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError>,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let heights = steps(radius, corner, RIDGE);
     let more = radius - corner.max(0.0);
@@ -155,29 +158,30 @@ pub(crate) fn stepped_up(
     let over = depth_levels(passes)?.into_iter().rfind(|z| *z >= floor + more);
     let mut low = Passes { top: over.unwrap_or(passes.top), radial_stock_to_leave: leave + more, ..passes.clone() };
     if heights.is_empty() || low.top <= floor {
-        return clear(passes, passes, None);
+        return clear(passes, passes, None, &mut Vec::new());
     }
     let mut cut = Cut { across, ..Cut::default() };
     if let Some(z) = over {
-        cut.add(clear(&Passes { bottom: z - passes.axial_stock_to_leave, ..passes.clone() }, &low, None)?);
+        cut.add(clear(&Passes { bottom: z - passes.axial_stock_to_leave, ..passes.clone() }, &low, None, &mut Vec::new())?);
         // What it couldn't clear still stands over the lower depths.
         if !cut.full.is_empty() {
             low.top = passes.top;
         }
     }
-    let mut fits = true;
-    match clear(&low, &low, None) {
+    let (mut fits, mut area) = (true, Vec::new());
+    match clear(&low, &low, None, &mut area) {
         // Too narrow all over between the radii: higher up there can be room.
         Err(ToolpathError::ToolDoesNotFit) => fits = false,
         made => cut.add(made?),
     }
-    let mut before = Before { off: leave + more, z: floor, leave: Some(leave), full: cut.full.clone() };
+    let mut before = Before { area, off: leave + more, z: floor, leave: Some(leave), full: cut.full.clone() };
     for h in heights {
         if floor + h >= low.top {
             break;
         }
         let up = Passes { bottom: passes.bottom + h, radial_stock_to_leave: leave + off_at(h, more), ..low.clone() };
-        match clear(&up, &low, Some(&before)) {
+        let mut area = Vec::new();
+        match clear(&up, &low, Some(&before), &mut area) {
             Ok(made) => cut.add(made),
             Err(ToolpathError::ToolDoesNotFit) => continue,
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
@@ -190,7 +194,7 @@ pub(crate) fn stepped_up(
             }
         }
         fits = true;
-        before = Before { off: up.radial_stock_to_leave, z: floor + h, leave: None, full: cut.full.clone() };
+        before = Before { area, off: up.radial_stock_to_leave, z: floor + h, leave: None, full: cut.full.clone() };
     }
     match fits || !cut.moves.is_empty() {
         true => Ok((cut.moves, cut.findings)),
