@@ -236,6 +236,45 @@ fn a_stock_cut_on_a_turned_slope_is_drawn_coarser_only_once() {
     assert!(end.triangles.len() <= super::MAX_PLAYED_TRIANGLES, "{}", end.triangles.len());
 }
 
+/// A top finished with a ball mill, its passes across the grid: every column ends at a height of its
+/// own. The grid worked out from every third column is the one it is played on.
+#[test]
+fn a_ball_finished_top_is_drawn_on_the_second_grid() {
+    let mut s = crate::Session::default();
+    run(&mut s, "solid.box", json!({"length": 300, "width": 200, "height": 40, "corner": [0, 0, 0], "body_name": "Part"}));
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("ball16");
+    for (key, size) in [("diameter", 16.0), ("shaft_diameter", 16.0), ("flute_length", 30.0), ("shoulder_length", 40.0), ("body_length", 60.0)] {
+        mill[key] = json!(size);
+    }
+    mill["kind"] = json!("ball_end_mill");
+    mill["corner_radius"] = json!(8.0);
+    mill["overall_length"] = json!(100.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    let mut fine_passes = passes(40.0, 40.0);
+    fine_passes["stepdown"] = json!(2.0);
+    fine_passes["stepover"] = json!(4.0);
+    let turned = 20.0_f64.to_radians();
+    let top = json!({"kind": "positional", "origin": [0.0, 0.0, 0.0], "x_axis": [turned.cos(), turned.sin(), 0.0], "z_axis": [0.0, 0.0, 1.0],
+        "strategy": {"strategy": "face", "passes": fine_passes}});
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "ball16", "name": "Top", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0, "kind": top}),
+    );
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let go = AtomicBool::new(false);
+    let player = begin_playback(&s, &setup).unwrap().open(&go).unwrap();
+    let fine = player.playback().cell();
+    player.prepare(&go).unwrap();
+    let end = player.stock(player.duration(), &go).unwrap();
+    assert!(end.cell > fine, "too fine to draw at first: {fine} {}", end.cell);
+    assert!(player.drawn_coarser().is_none() && end.cell == player.playback().cell(), "{:?} {}", player.drawn_coarser(), end.cell);
+    let drawn = end.triangles.len();
+    assert!(drawn > super::MAX_PLAYED_TRIANGLES / 2 && drawn <= super::MAX_PLAYED_TRIANGLES, "{fine} {} {drawn}", end.cell);
+}
+
 /// George, 2026-12-29: "The machine table is missing in the simulation."
 #[test]
 fn a_mills_table_is_drawn_under_what_stands_on_it() {

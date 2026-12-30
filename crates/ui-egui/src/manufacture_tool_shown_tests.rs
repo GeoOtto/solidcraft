@@ -35,10 +35,21 @@ fn a_picked_toolpaths_tool_is_shown_where_the_toolpath_starts() {
 /// Where the tool of a toolpath not made yet stands: over the middle of the stock, upright.
 #[test]
 fn a_tool_with_no_toolpath_stands_over_the_stock() {
-    let h = two_faces();
+    let mut h = two_faces();
     let setup = h.app.session.doc.manufacture.setups[0].clone();
     let (tip, axis) = solidcraft_engine::cmd::manufacture_playback::over_the_work(&h.app.session, &setup.id, 5.0).unwrap();
     let (lower, _) = solidcraft_engine::cmd::manufacture_playback::over_the_work(&h.app.session, &setup.id, 0.0).unwrap();
     let risen: f64 = (0..3).map(|i| (tip[i] - lower[i]) * axis[i]).sum();
     assert!((risen - 5.0).abs() < 1e-9);
+    let made_later = setup.operations[0].id.clone();
+    h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Operation(made_later));
+    h.frames(2);
+    assert!(placed(&h.app, &h.ctx).is_some(), "picked in the list, not made yet");
+    // A new form's faces and edges are still to be picked, and there it would stand over them.
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let choice = crate::manufacture_operation_form::StrategyChoice::Pocket;
+    let mut form = crate::manufacture_operation_form::OperationForm::new(&h.app.session.doc, &program, &setup.id, choice);
+    form.tool = "em10".into();
+    h.app.manufacture.as_mut().unwrap().form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    assert!(super::asked(&h.app, &h.ctx).is_some() && placed(&h.app, &h.ctx).is_none());
 }

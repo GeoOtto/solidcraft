@@ -447,7 +447,7 @@ impl Player {
     /// Stopped ([`STOPPED`]), or a stock that still has too much detail to play.
     pub fn prepare(&self, stop: &AtomicBool) -> Result<(), String> {
         let cancel = || stop.load(Ordering::Relaxed);
-        for _ in 0..3 {
+        for tried in 0..3 {
             let playback = self.playback();
             let Some(end) = playback.prepare(&cancel) else { return Err(STOPPED.into()) };
             let used = end.dexels.cell();
@@ -461,6 +461,10 @@ impl Player {
                     let whole = drawn(self.tenon, &end);
                     let fits = [3, 9, 27].into_iter().find_map(|by| {
                         let mesh = whole.dexels.thinned(by).solid_mesh(MAX_PLAYED_TRIANGLES).ok()?;
+                        // Judged too fine once, it takes the grid just seen to fit.
+                        if tried > 0 {
+                            return Some(used * by as f64);
+                        }
                         Some(used * by as f64 * (ROOM_TO_SPARE * mesh.drawn_size() as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt())
                     });
                     let cell = fits.unwrap_or(used * 27.0).max(used * 1.2);
