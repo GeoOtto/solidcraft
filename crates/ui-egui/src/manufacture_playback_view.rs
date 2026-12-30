@@ -606,18 +606,19 @@ fn sharpen(ctx: &egui::Context, st: &mut State, player: &Arc<Player>, now: f64) 
     if st.playing || st.cutting.is_some() || st.preparing.is_some() || st.sharpened == Some(at) {
         return;
     }
-    let Some(cell) = st.stock.as_ref().filter(|(t, _)| *t == at).and_then(|(_, s)| s.finer) else { return };
+    let Some(finer) = st.stock.as_ref().filter(|(t, _)| *t == at).and_then(|(_, s)| s.finer) else { return };
     if now - st.asked < REST_SECONDS {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(REST_SECONDS));
         return;
     }
     st.sharpened = Some(at);
-    if !cfg!(test) && solidcraft_engine::cmd::manufacture_memory::low() {
+    if !cfg!(test) && !finer.has_room() {
+        player.drop_finer();
         return;
     }
     let (flag, player) = (Arc::new(AtomicBool::new(false)), player.clone());
     let f = flag.clone();
-    if let Ok(worker) = crate::starting::Worker::spawn("cam-playback-stock", ctx.clone(), move || player.finer_stock(at, cell, &f)) {
+    if let Ok(worker) = crate::starting::Worker::spawn("cam-playback-stock", ctx.clone(), move || player.finer_stock(at, finer.cell, &f)) {
         st.cutting = Some(Cutting { at, finer: true, stop: flag, worker });
     }
 }

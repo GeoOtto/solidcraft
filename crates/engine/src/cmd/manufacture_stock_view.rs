@@ -49,6 +49,48 @@ pub(crate) fn finer_cell(stock: &DexelStock, triangles: usize) -> Option<f64> {
     (triangles > BLOCK && cell < WORTH_IT * stock.cell()).then_some(cell)
 }
 
+/// How many stocks as large as the largest are in hand at once while one is worked out: the one being
+/// cut, what it was before, and what its picture is made of.
+const IN_HAND: f64 = 4.0;
+
+/// A finer grid a stock on screen can be worked out on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Finer {
+    /// The grid, mm.
+    pub cell: f64,
+    /// The memory that takes, bytes: every setup's stock up to it is kept meanwhile.
+    pub bytes: u64,
+}
+
+impl Finer {
+    /// `stock`, drawn with `triangles` triangles, on the grid [`finer_cell`] gives it; `kept` are the
+    /// stocks worked out with it, the grid and the bytes of each.
+    pub(crate) fn of(stock: &DexelStock, triangles: usize, kept: impl IntoIterator<Item = (f64, usize)>) -> Option<Finer> {
+        let cell = finer_cell(stock, triangles)?;
+        let there = |(was, bytes): (f64, usize)| bytes as f64 * (was / cell).powi(2);
+        let own = there((stock.cell(), stock.bytes()));
+        let (all, most) = kept.into_iter().map(there).fold((0.0, own), |(all, most), b| (all + b, most.max(b)));
+        Some(Finer { cell, bytes: (all + IN_HAND * most) as u64 })
+    }
+
+    /// [`Finer::of`] a `picture` of `stock` drawn in so many `vises`.
+    pub(crate) fn of_picture(
+        stock: &DexelStock,
+        picture: &StockPicture,
+        vises: usize,
+        kept: impl IntoIterator<Item = (f64, usize)>,
+    ) -> Option<Finer> {
+        Finer::of(stock, picture.triangles.len() * vises, kept)
+    }
+
+    /// Whether the computer has the memory for it now with some to spare: a stock that takes the
+    /// last of it could close the program, and the one on screen does.
+    #[must_use]
+    pub fn has_room(&self) -> bool {
+        super::manufacture_memory::room_for(self.bytes)
+    }
+}
+
 /// Runs `work` on half the cores: a finer picture of what is on screen already must not slow the
 /// view down.
 pub(crate) fn in_the_background<R>(work: impl FnOnce() -> R) -> R {
@@ -73,9 +115,9 @@ pub struct ShownStock {
     pub edges: Arc<[[[f64; 3]; 2]]>,
     /// The simulation's grid, mm: walls are within about this of where they are.
     pub cell: f64,
-    /// The finer grid it can be worked out on, mm, once this one is on screen; `None` when it is as
-    /// fine as it is drawn.
-    pub finer: Option<f64>,
+    /// The finer grid it can be worked out on once this one is on screen; `None` when it is as fine as
+    /// it is drawn.
+    pub finer: Option<Finer>,
     /// What it could not show, in words: an earlier operation with no toolpath, one the
     /// simulation could not follow. The stock then shows more material than there is.
     pub notes: Vec<String>,
@@ -287,7 +329,8 @@ impl StockViewJob {
                 Ok(picture) => {
                     let picture = picture.moved(&stock.frame);
                     let shown = in_every_vise(s, at, shown(&self.operation, picture, used, these));
-                    let finer = if finer.is_none() { finer_cell(&stock.dexels, shown.triangles.len()) } else { None };
+                    let kept = done.setups.iter().map(|e| (e.end.dexels.cell(), e.end.dexels.bytes()));
+                    let finer = if finer.is_none() { Finer::of(&stock.dexels, shown.triangles.len(), kept) } else { None };
                     return Ok(ShownStock { finer, ..shown });
                 }
                 Err(SimError::TooMuchWork(_)) => cell = Some(used * 2.0),

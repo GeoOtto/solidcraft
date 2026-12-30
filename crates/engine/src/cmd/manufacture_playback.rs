@@ -25,7 +25,7 @@ use solidcraft_math::Rigid3;
 use super::manufacture_play_program::{PlayedText, ProgramLine, ProgramRuns};
 use super::manufacture_runs::{Runs, post_visit};
 use super::manufacture_stock_view::{
-    DrawnTenon, MAX_SHOWN_TRIANGLES, STOPPED, ShownStock, Toolpaths, drawn, finer_cell, gather, in_the_background, joined, moved_stock, shown,
+    DrawnTenon, Finer, MAX_SHOWN_TRIANGLES, STOPPED, ShownStock, Toolpaths, drawn, gather, in_the_background, joined, moved_stock, shown,
 };
 use super::manufacture_toolpath::{Frame, ShownRole, piece_role};
 use crate::Session;
@@ -744,6 +744,11 @@ impl Player {
         })
     }
 
+    /// Lets go of what [`Player::finer_stock`] keeps for the next moment.
+    pub fn drop_finer(&self) {
+        *self.fine.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// The stock at `t` in every vise the setup is cut in, `cut` for each program's own time.
     fn in_every_vise(&self, t: f64, stop: &AtomicBool, cut_to: impl Fn(&str, f64) -> Result<ShownStock, String>) -> Result<ShownStock, String> {
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
@@ -797,7 +802,7 @@ impl Player {
         let (stock, drawn) = (&played.stock, drawn(self.tenon, &played.stock));
         let dexels = thinned(&drawn.dexels, by);
         let picture = dexels.round_picture(most, round)?;
-        let finer = finer_cell(&dexels, picture.triangles.len() * self.vises());
+        let finer = Finer::of_picture(&dexels, &picture, self.vises(), self.playback().earlier().iter().copied());
         let struck = played.untouched.as_ref().map(|u| picture.facing(&thinned(&stock.dexels, by), &thinned(u, by))).unwrap_or_default();
         let picture = picture.moved(&drawn.frame);
         Ok(ShownStock { struck: struck.into(), finer, ..shown(operation, picture, dexels.cell(), Vec::new()) })

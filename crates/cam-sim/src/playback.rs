@@ -22,7 +22,7 @@ use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 use crate::cutter::Cutter;
 use crate::head::Head;
 use crate::motion::{Pose, Span, spans_through};
-use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run, start_stock};
+use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run_ends, start_stock};
 use crate::round::{RoundWalls, round_walls};
 use crate::stock::{DexelStock, Was};
 use crate::{MAX_POSES, Obstacle, RoundWall, SimError};
@@ -248,6 +248,8 @@ pub struct Playback {
     stops: Vec<f64>,
     /// The round walls its toolpaths and those of the setups before leave, in the stock's frame.
     round: std::sync::Arc<Vec<RoundWall>>,
+    /// The grid (mm) and the size (bytes) of each earlier setup's stock at its end.
+    earlier: std::sync::Arc<Vec<(f64, usize)>>,
 }
 
 impl Clone for Playback {
@@ -265,6 +267,7 @@ impl Clone for Playback {
             left_out: self.left_out.clone(),
             stops: self.stops.clone(),
             round: self.round.clone(),
+            earlier: self.earlier.clone(),
         }
     }
 }
@@ -341,7 +344,7 @@ impl Playback {
         let Some((played, earlier)) = setups.split_last() else {
             return Err(SimError::Stock("there is no setup to play".into()));
         };
-        let before = run(earlier, bodies, &process, cancel)?;
+        let before = run_ends(earlier, bodies, &process, cancel)?;
         if !before.complete || cancel() {
             return Ok(None);
         }
@@ -439,6 +442,7 @@ impl Playback {
             left_out,
             stops,
             round: std::sync::Arc::new(round.walls()),
+            earlier: std::sync::Arc::new(before.setups.iter().map(|e| (e.end.dexels.cell(), e.end.dexels.bytes())).collect()),
         }))
     }
 
@@ -723,6 +727,13 @@ impl Playback {
         let (Some(span), Some(op)) = (self.spans.get(k), self.op_of(k).and_then(|i| self.ops.get(i))) else { return };
         let to = span.at(f);
         stock.cut(op, &[if f >= 1.0 { *span } else { Span { to: to.tip, axis_to: to.axis, ..*span } }]);
+    }
+
+    /// The grid (mm) and the memory (bytes) of each earlier setup's stock at its end, which reading
+    /// this setup on another grid takes again.
+    #[must_use]
+    pub fn earlier(&self) -> &[(f64, usize)] {
+        &self.earlier
     }
 
     /// The round walls in the stock at any moment, for [`DexelStock::round_picture`].

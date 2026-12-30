@@ -471,28 +471,48 @@ fn a_big_plates_stock_is_drawn_again_much_finer() {
     assert_eq!(block.finer, None, "a plain block has nothing to sharpen");
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "peck", "peck": 2.0}}));
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    // How far the wall of the 10 mm hole at (45, 20) is drawn from where it is, half way down it.
-    let off = |shown: &super::ShownStock| {
-        let wall = shown.positions.iter().map(|p| (p[0] - 45.0).hypot(p[1] - 20.0)).filter(|r| *r < 50.0);
-        wall.map(|r| (r - 5.0).abs()).fold(0.0, f64::max)
+    // The rim of the 10 mm hole at (45, 20) as drawn: how far from its circle, and in how many lines.
+    let rim = |shown: &super::ShownStock| {
+        let ends = || shown.edges.iter().flatten();
+        let top = ends().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max);
+        let near = ends().filter(|p| p[2] > top - 0.1).map(|p| (p[0] - 45.0).hypot(p[1] - 20.0)).filter(|r| *r < 50.0);
+        near.fold((0.0, 0), |(off, lines), r| (f64::max(off, (r - 5.0).abs()), lines + 1))
     };
     let first = begin_stock_view(&s, &op).unwrap().run(&go).unwrap();
-    let cell = first.finer.expect("a big plate is worth it");
+    let finer = first.finer.expect("a big plate is worth it");
+    let cell = finer.cell;
     assert!(cell < first.cell / 3.0, "{cell} {}", first.cell);
     let sharp = begin_stock_view(&s, &op).unwrap().run_finer(cell, &go).unwrap();
     assert!(sharp.finer.is_none() && sharp.cell == cell && sharp.notes == first.notes);
-    assert!(off(&sharp) < cell && off(&sharp) < off(&first) / 2.0, "{} {}", off(&sharp), off(&first));
+    let ((coarse, few), (off, many)) = (rim(&first), rim(&sharp));
+    assert!(coarse < 1e-6 && off < 1e-6 && few > 32 && many > 2 * few, "{coarse} {few}, {off} {many}");
 
     let player = crate::cmd::manufacture_playback::begin_playback(&s, &setup).unwrap().build(&go).unwrap();
     let end = player.stock(player.duration(), &go).unwrap();
-    assert_eq!(end.finer, Some(cell), "the grid the still stock gets");
+    assert_eq!(end.finer.map(|f| f.cell), Some(cell), "the grid the still stock gets");
     let still = player.finer_stock(player.duration(), cell, &go).unwrap();
-    assert!(still.finer.is_none() && still.cell == cell && off(&still) < cell, "{} {}", still.cell, off(&still));
+    assert!(still.finer.is_none() && still.cell == cell && rim(&still).0 < 1e-6 && rim(&still).1 == many, "{} {:?}", still.cell, rim(&still));
     // Before it has moved nothing is cut, on the grid read for the end.
     let start = player.finer_stock(0.0, cell, &go).unwrap();
     assert_eq!(start.triangles.len(), block.triangles.len());
     let stopped = player.finer_stock(player.duration(), cell, &AtomicBool::new(true));
     assert_eq!(stopped.unwrap_err(), STOPPED);
+}
+
+/// What a finer grid takes counts every setup's stock on that grid, each from the grid it is on.
+#[test]
+fn a_finer_grid_knows_what_memory_it_takes() {
+    let stock = solidcraft_cam_sim::DexelStock::boxed([0.0, 0.0, 0.0], [900.0, 700.0, 20.0], 1.6).unwrap();
+    let own = |kept: Vec<(f64, usize)>| super::Finer::of(&stock, 5_000, kept).unwrap();
+    let there = stock.bytes() as f64 * (1.6 / own(vec![]).cell).powi(2);
+    let near = |f: super::Finer, times: f64| assert!((f.bytes as f64 / there - times).abs() < 1e-6, "{} {times}", f.bytes as f64 / there);
+    near(own(vec![]), super::IN_HAND);
+    let one = (stock.cell(), stock.bytes());
+    near(own(vec![one; 5]), 5.0 + super::IN_HAND);
+    // One on a grid twice as fine is a quarter of it there; one twice as large is what is worked on.
+    near(own(vec![(0.8, stock.bytes())]), 0.25 + super::IN_HAND);
+    near(own(vec![(1.6, 2 * stock.bytes())]), 2.0 + 2.0 * super::IN_HAND);
+    assert!(there > 70.0e6, "{there}");
 }
 
 /// Finer only where it is much finer, and never past what is drawn.

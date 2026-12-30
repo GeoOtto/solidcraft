@@ -1398,6 +1398,12 @@ pub(crate) fn operation_check(app: &SolveApp, operation: &str) -> OpCheck {
     if check_covers(app, operation) { OpCheck::Checking } else { OpCheck::NotChecked }
 }
 
+/// Whether a person waits for a post or a check of their own; the background check nobody waits for.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn person_waits(app: &SolveApp) -> bool {
+    app.manufacture_actions.running.is_some()
+}
+
 /// Whether the check running now covers `operation` as it is now, whatever it has found so far.
 fn check_covers(app: &SolveApp, operation: &str) -> bool {
     let c = &app.manufacture_actions.check;

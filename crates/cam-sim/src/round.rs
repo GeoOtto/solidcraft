@@ -95,7 +95,11 @@ impl RoundWalls {
             return;
         }
         let low = cutter.flute_bottom(radius * (1.0 - 1e-9)).unwrap_or(0.0);
-        let heights = |a: f64, b: f64| (a.min(b) + low, a.max(b) + cutter.length());
+        // A tool from the other side, in a stock turned over since, hangs the other way.
+        let over = spans.first().is_some_and(|s| s.axis_from.z < 0.0);
+        let heights = |a: f64, b: f64| {
+            if over { (a.min(b) - cutter.length(), a.max(b) - low) } else { (a.min(b) + low, a.max(b) + cutter.length()) }
+        };
         let mut level: Option<(Span, [f64; 2])> = None;
         let ends = |s: &Span, at: Vec3, from: f64| RoundWall {
             center: [at.x, at.y],
@@ -109,7 +113,7 @@ impl RoundWalls {
         for of_move in spans.chunk_by(|a, b| a.move_index == b.move_index) {
             self.add_arc(of_move, radius, &heights);
             for s in of_move {
-                let up = s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-12;
+                let up = upright_tool(s);
                 let (dx, dy, dz) = (s.to.x - s.from.x, s.to.y - s.from.y, s.to.z - s.from.z);
                 let across = dx.hypot(dy);
                 let cuts = up && !s.rapid;
@@ -141,7 +145,7 @@ impl RoundWalls {
 
     /// The walls either side of one move, where its pieces run round a circle.
     fn add_arc(&mut self, of_move: &[Span], radius: f64, heights: &impl Fn(f64, f64) -> (f64, f64)) {
-        let up = |s: &Span| s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-12 && !s.rapid;
+        let up = |s: &Span| upright_tool(s) && !s.rapid;
         let (Some(first), Some(last)) = (of_move.first(), of_move.last()) else { return };
         if of_move.len() < 3 || !of_move.iter().all(up) {
             return;
@@ -180,6 +184,12 @@ impl RoundWalls {
             self.add(RoundWall { radius: run - radius, hole: false, ..wall });
         }
     }
+}
+
+/// Whether the tool stands upright in the stock, from above or from below.
+fn upright_tool(s: &Span) -> bool {
+    let off = |to: Vec3| (s.axis_from - to).len2() < 1e-12;
+    s.fixed_axis() && (off(Vec3::Z) || off(-Vec3::Z))
 }
 
 /// The round walls every toolpath of `setups` leaves, in the stock frame `frame`. A toolpath that

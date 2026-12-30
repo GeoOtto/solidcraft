@@ -74,6 +74,16 @@ pub fn low() -> bool {
     solidcraft_kernel::available_memory_bytes().is_some_and(|b| b < LOW)
 }
 
+/// Whether work that takes `bytes` of memory leaves the computer over that low mark. Where the memory
+/// left can't be told, yes.
+pub fn room_for(bytes: u64) -> bool {
+    solidcraft_kernel::available_memory_bytes().is_none_or(|left| leaves_enough(left, bytes))
+}
+
+fn leaves_enough(left: u64, bytes: u64) -> bool {
+    left >= LOW.saturating_add(bytes)
+}
+
 /// Whether the toolpaths being made now go slower because the computer is low on memory. Cheap:
 /// asked every frame.
 pub fn slowed() -> bool {
@@ -152,5 +162,12 @@ mod tests {
         assert_eq!([300, 900, 1200, 2000].map(|n| Short::VeryLow.next(mb(n))), [Short::VeryLow, Short::VeryLow, Short::VeryLow, Short::No]);
         assert_eq!([Short::No, Short::Low, Short::VeryLow].map(|s| s.cores(8)), [usize::MAX, 4, 1]);
         assert_eq!(Short::Low.cores(1), 1);
+    }
+
+    #[test]
+    fn work_has_room_only_over_what_stays_free() {
+        let gb = |n: f64| (n * LOW as f64) as u64;
+        assert!(leaves_enough(gb(2.5), gb(1.5)) && !leaves_enough(gb(2.4), gb(1.5)));
+        assert!(!leaves_enough(gb(3.0), u64::MAX));
     }
 }

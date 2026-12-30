@@ -239,7 +239,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
 /// holes and the ends of its cuts come out clean (George, 2026-12-30).
 #[cfg(not(target_arch = "wasm32"))]
 fn sharpen(app: &SolveApp, ctx: &egui::Context, st: &mut State, generating: bool) {
-    let busy = generating || crate::manufacture_playback_view::active(ctx);
+    let busy = generating || crate::manufacture_playback_view::active(ctx) || crate::manufacture_actions::person_waits(app);
     if st.running.as_ref().is_some_and(|r| busy || !r.finer) {
         st.running.take().iter().for_each(stop);
         // Tried again once there is time for it.
@@ -252,7 +252,7 @@ fn sharpen(app: &SolveApp, ctx: &egui::Context, st: &mut State, generating: bool
         return;
     }
     let Some(d) = st.done.as_mut().filter(|d| !busy && !d.as_fine_as_it_gets) else { return };
-    let Some(cell) = d.answer.as_ref().ok().and_then(|s| s.finer) else { return };
+    let Some(finer) = d.answer.as_ref().ok().and_then(|s| s.finer) else { return };
     let now = ctx.input(|i| i.time);
     let since = now - *d.seen.get_or_insert(now);
     if since < SETTLE_SECONDS {
@@ -260,13 +260,13 @@ fn sharpen(app: &SolveApp, ctx: &egui::Context, st: &mut State, generating: bool
         return;
     }
     d.as_fine_as_it_gets = true;
-    if !cfg!(test) && solidcraft_engine::cmd::manufacture_memory::low() {
+    if !cfg!(test) && !finer.has_room() {
         return;
     }
     let Ok(job) = begin_stock_view(&app.session, &d.key.2) else { return };
     let flag = Arc::new(AtomicBool::new(false));
     let f = flag.clone();
-    if let Ok(worker) = crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run_finer(cell, &f)) {
+    if let Ok(worker) = crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run_finer(finer.cell, &f)) {
         st.running = Some(Running { key: d.key.clone(), from: d.from.clone(), finer: true, stop: flag, worker });
     }
 }

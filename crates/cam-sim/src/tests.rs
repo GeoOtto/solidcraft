@@ -7715,6 +7715,33 @@ fn a_hole_is_drawn_round_on_a_grid_of_big_squares() {
     assert_eq!(with.lines, without.lines);
 }
 
+/// A hole drilled from the other side, in a stock turned over since, is drawn as round.
+#[test]
+fn a_hole_drilled_from_below_is_drawn_round_too() {
+    let cutter = Cutter::from_tool(&tool(ToolKind::Drill, 8.5, 0.0, 60.0, 70.0, 8.5)).unwrap();
+    let at = [20.3, 14.9];
+    let t = path(vec![rapid([at[0], at[1], 30.0]), line([at[0], at[1], 5.0]), rapid([at[0], at[1], 30.0])]);
+    let (mut spans, _) = spans_through(&t, None, 0.01).unwrap();
+    // The stock is 20 high: turned over about X, what was 5 up is 15 up.
+    let over = |p: Vec3| Vec3::new(p.x, 30.0 - p.y, 20.0 - p.z);
+    for s in &mut spans {
+        (s.from, s.to) = (over(s.from), over(s.to));
+        (s.axis_from, s.axis_to) = (-Vec3::Z, -Vec3::Z);
+    }
+    let mut s = DexelStock::boxed([0.0; 3], [40.0, 30.0, 20.0], 2.0).unwrap();
+    s.cut_spans(&cutter, &spans, &|| false);
+    let mut walls = crate::round::RoundWalls::default();
+    walls.add_spans(&cutter, &spans);
+    let walls = walls.walls();
+    let (y, wall) = (30.0 - at[1], walls.iter().find(|w| w.sweep > 6.0).expect("its wall"));
+    // It leaves the cone of its point out, and stands open at the bottom.
+    assert!(wall.z.0 < 0.0 && wall.z.1 < 15.0 && wall.z.1 > 11.0, "{wall:?}");
+    let p = s.round_picture(100_000, &walls).unwrap();
+    let mouth: Vec<_> = p.lines.iter().flatten().filter(|q| q[2].abs() < 1e-9 && (q[0] - at[0]).hypot(q[1] - y) < 7.0).collect();
+    assert!(mouth.len() >= 16, "{mouth:?}");
+    assert!(mouth.iter().all(|q| ((q[0] - at[0]).hypot(q[1] - y) - 4.25).abs() < 1e-9), "{mouth:?}");
+}
+
 /// A slot's round ends, a boss and a bored hole, each from the moves that leave it.
 #[test]
 fn a_slot_s_ends_a_boss_and_a_bored_hole_are_round_walls() {
