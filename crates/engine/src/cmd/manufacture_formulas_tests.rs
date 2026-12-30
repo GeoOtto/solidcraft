@@ -158,7 +158,7 @@ fn a_features_input_named_like_the_tools_size_is_the_designs() {
     f.param_names[at] = "flute".into();
     s.doc = std::sync::Arc::new(doc);
     let tool = s.doc.manufacture.tool("a");
-    assert_eq!(eval_typed(&s.doc, tool, "in", "flute", ValueKind::Length).ok(), Some(40.0));
+    assert_eq!(eval_typed(&s.doc, tool, "in", "flute", ValueKind::Length).ok(), Some(40.0 * INCH));
     let math = vec![FieldFormula { field: "bottom".into(), text: "-flute".into(), unit: "in".into() }];
     assert_eq!(kept(&s.doc, math)[0].text, "-flute");
     assert_eq!(bottom(&s, &id), -0.98, "what was saved as the tool's stays the tool's");
