@@ -323,20 +323,26 @@ impl Setup {
             return Some(format!("{name} is left out: it must stand empty, with a place on the table"));
         }
         // What each stands on, and the name its choice is saved under, don't change how it holds.
-        let held = |c: &crate::FixtureConfig| crate::FixtureConfig { on: None, name: String::new(), ..c.clone() };
+        // Nor does what its soft jaws were last cut to: the holding vise's are the ones used.
+        let held = |c: &crate::FixtureConfig| crate::FixtureConfig {
+            on: None,
+            name: String::new(),
+            cut: c.cut.map(|cut| crate::JawCut { to: None, ..cut }),
+            ..c.clone()
+        };
         if u.def.id != holder.def.id || held(&u.config) != held(&holder.config) {
             return Some(format!("{name} is left out: it must be the same vise, set up the same way, as {}", holder.use_id()));
         }
-        // Both read from the design: a change made to one of them there holds the part another way.
-        let read = |w: &crate::FixtureUse| matches!(w.piece.as_ref().and_then(|p| p.read.as_ref()), Some(crate::PieceRead::Read { .. }));
-        if read(u) && read(holder) && u.def.model.sha256 != holder.def.model.sha256 {
-            return Some(format!("{name} is left out: it or {} was changed in the design, so they are not alike", holder.use_id()));
-        }
-        let changes = |w: &crate::FixtureUse| match w.piece.as_ref().and_then(|p| p.read.clone()) {
-            Some(crate::PieceRead::FromFile { changed }) => changed,
-            _ => Vec::new(),
+        // A change made in the design to one of them, or a component that can't be read, holds the part
+        // another way; the same change to both does not.
+        let shape = |w: &crate::FixtureUse, p: &Option<crate::DesignPiece>| match p.as_ref().and_then(|p| p.read.as_ref()) {
+            Some(crate::PieceRead::Read { edited: true, .. }) => Some((w.def.model.sha256.clone(), Vec::new())),
+            Some(crate::PieceRead::Jaws { edited: true, model }) => Some((model.sha256.clone(), Vec::new())),
+            Some(crate::PieceRead::FromFile { changed }) if !changed.is_empty() => Some((String::new(), changed.clone())),
+            Some(crate::PieceRead::Lost { .. }) => Some((format!("lost:{}", w.use_id()), Vec::new())),
+            _ => None,
         };
-        if changes(u) != changes(holder) {
+        if shape(u, &u.piece) != shape(holder, &holder.piece) || shape(u, &u.jaws) != shape(holder, &holder.jaws) {
             return Some(format!("{name} is left out: it or {} was changed in the design, so they are not alike", holder.use_id()));
         }
         None

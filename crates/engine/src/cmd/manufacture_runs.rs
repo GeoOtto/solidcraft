@@ -217,7 +217,14 @@ impl Runs {
             let (_, m) = self.runs.get(r).filter(|_| t.work_plane.is_none())?;
             let mut goes = t.moves.iter().filter(|x| !matches!(x.kind, MoveKind::Section { .. } | MoveKind::Manual { .. }));
             let first = goes.next()?;
-            Some((m.point_out(first.to), m.point_out(goes.next_back().unwrap_or(first).to)))
+            let last = goes.next_back().unwrap_or(first);
+            // A drill cycle's own point is the hole's top; the tool comes out of it at the height it
+            // went in from, the last move before the cycles.
+            let mut out = last.to;
+            if matches!(last.kind, MoveKind::Cycle { .. }) {
+                out[2] = goes.rfind(|x| !matches!(x.kind, MoveKind::Cycle { .. })).unwrap_or(first).to[2].max(out[2]);
+            }
+            Some((m.point_out(first.to), m.point_out(out)))
         };
         // Over the top of everything: every pass in every run (moved by that run's motion, so a
         // vise on a riser lifts its passes), every fixture, every copy's stock.

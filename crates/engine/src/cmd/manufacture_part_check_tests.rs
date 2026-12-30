@@ -1885,6 +1885,27 @@ fn the_moves_between_vises_go_over_a_raised_copys_passes() {
     assert_eq!(check.link_offset.as_deref(), Some("G54"));
 }
 
+/// A hole whose top is under the raw stock (a pocket's floor): the drill comes out of it the way it
+/// went in before the program goes to the next vise, so nothing is met on the way.
+#[test]
+fn a_drill_comes_out_of_its_hole_before_it_goes_to_the_next_vise() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (s, setup, op, _) = plate_in_three_vises(library.path());
+    let cycle = MoveKind::Cycle { cycle: solidcraft_doc::manufacture::model::DrillCycle::Drill { dwell_s: 0.0 }, depth: 5.0, retract: 12.0 };
+    let holes = Arc::new(Toolpath {
+        moves: vec![
+            mv(MoveKind::Rapid, [30.0, 20.0, 40.0]),
+            mv(cycle.clone(), [30.0, 20.0, 10.0]),
+            mv(MoveKind::Rapid, [45.0, 20.0, 40.0]),
+            mv(cycle, [45.0, 20.0, 10.0]),
+        ],
+        ..(*through_the_plate(&op, 0.0)).clone()
+    });
+    let check = coarse(&s, &setup, &[(op, holes)], &never);
+    assert!(check.link_height.is_some(), "{check:?}");
+    assert!(!check.hits.iter().any(|h| h.run.as_deref().is_some_and(|r| r.starts_with("on the way"))), "{check:?}");
+}
+
 /// A toolpath on a tilted plane: the moves between vises out of and into it are not checked,
 /// and it says so, so it reads as not fully checked (amber), never as clear.
 #[test]

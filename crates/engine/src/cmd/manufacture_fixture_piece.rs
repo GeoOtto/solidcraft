@@ -566,10 +566,18 @@ fn one_each(s: &mut Session, setup_id: &str) {
     }
 }
 
-/// Where `setup` has its fixtures; `None` when they can't be placed.
-fn placement(s: &Session, setup: &Setup) -> Option<Placement> {
+/// Where `setup` has its fixtures, each vise it also runs in closed on its own copy of the part;
+/// `None` when they can't be placed.
+pub(super) fn placement(s: &Session, setup: &Setup) -> Option<Placement> {
     let stock_box = super::manufacture_toolpath::fixture_stock_box(s, setup);
-    solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).ok()
+    // The vises it runs in by the setup alone, however the pieces were read: a save stands them
+    // without reading them, and one changed in the design since still stands where it was put.
+    let mut unread = Setup { operations: Vec::new(), ..setup.clone() };
+    for piece in unread.workholding.iter_mut().flat_map(|u| [&mut u.piece, &mut u.jaws]).flatten() {
+        piece.read = None;
+    }
+    let runs = super::manufacture_fixture_solids::copy_vises(&unread);
+    solidcraft_cam_fixture::place_runs(&setup.workholding, &setup.stock, stock_box, &runs).ok()
 }
 
 /// Where each fixture of `setup` stands in the design, as `placed` has them.

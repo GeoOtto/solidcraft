@@ -1,7 +1,7 @@
 //! How workholding and dovetail stock are written and read.
 
 use solidcraft_cam_model::{
-    DesignPiece, DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawPoint, JawSet, ModelRef, Mount,
+    DesignPiece, DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, HeldShape, JawCut, JawGrip, JawPoint, JawSet, ModelRef, Mount,
     OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, Opening, Parallels, PartRole, PieceRead, QuarterTurn, RunOn, RunOrder, Seat, Setup, SetupFinding,
     Slide, Stock, StockAxis, StockJoint, Tenon, Wcs, WorkOffset, ZeroPick,
 };
@@ -827,6 +827,27 @@ fn a_setup_runs_once_unless_it_lists_other_vises_and_writes_no_new_keys_then() {
         }
     };
     assert!(why(&changed).0 == 2 && why(&changed).1.contains("changed in the design"), "{:?}", why(&changed));
+    // Changed, or not to be read, beside one that is as the library has it.
+    let as_came = || Some(PieceRead::FromFile { changed: vec![] });
+    let edited = || Some(PieceRead::Read { edited: true, model: vise().model, parts: vec![] });
+    let lost = || Some(PieceRead::Lost { why: "gone".into() });
+    let read = |a: &dyn Fn() -> Option<PieceRead>, b: &dyn Fn() -> Option<PieceRead>| {
+        let set = |s: &mut Setup| {
+            for (k, u) in s.workholding.iter_mut().enumerate() {
+                u.piece = Some(DesignPiece { read: if k == 1 { b() } else { a() }, ..DesignPiece::of_shapes(k as u64, String::new(), None) });
+            }
+        };
+        why(&set).0
+    };
+    assert_eq!([read(&as_came, &as_came), read(&as_came, &edited), read(&as_came, &lost), read(&edited, &edited)], [3, 2, 2, 3]);
+    // Soft jaws last cut to another shape of the part are cut again as the holding vise's.
+    let cut_to = |s: &mut Setup| {
+        for (k, u) in s.workholding.iter_mut().enumerate() {
+            let to = HeldShape { volume: 1.0 + k as f64, size: [1.0; 3], faces: 6 };
+            u.config.cut = Some(JawCut { into: 5.0, clearance: 0.0, to: Some(to) });
+        }
+    };
+    assert_eq!(why(&cut_to), (3, String::new()));
     let text = serde_json::to_string(&s).unwrap();
     assert!(text.contains(r#""run_order":"by_part""#), "{text}");
     let back: Setup = serde_json::from_str(&text).unwrap();

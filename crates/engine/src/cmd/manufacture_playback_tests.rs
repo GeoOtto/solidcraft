@@ -420,6 +420,8 @@ fn a_setup_cut_in_three_vises_plays_every_copy_in_the_posted_order() {
     let runs = ["Vise (G54)", "Vise (G55)", "Vise (G56)"];
     let want = |seq: &[(&String, usize)]| seq.iter().map(|(id, r)| ((*id).clone(), runs[*r].to_string())).collect::<Vec<_>>();
     assert_eq!(order(&by_tool), want(&[(&op, 0), (&op, 1), (&op, 2), (&second, 2), (&second, 1), (&second, 0)]));
+    // One toolpath played by itself is the holding vise's, where its red marks are.
+    assert!(by_tool.visit_of(&second).unwrap().name.ends_with("in Vise (G54)"));
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].run_order = RunOrder::ByPart;
     let by_part = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
     assert_eq!(order(&by_part), want(&[(&op, 0), (&second, 0), (&op, 1), (&second, 1), (&op, 2), (&second, 2)]));

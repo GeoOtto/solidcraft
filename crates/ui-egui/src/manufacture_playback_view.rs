@@ -194,13 +194,13 @@ impl State {
     /// From when to when `player` plays, seconds of the setup's time: the one toolpath asked for
     /// ([`State::only`]), else all of it.
     fn span(&self, player: &Player) -> (f64, f64) {
-        let one = self.only.as_ref().and_then(|id| player.operations().iter().find(|o| o.id == *id));
+        let one = self.only.as_ref().and_then(|id| player.visit_of(id));
         one.map_or((0.0, player.duration()), |o| (o.start, o.end))
     }
 
     /// The toolpath being cut: the one asked for all through it, its end too, where the next begins.
     fn operation<'a>(&self, player: &'a Player) -> Option<&'a PlayerOp> {
-        let one = self.only.as_ref().and_then(|id| player.operations().iter().find(|o| o.id == *id));
+        let one = self.only.as_ref().and_then(|id| player.visit_of(id));
         one.or_else(|| player.operation(self.at))
     }
 

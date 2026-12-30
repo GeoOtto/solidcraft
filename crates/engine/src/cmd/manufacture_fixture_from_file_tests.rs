@@ -666,3 +666,34 @@ fn a_save_takes_what_was_read_before_it() {
     s.cam_fixture_folder = None;
     assert!(to_bring_in(&s, None, &[v]).is_none());
 }
+
+/// George ticks a second vise for the same part: its jaws close on its copy in the design too.
+#[test]
+fn a_vise_ticked_for_the_same_part_closes_on_its_copy_in_the_design() {
+    use solidcraft_doc::manufacture::model::WorkOffset;
+    let (_dir, mut s, def) = job();
+    let g = |number: u8| Some(WorkOffset::Standard { number });
+    let first = FixtureUse { offset: g(54), ..held("v", &def, plain()) };
+    let second = FixtureUse { offset: g(55), at: Some(Frame { origin: [300.0, 0.0, -50.0], ..Frame::IDENTITY }), ..held("v2", &def, plain()) };
+    // The stock is 58 wide, and an empty vise stands open 50.
+    let params = json!({"part_bodies": ["Part"], "stock_around": {"side": 4, "top": 0, "bottom": 0}, "workholding": [first, second]});
+    let setup = run(&mut s, "cam.setup.create", params)["setup"].as_str().unwrap().to_string();
+    let apart = |s: &Session| {
+        let of = |k: usize, moves: bool| {
+            let piece = uses(s, &setup)[k].piece.clone().unwrap();
+            let jaw = piece.moving.iter().find(|c| c.moves == moves).unwrap().component;
+            in_design(s, &bodies(s, jaw)[0]).0
+        };
+        let far = |moves: bool| of(1, moves)[1] - of(0, moves)[1];
+        far(true) - far(false)
+    };
+    assert!((apart(&s) + 8.0).abs() < 1e-6, "standing empty: {}", apart(&s));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "run_on": ["v2"]}));
+    assert_eq!(read(&s, &setup).runs().len(), 2, "{:?}", read(&s, &setup).run_findings());
+    assert!(apart(&s).abs() < 1e-6, "on its copy: {}", apart(&s));
+    for u in uses(&s, &setup) {
+        assert!(!super::super::manufacture_fixture_piece::piece_elsewhere(&s, &u.piece.unwrap()), "{} is where the setup has it", u.id);
+    }
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "run_on": []}));
+    assert!((apart(&s) + 8.0).abs() < 1e-6, "empty again: {}", apart(&s));
+}

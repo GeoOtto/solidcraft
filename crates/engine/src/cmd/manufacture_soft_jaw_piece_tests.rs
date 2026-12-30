@@ -359,3 +359,32 @@ fn a_stock_changed_in_design_leaves_the_pocket_the_part_s_own() {
         assert!((now - was).abs() < 1e-3 * was, "{how}: {now} against {was}");
     }
 }
+
+/// A vise ticked for the same part has the holding vise's cut jaws in the design, as the checks have
+/// them, and loses them with its tick.
+#[test]
+fn a_vise_ticked_for_the_same_part_has_the_cut_jaws_too() {
+    use solidcraft_doc::manufacture::model::{Frame, WorkOffset};
+    let (_dir, mut s, setup) = job();
+    let u = the_use(&s, &setup);
+    let stands = {
+        let su = s.doc.manufacture.setup(&setup).unwrap();
+        solidcraft_cam_fixture::place(&su.workholding, &su.stock, None).unwrap().fixtures[0].frame
+    };
+    let first = FixtureUse { offset: Some(WorkOffset::G54), ..u.clone() };
+    let at = Frame { origin: [stands.origin[0] + 300.0, stands.origin[1], stands.origin[2]], ..stands };
+    let second = FixtureUse { id: "vise-2".into(), at: Some(at), offset: Some(WorkOffset::Standard { number: 55 }), piece: None, jaws: None, ..u };
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": [first, second], "run_on": ["vise-2"]}));
+    let jaws_of = |s: &Session, k: usize| s.doc.manufacture.setup(&setup).unwrap().workholding[k].jaws.clone();
+    let [Some(one), Some(two)] = [jaws_of(&s, 0), jaws_of(&s, 1)] else { panic!("{:?}", s.doc.manufacture.setup(&setup).unwrap().workholding) };
+    assert_ne!(one.component, two.component);
+    assert!((metal(&s, one.component) - metal(&s, two.component)).abs() < 1e-3);
+    assert!((metal(&s, two.component) - 2.0 * (JAW - POCKET)).abs() < 1e-3, "{}", metal(&s, two.component));
+    let (solids, _) = checked(&s, &setup);
+    assert!((jaw_metal(&solids) - 4.0 * (JAW - POCKET)).abs() < 1e-3, "{}", jaw_metal(&solids));
+    assert!(!piece_elsewhere(&s, &two), "it stands where the setup has it");
+    let said = manufacture_soft_jaws::with_findings(s.doc.manufacture.setup(&setup).unwrap().clone(), &s).findings;
+    assert!(!says(&said, &SoftJawNote::HoldsNothing), "{said:?}");
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "run_on": []}));
+    assert!(jaws_of(&s, 0).is_some() && jaws_of(&s, 1).is_none());
+}

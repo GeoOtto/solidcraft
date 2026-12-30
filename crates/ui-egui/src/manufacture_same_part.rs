@@ -32,6 +32,11 @@ impl SamePartFields {
         Self { was: (on.clone(), by_part), on, by_part, ..Self::default() }
     }
 
+    /// The ticks a template starts a new setup with: all of them are sent.
+    pub(crate) fn started(s: &Value) -> Self {
+        Self { was: Default::default(), ..Self::opened(s) }
+    }
+
     /// Takes what the setup as drawn says of its vises.
     pub(crate) fn drawn(&mut self, setup: &solidcraft_engine::doc::manufacture::model::Setup) {
         self.vises = solidcraft_engine::cmd::manufacture_runs::same_part(setup);

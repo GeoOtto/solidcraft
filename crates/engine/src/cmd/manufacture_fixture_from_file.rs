@@ -72,7 +72,9 @@ fn groups(u: &FixtureUse, placed: &Placement) -> Option<Vec<Group>> {
     let id = u.use_id();
     let at = placed.fixtures.iter().find(|f| f.id == id)?;
     let set = at.jaw_set.as_deref().and_then(|n| u.def.jaw_sets.iter().find(|s| s.name == n));
-    let cut = if has_cut_jaws(u) { jaws_of(u, at.jaw_set.as_deref()) } else { Vec::new() };
+    // A vise that holds a copy of the part has the holding vise's cut jaws.
+    let copy = u.config.cut.is_some() && placed.runs.iter().any(|r| r.fixture == id);
+    let cut = if copy || has_cut_jaws(u) { jaws_of(u, at.jaw_set.as_deref()) } else { Vec::new() };
     // Plates another jaw set takes the place of come and go by themselves.
     let swapped = |b: &str| u.def.jaw_sets.iter().map(|s| s.replaces.iter().any(|r| r == b)).collect::<Vec<_>>();
     let mut out = vec![(Vec::new(), Group { names: Vec::new(), jaw: None, set: None, model: u.def.model.clone(), frame: at.frame })];

@@ -12,11 +12,11 @@ use std::sync::Arc;
 use solidcraft_cam_fixture::PlacedFixture;
 use solidcraft_cam_fixture::place::{frame_of, rigid};
 use solidcraft_doc::FeatureKind;
-use solidcraft_doc::manufacture::model::{DesignPiece, FixtureUse, PieceRead, Setup};
+use solidcraft_doc::manufacture::model::{DesignPiece, FixtureUse, PieceRead, Setup, holding_use};
 use solidcraft_kernel::{Body, ExportBody, ExportProduct, StepHeader};
 
 use super::manufacture_fixture_piece::{PieceNow, bodies_of, in_the_design_itself, keep, kept, or_as_it_was, piece_now, stand, take_out};
-use super::manufacture_fixture_solids::{FixtureSolid, frame_matrix, solids_where};
+use super::manufacture_fixture_solids::{FixtureSolid, copy_vises, frame_matrix, solids_where};
 use super::manufacture_soft_jaws::{cut_to_part, held, jaws_of};
 use crate::params::bad;
 use crate::{Result, Session};
@@ -81,7 +81,8 @@ pub(super) fn settle(cmd: &str, s: &mut Session, setup: &Setup, u: &FixtureUse, 
         let mine = setup.and_then(|x| x.workholding.iter_mut().find(|x| x.use_id() == u.use_id()));
         mine.ok_or_else(|| bad(cmd, "the vise went away while its soft jaws were made")).map(|m| m.jaws = jaws)
     };
-    if !has_cut_jaws(u) {
+    // A vise the setup also runs in stands empty until its copy goes in.
+    if !has_cut_jaws(u) && !(u.config.cut.is_some() && copy_vises(setup).iter().any(|c| c == u.use_id())) {
         if u.jaws.is_some() {
             set(s, None)?;
             take_out(s, std::slice::from_ref(u));
@@ -141,19 +142,21 @@ pub(super) fn write(s: &mut Session, feature: u64, text: &str) {
 }
 
 /// The jaws of `u` cut to the part as it is now, in the vise's own frame, and how far it is open.
-/// `None` when they can't be cut.
+/// `None` when they can't be cut. A vise the setup also runs in has the holding vise's jaws, moved.
 fn cut_now(s: &Session, setup: &Setup, u: &FixtureUse) -> Option<(Vec<Body>, f64)> {
     let folder = s.cam_fixture_folder.clone()?;
     let stock_box = super::manufacture_toolpath::fixture_stock_box(s, setup);
     let go = || false;
-    let mine = |x: &FixtureUse| x.use_id() == u.use_id();
-    let mut solids = solids_where(&setup.workholding, &setup.stock, Some(Path::new(&folder)), stock_box, &go, true, &mine, &[]).ok()?;
+    let copies = copy_vises(setup);
+    let from = holding_use(&setup.workholding).filter(|_| copies.iter().any(|c| c == u.use_id())).map(FixtureUse::use_id);
+    let wanted = |x: &FixtureUse| x.use_id() == u.use_id() || Some(x.use_id()) == from;
+    let mut solids = solids_where(&setup.workholding, &setup.stock, Some(Path::new(&folder)), stock_box, &go, true, &wanted, &copies).ok()?;
     let st = s.world_state().ok()?;
     let cut = cut_to_part(&mut solids, setup, &held(setup, &st), &go);
     if !cut.done.iter().any(|f| f == u.use_id()) {
         return None;
     }
-    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).ok()?;
+    let placed = super::manufacture_fixture_piece::placement(s, setup)?;
     let at = placed.fixtures.iter().find(|f| f.id == u.use_id())?;
     let back = frame_matrix(&frame_of(&rigid(&at.frame, "vise").ok()?.inverse()));
     let jaws = jaws_of(u, at.jaw_set.as_deref());

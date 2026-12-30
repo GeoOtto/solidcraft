@@ -30,6 +30,10 @@ fn the_ticks_are_sent_once_changed_and_opened_as_saved() {
     f.same_part = SamePartFields::opened(&json!({"run_on": [{"use_id": second}], "run_order": "by_part"}));
     settle(&mut f);
     assert_eq!(params(&f), (None, None), "opened as saved");
+    let template = json!({"run_on": [{"use_id": second}], "run_order": "by_part"});
+    f.same_part = SamePartFields::started(&template);
+    settle(&mut f);
+    assert_eq!(params(&f), (Some(json!([second])), Some(json!("by_part"))), "a new setup from a template sends them");
     f.same_part.on.clear();
     assert_eq!(params(&f).0, Some(json!([])), "unticked: cleared");
 }

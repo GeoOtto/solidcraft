@@ -132,6 +132,7 @@ fn fill_fixtures(app: &SolveApp, f: &mut SetupForm, preview: &Value) {
     let uses: Vec<solidcraft_engine::doc::manufacture::model::FixtureUse> =
         serde_json::from_value(preview["workholding"].clone()).unwrap_or_default();
     f.workholding = crate::manufacture_workholding::template_fields(&app.session.doc, &uses);
+    f.workholding.same_part = crate::manufacture_same_part::SamePartFields::started(preview);
     if let Some(picks) = preview["zero_from"].as_array().filter(|p| !p.is_empty()) {
         f.place.origin = crate::manufacture_setup::Origin::Picks(picks.clone());
     }

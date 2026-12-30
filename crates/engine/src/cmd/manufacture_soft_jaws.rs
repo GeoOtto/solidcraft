@@ -16,7 +16,9 @@ use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_piece::PieceNow;
-use super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, PART_IN_WORKHOLDING_VOLUME, Unchecked, design_to_wcs, frame_matrix};
+use super::manufacture_fixture_solids::{
+    FixtureSolid, FixtureSolids, PART_IN_WORKHOLDING_VOLUME, Unchecked, copy_vises, design_to_wcs, frame_matrix,
+};
 use super::manufacture_same_part::same_part;
 use crate::Session;
 
@@ -97,9 +99,14 @@ pub(crate) fn remember(setup: &mut Setup, s: &Session) {
 /// they were set, or the fixture holds nothing here. `bodies`: what is held, in the WCS.
 fn standing_notes(setup: &Setup, bodies: Option<&[Body]>) -> Vec<SetupFinding> {
     let now = bodies.and_then(shape_of);
+    let copies = copy_vises(setup);
     let of = |u: &FixtureUse| {
         let cut = u.config.cut?;
         let what = if u.idle || u.at.is_some() {
+            // It holds a copy of the part, in jaws cut as the holding vise's are.
+            if copies.iter().any(|c| c == u.use_id()) {
+                return None;
+            }
             SoftJawNote::HoldsNothing
         } else if super::manufacture_soft_jaw_piece::changed(u) && cut.to.zip(now).is_none_or(|(was, now)| now.same(&was)) {
             SoftJawNote::ChangedInDesign

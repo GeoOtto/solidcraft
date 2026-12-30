@@ -533,6 +533,14 @@ impl Player {
         self.copies.as_ref().map_or_else(|| self.playback().duration(), |c| c.duration)
     }
 
+    /// Operation `id` as it is played: in the holding vise, where its red marks are, of a setup cut
+    /// in several.
+    #[must_use]
+    pub fn visit_of(&self, id: &str) -> Option<&PlayerOp> {
+        let held = self.copies.as_ref().and_then(|c| self.ops.iter().zip(&c.visits).find(|(o, v)| o.id == id && v.run == 0));
+        held.map(|(o, _)| o).or_else(|| self.ops.iter().find(|o| o.id == id))
+    }
+
     /// The operations played, in order.
     #[must_use]
     pub fn operations(&self) -> &[PlayerOp] {
