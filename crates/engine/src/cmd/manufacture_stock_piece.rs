@@ -209,8 +209,9 @@ pub(super) fn as_typed(s: &mut Session, i: usize) -> crate::Result<bool> {
     have(s, &setup.id, None);
     let piece = setup.stock_piece.as_ref().filter(|p| !hand_over(s, &setup, p)).map(|p| p.component);
     if let Some(component) = piece {
-        // One something else in the design needs stays there, as a person's own.
+        // One something else in the design needs stays there, and is still not the part.
         drop(s.execute("component.delete", &serde_json::json!({ "component": component })));
+        super::manufacture_fixture_piece::unused(s, component);
     }
     settle(s, &setup.id, Some(&setup));
     Ok(true)
@@ -312,6 +313,7 @@ pub(super) fn take_out(s: &mut Session, piece: &DesignPiece) {
         // One something else in the design needs stays there.
         drop(s.execute("component.delete", &serde_json::json!({ "component": piece.component })));
     }
+    super::manufacture_fixture_piece::unused(s, piece.component);
 }
 
 /// The stock of `setup` as the text of a STEP file, in the setup's own axes.

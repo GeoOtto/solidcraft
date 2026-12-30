@@ -49,6 +49,10 @@ pub struct Manufacture {
     /// The setups' saved programs, in the order the panel lists them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nc_programs: Vec<crate::manufacture_program::NcProgram>,
+    /// Components that were a setup's fixture, cut jaws or stock and that no setup uses any more: a
+    /// person changed them, so they stay in the design, and they are still never its part.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub unused_pieces: std::collections::BTreeSet<u64>,
 }
 
 /// The longest short part name, in characters: the Mazak's 16 less the shortest ending.
@@ -112,6 +116,7 @@ impl Manufacture {
             && self.prints.is_empty()
             && self.short_part.is_none()
             && self.nc_programs.is_empty()
+            && self.unused_pieces.is_empty()
     }
 
     pub fn setup(&self, id: &str) -> Option<&Setup> {
@@ -187,9 +192,15 @@ impl Manufacture {
         }
     }
 
-    /// The design components that are or show a fixture, cut jaws or the stock of any setup: never the
-    /// part, so what is made or counted from the whole design leaves them out.
+    /// The design components that are or show a fixture, cut jaws or the stock of any setup, or were
+    /// and stayed in the design: never the part, so what is made or counted from the whole design
+    /// leaves them out.
     pub fn workholding(&self) -> std::collections::BTreeSet<u64> {
+        self.workholding_used().into_iter().chain(self.unused_pieces.iter().copied()).filter(|c| *c != 0).collect()
+    }
+
+    /// The ones of [`Self::workholding`] that a setup has now.
+    pub fn workholding_used(&self) -> std::collections::BTreeSet<u64> {
         let uses = self.setups.iter().flat_map(|s| &s.workholding);
         let own = uses.flat_map(|u| [&u.piece, &u.jaws]).flatten().map(|p| p.component);
         let linked = self.setups.iter().flat_map(|s| &s.fixture_links).map(|l| l.component);
@@ -1960,6 +1971,19 @@ mod tests {
         for good in ["_VF2ss", "UMC-750", "COM10", "Console", "500 In.Out", "LPT"] {
             assert!(check_tool_library(Some(good)).is_ok(), "{good:?}");
         }
+    }
+
+    /// A design saved before the program kept these has no key and gets none; an id that means nothing
+    /// is only that.
+    #[test]
+    fn unused_pieces_are_never_the_part_and_an_older_design_has_none() {
+        let old: Manufacture = serde_json::from_value(json!({})).unwrap();
+        assert!(old.unused_pieces.is_empty() && old.workholding().is_empty() && old.is_empty());
+        assert!(serde_json::to_value(&old).unwrap().get("unused_pieces").is_none());
+        let kept: Manufacture = serde_json::from_value(json!({"unused_pieces": [7, 0]})).unwrap();
+        assert!(!kept.is_empty() && kept.workholding_used().is_empty());
+        assert_eq!(kept.workholding().into_iter().collect::<Vec<_>>(), [7]);
+        assert_eq!(serde_json::from_value::<Manufacture>(serde_json::to_value(&kept).unwrap()).unwrap(), kept);
     }
 
     /// A renamed body keeps its place in every setup, and two bodies that swap names swap places. The

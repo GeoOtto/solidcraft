@@ -316,8 +316,10 @@ fn sizes_typed_while_it_is_changed_go_under_it() {
     let x = the(&s, &setup);
     assert_eq!(x.stock, stock);
     assert!(matches!(x.typed_stock(), Stock::Box { max, .. } if max[2] == 6.0), "{:?}", x.typed_stock());
-    // Another body takes the place of both.
+    // Another body takes the place of both, and the changed one is still not the part.
+    let component = piece(&s, &setup).unwrap().component;
     run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": {"kind": "body", "body": "Part"}}));
+    assert_eq!(s.doc.manufacture.unused_pieces.iter().copied().collect::<Vec<_>>(), [component]);
     let x = the(&s, &setup);
     assert_eq!((x.stock.bodies(), x.stock_typed.is_some()), (vec!["Part".to_string()], false));
 }

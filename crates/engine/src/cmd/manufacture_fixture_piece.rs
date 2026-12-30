@@ -431,8 +431,12 @@ pub(crate) fn settle(cmd: &str, s: &mut Session, setup_id: &str, before: Option<
 
 /// [`settle`], with the fixture `asked` brought in too, whenever it was picked.
 fn settle_with(cmd: &str, s: &mut Session, setup_id: &str, before: Option<&[FixtureUse]>, asked: Option<&str>) -> Result<()> {
+    used_again(s);
     // Rolled back, the design takes no new component at its end; the next save makes it.
     if rolled_back(s) {
+        for piece in before.unwrap_or_default().iter().flat_map(pieces_of) {
+            unused(s, piece.component);
+        }
         return Ok(());
     }
     take_out(s, before.unwrap_or_default());
@@ -536,6 +540,24 @@ pub(crate) fn take_out(s: &mut Session, gone: &[FixtureUse]) {
             // One something else in the design needs stays there.
             drop(s.execute("component.delete", &json!({ "component": piece.component })));
         }
+        unused(s, piece.component);
+    }
+}
+
+/// Keeps `component`, a piece of a setup, as one that is not the part when it stays in the design with
+/// no setup using it ([`solidcraft_doc::manufacture::Manufacture::unused_pieces`]).
+pub(super) fn unused(s: &mut Session, component: u64) {
+    if s.doc.components.iter().any(|c| c.id == component) && !s.doc.manufacture.workholding().contains(&component) {
+        super::manufacture::manufacture(s).unused_pieces.insert(component);
+    }
+    used_again(s);
+}
+
+/// Takes the components a setup has now off the list of [`unused`] ones.
+fn used_again(s: &mut Session) {
+    let used = s.doc.manufacture.workholding_used();
+    if !used.is_disjoint(&s.doc.manufacture.unused_pieces) {
+        super::manufacture::manufacture(s).unused_pieces.retain(|c| !used.contains(c));
     }
 }
 

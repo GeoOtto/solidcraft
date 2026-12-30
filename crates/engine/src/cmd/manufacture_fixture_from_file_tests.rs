@@ -574,6 +574,69 @@ fn what_reads_the_whole_design_reads_the_part_and_no_vise_or_stock() {
     assert!(with["interferences"].is_array(), "{with}");
 }
 
+/// A vise, and a stock, that a person changed stay in the design when the setup lets go of them: they
+/// still aren't the part, and don't go out in a file of the whole design.
+#[test]
+fn a_changed_vise_no_setup_uses_any_more_is_still_not_the_part() {
+    let ways: [(&str, &str, Value); 3] = [
+        ("the library's copy again", "cam.setup.update", Value::Null),
+        ("taken off", "cam.setup.update", json!([])),
+        ("its setup deleted", "cam.setup.delete", Value::Null),
+    ];
+    for (way, cmd, workholding) in ways {
+        let (dir, mut s, def) = job();
+        let setup = create(&mut s, &[held("V", &def, open(60.0))]);
+        let vise = piece(&s, &setup).component;
+        let moving = jaw(&s, &setup, true);
+        let name = bodies(&s, moving)[0].clone();
+        cut_an_end(&mut s, moving, &name);
+        run(&mut s, "component.activate", json!({"component": 0}));
+        let stock = s.doc.manufacture.setup(&setup).unwrap().stock_piece.as_ref().unwrap().component;
+        let mut p = json!({"setup": setup});
+        if cmd == "cam.setup.update" {
+            let mut library = uses(&s, &setup);
+            library[0].piece = None;
+            p["workholding"] = if workholding.is_null() { json!(library) } else { workholding };
+        }
+        run(&mut s, cmd, p);
+        assert!(bodies(&s, moving).contains(&name), "{way}: it is the person's own");
+        assert!(s.doc.manufacture.unused_pieces.contains(&vise), "{way}");
+        assert!(!s.doc.manufacture.unused_pieces.contains(&stock), "{way}: nobody changed the stock");
+        // Also once it was saved and opened.
+        let file = dir.path().join("job.sc").to_string_lossy().into_owned();
+        run(&mut s, "file.save_as", json!({"path": file}));
+        let mut opened = Session::default();
+        run(&mut opened, "doc.open", json!({"path": file}));
+        for s in [&mut s, &mut opened] {
+            assert!(super::super::manufacture_fixture_piece::fixture_piece_bodies(s).contains(&name), "{way}");
+            let out = dir.path().join("out.step");
+            let reply = run(s, "file.export", json!({"path": out.to_string_lossy()}));
+            assert!(reply["fixtures_left_out"].to_string().contains(&def.name), "{way}: {reply}");
+            let text = std::fs::read_to_string(&out).unwrap();
+            assert!(text.contains("Part") && !text.contains(name.as_str()), "{way}");
+            let bom = run(s, "assembly.bom", json!({}));
+            assert_eq!(bom["rows"].as_array().map(Vec::len), Some(0), "{way}: {bom}");
+        }
+        // With its eye on, it is still no part of a new setup; named by hand, it goes out.
+        run(&mut opened, "browser.visibility", json!({"items": [name], "visible": true}));
+        let next = run(&mut opened, "cam.setup.create", json!({"name": "Next"}))["setup"].as_str().unwrap().to_string();
+        assert_eq!(opened.doc.manufacture.setup(&next).unwrap().part_bodies, ["Part"], "{way}");
+        let out = dir.path().join("named.step");
+        run(&mut opened, "file.export", json!({"path": out.to_string_lossy(), "bodies": [name]}));
+        assert!(std::fs::read_to_string(&out).unwrap().contains(name.as_str()), "{way}");
+        // A copy a person makes of it is a component as any other.
+        let copy = run(&mut opened, "component.paste_new", json!({"component": vise}));
+        let copy = copy["component"].as_u64().unwrap_or_else(|| panic!("{copy}"));
+        assert!(!opened.doc.manufacture.workholding().contains(&copy), "{way}");
+        // Deleted, nothing remembers it.
+        run(&mut opened, "component.delete", json!({"component": vise}));
+        assert!(opened.doc.manufacture.unused_pieces.is_empty(), "{way}");
+        // Undone it is the setup's again.
+        run(&mut s, "edit.undo", json!({}));
+        assert!(s.doc.manufacture.unused_pieces.is_empty() && piece(&s, &setup).component == vise, "{way}");
+    }
+}
+
 #[test]
 fn a_jaw_that_moves_in_one_setup_is_no_news_to_another() {
     let (_dir, mut s, def) = job();
