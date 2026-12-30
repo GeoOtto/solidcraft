@@ -226,6 +226,38 @@ fn a_fixtures_component_moved_puts_its_program_out_of_date() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// A program of a part of the setup, whose toolpath cuts what an earlier one left that isn't in it: that
+/// one changed is told by its name. Its speeds leave the same stock, and one that nothing here goes by
+/// is none of its business.
+#[test]
+fn a_toolpath_a_program_goes_by_and_leaves_out_puts_it_out_of_date() {
+    let (mut s, setup, face, gcode) = posted("from-earlier");
+    let rest = json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "optimal_load": 2.0, "tolerance": 0.1, "rest": true,
+        "passes": passes(20.0, 15.0)});
+    let rest = add_op(&mut s, &setup, rest);
+    let after = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(20.0, 19.0)}));
+    let p = json!({"setup": setup, "operations": [rest], "try_as": "F"});
+    let id = run(&mut s, "cam.program.create", p)["program"].as_str().unwrap().to_string();
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "program": id}));
+    run(&mut s, "cam.program.posted", json!({"setup": setup, "program": id, "posted": r["posted"]}));
+    let after_changing = |op: &str, change: &dyn Fn(&mut Operation)| {
+        let mut s = opened(&s);
+        let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+        change(m.setups[0].operations.iter_mut().find(|o| o.id == op).unwrap());
+        let row = program_rows(&s).iter().find(|r| r.id == id).unwrap().clone();
+        (row.state, row.since)
+    };
+    assert_eq!(after_changing(&face, &|_| {}), (ProgramState::Posted, Vec::new()));
+    let name = s.doc.manufacture.setups[0].operations[0].name.clone();
+    let lower =
+        |o: &mut Operation| o.kind = serde_json::from_value(json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.5)})).unwrap();
+    assert_eq!(after_changing(&face, &lower), (ProgramState::Changed, vec![Since::Toolpath(name.clone())]));
+    assert_eq!(after_changing(&face, &|o| o.suppressed = true), (ProgramState::Changed, vec![Since::Toolpath(name)]));
+    assert_eq!(after_changing(&face, &|o| o.cutting_feed *= 2.0), (ProgramState::Posted, Vec::new()));
+    assert_eq!(after_changing(&after, &lower), (ProgramState::Posted, Vec::new()));
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
 /// Held in a vise of the shop's library, whose folder then can't be reached: nothing says that the
 /// vise was changed, nor that it wasn't. What was really changed is still told.
 #[test]

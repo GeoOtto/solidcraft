@@ -26,6 +26,8 @@ use crate::Session;
 mod what {
     pub const TOOLPATH: &str = "toolpath";
     pub const MOVES: &str = "moves";
+    /// A toolpath of the setup that isn't in the program, which one in it goes by.
+    pub const EARLIER: &str = "earlier";
     pub const ORDER: &str = "order";
     pub const TOOL: &str = "tool";
     pub const MACHINE: &str = "machine";
@@ -129,6 +131,11 @@ fn as_posted(op: &Operation) -> Operation {
     op
 }
 
+/// `op` as what it leaves of the stock goes: speeds, feeds and its note leave the same.
+fn as_cutting(op: &Operation) -> Operation {
+    Operation { spindle_rpm: 0.0, cutting_feed: 0.0, plunge_feed: 0.0, note: String::new(), ..as_posted(op) }
+}
+
 /// The names of the fixes the toolpaths of `op`'s kind have in this version.
 pub(super) fn fixes_of(op: &Operation) -> String {
     let kind = serde_json::to_value(&op.kind).ok();
@@ -199,10 +206,31 @@ impl Reads<'_> {
                 self.add(what::SKETCH, &op.id, print);
             }
         }
+        self.earlier(&live);
         self.add(what::FIXES, "", Some(text_print(POST_FIXES.join(",").as_bytes())));
         let used: Vec<Tool> = self.program().tools.iter().filter(|t| live.iter().any(|o| o.tool == t.id)).map(as_cut).collect();
         for t in &used {
             self.add(what::TOOL, &t.id, typed(t));
+        }
+    }
+
+    /// The toolpaths before those of a program of a part of the setup that these go by and that aren't
+    /// in it: with one of them changed, the stock these were made for is another.
+    fn earlier(&mut self, live: &[&Operation]) {
+        let (s, st) = (self.s, self.st);
+        let mfg = &s.doc.manufacture;
+        let Some((si, whole)) = mfg.setups.iter().enumerate().find(|(_, x)| x.id == self.setup.id).map(|(i, x)| (i, &x.operations)) else { return };
+        let read: BTreeSet<&str> = live
+            .iter()
+            .filter_map(|op| whole.iter().position(|o| o.id == op.id))
+            .flat_map(|oi| super::manufacture_toolpath::read_for(mfg, si, oi).1)
+            .map(|o| o.id.as_str())
+            .collect();
+        for op in whole.iter().filter(|o| !o.suppressed && read.contains(o.id.as_str()) && !live.iter().any(|l| l.id == o.id)) {
+            let its = typed(&(as_cutting(op), mfg.tool(&op.tool).map(as_cut), fixes_of(op)));
+            let bodies: Vec<Option<String>> = bodies_named(op, |n| st.body(n).is_some()).iter().map(|n| body_print(st, n)).collect();
+            let all: Option<Vec<String>> = std::iter::once(its).chain(bodies).collect();
+            self.add(what::EARLIER, &op.id, all.map(|parts| text_print(parts.join(" ").as_bytes())));
         }
     }
 
@@ -272,9 +300,7 @@ impl Reads<'_> {
         let before = super::manufacture_toolpath::setups_before(&s.doc.manufacture, self.setup);
         let before: Vec<Setup> = before.into_iter().map(|x| super::manufacture_stock_joint::follow(s, x).into_owned()).collect();
         for setup in &before {
-            // Speeds and feeds leave the same stock.
-            let slow = |o: &Operation| Operation { spindle_rpm: 0.0, cutting_feed: 0.0, plunge_feed: 0.0, note: String::new(), ..as_posted(o) };
-            let ops: Vec<Operation> = setup.operations.iter().filter(|o| !o.suppressed).map(slow).collect();
+            let ops: Vec<Operation> = setup.operations.iter().filter(|o| !o.suppressed).map(as_cutting).collect();
             let tools: Vec<Tool> = ops.iter().filter_map(|o| self.program().tool(&o.tool)).map(as_cut).collect();
             let fixes: Vec<String> = ops.iter().map(fixes_of).collect();
             let own = without_fixtures(setup);
@@ -352,6 +378,10 @@ fn said(s: &Session, setup: &Setup, p: &PostedFrom) -> Since {
     let toolpath = || Since::Toolpath(setup.operations.iter().find(|o| o.id == p.id).map(|o| o.name.clone()).unwrap_or_default());
     match p.what.as_str() {
         what::TOOLPATH | what::MOVES => toolpath(),
+        what::EARLIER => {
+            let whole = m.setup(&setup.id).map(|x| x.operations.as_slice()).unwrap_or_default();
+            Since::Toolpath(whole.iter().find(|o| o.id == p.id).map(|o| o.name.clone()).unwrap_or_default())
+        }
         what::ORDER => Since::Toolpaths,
         what::TOOL => m.tool(&p.id).map_or(Since::Toolpaths, |t| Since::Tool(t.number)),
         what::MACHINE => Since::Machine,
