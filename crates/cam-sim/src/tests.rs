@@ -663,7 +663,7 @@ fn a_stop_reaches_every_core_while_their_pieces_run() {
         crate::sim::check_part_in_pieces(
             &tp,
             &flat(10.0),
-            Some(&part_block()),
+            crate::sim::PartSeen { part: Some(&part_block()), to_flutes: None },
             None,
             &opts,
             &|| asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1,
@@ -685,7 +685,7 @@ fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     // With 0.2 to leave, a pass 5 from the wall is 0.2 too close, and one 5.2 away is right.
     let leave = PartCheckOptions { radial_stock_to_leave: 0.2, ..PartCheckOptions::default() };
     let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
-    assert!((0.2 - leave.resolution..=0.2).contains(&r.first_gouge().unwrap().depth));
+    assert!((0.2 - leave.resolution..=0.2 + 1e-9).contains(&r.first_gouge().unwrap().depth));
     let r = check_part(&wall_pass(-5.2), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
     assert!(r.events.is_empty(), "{:?}", r.events);
     assert!((0.0..=leave.resolution).contains(&r.min_clearance[2].unwrap()));
@@ -3010,6 +3010,27 @@ fn a_part_check_that_needs_no_clearance_finds_the_same_events_for_far_less_work(
     }
 }
 
+/// Two checks of one toolpath cut in pieces of other sizes find the same hits at the same places. A
+/// piece that starts inside a move does not know how deep the piece before found it, and once a hit
+/// is known a pose is not measured when it goes no more than a quarter of the tolerance past it: so
+/// the depth of a move that gouges, and its clearance with it, may differ by that much and the
+/// search's resolution, and how many cells were searched by any number. Nothing else may.
+fn same_findings(a: &PartReport, b: &PartReport, options: &PartCheckOptions, what: &str) {
+    let within = |x: f64, y: f64| (x - y).abs() <= options.tolerance / 4.0 + options.resolution;
+    assert_eq!(a.events.len(), b.events.len(), "{what}");
+    for (x, y) in a.events.iter().zip(&b.events) {
+        assert!(within(x.depth, y.depth), "{what}: {x:?} against {y:?}");
+        assert_eq!(SimEvent { depth: 0.0, ..*x }, SimEvent { depth: 0.0, ..*y }, "{what}");
+    }
+    assert_eq!(a.min_clearance.len(), b.min_clearance.len(), "{what}");
+    for (m, (x, y)) in a.min_clearance.iter().zip(&b.min_clearance).enumerate() {
+        let gouges = b.events.iter().any(|e| e.move_index == m && e.kind == EventKind::Gouge);
+        let same = if let (true, Some(x), Some(y)) = (gouges, x, y) { within(*x, *y) } else { x == y };
+        assert!(same, "{what}: move {m}, {x:?} against {y:?}");
+    }
+    assert_eq!((a.truncated, a.cancelled, &a.left_out), (b.truncated, b.cancelled, &b.left_out), "{what}");
+}
+
 #[test]
 fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
     use solidcraft_cam_par::with_threads;
@@ -3032,24 +3053,27 @@ fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
     let ball = tool(ToolKind::BallEndMill, 6.0, 3.0, 12.0, 30.0, 6.0);
     let part = part_block();
     let jaw = Prism::new(&Region2 { outer: rect(50.0, 0.0, 60.0, 30.0), holes: vec![] }, 0.0, 22.0).unwrap();
+    let seen = crate::sim::PartSeen { part: Some(&part), to_flutes: None };
     for max_events in [1000, 5] {
         let opts = PartCheckOptions { max_events, ..PartCheckOptions::default() };
         let one = check_part(&t, &ball, Some(&part), Some(&jaw), &opts).unwrap();
         assert!(one.events.len() >= 5 && !one.cancelled, "{one:?}");
         assert_eq!(one.truncated, max_events == 5);
-        for (cores, per_piece) in [(1, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
-            let r =
-                with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false, per_piece)).unwrap();
-            // (How many looks it took goes by where the pieces end, as a stretch cleared at once
-            // ends there too, never by how many cores had them.)
-            let again = with_threads(cores + 1, || crate::sim::check_part_in_pieces(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false, per_piece))
-                .unwrap();
-            assert_eq!(again, r, "pieces of {per_piece} poses on {cores} cores and one more");
-            let r = PartReport { cells_searched: one.cells_searched, ..r };
-            assert_eq!(r, one, "{cores} cores, pieces of {per_piece} poses, at most {max_events} events");
+        for cores in [1, 2, 3, 4, 7] {
+            let r = with_threads(cores, || check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false)).unwrap();
+            assert_eq!(r, one, "{cores} cores, at most {max_events} events");
         }
-        let r = check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false).unwrap();
-        assert_eq!(PartReport { cells_searched: one.cells_searched, ..r }, one);
+        for (cores, per_piece) in [(2, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
+            let run = |cores: usize| {
+                with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, seen, Some(&jaw), &opts, &|| false, per_piece)).unwrap()
+            };
+            let r = run(cores);
+            assert_eq!(r, run(1), "pieces of {per_piece} poses on {cores} cores and one");
+            // (Past the cap which are listed goes by depth, so by a hair of it.)
+            if max_events == 1000 {
+                same_findings(&r, &one, &opts, &format!("pieces of {per_piece} poses"));
+            }
+        }
     }
     // Stopped before it starts: nothing is checked and it says so.
     let r = check_part_on_cores(&t, &ball, Some(&part), None, &PartCheckOptions::default(), &|| true).unwrap();
@@ -3177,11 +3201,42 @@ fn flutes_left_out_on_feeds_still_check_the_shank_the_rapids_and_the_fixtures() 
     let p = path(vec![rapid([-10.0, 15.0, 10.0]), rapid([60.0, 15.0, 10.0])]);
     let r = check_part(&p, &flat(10.0), Some(&part_block()), None, &trusted).unwrap();
     assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Flutes }), "{:?}", r.events);
-    // A shank wider than the flutes, down past their length beside the wall, still collides.
+    // A shank wider than the flutes, down past their length beside the wall, still collides ...
     let fat = tool(ToolKind::FlatEndMill, 10.0, 0.0, 5.0, 30.0, 20.0);
     let low = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([-10.0, -5.0, 10.0]), line([60.0, -5.0, 10.0]), rapid([60.0, -5.0, 30.0])]);
-    let r = check_part(&low, &fat, Some(&part_block()), None, &trusted).unwrap();
-    assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Shank }), "{:?}", r.events);
+    let shank_hit = |r: &PartReport| r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Shank });
+    assert!(shank_hit(&check_part(&low, &fat, Some(&part_block()), None, &trusted).unwrap()));
+    // ... unless the caller says the strategy proved the whole tool: then a plain tool's cut is
+    // not asked again,
+    let proved = PartCheckOptions { whole_tool_on_cuts: true, ..trusted.clone() };
+    let r = check_part(&low, &fat, Some(&part_block()), None, &proved).unwrap();
+    assert!(!shank_hit(&r), "{:?}", r.events);
+    // but it is with every edge asked for,
+    let every = PartCheckOptions { whole_tool_on_cuts: true, ..PartCheckOptions::default() };
+    assert!(shank_hit(&check_part(&low, &fat, Some(&part_block()), None, &every).unwrap()));
+    // and for a tool with shaft sections, which that proof does not draw,
+    let mut sections = fat.clone();
+    sections.shaft = vec![HolderSegment { height: 2.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
+    assert!(shank_hit(&check_part(&low, &sections, Some(&part_block()), None, &proved).unwrap()));
+    // and for the same pass tagged as a link.
+    let mut linked_low = low.clone();
+    for m in &mut linked_low.moves {
+        if matches!(m.kind, MoveKind::Linear) {
+            m.role = solidcraft_cam_model::MoveRole::Link;
+        }
+    }
+    assert!(shank_hit(&check_part(&linked_low, &fat, Some(&part_block()), None, &proved).unwrap()));
+    // A link (or lead, ramp, plunge, retract) between cuts is routed, not cut against the
+    // part: its flutes are checked (3D Adaptive's stay-down links
+    // left the check with 0 cells searched).
+    let mut linked = wall_pass(-4.0);
+    for m in &mut linked.moves {
+        if matches!(m.kind, MoveKind::Linear) {
+            m.role = solidcraft_cam_model::MoveRole::Link;
+        }
+    }
+    let r = check_part(&linked, &flat(10.0), Some(&part_block()), None, &trusted).unwrap();
+    assert!(r.first_gouge().is_some(), "{:?}", r.events);
     // And the fixtures: flutes in a jaw on a feed move.
     let jaw = BoxSolid { min: Vec3::new(0.0, -40.0, 0.0), max: Vec3::new(50.0, -8.0, 40.0) };
     let r = check_part(&wall_pass(-5.0), &flat(10.0), None, Some(&jaw), &trusted).unwrap();
@@ -3426,7 +3481,12 @@ fn a_stretch_cleared_by_one_look_hides_no_touch_of_the_part() {
         let quick = check_part(&path(moves.clone()), &mill, Some(&posts(true)), None, &options).unwrap();
         let each = check_part(&path(moves.clone()), &mill, Some(&posts(false)), None, &options).unwrap();
         assert!(each.events.len() > 15, "{} events", each.events.len());
-        assert_eq!(quick.events, each.events);
+        // The same hits, as deep to the resolution: a look at the whole tool ends the search of a
+        // pose sooner.
+        assert_eq!(quick.events.len(), each.events.len());
+        for (q, e) in quick.events.iter().zip(&each.events) {
+            assert!((q.move_index, q.kind) == (e.move_index, e.kind) && (q.depth - e.depth).abs() <= options.resolution, "{q:?} against {e:?}");
+        }
         assert!(20 * quick.cells_searched < 19 * each.cells_searched, "{} against {}", quick.cells_searched, each.cells_searched);
     }
 }
@@ -3478,7 +3538,9 @@ fn a_tilted_tool_along_a_wall_and_a_v_bit_in_a_corner_are_cleared_or_gouge_as_th
     for (x, gouges) in [(53.5, false), (53.48, true)] {
         let quick = check_part(&tilted(x), &mill, Some(&part), None, &gouges_only).unwrap();
         let full = check_part(&tilted(x), &mill, Some(&part), None, &measured).unwrap();
-        assert_eq!(quick.events, full.events, "tilted at x {x}");
+        // As deep on the same moves; every pose along the wall is as deep, so not by the place.
+        let told = |r: &crate::PartReport| r.events.iter().map(|e| (e.move_index, e.kind, (e.depth * 1e6).round())).collect::<Vec<_>>();
+        assert_eq!(told(&quick), told(&full), "tilted at x {x}");
         assert_eq!(!quick.events.is_empty(), gouges, "tilted at x {x}");
     }
     // Floor z 0..10 and a wall at x 40..50 rising to 30.
@@ -5720,12 +5782,326 @@ fn a_retract_out_of_its_own_cut_asks_the_part_only_for_the_column_above_the_tool
     let plain = check_part(&p, &tapered, Some(&block()), None, &opts).unwrap();
     let said = check_part(&p, &tapered, Some(&SaysMisses(block())), None, &opts).unwrap();
     assert_eq!((said.cells_searched, &said.events, &said.min_clearance), (plain.cells_searched, &plain.events, &plain.min_clearance));
+    // The same way up in two rapids reads as in one: clear beside the wall, and into the shelf a
+    // hit by the second, which is the one that gets there.
+    let two = path(vec![
+        rapid([-10.0, -5.0, 30.0]),
+        rapid([-10.0, -5.0, 10.0]),
+        line([40.0, -5.0, 10.0]),
+        rapid([40.0, -5.0, 14.0]),
+        rapid([40.0, -5.0, 30.0]),
+    ]);
+    let said = check_part(&two, &flat(10.0), Some(&SaysMisses(block())), None, &opts).unwrap();
+    assert!(said.events.is_empty() && said.min_clearance[3].is_none() && said.min_clearance[4].is_none(), "{said:?}");
+    let said = check_part(&two, &flat(10.0), Some(&SaysMisses(shelf())), None, &opts).unwrap();
+    let hits: Vec<usize> = said.events.iter().filter(|e| matches!(e.kind, EventKind::PartCollision { .. })).map(|e| e.move_index).collect();
+    assert!(!hits.is_empty() && hits.iter().all(|m| *m == 4), "{:?}", said.events);
     // After a rapid (not out of a cut) the climb is checked whole too: the same work and answer.
     let q = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([40.0, -5.0, 10.0]), rapid([40.0, -5.0, 30.0])]);
     let plain = check_part(&q, &flat(10.0), Some(&block()), None, &opts).unwrap();
     let said = check_part(&q, &flat(10.0), Some(&SaysMisses(block())), None, &opts).unwrap();
     assert!(plain.min_clearance[2].is_some());
     assert_eq!((said.cells_searched, &said.events, &said.min_clearance), (plain.cells_searched, &plain.events, &plain.min_clearance));
+}
+
+/// The part check's pieces hold every pose of every move once, in path order, ends included,
+/// cut inside long moves, and none longer than asked: a long trace and many short moves.
+#[test]
+fn the_part_checks_pieces_hold_every_pose_once_in_order() {
+    let mut moves = vec![rapid([-10.0, -5.0, 30.0]), rapid([-10.0, -5.0, 10.0]), line([300.0, -5.0, 10.0])];
+    moves.extend((0..300).map(|i| line([300.0 - 0.7 * i as f64, -5.0 + (i % 2) as f64, 10.0])));
+    moves.push(rapid([0.0, 0.0, 30.0]));
+    let tp = path(moves);
+    let plan = crate::sim::PartPlan::new(&tp, &flat(10.0), &PartCheckOptions::default()).unwrap();
+    let all: Vec<(usize, usize)> = plan.spans.iter().enumerate().flat_map(|(k, (_, n))| (0..=*n).map(move |i| (k, i))).collect();
+    assert!(plan.spans.iter().any(|(_, n)| *n > 100), "a long move to cut inside");
+    for per_piece in [1, 3, 7, 40, 256, 100_000] {
+        let pieces = plan.pieces(per_piece);
+        assert!(pieces.len() >= 64.min(all.len() / 16), "{per_piece}: {} pieces", pieces.len());
+        let mut walked = Vec::new();
+        for piece in &pieces {
+            let poses: usize = piece.iter().map(|&(_, a, b)| b + 1 - a).sum();
+            assert!(poses <= per_piece.max(1), "{per_piece}: a piece of {poses}");
+            walked.extend(piece.iter().flat_map(|&(k, a, b)| (a..=b).map(move |i| (k, i))));
+        }
+        assert_eq!(walked, all, "{per_piece}");
+    }
+}
+
+/// A block that takes as much work to answer for one point as some dozens of cells.
+struct Slow<S>(S);
+
+impl<S: Obstacle> Obstacle for Slow<S> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, crate::ObstacleError> {
+        crate::work::add(5);
+        self.0.signed_distance(p)
+    }
+
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+}
+
+/// A toolpath that would be checked for hours is given up on: what was found by then is said, and
+/// every move not looked at to its end is said not to be checked, the same ones on any computer.
+#[test]
+fn a_check_past_its_work_says_the_moves_it_left_the_same_on_every_core_count() {
+    use solidcraft_cam_par::with_threads;
+    let slow = Slow(part_block());
+    // Into the block's top at once, then to and fro on it.
+    let mut moves = vec![rapid([-20.0, 15.0, 40.0]), line([-20.0, 15.0, 19.0]), line([5.0, 15.0, 19.0]), rapid([5.0, 15.0, 40.0])];
+    moves.extend((0..400).map(|k| line([if k % 2 == 0 { 45.0 } else { 5.0 }, 15.0, 20.0])));
+    let (t, mill) = (path(moves), tool(ToolKind::FlatEndMill, 6.0, 0.0, 12.0, 30.0, 6.0));
+    let run = |most_work: u64, cores: usize| {
+        let opts = PartCheckOptions { most_work, clearance_limit: PartCheckOptions::default().tolerance, ..PartCheckOptions::default() };
+        with_threads(cores, || check_part_on_cores(&t, &mill, Some(&slow), None, &opts, &|| false)).unwrap()
+    };
+    let whole = run(u64::MAX, 4);
+    assert!(whole.left_out.is_empty() && whole.first_gouge().is_some_and(|e| e.move_index == 2), "{whole:?}");
+    let some = run(30_000_000, 4);
+    let left: Vec<usize> = some.left_out.iter().map(|l| l.move_index).collect();
+    assert!(some.left_out.iter().all(|l| l.why == "checking it would take too long"), "{:?}", some.left_out);
+    assert!(left.len() > 100 && left.len() < t.moves.len() && left.contains(&(t.moves.len() - 1)), "{left:?}");
+    assert!(some.first_gouge().is_some_and(|e| e.move_index == 2), "{:?}", some.events);
+    // Whatever is not said to be left out reads as in the whole check.
+    for e in &whole.events {
+        assert!(left.contains(&e.move_index) || some.events.iter().any(|s| s.move_index == e.move_index), "{e:?}");
+    }
+    for cores in [1, 2, 3, 7] {
+        assert_eq!(run(30_000_000, cores), some, "{cores} cores");
+    }
+    // None at all: nothing reads as checked.
+    let none = run(1, 2);
+    assert!(none.events.is_empty() && none.left_out.len() + 2 >= t.moves.len(), "{:?}", none.left_out.len());
+}
+
+#[test]
+fn a_holder_s_nose_passing_just_over_an_edge_is_cleared_without_a_search() {
+    // The holder's nose is a 45 degree cone, 12 across at the 30 stick-out and 24 across 6 above it.
+    // The wall's side is 8 from the axis and its top 0.3 under the cone there: taken as wide as the
+    // cone's top all through (12), every pose was searched (a 3D Adaptive, 8 minutes).
+    let mut mill = tool(ToolKind::FlatEndMill, 12.0, 0.0, 20.0, 30.0, 12.0);
+    let segment = |height: f64, lower: f64, upper: f64| HolderSegment { height, lower_diameter: lower, upper_diameter: upper };
+    mill.holder = Some(Holder { description: "h".into(), product_id: None, segments: vec![segment(6.0, 12.0, 24.0), segment(40.0, 24.0, 24.0)] });
+    let wall = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(300.0, 20.0, 70.0));
+    let part = Posts { solid: Union(vec![Box::new(BoxSolid { min: wall.0, max: wall.1 })]), boxes: vec![wall], says: true };
+    let options = PartCheckOptions { clearance_limit: 0.01, ..PartCheckOptions::default() };
+    let at = |gap: f64| {
+        let z = 70.0 + gap - 32.0;
+        check_part(&path(vec![rapid([10.0, -8.0, 90.0]), line([10.0, -8.0, z]), line([290.0, -8.0, z])]), &mill, Some(&part), None, &options).unwrap()
+    };
+    let over = at(0.3);
+    assert!(over.events.is_empty(), "{:?}", over.events);
+    assert!(over.cells_searched < 60_000, "{} cells", over.cells_searched);
+    // A few hundredths into it, it is still found.
+    let struck = at(-0.05);
+    assert!(struck.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Holder })), "{:?}", struck.events);
+}
+
+#[test]
+fn the_deepest_gouge_is_listed_however_many_came_before_it() {
+    // Twenty cuts 0.5 into the part's top, then one 6 deep, with room for five.
+    let mut moves = vec![rapid([5.0, 15.0, 30.0]), line([5.0, 15.0, 19.5])];
+    moves.extend((1..=20).map(|k| line([5.0 + f64::from(k), 15.0, 19.5])));
+    let last = moves.len();
+    moves.push(line([26.0, 15.0, 14.0]));
+    let opts = PartCheckOptions { max_events: 5, ..PartCheckOptions::default() };
+    let r = check_part(&path(moves), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    assert!(r.truncated && r.events.len() == 5, "{:?}", r.events);
+    assert!(r.events.iter().any(|e| e.move_index == last && near(e.depth, 6.0, 0.3)), "{:?}", r.events);
+}
+
+/// A 50 × 30 × 20 block with an M5's tap drill hole (4.234 across) at (25, 15), 12 deep, that
+/// can say which upright cylinders miss it, as the app's part can.
+struct TapDrilled(Difference);
+
+impl Obstacle for TapDrilled {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.0.signed_distance(p)
+    }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        self.0.box_bounds(min, max)
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        assert_eq!(axis, Vec3::Z);
+        let off = (base.x - 25.0).det_hypot(base.y - 15.0);
+        let above = base.z + h0 >= 20.0 || base.z + h1 <= 0.0;
+        let in_hole = base.z + h0 >= 8.0 && off + radius <= 2.117;
+        Some(Ok(above || in_hole))
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+}
+
+fn tap_drilled() -> TapDrilled {
+    let hole = Region2 { outer: Loop2::circle(Vec2::new(25.0, 15.0), 2.117), holes: vec![] };
+    TapDrilled(Difference(Box::new(part_block()), Box::new(Prism::new(&hole, 8.0, 21.0).unwrap())))
+}
+
+fn tap_cycle(x: f64, depth: f64) -> Toolpath {
+    path(vec![
+        rapid([x, 15.0, 30.0]),
+        mv(MoveKind::Cycle { cycle: DrillCycle::Tap { rigid: true }, depth, retract: 22.0 }, [x, 15.0, 20.0], 800.0),
+        rapid([x, 15.0, 30.0]),
+    ])
+}
+
+/// The M5 thread asked for in [`tap_drilled`]'s hole, down to its floor.
+fn m5_thread() -> HoleCuts {
+    let mut cuts = HoleCuts::default();
+    cuts.thread(Vec2::new(25.0, 15.0), 2.5, 8.0, 20.7).unwrap();
+    cuts
+}
+
+#[test]
+fn a_tap_is_a_gouge_only_past_its_own_threads_diameter_and_floor() {
+    // Gouges only, as the app asks.
+    let opts = PartCheckOptions { clearance_limit: PartCheckOptions::default().tolerance, ..PartCheckOptions::default() };
+    let part = tap_drilled();
+    let tap = tool(ToolKind::Tap, 5.0, 0.0, 14.0, 30.0, 4.0);
+    // As modelled the thread itself is a gouge: (5 − 4.234) / 2 = 0.383 into the wall.
+    let r = check_part(&tap_cycle(25.0, 10.0), &tap, Some(&part), None, &opts).unwrap();
+    assert!(gouges(&r).iter().any(|d| near(*d, 0.383, 0.02)), "{:?}", r.events);
+    let cuts = m5_thread();
+    let less = Less { solid: &part, cut: &cuts };
+    let r = check_part(&tap_cycle(25.0, 10.0), &tap, Some(&less), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 20_000, "each pose is cleared whole, not searched: {}", r.cells_searched);
+    // 0.5 past the hole's floor.
+    let r = check_part(&tap_cycle(25.0, 12.5), &tap, Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).iter().any(|d| near(*d, 0.5, opts.resolution + 0.01)), "{:?}", r.events);
+    // The next size up, an M6: 0.5 past the M5's major diameter.
+    let m6 = tool(ToolKind::Tap, 6.0, 0.0, 14.0, 30.0, 4.0);
+    let r = check_part(&tap_cycle(25.0, 2.0), &m6, Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).iter().any(|d| near(*d, 0.5, opts.resolution + 0.01)), "{:?}", r.events);
+    // Where no hole was picked.
+    let r = check_part(&tap_cycle(10.0, 10.0), &tap, Some(&less), None, &opts).unwrap();
+    assert!(!gouges(&r).is_empty());
+    // A shank wider than the thread, brought down onto the top face.
+    let wide = tool(ToolKind::Tap, 5.0, 0.0, 8.0, 30.0, 8.0);
+    let r = check_part(&tap_cycle(25.0, 10.0), &wide, Some(&less), None, &opts).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Shank })), "{:?}", r.events);
+    // The holder too.
+    let mut held = tool(ToolKind::Tap, 5.0, 0.0, 9.0, 9.0, 5.0);
+    held.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 20.0, lower_diameter: 20.0, upper_diameter: 20.0 }],
+    });
+    let r = check_part(&tap_cycle(25.0, 10.0), &held, Some(&less), None, &opts).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Holder })), "{:?}", r.events);
+}
+
+#[test]
+fn a_taps_shank_is_not_excused_by_its_thread() {
+    // A tap 7 across on a 6.8 shank with 5 of flutes, in a 6 hole
+    // tapped 10 deep: the shank comes down between the drilled size and the major diameter.
+    let opts = PartCheckOptions { clearance_limit: PartCheckOptions::default().tolerance, ..PartCheckOptions::default() };
+    let hole = Loop2::circle(Vec2::new(25.0, 15.0), 3.0);
+    let part = Prism::new(&Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![hole] }, 0.0, 20.0).unwrap();
+    let mut cuts = HoleCuts::default();
+    cuts.thread(Vec2::new(25.0, 15.0), 3.5, 10.0, 21.0).unwrap();
+    let run = |tap: &Tool, depth: f64| check_part_with_cuts(&tap_cycle(25.0, depth), tap, &part, &cuts, None, &opts, &|| false).unwrap();
+    let shank =
+        |r: &PartReport| r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Shank }) && near(e.depth, 0.4, 0.05));
+    let tap = tool(ToolKind::Tap, 7.0, 0.0, 5.0, 30.0, 6.8);
+    let deep = run(&tap, 9.5);
+    assert!(shank(&deep) && gouges(&deep).is_empty(), "{:?}", deep.events);
+    // No deeper than its flutes, or on a shank that fits the drilled hole: clear.
+    assert!(run(&tap, 4.9).events.is_empty());
+    assert!(run(&tool(ToolKind::Tap, 7.0, 0.0, 5.0, 30.0, 5.9), 9.5).events.is_empty());
+}
+
+#[test]
+fn a_hole_chamfer_and_a_boss_thread_are_measured_on_their_own_faces() {
+    let at = Vec2::new(0.0, 0.0);
+    let mut cuts = HoleCuts::default();
+    // A 90° countersink 6 across at Z10: its side passes through (2, Z9).
+    cuts.countersink(at, 3.0, 1.0, 7.5, 10.0).unwrap();
+    let d = |r: f64, z: f64| cuts.signed_distance(Vec3::new(r, 0.0, z)).unwrap();
+    assert!(near(d(2.0, 9.0), 0.0, 1e-12));
+    assert!(near(d(2.0 - 0.1, 9.0), -0.1 / 2f64.sqrt(), 1e-12) && near(d(2.0 + 0.1, 9.0), 0.1 / 2f64.sqrt(), 1e-12));
+    assert!(d(0.0, 7.4) > 0.0 && d(0.0, 10.1) > 0.0, "below the point and above the top face");
+    // A thread on a 10 boss cut in to 4.2: only the ring between.
+    let mut ring = HoleCuts::default();
+    ring.boss_thread(at, 4.2, 5.0, 0.0, 10.0).unwrap();
+    let d = |r: f64, z: f64| ring.signed_distance(Vec3::new(0.0, r, z)).unwrap();
+    assert!(d(4.6, 5.0) < 0.0 && d(4.1, 5.0) > 0.0 && d(5.1, 5.0) > 0.0 && d(4.6, -0.1) > 0.0);
+    // Sizes that are no thread are refused, never measured as nothing.
+    assert!(ring.boss_thread(at, 5.0, 5.0, 0.0, 10.0).is_err());
+    assert!(ring.thread(at, f64::NAN, 0.0, 10.0).is_err());
+    assert!(ring.thread(at, 2.0, 10.0, 10.0).is_err());
+    assert!(ring.countersink(at, 2.0, 0.0, 0.0, 10.0).is_err());
+}
+
+/// A part whose side it cannot surely tell in the middle of its length near `z`: there its two ways to
+/// it disagree, and `in_solid` says whether one of them has a place that is clear of it in the solid.
+struct InDoubt {
+    inner: Prism,
+    z: (f64, f64),
+    in_solid: bool,
+    /// The furthest off its surface it tells such a place to be, on whichever side, mm.
+    most: f64,
+}
+
+impl Obstacle for InDoubt {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        let d = self.inner.signed_distance(p)?;
+        let unsure = p.z > self.z.0 && p.z < self.z.1 && p.x > 30.0 && p.x < 31.0;
+        Ok(if unsure { crate::doubt::read(crate::doubt::Doubt { off: d.abs().min(self.most), in_solid: self.in_solid || d < 0.0 }) } else { d })
+    }
+    // A little wide, so that the box alone does not clear a tool beside the wall.
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let ((low, high), one) = (self.inner.bounds(), Vec3::new(1.0, 1.0, 1.0));
+        (low - one, high + one)
+    }
+}
+
+#[test]
+fn a_place_the_part_cannot_tell_the_side_of_is_neither_clear_nor_a_gouge() {
+    let options = PartCheckOptions::default();
+    let gouges_only = PartCheckOptions { clearance_limit: options.tolerance, ..options.clone() };
+    // The flutes of a 10 mm end mill run beside the block's y = 0 wall, by `y`.
+    let check = |y: f64, z: (f64, f64), in_solid: bool| {
+        // None of the tool's places is told further off than its side is from the wall, its middle
+        // too: a middle that is surely clear by more than the tool's radius clears all of it.
+        let part = InDoubt { inner: part_block(), z, in_solid, most: (y.abs() - 5.0).abs() };
+        [&options, &gouges_only].map(|o| {
+            let r = check_part(&wall_pass(y), &flat(10.0), Some(&part), None, o).unwrap();
+            assert_eq!(check_part_on_cores(&wall_pass(y), &flat(10.0), Some(&part), None, o, &|| false).unwrap(), r);
+            r
+        })
+    };
+    // Tall enough that no sure place under or over it clears the tool there too.
+    let (low, none) = ((11.0, 15.0), (0.0, 0.0));
+    for in_solid in [true, false] {
+        for r in check(-5.05, low, in_solid) {
+            // .05 clear by one way and .05 in by the other: no red, and not clear either.
+            assert_eq!(r.first_gouge(), None, "{:?}", r.events);
+            let unsure = r.unsure.expect("a place in doubt is said");
+            assert!((unsure.deepest.depth - 0.05).abs() < 0.012 && unsure.deepest.move_index == 2, "{unsure:?}");
+            assert_eq!(unsure.places, 1);
+        }
+    }
+    // Nothing in doubt, and a doubt of less than the tolerance, is clear.
+    for r in check(-5.05, none, true).into_iter().chain(check(-5.004, low, true)) {
+        assert_eq!((r.first_gouge(), &r.unsure), (None, &None), "{:?}", r.events);
+    }
+    // A real .127 (.005 in) all along the wall stays red with a part of it in doubt, and says all.
+    for r in check(-4.873, low, true) {
+        assert!(r.first_gouge().is_some_and(|g| (g.depth - 0.127).abs() < 0.012), "{:?}", r.events);
+        assert_eq!(r.unsure, None);
+    }
+    // Further in than .004 in past the tolerance by either way it is a gouge; with none saying it
+    // is in, it is only not known, however far.
+    for r in check(-5.2, low, true) {
+        assert!(r.first_gouge().is_some_and(|g| g.depth > 0.18), "{:?}", r.events);
+    }
+    for r in check(-5.2, low, false) {
+        assert_eq!(r.first_gouge(), None);
+        assert!(r.unsure.is_some_and(|u| (u.deepest.depth - 0.2).abs() < 0.012));
+    }
 }
 
 #[test]

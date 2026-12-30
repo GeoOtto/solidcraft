@@ -285,6 +285,9 @@ pub(crate) struct Hit {
     pub(crate) what: String,
     /// How deep, mm.
     pub(crate) depth: Option<f64>,
+    /// The depth is to the nearest face of the part or fixture: the tool may be in deeper than
+    /// that from the side it came in by.
+    pub(crate) at_least: bool,
     /// The tool tip in the setup's WCS, mm.
     pub(crate) at: Option<[f64; 3]>,
     /// The tool tip in the design, mm, to show it in the viewport.
@@ -333,11 +336,14 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
                 Some((head, tail)) if depth.is_some() && tail.ends_with(" deep") => head.to_string(),
                 _ => message,
             };
+            // One that only touches says so itself, in place of a depth that reads as none.
+            let touches = what.ends_with("touching") || what.ends_with("maybe deeper");
             let rapid = i.get("rapid").and_then(Value::as_bool).unwrap_or(false);
             let operation = text(i, "operation");
             Hit {
                 what,
-                depth,
+                depth: depth.filter(|_| !touches),
+                at_least: i.get("at_least").and_then(Value::as_bool).unwrap_or(false),
                 at: point(i.get("at")),
                 design_at: point(i.get("design_at")),
                 may_touch: i.get("may_touch").and_then(Value::as_bool).unwrap_or(false),
@@ -464,7 +470,7 @@ pub(crate) fn program_ext(app: &SolveApp, setup: &str) -> &'static str {
 
 /// One hit as a line: what, how deep and where, in the design's unit. A hit with no depth (a
 /// "may touch" in stock no cut has reached, whose figure is a length along the move and is in its
-/// words) is said without one.
+/// words) and one that only touches (its words say so) are said without one.
 pub(crate) fn hit_line(hit: &Hit, unit: &str) -> String {
     use solidcraft_engine::doc::display_units::format_length;
     let at = hit.at.map_or_else(
@@ -472,6 +478,7 @@ pub(crate) fn hit_line(hit: &Hit, unit: &str) -> String {
         |[x, y, z]| format!("X{} Y{} Z{}", format_length(x, unit, 4), format_length(y, unit, 4), format_length(z, unit, 4)),
     );
     match hit.depth {
+        Some(d) if hit.at_least => tr!("manufacture.output.hit_at_least", what = &hit.what, depth = &format_length(d, unit, 4), at = &at).to_string(),
         Some(d) => tr!("manufacture.output.hit", what = &hit.what, depth = &format_length(d, unit, 4), at = &at).to_string(),
         None => tr!("manufacture.output.hit_at", what = &hit.what, at = &at).to_string(),
     }

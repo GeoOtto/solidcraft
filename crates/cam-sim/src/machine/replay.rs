@@ -970,16 +970,15 @@ mod tests {
         assert_eq!(r.not_checked[0].why, "an arc whose ends are not on one circle");
     }
 
-    /// A posted inch arc's ends sit on its circle only to the program's last place: this one, from
-    /// a posted UMC-750 job (2026-12-19, `G02 X2.5172 Y-1.6287 I-0.1023 J-0.0591` from X2.5605
-    /// Y-1.4674, radius 0.118 in), is 0.0035 mm off, past the 0.003 mm allowed on its size
-    /// alone. With the program's 4-place inch step it is followed; with no step known, and with
+    /// A posted inch arc's ends sit on its circle only to the program's last place: this one
+    /// (`G02 X0.8161 Y-0.9895 I0.012 J0.1093` from X0.8992 Y-1.1544, radius 0.11 in) is 0.0052 mm
+    /// off, past the 0.0028 mm allowed on its size alone. With the program's 4-place inch step it is followed; with no step known, and with
     /// its end half a thousandth out along the radius, it is named, not guessed.
     #[test]
     fn a_posted_inch_arc_is_followed_within_the_programs_own_rounding() {
         let inch = |v: f64| v * 25.4;
-        let (sx, sy) = (2.5605, -1.4674);
-        let center = [inch(sx - 0.1023), inch(sy - 0.0591), 0.0];
+        let (sx, sy) = (0.8992, -1.1544);
+        let center = [inch(sx + 0.012), inch(sy + 0.1093), 0.0];
         let posted = |end: [f64; 2], resolution: f64| {
             let mut p = program(vec![
                 mv(1, NcMotionKind::Linear, work(G54), xyz(inch(sx), inch(sy), 0.0), None),
@@ -989,22 +988,21 @@ mod tests {
             run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -300.0])], 0.0))
         };
         let step = inch(0.0001);
-        let r = posted([2.5172, -1.6287], step);
+        let r = posted([0.8161, -0.9895], step);
         assert!(r.not_checked.is_empty() && r.samples.len() > 2, "{:?}", r.not_checked);
-        let r = posted([2.5172, -1.6287], 0.0);
+        let r = posted([0.8161, -0.9895], 0.0);
         assert_eq!(r.not_checked.first().map(|n| n.why.as_str()), Some("an arc whose ends are not on one circle"));
-        let r = posted([2.5172 + 0.00025, -1.6287 - 0.00043], step);
+        let r = posted([0.8161 - 0.00043, -0.9895 + 0.00025], step);
         assert_eq!(r.not_checked.first().map(|n| n.why.as_str()), Some("an arc whose ends are not on one circle"));
     }
 
     /// A helix down in half turns, each posted to 4 places in inch: every end is off the start's
     /// circle by the rounding alone. Each arc ends where it was posted, so the next starts there,
-    /// and the rounding never adds up into an arc that is "not on one circle" (a thin plate,
-    /// 3D Adaptive entry helix, 2026-12-21).
+    /// and the rounding never adds up into an arc that is "not on one circle".
     #[test]
     fn a_long_posted_inch_helix_is_followed_to_the_end() {
         let inch = |v: f64| v * 25.4;
-        let (x0, x1, y, i) = (-1.6887, -1.8762, -1.1005, 0.0938);
+        let (x0, x1, y, i) = (-1.5, -1.6875, -1.0, 0.0938);
         let mut motions = vec![mv(1, NcMotionKind::Linear, work(G54), xyz(inch(x0), inch(y), inch(0.02)), None)];
         let mut z = 0.02;
         for k in 0..400 {

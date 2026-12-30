@@ -9,9 +9,9 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
-use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
+use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores, check_part_with_cuts};
 use solidcraft_doc::manufacture::model::{
-    MoveKind, MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Toolpath, Visit,
+    MoveKind, MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Tool, Toolpath, Visit,
 };
 use solidcraft_kernel_api::Vec3;
 
@@ -28,8 +28,13 @@ pub struct PartHit {
     /// `PartCollision` (the shank or holder in the part, or the tool in it on a rapid) or
     /// `FixtureCollision`.
     pub kind: EventKind,
-    /// How deep, mm.
+    /// How deep, mm: to the nearest face, or how far the tool went in where that is known.
     pub depth: f64,
+    /// Whether `depth` is how far it went in ([`solidcraft_cam_sim::SimEvent::went_in`]).
+    pub went_in: bool,
+    /// Of a gouge, where that is why: the part's inside corner radius there and the smaller one of
+    /// the tool that cuts into it, mm ([`Obstacle::corner_radius_cut`]).
+    pub corners: Option<(f64, f64)>,
     /// Where, in design coordinates.
     pub at: Vec3,
     /// Where in a setup cut in more than one vise (`Setup::runs`) it happens, as the shop says
@@ -66,15 +71,36 @@ pub struct PartCheck {
     pub link_height: Option<f64>,
     /// The work offset `link_height` is measured in: the holding vise's ("G54").
     pub link_offset: Option<String>,
+    /// Part bodies whose corners or edges are looser than the check can see, one for each body,
+    /// whatever the number of operations.
+    pub loose: Vec<LooseCorners>,
     /// Bodies whose model could not be made into facets, checked on their exact faces: slower, and
     /// beside a faulty face the kernel's one answer about a point's side is not held against
     /// another. Each named once, whatever the number of operations.
     pub on_exact_faces: Vec<String>,
 }
 
+/// A part body with a corner or an edge of a looser tolerance than the check's: the kernel takes a
+/// point within that of it as on the part, so a gouge shallower than that, right there, is not
+/// found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LooseCorners {
+    pub body: String,
+    /// The loosest corner's or edge's tolerance, mm.
+    pub off: f64,
+    /// The operations not wholly checked for it: every one checked where `off` is past
+    /// [`LOOSE_ENOUGH_TO_HOLD`], else none (it is said as a plain note).
+    pub operations: Vec<String>,
+}
+
+/// How loose a corner or an edge may be before the operations are marked as not wholly checked,
+/// mm (.002 in). Many imported files have one a thousandth loose, and a mark on every import is
+/// one nobody looks at.
+const LOOSE_ENOUGH_TO_HOLD: f64 = 0.0508;
+
 /// The bodies to check against as one solid, and whether it is asked on its exact faces for want of
 /// facets (a mesh body has no other faces than its own: nothing is wrong with it).
-type Solid = (Box<dyn Obstacle + Sync>, bool);
+type Solid = (Box<dyn Obstacle + Send + Sync>, bool);
 
 /// Whether `op`'s toolpath comes from a strategy that drops the tool on the part itself (the 3D
 /// roughing and finishing strategies), untouched by toolpath edits: its flutes cannot go into the
@@ -95,8 +121,23 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
+            | Strategy::SteepShallow3d { .. }
     );
     three_d && !op.edits.iter().any(|e| e.on)
+}
+
+/// Whether `op`'s strategy proves every move it hands on with the whole tool (flutes, shank where
+/// wider, holder) against every face of the setup's part bodies: `cam_surface::verify`, run by
+/// Parallel (`parallel.rs`), Flow and Blend (`flow.rs`) and Steep and Shallow (`steep.rs`), whose
+/// failing moves are never handed on. On its cuts Simulate then leaves out the shank and holder
+/// too. Add a strategy here only when it runs `verify` on every cutting move it makes.
+pub(crate) fn proves_whole_tool(op: &Operation) -> bool {
+    let st = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => st,
+        OperationKind::MultiAxis(_) => return false,
+    };
+    made_against_the_part(op)
+        && matches!(st, Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::SteepShallow3d { .. })
 }
 
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
@@ -176,12 +217,59 @@ impl Obstacle for Framed<'_> {
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
         self.inner.misses_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
     }
+
+    fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
+        self.inner.corner_radius_cut(v(self.frame.point_out(a(tip))), v(self.frame.dir_out(a(axis))), radius, corner, depth)
+    }
+
+    fn words_at(&self, p: Vec3) -> Option<String> {
+        self.inner.words_at(v(self.frame.point_out(a(p))))
+    }
+
+    fn holds_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<(f64, f64)> {
+        self.inner.holds_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
+    }
+}
+
+/// How many gouges of an operation, the deepest, the app's log says how they were told of.
+const GOUGES_LOGGED: usize = 3;
+
+/// The part's inside corner radius and the tool's own, where the gouge `e` is only the one being
+/// bigger than the other: what to change is then the tool or the model, not the toolpath.
+fn corners_of(part: &dyn Obstacle, t: &Toolpath, tool: &Tool, (radial, axial): (f64, f64), e: &solidcraft_cam_sim::SimEvent) -> Option<(f64, f64)> {
+    let m = t.moves.get(e.move_index)?;
+    let axis = v(m.axis);
+    // The tool the check looks at is grown by the stock to leave. A plunge is deepest in at its
+    // end, which the check's own place on the move may be a step short of.
+    let at = |tip: [f64; 3]| part.corner_radius_cut(v(tip) - axis * axial, axis, tool.diameter / 2.0 + radial, tool.corner_radius, e.depth);
+    // One along a wall is told at the first place it is met, which may be before the tool is at the
+    // corner radius all the way: then places on the way from there.
+    let part_way = |k: f64| std::array::from_fn(|i| e.at[i] + (m.to[i] - e.at[i]) * k);
+    let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
+    let theirs = at(e.at).or_else(|| at(m.to)).or_else(|| straight.then(|| [0.5, 0.25, 0.75, 0.1].into_iter().find_map(|k| at(part_way(k))))?)?;
+    Some((theirs, tool.corner_radius))
 }
 
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
 /// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
 /// grows the flutes by it, so a wall cut on purpose is not a gouge.
+///
+/// Engraving and scribing cut into the part's face on purpose, down to their depth, and the
+/// letters or lines are seldom modelled: their flutes are taken in by that depth all round, so
+/// the cut they were asked for is not a gouge and anything deeper still is.
 pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
+    let marks = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
+            Strategy::Engrave(e) => Some(e.depth),
+            Strategy::Scribe { depth, .. } => Some(*depth),
+            _ => None,
+        },
+        OperationKind::MultiAxis(_) => None,
+    };
+    if let Some(depth) = marks {
+        let d = if depth.is_finite() { depth.max(0.0) } else { 0.0 };
+        return (-d, -d);
+    }
     fn strategy_passes(st: &Strategy) -> Option<&Passes> {
         match st {
             Strategy::Face { passes, .. }
@@ -272,6 +360,40 @@ pub(crate) fn workholding_notes(su: &Setup) -> Vec<String> {
         }
     }
     notes
+}
+
+/// How far an operation's toolpath may stand off the part by its own settings, mm: a 3D
+/// strategy's tolerance (its chords and fitted arcs keep within it); 0 for one without, whose
+/// moves follow the part's curves exactly or are cut by the check's own chord tolerance.
+pub(crate) fn path_tolerance(op: &Operation) -> f64 {
+    let st = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => st,
+        OperationKind::MultiAxis(_) => return 0.0,
+    };
+    let t = match st {
+        Strategy::Adaptive3d { tolerance, .. }
+        | Strategy::Parallel3d { tolerance, .. }
+        | Strategy::Flow3d { tolerance, .. }
+        | Strategy::Blend3d { tolerance, .. }
+        | Strategy::Scallop3d { tolerance, .. }
+        | Strategy::Pencil3d { tolerance, .. }
+        | Strategy::Contour3d { tolerance, .. }
+        | Strategy::SteepShallow3d { tolerance, .. } => *tolerance,
+        _ => 0.0,
+    };
+    if t.is_finite() && t > 0.0 { t } else { 0.0 }
+}
+
+/// Part body `body`'s loosest corner or edge, where it is looser than the check's `tolerance` (mm);
+/// no operation is marked for it yet.
+fn loose_corners(name: &str, body: &solidcraft_kernel::Body, tolerance: f64) -> Option<LooseCorners> {
+    if body.is_mesh() {
+        return None;
+    }
+    let corners = (0..body.vertex_count()).filter_map(|v| body.vertex_tolerance(v));
+    let edges = (0..body.edge_count()).filter_map(|e| body.edge_tolerance(e));
+    let off = corners.chain(edges).filter(|t| t.is_finite()).fold(0.0, f64::max);
+    (off > tolerance).then(|| LooseCorners { body: name.to_string(), off, operations: Vec::new() })
 }
 
 /// The setup's library fixtures (`Setup::workholding`) as solids in design coordinates, for the
@@ -442,15 +564,59 @@ fn check_inner(
     // facets within tolerance for everything), the exact bodies asked only where a gouge may be:
     // on the exact bodies alone a 3D Adaptive along a plate's walls never finished (2026-12-09).
     // Bodies whose facets do not close are measured exactly, as before.
-    let solid = |bodies: Vec<solidcraft_kernel::Body>| -> std::result::Result<Option<Solid>, String> {
+    let solid = |what: &str, bodies: Vec<solidcraft_kernel::Body>| -> std::result::Result<Option<Solid>, String> {
         if bodies.is_empty() {
             return Ok(None);
         }
+        let began = web_time::Instant::now();
         let a_mesh = bodies.iter().any(solidcraft_kernel::Body::is_mesh);
         let exact = PartSolid::new(bodies).map_err(|e| e.to_string())?;
+        let bounded = began.elapsed().as_secs_f64();
+        // One line in the app's log for each solid, so a slow check can be read on the PC it ran on.
         Ok(Some(match FacetSolid::from_part(exact, base.tolerance * FACET_SHARE, base.tolerance) {
-            Ok(f) => (Box::new(f), false),
-            Err((exact, _why)) => (exact, !a_mesh),
+            Ok(f) => {
+                let t = f.took();
+                log::info!(
+                    "part check: {} read in {:.1} s: {bounded:.1} s its faces' bounds, {:.1} s its mesh, {:.1} s joining it over {} round(s), {:.1} s which side is out",
+                    what,
+                    began.elapsed().as_secs_f64(),
+                    t.mesh,
+                    t.join,
+                    t.rounds,
+                    t.sides
+                );
+                log::info!(
+                    "part check: {} on facets, {} triangles ({} at loose corners or edges, {} of them by over .1 mm), {} face(s) without any (the exact part near them), slack {:.5} mm, {:.5} at the loosest corner (check tolerance {} mm), mesh mark {:016x}",
+                    what,
+                    f.triangles(),
+                    f.loose_facets(),
+                    f.facets_looser_than(0.1),
+                    f.bare_faces(),
+                    f.slack_elsewhere(),
+                    f.slack(),
+                    base.tolerance,
+                    t.mark
+                );
+                if t.filled > 0 {
+                    log::info!("part check: {}: {} flat face(s) given triangles from the ones round them", what, t.filled);
+                }
+                if f.bare_faces() > 0 {
+                    log::info!("part check: {}: the face(s) without triangles: {}", what, f.bare_words());
+                    if t.undecided.0 > 0 {
+                        log::info!(
+                            "part check: {}: {} of them, in {} piece(s), because too few points told which side is out",
+                            what,
+                            t.undecided.1,
+                            t.undecided.0
+                        );
+                    }
+                }
+                (Box::new(f), false)
+            }
+            Err((exact, why)) => {
+                log::info!("part check: {} measured on the exact faces: {why}", what);
+                (exact, !a_mesh)
+            }
         }))
     };
     let named = |names: &[String]| -> Vec<solidcraft_kernel::Body> { names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect() };
@@ -459,7 +625,14 @@ fn check_inner(
     let (library, library_notes) = library_fixtures(s, &st, su, cancel);
     let mut fixture_solids = named(&su.fixture_bodies);
     fixture_solids.extend(library);
-    let (part, fixtures) = match (solid(named(&su.part_bodies)), solid(fixture_solids)) {
+    let part_solids = named(&su.part_bodies);
+    let read = hearing(cancel, || (solid(&su.part_bodies.join(", "), part_solids.clone()), solid("the fixtures", fixture_solids.clone())));
+    // Stopped while they were read: what the kernel gave is cut short.
+    if cancel() {
+        out.cancelled = true;
+        return Ok(out);
+    }
+    let (part, fixtures) = match read {
         (Ok(p), Ok(f)) => (p, f),
         (Err(e), _) | (_, Err(e)) => {
             out.unchecked = toolpaths.iter().map(|(op, _)| (op.clone(), format!("the part or fixtures could not be measured: {e}"))).collect();
@@ -481,6 +654,7 @@ fn check_inner(
         }
         fixtures
     });
+    out.loose = su.part_bodies.iter().filter_map(|n| loose_corners(n, &st.body(n)?.body, base.tolerance)).collect();
     // Notes every operation carries, though the rest of it is checked.
     let mut notes = Vec::new();
     if !missing.is_empty() {
@@ -497,7 +671,7 @@ fn check_inner(
         }
     };
     let runs = Runs::of(s, su, &mut notes);
-    let every_fixture: Option<&(dyn Obstacle + Sync)> = fixtures.as_deref();
+    let every_fixture: Option<&(dyn Obstacle + Sync)> = fixtures.as_ref().map(|f| f.as_ref() as &(dyn Obstacle + Sync));
     let mut visits: Vec<(String, &Toolpath, &solidcraft_doc::manufacture::model::Tool)> = Vec::new();
     // Each toolpath as the post takes it (cam-post `haas::visits_of`, Verify Vera on #631): one
     // that cuts (with its place in `visits`), a Manual NC entry, or one the post leaves out.
@@ -531,6 +705,9 @@ fn check_inner(
             continue;
         };
         out.partly.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
+        for loose in out.loose.iter_mut().filter(|l| l.off > LOOSE_ENOUGH_TO_HOLD) {
+            loose.operations.push(op_id.clone());
+        }
         // An operation the post leaves out is still checked.
         visits.push((op_id.clone(), t.as_ref(), tool));
         let frame = toolpath_frame(&wcs, t);
@@ -551,17 +728,97 @@ fn check_inner(
             None => None,
         };
         let less = chamfer.as_ref().map(|c| Less { solid: &placed, cut: c });
+        // Likewise a tap, a thread mill or a hole chamfer in the holes it picked: the part is
+        // modelled at the drilled size, so it is checked against the part less that thread.
+        let holes = super::manufacture_toolpath::asked_hole_cuts(&st, &s.doc.manufacture, su, op, tool).map(|(cuts, whys)| {
+            out.partly.extend(whys.into_iter().map(|why| (op_id.clone(), why)));
+            cuts
+        });
+        let threaded = holes.as_ref().filter(|c| !c.is_empty());
         let part_now: &(dyn Obstacle + Sync) = match &less {
             Some(l) => l,
             None => &placed,
         };
         let (radial, axial) = stock_to_leave(op);
+        // The operation's own toolpath may sit off the part by its tolerance (a chord sags that
+        // far into a curved face), so only a depth past that and the check's own is a gouge:
+        // The big plate's Steep and Shallow at 0.0004 in had a thousand chord sags reported against
+        // 0.01 mm, each one sent to the slow exact search.
+        let allowed = base.tolerance + path_tolerance(op);
         // `base.flutes_on_feeds` on asks for every operation's flutes; off leaves out only those
         // of an operation made against the part.
         let trusted = !base.flutes_on_feeds && made_against_the_part(op);
-        let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, flutes_on_feeds: !trusted, ..base.clone() };
+        let options = PartCheckOptions {
+            radial_stock_to_leave: radial,
+            axial_stock_to_leave: axial,
+            tolerance: allowed,
+            clearance_limit: base.clearance_limit.max(allowed),
+            flutes_on_feeds: !trusted,
+            whole_tool_on_cuts: trusted && proves_whole_tool(op),
+            ..base.clone()
+        };
+        let began = web_time::Instant::now();
+        let asked = solidcraft_cam_part::exact_asked();
+        let sides = solidcraft_cam_part::sides_told();
+        let turned = solidcraft_cam_part::sides_turned();
+        let _ = solidcraft_cam_part::take_not_cleared();
+        let exact = || {
+            let now = solidcraft_cam_part::exact_asked();
+            let told = solidcraft_cam_part::sides_told().saturating_sub(sides);
+            let turned = solidcraft_cam_part::sides_turned().saturating_sub(turned);
+            format!(
+                "the exact part asked {} times, {:.1} s over every core, {told} points told in or out, {turned} of them wrong at first",
+                now.0.saturating_sub(asked.0),
+                now.1 - asked.1
+            )
+        };
+        // A long check says where it is, so one that is given up on can still be read.
+        let said = std::cell::Cell::new(0.0);
+        let cancel = &|| {
+            let secs = began.elapsed().as_secs_f64();
+            if secs - said.get() >= STILL_CHECKING {
+                said.set(secs);
+                log::info!("part check: {}: still going after {secs:.0} s, {}", op.name, exact());
+            }
+            cancel()
+        };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
-        match check_part_on_cores(&in_its_plane(t), tool, Some(part_now), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel) {
+        let held = fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync));
+        let answer = match threaded {
+            // Only the flutes may be in the thread: the shank and holder see the part as modelled.
+            Some(cuts) => check_part_with_cuts(&in_its_plane(t), tool, part_now, cuts, held, &options, cancel),
+            None => check_part_on_cores(&in_its_plane(t), tool, Some(part_now), held, &options, cancel),
+        };
+        // Per operation in the app's log: where Simulate's time goes.
+        if let Ok(r) = &answer {
+            log::info!(
+                "part check: {}: {:.1} s, {} moves, {} cells searched, {}, {} events, tolerance {} mm{}{}",
+                op.name,
+                began.elapsed().as_secs_f64(),
+                t.moves.len(),
+                r.cells_searched,
+                exact(),
+                r.events.len(),
+                options.tolerance,
+                if trusted { ", made against the part (flutes on feeds not checked)" } else { "" },
+                if r.cancelled { ", stopped" } else { "" }
+            );
+            if r.looks_ended > 0 || !r.left_out.is_empty() {
+                log::info!(
+                    "part check: {}: {} move(s) not checked in full, {} pose(s) where the look for a gouge just past the tolerance was ended",
+                    op.name,
+                    r.left_out.len(),
+                    r.looks_ended
+                );
+            }
+            // What made it search rather than clear the tool in one look (a drill in its own hole:
+            // 449 s).
+            let (tools, why) = solidcraft_cam_part::take_not_cleared();
+            for (reason, n) in why.iter().take(4) {
+                log::info!("part check: {}: of {tools} tools not cleared whole, {n} of the first looked at: {reason}", op.name);
+            }
+        }
+        match answer {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).
@@ -573,6 +830,29 @@ fn check_inner(
                 if trusted {
                     out.made_against_part.push(op_id.clone());
                 }
+                // Why, of as many of its gouges as are ever listed, the deepest.
+                let mut gouges: Vec<&solidcraft_cam_sim::SimEvent> = report.events.iter().filter(|e| matches!(e.kind, EventKind::Gouge)).collect();
+                gouges.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.move_index.cmp(&b.move_index)));
+                for e in gouges.iter().take(GOUGES_LOGGED).take_while(|_| !cancel()) {
+                    let Some(axis) = t.moves.get(e.move_index).map(|m| m.axis) else { continue };
+                    if let Some((p, d)) = solidcraft_cam_sim::deepest_place(tool, &options, e.at, axis, part_now) {
+                        log::info!(
+                            "part check: {}: move {} is {:.4} mm in, {:.4} at its deepest place found: {}",
+                            op.name,
+                            e.move_index,
+                            e.depth,
+                            -d,
+                            part_now.words_at(p).unwrap_or_default()
+                        );
+                    }
+                }
+                let mut why: std::collections::BTreeMap<usize, (f64, f64)> = std::collections::BTreeMap::new();
+                for e in gouges.into_iter().take(super::manufacture_output::MAX_PART_HITS).take_while(|_| !cancel()) {
+                    if let Some(c) = corners_of(part_now, t, tool, (radial, axial), e) {
+                        // Of two on one move, the deeper one's.
+                        why.entry(e.move_index).or_insert(c);
+                    }
+                }
                 for e in report.events {
                     if matches!(e.kind, EventKind::Gouge | EventKind::PartCollision { .. } | EventKind::FixtureCollision { .. }) {
                         out.hits.push(PartHit {
@@ -580,6 +860,8 @@ fn check_inner(
                             move_index: e.move_index,
                             kind: e.kind,
                             depth: e.depth,
+                            went_in: e.went_in,
+                            corners: matches!(e.kind, EventKind::Gouge).then(|| why.get(&e.move_index).copied()).flatten(),
                             at: v(frame.point_out(e.at)),
                             run: runs.label(0),
                             met: None,
@@ -591,6 +873,8 @@ fn check_inner(
                 }
                 // Moves the check could not follow or measure: said, never read as clear.
                 out.partly.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
+                // Nor where the part's own faces and its solid don't agree on which side the tool is.
+                out.partly.extend(report.unsure.map(|u| (op_id.clone(), unsure_words(&u, super::manufacture_output::sheet_units(s, None)))));
             }
             Err(e) => out.unchecked.push((op_id.clone(), e.to_string())),
         }
@@ -629,6 +913,8 @@ pub(crate) struct Runs {
     /// `runs`, `None` for one that could not be placed: the post still cuts it, so the order
     /// is worked out over every run (Verify Vera on #631).
     post: Vec<Option<usize>>,
+    /// What a length is said in.
+    units: solidcraft_cam_sheet::SheetUnits,
 }
 
 impl Runs {
@@ -641,9 +927,10 @@ impl Runs {
             format!("{vise} ({})", r.offset.name())
         };
         let mut runs = Vec::new();
+        let units = super::manufacture_output::sheet_units(s, None);
         let holder = all.first().map_or_else(|| su.wcs.offset.name(), |r| r.offset.name());
         if all.len() < 2 {
-            return Runs { runs, stock: None, holder, ids: Vec::new(), unplaced: Vec::new(), post: Vec::new() };
+            return Runs { runs, stock: None, holder, ids: Vec::new(), unplaced: Vec::new(), post: Vec::new(), units };
         }
         let mut ids = Vec::new();
         let mut unplaced = Vec::new();
@@ -670,7 +957,7 @@ impl Runs {
                 }
             }
         }
-        Runs { runs, stock: stock_box_wcs(s, su), holder, ids, unplaced, post }
+        Runs { runs, stock: stock_box_wcs(s, su), holder, ids, unplaced, post, units }
     }
 
     /// The height (WCS Z) a move between vises goes over at, for drawing it: [`LINK_ABOVE`]
@@ -738,7 +1025,13 @@ impl Runs {
         out: &mut PartCheck,
     ) -> bool {
         // The whole tool, on every move: no stock to leave, and the flutes too.
-        let options = PartCheckOptions { radial_stock_to_leave: 0.0, axial_stock_to_leave: 0.0, flutes_on_feeds: true, ..options.clone() };
+        let options = PartCheckOptions {
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            flutes_on_feeds: true,
+            whole_tool_on_cuts: false,
+            ..options.clone()
+        };
         let own = toolpath_frame(wcs, t);
         // The toolpath's own frame into the WCS, for moving it by a run's motion.
         let in_wcs = chained(&own, |p| wcs.point_in(p));
@@ -767,7 +1060,7 @@ impl Runs {
                     asks.push((Some(format!("the stock in {other}")), Box::new(OwnedFramed { inner: solid, frame: into_box }), to_design));
                 }
             }
-            if !ask_all(op_id, t, tool, &options, &asks, &format!("in {name}"), cancel, out) {
+            if !ask_all(op_id, t, tool, &options, &asks, &format!("in {name}"), self.units, cancel, out) {
                 return false;
             }
         }
@@ -786,6 +1079,7 @@ fn ask_all(
     options: &PartCheckOptions,
     asks: &[(Option<String>, Box<dyn Obstacle + Sync + '_>, Frame)],
     run: &str,
+    units: solidcraft_cam_sheet::SheetUnits,
     cancel: &dyn Fn() -> bool,
     out: &mut PartCheck,
 ) -> bool {
@@ -805,6 +1099,8 @@ fn ask_all(
                             move_index: e.move_index,
                             kind: if met.is_some() { EventKind::PartCollision { part } } else { e.kind },
                             depth: e.depth,
+                            went_in: e.went_in,
+                            corners: None,
                             at: v(to_design.point_out(e.at)),
                             run: Some(run.to_string()),
                             met: met.clone(),
@@ -815,6 +1111,7 @@ fn ask_all(
                     out.partly.push((op_id.to_string(), format!("too many hits {run} to list: only the first are shown")));
                 }
                 out.partly.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.to_string(), format!("{run}, {w}"))));
+                out.partly.extend(report.unsure.map(|u| (op_id.to_string(), format!("{run}, {}", unsure_words(&u, units)))));
             }
             Err(e) => out.partly.push((op_id.to_string(), format!("{run} it was not checked: {e}"))),
         }
@@ -920,7 +1217,7 @@ impl Runs {
                 }
             }
             let (a, b) = (&self.runs[r].0, &self.runs[q].0);
-            if !ask_all(op_id, &link, tool, &options, &asks, &format!("on the way from {a} to {b}"), cancel, out) {
+            if !ask_all(op_id, &link, tool, &options, &asks, &format!("on the way from {a} to {b}"), self.units, cancel, out) {
                 return false;
             }
         }
@@ -1038,6 +1335,57 @@ impl<T: Obstacle + Sync> Obstacle for OwnedFramed<T> {
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
         Framed { inner: &self.inner, frame: self.frame }.misses_cylinder(base, axis, h0, h1, radius)
     }
+    fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
+        Framed { inner: &self.inner, frame: self.frame }.corner_radius_cut(tip, axis, radius, corner, depth)
+    }
+    fn words_at(&self, p: Vec3) -> Option<String> {
+        Framed { inner: &self.inner, frame: self.frame }.words_at(p)
+    }
+    fn holds_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<(f64, f64)> {
+        Framed { inner: &self.inner, frame: self.frame }.holds_cylinder(base, axis, h0, h1, radius)
+    }
+}
+
+/// How often a part check still going says so in the log, seconds.
+const STILL_CHECKING: f64 = 30.0;
+
+/// How often `cancel` is asked while the bodies are read ([`hearing`]).
+#[cfg(not(target_arch = "wasm32"))]
+const READING_LOOK: std::time::Duration = std::time::Duration::from_millis(20);
+
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread waits for the bodies to be read: for a test whose stop comes later.
+    pub(crate) static READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `read` on a thread of its own with the kernel stopping on `cancel`, asked here meanwhile: the
+/// bodies of an imported die block take minutes to read (112 s), all of it inside
+/// the kernel. What it gives once stopped may be cut short.
+#[cfg(not(target_arch = "wasm32"))]
+fn hearing<R: Send>(cancel: &dyn Fn() -> bool, read: impl Fn() -> R + Sync) -> R {
+    let stop = solidcraft_kernel::Stop::new();
+    #[cfg(test)]
+    READING.set(true);
+    let read_there = std::thread::scope(|scope| {
+        let worker = solidcraft_kernel::kernel_thread("part-check-read").spawn_scoped(scope, || stop.within(&read)).ok()?;
+        while !worker.is_finished() {
+            if cancel() {
+                stop.stop();
+            }
+            std::thread::park_timeout(READING_LOOK);
+        }
+        worker.join().ok()
+    });
+    #[cfg(test)]
+    READING.set(false);
+    // No thread to be had (or it was lost): read here, as before.
+    read_there.unwrap_or_else(read)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn hearing<R>(_: &dyn Fn() -> bool, read: impl Fn() -> R) -> R {
+    read()
 }
 
 /// The share of the check's tolerance the part's facets may stand off its faces: a value on the
@@ -1057,6 +1405,18 @@ pub(crate) fn left_out_words(left_out: &[solidcraft_cam_sim::MoveLeftOut]) -> Ve
         out.push(format!("{} more moves were not checked", left_out.len() - LEFT_OUT_NAMED));
     }
     out
+}
+
+/// The one line for the places where the part or a fixture could not say on which side of it the
+/// tool is: how far in it may be there at most, on how many moves, and the move of the deepest.
+fn unsure_words(unsure: &solidcraft_cam_sim::Unsure, units: solidcraft_cam_sheet::SheetUnits) -> String {
+    let n = unsure.places;
+    format!(
+        "it couldn't be checked closer than {} on {n} move{}, the most on move {}",
+        super::manufacture_output::length_words(unsure.deepest.depth, units),
+        if n == 1 { "" } else { "s" },
+        unsure.deepest.move_index + 1
+    )
 }
 
 #[cfg(test)]
