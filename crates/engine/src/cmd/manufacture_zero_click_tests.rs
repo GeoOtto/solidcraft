@@ -81,7 +81,8 @@ fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_flat_face_itself() {
     let now = super::super::manufacture_stock_joint::follow(&s, &setup).into_owned();
     assert!(now.workholding[0].def.parts[0].bodies != def.parts[0].bodies, "{:?}", now.workholding[0].def.parts);
     assert_eq!(check_setup(&s, &setup), ZeroCheck::Holds);
-    let ray = [[500.0, 25.0, -45.0], [400.0, 25.0, -45.0]].map(design);
+    // Zero is on that face, and on the stock's front and bottom.
+    let ray = [[100.0, 25.0, -15.0], [-100.0, 25.0, -15.0]].map(|p| from_wcs(&now.wcs, p));
     let again = on_fixture(&now, None, &[], dir.path(), ray[0], std::array::from_fn(|k| ray[1][k] - ray[0][k])).unwrap().unwrap();
     assert_eq!(again.pick, side.pick);
     s.cam_fixture_files_beside = true;
