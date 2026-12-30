@@ -59,13 +59,10 @@ fn work_out(s: &Session, setup: &mut model::Setup, was: Option<&str>) -> Option<
         Ok(m) => m,
         Err(why) => return Some(why),
     };
-    let around = match &setup.stock {
-        model::Stock::Body { .. } | model::Stock::FromSetup { .. } => match held_box("cam.setup.update", s, setup) {
-            Ok(b) => Some(b),
-            Err(EngineError::BadParams { msg, .. }) => return Some(format!("the stock can't be measured: {msg}")),
-            Err(e) => return Some(format!("the stock can't be measured: {e}")),
-        },
-        _ => None,
+    let around = match box_around(s, setup) {
+        Ok(b) => b,
+        Err(EngineError::BadParams { msg, .. }) => return Some(format!("the stock can't be measured: {msg}")),
+        Err(e) => return Some(format!("the stock can't be measured: {e}")),
     };
     let placed = match solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, around) {
         Ok(p) => p,
@@ -80,6 +77,28 @@ fn work_out(s: &Session, setup: &mut model::Setup, was: Option<&str>) -> Option<
         setup.offset_place = Some(place);
     }
     problem
+}
+
+/// The box of a stock that has no size of its own: a body, or what an earlier setup left.
+fn box_around(s: &Session, setup: &model::Setup) -> crate::Result<Option<solidcraft_cam_fixture::StockBox>> {
+    match &setup.stock {
+        model::Stock::Body { .. } | model::Stock::FromSetup { .. } => held_box("cam.setup.update", s, setup).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// Where the work offset is with what stands on the table (the bottom fixture, else the stock) in
+/// the middle of it: to draw a setup that doesn't say where it stands. `None` when that can't be
+/// placed.
+pub(super) fn in_the_middle(s: &Session, setup: &model::Setup, table: &model::TableTop) -> Option<[f64; 3]> {
+    let around = box_around(s, setup).ok()?;
+    if let Some(bottom) = on_the_table(&setup.workholding) {
+        let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, around).ok()?;
+        return solidcraft_cam_fixture::offset_on_machine(&setup.workholding, &placed, bottom.use_id(), table.middle);
+    }
+    let (min, max) = solidcraft_cam_fixture::stock_bounds(&setup.stock, around).ok()?;
+    let under = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, min[2]];
+    Some(std::array::from_fn(|k| table.middle[k] - under[k]))
 }
 
 /// A fixture's place `mount` on machine `was`, on machine `now`: machine coordinates mean another

@@ -192,6 +192,99 @@ fn a_setup_on_the_umc_draws_the_machine_around_the_part_and_says_where_the_offse
     assert!((j[2] - (-400.0 + tip.x)).abs() < 1e-6 && (j[1] - (-200.0 + tip.y)).abs() < 1e-6, "{j:?} {tip:?}");
 }
 
+/// George, 2026-12-29: "When using the tool axis option, it breaks the simulation's stock." A cut
+/// on a slope turned to the stock's grid gives every column a height of its own, so the stock was
+/// drawn from every third column and then, cut again on a coarser grid, from every third of those.
+#[test]
+fn a_stock_cut_on_a_turned_slope_is_drawn_coarser_only_once() {
+    let mut s = crate::Session::default();
+    run(&mut s, "solid.box", json!({"length": 300, "width": 200, "height": 100, "corner": [0, 0, 0], "body_name": "Part"}));
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("em25");
+    for (key, size) in [("diameter", 25.0), ("shaft_diameter", 25.0), ("flute_length", 30.0), ("shoulder_length", 40.0), ("body_length", 60.0)] {
+        mill[key] = json!(size);
+    }
+    mill["overall_length"] = json!(100.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 2.0}}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    // Leaned 30 degrees to X and turned 30 about Z, through a corner of the block.
+    let mut wide = passes(20.0, 0.0);
+    wide["stepdown"] = json!(20.0);
+    wide["stepover"] = json!(18.0);
+    wide["retract_height"] = json!(40.0);
+    wide["clearance_height"] = json!(60.0);
+    let h = 3.0_f64.sqrt() / 2.0;
+    let slope = json!({"kind": "positional", "origin": [240.0, 120.0, 85.0], "x_axis": [-0.5, h, 0.0], "z_axis": [h / 2.0, 0.25, h],
+        "strategy": {"strategy": "face", "passes": wide}});
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em25", "name": "Slope", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0, "kind": slope}),
+    );
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let go = AtomicBool::new(false);
+    let player = begin_playback(&s, &setup).unwrap().open(&go).unwrap();
+    let fine = player.playback().cell();
+    // Shown before the whole setup is worked out it is drawn from every third column.
+    let first = player.stock(player.duration(), &go).unwrap();
+    assert!((first.cell - 3.0 * fine).abs() < 1e-9 && player.drawn_coarser() == Some(first.cell), "{} {fine}", first.cell);
+    player.prepare(&go).unwrap();
+    let end = player.stock(player.duration(), &go).unwrap();
+    assert!(player.drawn_coarser().is_none() && end.cell == player.playback().cell(), "{:?} {}", player.drawn_coarser(), end.cell);
+    // As fine as it can be drawn: the grid is not taken coarser than it has to be.
+    assert!(end.cell < first.cell && end.triangles.len() > super::MAX_PLAYED_TRIANGLES / 2, "{} {} {}", end.cell, first.cell, end.triangles.len());
+    assert!(end.triangles.len() <= super::MAX_PLAYED_TRIANGLES, "{}", end.triangles.len());
+}
+
+/// George, 2026-12-29: "The machine table is missing in the simulation."
+#[test]
+fn a_mills_table_is_drawn_under_what_stands_on_it() {
+    use solidcraft_doc::manufacture::model::{BodyRole, OffsetFrom, OffsetPlace, Primitive};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let mill = crate::cmd::manufacture_machines::shop_machines().into_iter().find(|m| m.name.contains("VF-2")).unwrap();
+    let size = mill.table.as_ref().unwrap().size;
+    {
+        let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        mfg.setup_mut(&setup).unwrap().machine = Some(mill.id.clone());
+        // One saved before machines had tables.
+        mfg.machines.push(solidcraft_doc::manufacture::model::Machine { table: None, ..mill });
+    }
+    let go = AtomicBool::new(false);
+    // The table as drawn: its low and high corners in the design.
+    let table = |s: &crate::Session, t: f64| -> ([f64; 3], [f64; 3]) {
+        let player = begin_playback(s, &setup).unwrap().build(&go).unwrap();
+        let at = player.machine(player.duration() * t, None).unwrap().unwrap();
+        let body = at.bodies.iter().find(|b| b.role == BodyRole::Table).unwrap();
+        let [Primitive::Box { min, max }] = body.shapes[..] else { panic!("{body:?}") };
+        let to =
+            |p: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| (0..3).map(|k| body.pose.rotation[i][k] * p[k]).sum::<f64>() + body.pose.origin[i]) };
+        (to(min), to(max))
+    };
+    let (_, bounds) = crate::cmd::manufacture_stock_joint::follow_boxed(&s, s.doc.manufacture.setup(&setup).unwrap());
+    let (low, high) = solidcraft_cam_fixture::stock_bounds(&s.doc.manufacture.setup(&setup).unwrap().stock, bounds).unwrap();
+    let origin = s.doc.manufacture.setup(&setup).unwrap().wcs.origin;
+    // With nothing under it the stock stands in the middle of the table, at every moment.
+    for t in [0.0, 0.5] {
+        let (min, max) = table(&s, t);
+        assert!((max[2] - (origin[2] + low[2])).abs() < 1e-6, "{max:?} {low:?}");
+        for k in 0..2 {
+            assert!((max[k] - min[k] - size[k]).abs() < 1e-6, "{min:?} {max:?}");
+            assert!(((max[k] + min[k]) / 2.0 - (origin[k] + (low[k] + high[k]) / 2.0)).abs() < 1e-6, "{min:?} {max:?}");
+        }
+    }
+    // Where the setup says where it stands, it is there.
+    let middle = crate::cmd::manufacture_on_machine::table(&s.doc.manufacture, s.doc.manufacture.setup(&setup).unwrap().machine.as_deref().unwrap())
+        .unwrap()
+        .middle;
+    let at = [middle[0] + 50.0, middle[1], middle[2] + 100.0];
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setup_mut(&setup).unwrap().offset_place =
+        Some(OffsetPlace { at, from: OffsetFrom::Typed });
+    let (min, max) = table(&s, 0.5);
+    assert!((max[2] - (origin[2] - 100.0)).abs() < 1e-6 && ((max[0] + min[0]) / 2.0 - (origin[0] - 50.0)).abs() < 1e-6, "{min:?} {max:?}");
+}
+
 #[test]
 fn a_toolpaths_cut_time_is_the_same_on_its_row_in_simulate_and_on_the_playback() {
     use crate::cmd::manufacture_toolpath::shown_toolpaths;

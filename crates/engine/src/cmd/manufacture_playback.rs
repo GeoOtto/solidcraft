@@ -17,7 +17,7 @@ pub use solidcraft_cam_sim::machine::{MachineAt, PlacedBody};
 use solidcraft_cam_sim::machine::{machine_at, nominal_offset, tool_lengths};
 use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
 use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
-use solidcraft_doc::manufacture::model::{Machine, Toolpath, Vec3};
+use solidcraft_doc::manufacture::model::{BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, TableTop, Toolpath, Vec3};
 use solidcraft_math::Rigid3;
 
 use super::manufacture_play_program::{PlayedText, ProgramLine, ProgramRuns};
@@ -29,9 +29,9 @@ use crate::Session;
 /// made again many times a second.
 pub const MAX_PLAYED_TRIANGLES: usize = 120_000;
 
-/// About the most triangles one column of a played stock's mesh takes: a top of its own height
-/// and its share of the walls to its neighbours.
-const TRIANGLES_PER_COLUMN: f64 = 6.0;
+/// How many times its triangles a stock is given room for when its grid is worked out from a
+/// coarser drawing of it.
+const ROOM_TO_SPARE: f64 = 1.2;
 
 /// The speed rapids are played at when the setup's machine gives none, mm/min (about 800 ipm).
 const RAPID_RATE: f64 = 20_000.0;
@@ -167,7 +167,7 @@ impl PlaybackJob {
         let machine = mfg.setups.get(si).and_then(|setup| {
             let (placed, dropped) = super::manufacture_on_machine::as_it_stands(s, setup);
             notes.extend(dropped.map(|why| format!("Where the work offset sits on the machine was not used: {why}")));
-            played_machine(mfg, &placed, &ops, &mut notes)
+            played_machine(s, &placed, &ops, &mut notes)
         });
         Ok(Player {
             current: RwLock::new(Arc::new(playback)),
@@ -267,28 +267,55 @@ struct PlayedMachine {
     lengths: Vec<f64>,
 }
 
-/// The setup's machine for drawing, when it names one whose bodies can be placed. A setup that
-/// does not say where its offset sits is drawn with the offset at a made-up place, and a note
-/// says so; a tool whose length is not known is drawn at 0 and named.
+/// How thick a table is drawn, mm: no maker says.
+const TABLE_THICKNESS: f64 = 60.0;
+
+/// The top of `table` as a body of the machine, for the drawing alone: the machine check goes by
+/// the machine's own bodies. It goes with the innermost of the axes that move the table, so what
+/// stands on it stays where it is on it.
+fn table_body(table: &TableTop, machine: &Machine) -> MachineBody {
+    let ([x, y, z], [w, d]) = (table.middle, table.size);
+    let shape = if table.round {
+        Primitive::Cylinder { base: [x, y, z - TABLE_THICKNESS], axis: [0.0, 0.0, 1.0], radius: w / 2.0, height: TABLE_THICKNESS }
+    } else {
+        Primitive::Box { min: [x - w / 2.0, y - d / 2.0, z - TABLE_THICKNESS], max: [x + w / 2.0, y + d / 2.0, z] }
+    };
+    MachineBody {
+        id: "table".into(),
+        name: "Table".into(),
+        source: table.source.clone(),
+        on: machine.table_axes.last().map_or(BodyMount::Frame, |a| BodyMount::Axis { address: a.address }),
+        role: BodyRole::Table,
+        shape: BodyShape::Primitives { shapes: vec![shape] },
+        envelope: Vec::new(),
+    }
+}
+
+/// The setup's machine for drawing, when it names one whose bodies can be placed, with its table
+/// where its size is known and the machine has none of its own. A setup that does not say where
+/// its offset sits is drawn with what stands on the table in the middle of it, and a note says so;
+/// a tool whose length is not known is drawn at 0 and named.
 fn played_machine(
-    mfg: &solidcraft_doc::manufacture::Manufacture,
+    s: &Session,
     setup: &solidcraft_doc::manufacture::model::Setup,
     ops: &[PlayerOp],
     notes: &mut Vec<String>,
 ) -> Option<PlayedMachine> {
+    let mfg = &s.doc.manufacture;
     let id = setup.machine.as_deref()?;
     let Some(machine) = mfg.machines.iter().find(|m| m.id == id) else {
         notes.push(format!("The machine is not drawn: the setup's machine ({id}) is not in this job"));
         return None;
     };
-    if machine.models.is_empty() {
-        notes.push(format!("The {} is not drawn: it has no shapes yet", machine.name));
-        return None;
-    }
     let Ok(wcs) = wcs_frame(&setup.wcs) else {
         notes.push(format!("The {} is not drawn: the setup's X and Z directions are not square to each other", machine.name));
         return None;
     };
+    let table = super::manufacture_on_machine::table(mfg, id);
+    if machine.models.is_empty() && table.is_none() {
+        notes.push(format!("The {} is not drawn: it has no shapes yet", machine.name));
+        return None;
+    }
     let offset = match &setup.offset_place {
         Some(p) => p.at,
         None => {
@@ -296,7 +323,8 @@ fn played_machine(
                 "The {} is drawn with the work offset at a made-up place: type where it sits in the setup to see the machine where it will be",
                 machine.name
             ));
-            nominal_offset(machine)
+            let middle = table.as_ref().and_then(|t| super::manufacture_on_machine::in_the_middle(s, setup, t));
+            middle.unwrap_or_else(|| nominal_offset(machine))
         }
     };
     let (known, _) = tool_lengths(&mfg.tools);
@@ -310,7 +338,12 @@ fn played_machine(
         }
         lengths.push(length.unwrap_or(0.0));
     }
-    Some(PlayedMachine { machine: machine.clone(), wcs, offset, lengths })
+    let mut machine = machine.clone();
+    if !machine.models.iter().any(|b| matches!(b.role, BodyRole::Table | BodyRole::Platter)) {
+        let body = table.as_ref().map(|t| table_body(t, &machine));
+        machine.models.extend(body);
+    }
+    Some(PlayedMachine { machine, wcs, offset, lengths })
 }
 
 /// The live operations of a setup that are not among the played ones, each at the end of the
@@ -382,15 +415,22 @@ impl Player {
             match drawn(self.tenon, &end).solid_mesh(MAX_PLAYED_TRIANGLES) {
                 Ok(_) => return Ok(()),
                 Err(SimError::TooMuchWork(_)) => {
-                    // Straight to a grid the mesh fits whatever was cut (a 3D-finished top gives
-                    // each column about six triangles: its top and its share of the walls), so
-                    // the setup is cut at most once more instead of twice (George, 2026-12-09:
-                    // "why does the simulation take so long").
-                    let (nx, ny) = end.dexels.dims();
-                    let fits = used * (TRIANGLES_PER_COLUMN * (nx * ny) as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt();
-                    let cell = (used * 2.0).max(fits);
+                    // Straight to the finest grid the mesh fits, so the setup is cut at most once
+                    // more instead of twice (George, 2026-12-09: "why does the simulation take so
+                    // long"). How many triangles it takes there is told by the stock itself, drawn
+                    // from a third of its columns each way: they go down with the square.
+                    let whole = drawn(self.tenon, &end);
+                    let fits = [3, 9, 27].into_iter().find_map(|by| {
+                        let mesh = whole.dexels.thinned(by).solid_mesh(MAX_PLAYED_TRIANGLES).ok()?;
+                        Some(used * by as f64 * (ROOM_TO_SPARE * mesh.triangles.len() as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt())
+                    });
+                    let cell = fits.unwrap_or(used * 27.0).max(used * 1.2);
                     let (coarser, ..) = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), self.program.as_deref(), stop)?;
-                    *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(coarser);
+                    let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
+                    *current = Arc::new(coarser);
+                    // How much coarser the finer one was drawn says nothing of this one: kept, a
+                    // stock cut on a slope would be drawn three times as coarse as it has to be.
+                    self.thin.store(1, Ordering::Relaxed);
                 }
                 Err(e) => return Err(e.to_string()),
             }
@@ -550,13 +590,19 @@ impl Player {
         let stock = played.stock;
         // Half cut, a stock can have more faces than at its end: it is given twice the room.
         let drawn = drawn(self.tenon, &stock);
-        let (picture, by) = loop {
-            let by = self.thin.load(Ordering::Relaxed);
+        let mut by = self.thin.load(Ordering::Relaxed);
+        let picture = loop {
             let made =
                 if by > 1 { drawn.dexels.thinned(by).picture(MAX_PLAYED_TRIANGLES * 2) } else { drawn.dexels.picture(MAX_PLAYED_TRIANGLES * 2) };
             match made {
-                Err(SimError::TooMuchWork(_)) if by < MOST_THIN => _ = self.thin.fetch_max(by * 3, Ordering::Relaxed),
-                made => break (made.map_err(|e| e.to_string())?, by),
+                Err(SimError::TooMuchWork(_)) if by < MOST_THIN => {
+                    by *= 3;
+                    let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
+                    if Arc::ptr_eq(&current, &playback) {
+                        self.thin.fetch_max(by, Ordering::Relaxed);
+                    }
+                }
+                made => break made.map_err(|e| e.to_string())?,
             }
         };
         let struck = played
