@@ -20,6 +20,7 @@
 use cad_geom::det::DetMath;
 pub use solidcraft_cam_toolpath::flute_passes;
 use solidcraft_kernel::api::eval::CurveEval as _;
+use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -786,7 +787,7 @@ pub(crate) struct EdgeLoops {
     /// How much of each of `loops` was picked (mm along its edges), index for index.
     picked_length: Vec<f64>,
     /// The picks on each of `loops`, index for index.
-    picks: Vec<Vec<String>>,
+    pub(crate) picks: Vec<Vec<String>>,
 }
 
 /// The faces a picked outline stands inside, down to `bottom`: a pass round an island in a moat
@@ -2609,6 +2610,7 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
             continue;
         }
         seen.push(name);
+        // One gone from the design is said for every strategy ([`bodies_gone`]).
         let Some(b) = st.body(name) else { continue };
         let read = if b.body.is_mesh() { Err("it is a mesh".to_string()) } else { prisms(frame, b, ObstacleKind::Part) };
         match read {
@@ -2623,6 +2625,30 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
         }
     }
     (parts, findings)
+}
+
+/// One red line for each part body and fixture body of `setup` that is not in the design (deleted, or
+/// back under another name), whatever `op` is: nothing keeps the tool out of it. None for a fixture `op`
+/// ignores anyway, nor for a Manual NC entry, which cuts
+/// nothing, nor where no toolpath was made, which says why itself.
+fn bodies_gone(st: &ModelState, setup: &Setup, op: &Operation, made: &Toolpath) -> Vec<Finding> {
+    if solidcraft_doc::manufacture::is_manual_nc(op) || made.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
+        return Vec::new();
+    }
+    let said = |name: &String| made.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartNotKept { body, .. } if body == name));
+    let gone: BTreeSet<&String> = setup.part_bodies.iter().filter(|n| st.body(n).is_none() && !said(n)).collect();
+    let line = |name: &String| {
+        let why = format!("{name}, a part body of this setup, is no longer in the design, so the tool was not kept out of it");
+        Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.clone(), why } }
+    };
+    let said = |name: &String| made.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == name));
+    let left_out = |name: &String| op.fixtures_ignored.contains(name) || setup.part_bodies.contains(name);
+    let fixtures: BTreeSet<&String> = setup.fixture_bodies.iter().filter(|n| st.body(n).is_none() && !left_out(n) && !said(n)).collect();
+    let fixture = |name: &String| {
+        let reason = "it is no longer in the design".to_string();
+        Finding { at: [0.0; 3], kind: FindingKind::FixtureUnchecked { fixture: name.clone(), reason } }
+    };
+    gone.into_iter().map(line).chain(fixtures.into_iter().map(fixture)).collect()
 }
 
 /// How many heights a sloped or curved stretch of a picked body is read at between two of its
@@ -6172,9 +6198,21 @@ fn with_original_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> A
             held.findings.push(Finding { at, kind: FindingKind::ImportOriginalActive { original: o.name.clone() } });
             Arc::new(held)
         }
+        Some(o) if op.suppressed && !o.suppressed && op.imported.as_ref().is_some_and(|i| i.waits) => {
+            let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+            let mut held = (*toolpath).clone();
+            let tilted = matches!(op.kind, OperationKind::Positional { .. });
+            held.findings.push(Finding { at, kind: FindingKind::note(if tilted { WAITS_TILTED_NOTE } else { WAITS_NOTE }, &[]) });
+            Arc::new(held)
+        }
         _ => toolpath,
     }
 }
+
+/// Why a rebuilt operation came in switched off.
+const WAITS_NOTE: &str =
+    "Off until it's compared: its original imported toolpath cuts meanwhile. Compare With Original switches it on when the two match";
+const WAITS_TILTED_NOTE: &str = "Off until you switch it on: a tilted toolpath can't be compared with its original yet, which cuts meanwhile. Look at both, then switch this one on";
 
 /// `toolpath` with a [`FindingKind::AngleProbeNotFirst`](solidcraft_doc::manufacture::model::FindingKind)
 /// added when it is an angle probe that is not the first operation its setup runs
@@ -6354,13 +6392,15 @@ fn make_and_keep(
     let raw = if bodies_read.is_none() {
         used.extend(super::manufacture_heights::bodies_read(op));
         used.extend(setup.stock.bodies());
-        if unresolved.is_empty() {
+        let gone = bodies_gone(st, setup, op, &raw);
+        if unresolved.is_empty() && gone.is_empty() {
             raw
         } else {
             let mut raw = (*raw).clone();
             let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
             let said = |u: super::manufacture_heights::Unresolved| FindingKind::HeightUnresolved { height: u.height.to_string(), why: u.why };
             raw.findings.extend(unresolved.into_iter().map(|u| Finding { at, kind: said(u) }));
+            raw.findings.extend(gone);
             Arc::new(raw)
         }
     } else {

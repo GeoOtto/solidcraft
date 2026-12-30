@@ -188,14 +188,16 @@ fn a_part_body_not_in_the_design_is_said_and_none_left_is_unchecked() {
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [100, 0, 0], "operation": "new", "body_name": "Lug"}));
     run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Part", "Lug"]}));
-    run(&mut s, "body.rename", json!({"body": "Lug", "name": "Ear"}));
+    // A design saved with a body since gone; a body renamed is followed.
+    let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].part_bodies[1] = "Lug 2".to_string();
     let paths = [(op.clone(), through_the_plate(&op, 0.0))];
     // Still checked against the plate, and the lost body named.
     let check = coarse(&s, &setup, &paths, &never);
     assert!(check.hits.iter().any(|h| h.kind == EventKind::Gouge), "{check:?}");
-    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("Lug")), "{check:?}");
+    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("Lug 2")), "{check:?}");
     // With no part body left, nothing reads as clear.
-    run(&mut s, "body.rename", json!({"body": "Part", "name": "Plate"}));
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].part_bodies = vec!["Part 2".to_string()];
     let check = coarse(&s, &setup, &paths, &never);
     assert!(check.hits.is_empty(), "{check:?}");
     assert_eq!(check.unchecked, vec![(op, "no part body to check against".to_string())]);

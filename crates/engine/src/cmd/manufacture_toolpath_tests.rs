@@ -4333,6 +4333,7 @@ fn a_rebuilt_operation_is_red_until_compared_and_while_its_original_is_also_on()
         original: Some(original.clone()),
         gaps: vec!["the source's cusp height has no Millmold setting".into()],
         compared: None,
+        waits: false,
     });
     let gap = FindingKind::ImportGap { text: "the source's cusp height has no Millmold setting".into() };
     let both_on = FindingKind::ImportOriginalActive { original: original_name };
@@ -4363,6 +4364,7 @@ fn a_gap_the_programmer_has_dealt_with_is_cleared_and_its_red_finding_goes() {
         original: None,
         gaps: vec!["first gap".into(), "second gap".into()],
         compared: None,
+        waits: false,
     });
     let gap = |text: &str| FindingKind::ImportGap { text: text.into() };
     assert_eq!(import_kinds(&mut s, &op), vec![gap("first gap"), gap("second gap"), FindingKind::ImportNotCompared]);
@@ -4516,6 +4518,103 @@ fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_igno
     let found = blocked(&mut s);
     assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
+    // Renamed, it is still ignored.
+    run(&mut s, "body.rename", json!({"body": "Clamp", "name": "Strap"}));
+    assert_eq!(s.doc.manufacture.setups[0].operations[0].fixtures_ignored, ["Strap"]);
+    let found = blocked(&mut s);
+    assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Strap is ignored"))), "{found:?}");
+    // Gone from the design, it is a red line, but not where it is ignored anyway.
+    let gone = |found: &[Finding]| {
+        let of = |f: &&Finding| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, reason } if fixture == "Strap" && reason.contains("no body of that name"));
+        found.iter().filter(of).count()
+    };
+    run(&mut s, "solid.remove", json!({"bodies": ["Strap"]}));
+    assert_eq!(gone(&blocked(&mut s)), 0);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "fixtures_ignored": []}));
+    assert_eq!(gone(&blocked(&mut s)), 1);
+}
+
+/// A renamed body stays the setup's part, with the same toolpath and the same pick, and undo brings
+/// the old name back there too.
+#[test]
+fn a_setup_follows_its_part_body_when_it_is_renamed() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 4, "height": 4, "corner": [0, -30, 0], "operation": "new", "body_name": "Bar"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Part", "Bar"]}));
+    let edge = format!("Part::{}", front_bottom_edge(&s).rsplit("::").next().unwrap());
+    let contour = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"});
+    let op = add_op(&mut s, &setup, contour);
+    let made = |s: &mut Session| {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        moves_of(s, &op)
+    };
+    let before = made(&mut s);
+    let named = |s: &Session| s.doc.manufacture.setups[0].part_bodies.join(", ");
+    let not_kept = |s: &mut Session| {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        found.iter().filter(|f| matches!(&f.kind, FindingKind::PartNotKept { body, .. } if body == "Bar")).count()
+    };
+
+    run(&mut s, "body.rename", json!({"body": "Part", "name": "Plate"}));
+    assert_eq!(named(&s), "Plate, Bar");
+    assert_eq!(made(&mut s), before);
+    assert_eq!(not_kept(&mut s), 0);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(named(&s), "Part, Bar");
+    assert_eq!(made(&mut s), before);
+}
+
+/// A part body the setup names that is not in the design is a red line on every toolpath, whatever it
+/// cuts, in Simulate and in Post; and with the body back the toolpath is out of date.
+#[test]
+fn a_part_body_gone_from_the_design_is_said_on_every_toolpath_and_in_simulate_and_post() {
+    let (mut s, setup) = plate();
+    super::super::manufacture_output::tests::with_machine(&mut s, &setup);
+    run(&mut s, "solid.box", json!({"length": 60, "width": 4, "height": 4, "corner": [0, -30, 0], "operation": "new", "body_name": "Bar"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Part", "Bar"]}));
+    let edge = format!("Part::{}", front_bottom_edge(&s).rsplit("::").next().unwrap());
+    let contour = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"});
+    let ops =
+        [add_op(&mut s, &setup, contour), add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}))];
+    let said = |s: &mut Session, op: &str| {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let whys =
+            found.into_iter().filter_map(|f| if let FindingKind::PartNotKept { body, why } = f.kind { (body == "Bar").then_some(why) } else { None });
+        whys.collect::<Vec<_>>()
+    };
+    for op in &ops {
+        assert_eq!(said(&mut s, op), Vec::<String>::new());
+    }
+
+    run(&mut s, "solid.remove", json!({"bodies": ["Bar"]}));
+    assert_eq!(s.doc.manufacture.setups[0].part_bodies.join(", "), "Part, Bar");
+    for op in &ops {
+        let whys = said(&mut s, op);
+        assert!(whys.len() == 1 && whys[0].contains("no longer in the design"), "{whys:?}");
+    }
+    let dir = std::env::temp_dir().join(format!("part-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let simulated = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
+    let _ = std::fs::remove_dir_all(&dir);
+    for shown in [simulated, posted] {
+        let lines = shown["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a.as_str().unwrap().contains("Bar, a part body of this setup, is no longer in the design"));
+        assert_eq!(lines.count(), ops.len(), "{shown}");
+    }
+
+    // Back, it is kept out of again: none of them is as it would be made now.
+    assert_eq!(shown_toolpaths(&s).len(), ops.len());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(shown_toolpaths(&s).len(), 0);
+    for op in &ops {
+        assert_eq!(said(&mut s, op), Vec::<String>::new());
+    }
 }
 
 /// An inch plate 3 x 2 x 1 with a 0.266 hole through under a 0.5 counterbore 0.3 deep, its top
