@@ -1214,28 +1214,58 @@ pub(crate) fn show_more(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFiel
 /// What the component a drawn stock is made in is called.
 const DRAWN_STOCK: &str = "Stock";
 
+/// The names of [`stock_only`]'s bodies, and the session and revision they are of.
+type StockOnly = ((u64, u64), std::rc::Rc<Vec<String>>);
+
+thread_local! {
+    /// The last [`stock_only`]: it is asked for every body in every frame.
+    static STOCK_ONLY: std::cell::RefCell<Option<StockOnly>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The design's bodies that are only a saved setup's stock: no setup's part and no fixture.
-pub(crate) fn stock_only(app: &SolveApp) -> Vec<&str> {
+pub(crate) fn stock_only(app: &SolveApp) -> std::rc::Rc<Vec<String>> {
     use solidcraft_engine::doc::manufacture::model::Stock;
+    let key = (app.session.uid, app.session.work_revision());
+    if let Some(kept) = STOCK_ONLY.with_borrow(|k| k.as_ref().filter(|(of, _)| *of == key).map(|(_, names)| names.clone())) {
+        return kept;
+    }
     let setups = &app.session.doc.manufacture.setups;
     let used = |b: &String| setups.iter().any(|s| s.part_bodies.contains(b) || s.fixture_bodies.contains(b));
     let of = setups.iter().filter_map(|s| match &s.stock {
         Stock::Body { body, also, .. } => Some(std::iter::once(body).chain(also)),
         _ => None,
     });
-    of.flatten().filter(|b| !used(b)).map(String::as_str).collect()
+    let names = std::rc::Rc::new(of.flatten().filter(|b| !used(b)).cloned().collect::<Vec<_>>());
+    STOCK_ONLY.set(Some((key, names.clone())));
+    names
 }
 
-/// The bodies the view leaves out in the Manufacture tab, because the setup's stock is drawn in
-/// their place: solid, they hide the part and take the clicks meant for it. They are back in the
-/// design's own tabs, and while a setup's form is on picked bodies for its stock.
-pub(crate) fn left_to_the_stock(app: &SolveApp) -> Vec<&str> {
+/// Whether the view leaves `body` out in the Manufacture tab, because the setup's stock is drawn in
+/// its place: solid, it hides the part and takes the clicks meant for it. It is back in the
+/// design's own tabs, while a setup's form is on picked bodies for its stock or waits for a body of
+/// the part, and in the form of a toolpath that goes by it or waits for a body.
+pub(crate) fn is_left_to_the_stock(app: &SolveApp, body: &str) -> bool {
     use crate::manufacture_window::{Form, TAB};
-    let Some(w) = app.manufacture.as_ref().filter(|w| app.ui.tab == TAB && w.is_on(&app.session.document_id)) else { return Vec::new() };
-    if matches!(&w.form, Some(Form::Setup(f)) if matches!(f.stock.stock_type(), StockType::Body | StockType::Casting)) {
-        return Vec::new();
+    let Some(w) = app.manufacture.as_ref().filter(|w| app.ui.tab == TAB && w.is_on(&app.session.document_id)) else { return false };
+    if !stock_only(app).iter().any(|b| b == body) {
+        return false;
     }
-    stock_only(app)
+    match &w.form {
+        Some(Form::Setup(f)) => {
+            !matches!(f.stock.stock_type(), StockType::Body | StockType::Casting) && f.place.pick != Some(crate::manufacture_setup::PickFor::Part)
+        }
+        Some(Form::Operation(f)) => {
+            let mut saved = app.session.doc.manufacture.setups.iter().flat_map(|s| &s.operations).filter(|o| f.editing.as_ref() == Some(&o.id));
+            let own_model = saved.any(|o| o.model.as_ref().is_some_and(|m| m.bodies.iter().any(|b| b == body)));
+            !own_model && !crate::manufacture_boundary_form::goes_by_body(f, body)
+        }
+        _ => true,
+    }
+}
+
+/// The bodies [`is_left_to_the_stock`] says so of.
+pub(crate) fn left_to_the_stock(app: &SolveApp) -> Vec<String> {
+    stock_only(app).iter().filter(|b| is_left_to_the_stock(app, b)).cloned().collect()
 }
 
 /// Draws the stock with the design's own tools (George, 2026-12-29): a new component for it is

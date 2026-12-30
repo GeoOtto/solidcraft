@@ -789,7 +789,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
     let fixtures = solidcraft_engine::cmd::manufacture_fixture_piece::fixture_piece_bodies(&app.session);
     // Nor is the body an earlier setup has for its stock.
     let stock = crate::manufacture_stock::stock_only(app);
-    let part = |b: &str| app.session.body_visible(b) && !fixtures.contains(b) && !stock.contains(&b);
+    let part = |b: &str| app.session.body_visible(b) && !fixtures.contains(b) && !stock.iter().any(|s| s == b);
     let mut place = crate::manufacture_setup::Placement::new(bodies.clone(), part);
     place.earlier = earlier_setups(program, None);
     // The next side usually runs on the same machine, off the same offset, in the same material.
