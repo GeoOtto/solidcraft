@@ -886,8 +886,9 @@ fn marked_box(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Op
         place.taken.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     if mark.button {
+        // Where it is drawn, or it would start past the box and make the form wider.
         let pressed = ui
-            .push_id(("row_mark", label), |ui| {
+            .scope_builder(egui::UiBuilder::new().id_salt(("row_mark", label)).max_rect(end), |ui| {
                 if let Some(place) = &beside_label {
                     ui.set_clip_rect(place.clip);
                 }
