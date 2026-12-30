@@ -3280,6 +3280,7 @@ fn walking_a_whole_program_the_table_never_turns_braked_and_a_fast_tool_change_n
     let releases = assert_no_turn_while_braked(&text);
     // Released for each op's turn (3) and the return home (1).
     assert_eq!(releases, [4, 4], "{text}");
+    assert_eq!(starts_with_their_feed(&text), 3, "{text}");
     assert_block(&text, &["G00 G90 G54 B-90. C0."]);
     assert_block(&text, &["G00 G90 G54 B-90. C-180."]);
     assert!(text.contains("G234 H1"), "{text}");
@@ -4830,6 +4831,7 @@ fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_
     assert_eq!(text.matches("T1 M06").count(), 1, "{text}");
     assert_eq!(text.matches("G43 H1 ").count(), 3, "{text}");
     assert_block(&text, &["(FACE - G55)", "G00 G53 Z0.", "G00 G90 G55 X0. Y0. S1000 M03", "G43 H1 Z1. M08"]);
+    assert_eq!(starts_with_their_feed(&text), 9, "{text}");
     // The tool list names each tool's lowest Z in every offset.
     assert!(text.contains("ZMIN=0.5 G54, 0.5 G55, 0.5 G56"), "{text}");
 
@@ -4844,6 +4846,8 @@ fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_
     assert_eq!(shown[..3], ["(PROBE TOP - G54)", "(FACE - G54)", "(SPOT - G54)"], "{text}");
     assert_eq!(shown[3..6], ["(PROBE TOP - G55)", "(FACE - G55)", "(SPOT - G55)"], "{text}");
     assert_eq!(text.matches("T1 M06").count(), 3, "{text}");
+    // Both tools cut at one feed: each still says it after its tool change, in every vise.
+    assert_eq!(starts_with_their_feed(&text), 9, "{text}");
 
     // A vise that can't run (set up another way than the holding one) is not cut at all.
     s.run_order = RunOrder::ByTool;
@@ -4900,4 +4904,41 @@ fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_
     s.run_on.clear();
     let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
     assert!(!text.contains(" - G5"), "{text}");
+}
+
+/// How many toolpaths of a program go to their height (`G43` or `G234`), each with its feed on the
+/// first line that feeds after it.
+fn starts_with_their_feed(text: &str) -> usize {
+    let word = |l: &str, any: &[&str]| !l.starts_with('(') && l.split_whitespace().any(|w| any.contains(&w));
+    let lines: Vec<&str> = text.lines().collect();
+    let starts: Vec<usize> = (0..lines.len()).filter(|i| word(lines[*i], &["G43", "G234"])).collect();
+    for (n, from) in starts.iter().enumerate() {
+        let to = starts.get(n + 1).copied().unwrap_or(lines.len());
+        // Every line that calls a probing macro has its own.
+        if lines[from + 1..to].iter().any(|l| word(l, &["G65"])) {
+            continue;
+        }
+        let feeds = |l: &&&str| word(l, &["G01", "G02", "G03", "G73", "G81", "G82", "G83", "G84"]);
+        let first = lines[from + 1..to].iter().find(feeds).unwrap_or_else(|| panic!("nothing feeds after line {from}:\n{text}"));
+        assert!(first.split_whitespace().any(|w| w.starts_with('F')), "`{first}` has no feed:\n{text}");
+    }
+    starts.len()
+}
+
+/// A program started at a tool cuts at whatever feed the control ran last, unless the line says it:
+/// every toolpath's first cut does, also at the feed the toolpath before it ended on.
+#[test]
+fn the_first_cut_of_every_toolpath_has_its_feed() {
+    let drill = |op: &str| path(op, "drill", 5000.0, vec![cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, 0.1, 10.0)]);
+    // Another tool, the same tool again, and a cut after a drill at its feed.
+    let paths = [cut("Face", "em"), cut("Contour", "em"), drill("Drill"), cut("Finish", "em")];
+    for fast_tool_change in [false, true] {
+        let options = PostOptions { fast_tool_change, ..PostOptions::default() };
+        let text = run_with(&vf2(), 54, &paths, options, None).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(starts_with_their_feed(&text), 4, "{text}");
+        assert_block(&text, &["G43 H1 Z1. M08", "G01 X1. F10.", "M09"]);
+    }
+    // The lines of one toolpath still name a feed only where it changes.
+    let long = path("Long", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0), line(p(2.0, 0.0, 1.0), 10.0)]);
+    assert_block(&run(&vf2(), &[cut("Face", "em"), long]), &["G01 X1. F10.", "X2."]);
 }

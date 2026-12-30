@@ -847,6 +847,8 @@ impl<'a> Mazak<'a> {
             MoveKind::Cycle { retract, .. } => Vec3::new(first.to[0], first.to[1], *retract),
             _ => return Err(err("a toolpath must start with a rapid move (or a drilling cycle)".into())),
         };
+        // Its feed too: started at its tool change, the control would cut at whatever ran last.
+        self.feed = None;
         self.cancel_cycle();
         self.retract_z();
         let (on, _) = coolant_codes(tp.coolant).map_err(err)?;

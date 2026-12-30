@@ -1996,6 +1996,9 @@ impl<'a> Haas<'a> {
             MoveKind::Cycle { retract, .. } => Vec3::new(first.to[0], first.to[1], *retract),
             _ => return Err(err("a toolpath must start with a rapid move (or a drilling cycle)".into())),
         };
+        // Every toolpath states its whole start, its feed too: started at its tool change, the
+        // control would cut at whatever feed ran last.
+        self.feed = None;
         if self.dwo {
             self.w.block(&["G255"]);
             self.dwo = false;

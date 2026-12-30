@@ -53,7 +53,7 @@ mod what {
 const FIXES: &[(&str, &[&str])] = &[("steep_shallow3d", &["last_pass_at_a_sharp_edge"]), ("adaptive3d", &["comes_in_past_the_holder"])];
 
 /// The same for what writes the program itself.
-const POST_FIXES: &[&str] = &[];
+const POST_FIXES: &[&str] = &["feed_at_every_start"];
 
 /// Why a posted program is not what the design makes now.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
