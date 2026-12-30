@@ -4901,7 +4901,7 @@ fn wide_stock_beside_a_part_held_to_its_lower_edge_is_cut_or_told_of() {
         };
         let past = PastPart { part: &facets, past: 0.0, off: 0.0 };
         // Both with the same levels, the part's own ends among them.
-        let (all, held) = (made(None, past.stops()), made(Some(past), past.stops()));
+        let (all, held) = (made(None, past.stops(Stop::NEVER).unwrap()), made(Some(past), past.stops(Stop::NEVER).unwrap()));
         let farthest = |moves: &[solidcraft_cam_model::Move]| {
             let mut far: std::collections::BTreeMap<i64, f64> = std::collections::BTreeMap::new();
             for (a, b) in level_cuts(moves) {

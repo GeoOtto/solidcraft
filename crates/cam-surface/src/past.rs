@@ -54,11 +54,14 @@ impl PastPart<'_> {
 
     /// The heights the part's level undersides ask the passes to stop at: where a cut held to the part
     /// ends beside them.
-    #[must_use]
-    pub fn stops(&self) -> Vec<f64> {
+    pub fn stops(&self, stop: Stop) -> Result<Vec<f64>, SurfaceError> {
         let mut out: Vec<f64> = Vec::new();
-        let Some(b) = self.part.bounds() else { return out };
+        let Some(b) = self.part.bounds() else { return Ok(out) };
         self.part.each_near([b.min[0], b.min[1]], [b.max[0], b.max[1]], |t| {
+            // A casting has a great many level faces, each looked at against the part over it.
+            if stop.check().is_err() {
+                return;
+            }
             let z = t[0][2];
             if (t[1][2] - z).abs() > LEVEL || (t[2][2] - z).abs() > LEVEL || out.iter().any(|o| (o + self.past - z).abs() <= LEVEL) {
                 return;
@@ -68,8 +71,9 @@ impl PastPart<'_> {
                 out.push(z - self.past);
             }
         });
+        stop.check()?;
         out.sort_by(f64::total_cmp);
-        out
+        Ok(out)
     }
 }
 

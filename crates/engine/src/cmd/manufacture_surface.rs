@@ -686,11 +686,12 @@ fn make_3d(
             // Up a radius left at the foot of the walls, in steps that leave next to nothing on it.
             let left = passes.axial_stock_to_leave.max(0.0);
             let up = foot.map(|r| solidcraft_cam_surface::foot_radius::steps(r - left, tool.round_end(), FOOT_RIDGE)).unwrap_or_default();
+            let ends = past.as_ref().map(|p| p.stops(stop)).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
             let feet: Vec<f64> = facets
                 .iter()
                 .flat_map(|(.., added)| &added.feet)
                 .flat_map(|z| up.iter().map(move |h| z + left + h))
-                .chain(past.iter().flat_map(|p| p.stops()))
+                .chain(ends)
                 .collect();
             // The setup's own stock seen from above, up to its top.
             let prism = StockPrism::of(&setup.stock, work_plane.as_ref());

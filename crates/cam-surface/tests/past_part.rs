@@ -181,6 +181,8 @@ fn the_outline_of_what_comes_that_low() {
     assert!((reach(4.0, 2.0) - 5.0).abs() < 0.7, "{}", reach(4.0, 2.0));
     assert!((reach(12.1, 0.0) - 35.0).abs() < 0.7 && (reach(19.0, 0.0) - 35.0).abs() < 0.7);
     assert!(PastPart { part: &part, past: 1.0, off: 0.0 }.outline_at(-1.5, 5.0, Stop::NEVER).unwrap().is_empty());
-    assert_eq!(PastPart { part: &part, past: 1.0, off: 0.0 }.stops(), Vec::<f64>::new());
-    assert_eq!(PastPart { part: &wedge(0.0), past: 1.0, off: 0.0 }.stops(), vec![-1.0]);
+    assert_eq!(PastPart { part: &part, past: 1.0, off: 0.0 }.stops(Stop::NEVER).unwrap(), Vec::<f64>::new());
+    assert_eq!(PastPart { part: &wedge(0.0), past: 1.0, off: 0.0 }.stops(Stop::NEVER).unwrap(), vec![-1.0]);
+    let stopped = std::sync::atomic::AtomicBool::new(true);
+    assert!(PastPart { part: &part, past: 1.0, off: 0.0 }.stops(Stop::on(&stopped)).is_err());
 }
