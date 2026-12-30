@@ -1500,7 +1500,7 @@ impl<'a> Haas<'a> {
     /// program waits. `G69` with nothing to cancel is its group's default (Haas VF-2 Programming
     /// Workbook, G code list); it is only written where the setup turns its program.
     fn restart_stop(&mut self) {
-        let Some(part) = self.job.part_file.filter(|p| p.restart) else { return };
+        let Some(part) = self.job.part_file.filter(|p| p.restart.is_some()) else { return };
         let own = self.job.setups.iter().flat_map(|s| s.toolpaths);
         if own.chain(part.left_out).any(|tp| rotate_tolerance(tp).is_some()) {
             self.w.block(&["G69"]);

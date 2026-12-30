@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use serde_json::json;
 use solidcraft_engine::cmd::manufacture_nc_program::first_program;
-use solidcraft_engine::cmd::manufacture_try_files::{InFolder, next_name, short_name, try_letter};
+use solidcraft_engine::cmd::manufacture_try_files::{InFolder, by_hand, next_name, short_name, try_letter};
 use solidcraft_engine::doc::manufacture::model::Operation;
 use solidcraft_engine::doc::manufacture_program::NcProgram;
 
@@ -123,20 +123,35 @@ pub(crate) fn only_item(app: &mut SolveApp, ctx: &egui::Context, setup: &str, op
         tr!("ui.cam.nc.post_only_several", count = &operations.len().to_string()).to_string()
     };
     let name = if can { next_short(app, ctx, setup, Some(letter_of(app, setup, operations))) } else { String::new() };
-    let no_folder = || (!can_have_tries(app, setup)).then(|| tr!("ui.cam.nc.post_part_folder").to_string());
-    Item::action("cam:post_only", &label, "cam_program").on(can).key(&name).off_because(not_here(app, setup).or_else(no_folder))
+    Item::action("cam:post_only", &label, "cam_program").on(can).key(&name).off_because(not_here(app, setup).or_else(|| no_folder(app, setup)))
 }
 
 /// The item on a toolpath's menu that goes on from it with a part a stopped program left on the
-/// machine. None on the first one: that is the whole setup.
+/// machine. None on the first one, or with only lines typed by hand above it: that is the whole setup.
 pub(crate) fn from_item(app: &mut SolveApp, ctx: &egui::Context, setup: &str, operation: &str) -> Option<Item> {
     let from = from_here(app, setup, operation);
-    if from.is_empty() || from.len() == cutting(app, setup).count() {
+    if from.is_empty() || cutting(app, setup).filter(|o| !by_hand(o)).all(|o| from.contains(&o.id)) {
         return None;
     }
     let can = crate::manufacture_actions::can_post(app, setup) && can_have_tries(app, setup);
     let name = if can { next_short(app, ctx, setup, Some(letter_of(app, setup, &from))) } else { String::new() };
-    Some(Item::action("cam:post_from", tr!("ui.cam.nc.post_from"), "cam_program").on(can).key(&name).off_because(not_here(app, setup)))
+    Some(
+        Item::action("cam:post_from", tr!("ui.cam.nc.post_from"), "cam_program")
+            .on(can)
+            .key(&name)
+            .off_because(not_here(app, setup).or_else(|| part_by_part(app, setup)).or_else(|| no_folder(app, setup))),
+    )
+}
+
+/// Why a part of `setup` can't be posted by itself with nothing that says where its files go.
+fn no_folder(app: &SolveApp, setup: &str) -> Option<String> {
+    (!can_have_tries(app, setup)).then(|| tr!("ui.cam.nc.post_part_folder").to_string())
+}
+
+/// Why `setup` can't go on partway: stopped in one vise, the ones after it are still raw.
+fn part_by_part(app: &SolveApp, setup: &str) -> Option<String> {
+    let setup = app.session.doc.manufacture.setup(setup)?;
+    solidcraft_engine::cmd::manufacture_try_files::by_part(setup).then(|| tr!("ui.cam.nc.post_from_by_part").to_string())
 }
 
 /// `operation` and the toolpaths of `setup` below it, those that cut; none when it doesn't.

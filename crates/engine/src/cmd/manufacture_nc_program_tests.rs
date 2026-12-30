@@ -239,32 +239,155 @@ fn the_rest_of_a_setup_is_posted_as_a_try_that_says_what_runs_first() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// A posted setup of three toolpaths, stopped at the second one: its folder and the toolpaths.
+fn stopped_at_the_second(name: &str) -> (Session, String, [String; 3], std::path::PathBuf) {
+    let (mut s, setup, first) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, name);
+    let [second, third] = ["Finish", "Deburr"].map(|n| more(&mut s, &setup, n));
+    post(&mut s, &setup, None);
+    (s, setup, [first, second, third], gcode)
+}
+
+fn more(s: &mut Session, setup: &str, name: &str) -> String {
+    let p =
+        json!({"setup": setup, "tool": "em10", "name": name, "kind": face(), "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+}
+
+fn on_from(s: &mut Session, setup: &str, operations: &[String]) -> String {
+    let p = json!({"setup": setup, "operations": operations, "try_as": "T", "restart": true});
+    run(s, "cam.program.create", p)["program"].as_str().unwrap().to_string()
+}
+
 /// A run stopped partway goes on from a toolpath on: the file says where it starts and what is done,
 /// and asks for no program first, not even the one that was stopped.
 #[test]
 fn a_restart_says_what_is_done_and_runs_nothing_first() {
-    let (mut s, setup, op) = session_with_setup("OP50");
-    with_machine(&mut s, &setup);
-    let gcode = job_folder(&mut s, "nc-restart");
-    let p = json!({"setup": setup, "tool": "em10", "name": "Finish", "kind": face(), "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
-    let second = run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
-    let whole = run(&mut s, "cam.program.create", json!({"setup": setup}))["program"].as_str().unwrap().to_string();
-    let r = post(&mut s, &setup, Some(&whole));
-    let folder = std::path::PathBuf::from(r["folder"].as_str().unwrap());
-    let part = json!({"setup": setup, "operations": [second], "try_as": "T", "restart": true});
-    let id = run(&mut s, "cam.program.create", part)["program"].as_str().unwrap().to_string();
-    let r = post(&mut s, &setup, Some(&id));
-    let text = std::fs::read_to_string(folder.join(file_of(&r))).unwrap();
-    assert!(text.contains("(STARTS AT: FINISH)") && text.contains("(ALREADY DONE: ") && text.lines().any(|l| l == "M00"), "{text}");
-    assert!(!text.contains(" FIRST)"), "{text}");
+    let (mut s, setup, ops, gcode) = stopped_at_the_second("nc-restart");
+    let id = on_from(&mut s, &setup, &ops[1..]);
+    let text = |r: &Value| std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap();
+    let t = text(&post(&mut s, &setup, Some(&id)));
+    assert!(t.contains("(STARTS AT: FINISH)") && t.lines().any(|l| l == "M00"), "{t}");
+    assert!(t.contains("(ALREADY DONE: FACE 1)") && !t.contains(" FIRST)") && !t.contains("NOT IN HERE"), "{t}");
     let rows = program_rows(&s);
     let row = rows.iter().find(|r| r.id == id).unwrap();
     assert!(row.run_first.is_empty() && row.number == 5001, "{row:?}");
-    // What is on the machine was cut before this change.
-    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1234.0}));
+    // One put in above the start since is in no program: not cut, made or not.
+    let new = more(&mut s, &setup, "Slot");
+    run(&mut s, "cam.operation.move", json!({"operation": new, "setup": setup, "before": ops[1]}));
     let r = post(&mut s, &setup, Some(&id));
-    let said = r["alerts"].as_array().unwrap().iter().filter(|a| a.as_str().unwrap().contains("was cut by the old one")).count();
-    assert_eq!(said, 1, "{r}");
+    let t = text(&r);
+    assert!(t.contains("(ALREADY DONE: FACE 1)") && t.contains("(NOT IN HERE: SLOT)"), "{t}");
+    let (done, not_here) = super::super::manufacture_try_files::done_and_not(
+        &s.doc.manufacture,
+        s.doc.manufacture.nc_programs.iter().find(|p| p.id == id).unwrap(),
+        |_| false,
+    );
+    assert_eq!((done.join(","), not_here.join(",")), ("Face 1".into(), "Slot,Finish,Deburr".into()), "named without being made");
+    // One that stood after the stop is not cut because it was moved up.
+    run(&mut s, "cam.operation.update", json!({"operation": new, "suppressed": true}));
+    run(&mut s, "cam.operation.move", json!({"operation": ops[2], "setup": setup, "before": ops[1]}));
+    let id = on_from(&mut s, &setup, &ops[1..2]);
+    let t = text(&post(&mut s, &setup, Some(&id)));
+    assert!(t.contains("(ALREADY DONE: FACE 1)") && t.contains("(NOT IN HERE: DEBURR)"), "{t}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+/// What the run was stopped for is put right and posted from there on: that is no change of what is
+/// on the machine already. A change of what had cut it is.
+#[test]
+fn a_restart_is_red_only_when_what_is_cut_already_was_changed() {
+    type Edit<'a> = &'a dyn Fn(&mut Session, &str, &[String; 3]);
+    let said_from = |start: usize, name: &str, edit: Edit<'_>, words: &str| {
+        let (mut s, setup, ops, gcode) = stopped_at_the_second(name);
+        edit(&mut s, &setup, &ops);
+        let id = on_from(&mut s, &setup, &ops[start..]);
+        let r = post(&mut s, &setup, Some(&id));
+        let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+        r["alerts"].as_array().unwrap().iter().filter(|a| a.as_str().unwrap().contains(words)).count()
+    };
+    let said = |name: &str, edit: Edit<'_>, words: &str| said_from(1, name, edit, words);
+    let old = "was cut by the old one";
+    let feed = |i: usize| {
+        move |s: &mut Session, _: &str, ops: &[String; 3]| drop(run(s, "cam.operation.update", json!({"operation": ops[i], "cutting_feed": 1234.0})))
+    };
+    assert_eq!(said("nc-restart-none", &|_, _, _| (), old), 0);
+    assert_eq!(said("nc-restart-start", &feed(1), old), 0, "the toolpath it starts at");
+    assert_eq!(said("nc-restart-below", &feed(2), old), 0, "one below it");
+    assert_eq!(said("nc-restart-above", &feed(0), old), 1, "one that has cut");
+    // Another tool on the one it starts at, and that tool changed; then the tool both cut with.
+    let other_tool = |s: &mut Session, _: &str, ops: &[String; 3]| {
+        let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        let mut t = m.tools[0].clone();
+        (t.id, t.number) = ("em10-b".into(), 7);
+        m.tools.push(t);
+        run(s, "cam.operation.update", json!({"operation": ops[1], "tool": "em10-b"}));
+    };
+    assert_eq!(said("nc-restart-tool", &other_tool, old), 0);
+    let shorter = |s: &mut Session, _: &str, _: &[String; 3]| std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].number = 9;
+    assert_eq!(said("nc-restart-its-tool", &shorter, old), 1);
+    // One taken out or put in below; one that had cut taken out; one moved up over the start.
+    assert_eq!(said("nc-restart-less", &|s, _, ops| drop(run(s, "cam.operation.update", json!({"operation": ops[2], "suppressed": true}))), old), 0);
+    assert_eq!(said("nc-restart-more", &|s, setup, _| drop(more(s, setup, "Slot")), old), 0);
+    assert_eq!(
+        said_from(2, "nc-restart-out", &|s, _, ops| drop(run(s, "cam.operation.update", json!({"operation": ops[0], "suppressed": true}))), old),
+        1
+    );
+    // The zero and the stock are what all of it was cut by.
+    let zero = |s: &mut Session, _: &str, _: &[String; 3]| std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].wcs.origin[0] += 1.0;
+    assert_eq!(said("nc-restart-zero", &zero, old), 1);
+    // Posted by a version that kept one number for all of it: nobody can tell which it was.
+    let older = |s: &mut Session, setup: &str, ops: &[String; 3]| {
+        std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).nc_programs[0].last_post.as_mut().unwrap().from.clear();
+        feed(1)(s, setup, ops);
+    };
+    assert_eq!((said("nc-restart-older", &older, "couldn't tell whether what OP50 left"), said("nc-restart-older", &older, old)), (1, 0));
+}
+
+/// A file that can't go on with the part as it stands is refused, when it is made and when it is
+/// posted: the setup can be changed in between.
+#[test]
+fn a_restart_that_would_not_go_on_with_the_part_is_refused() {
+    use crate::cmd::manufacture_fixture_solids::tests::{plain, vise};
+    use solidcraft_doc::manufacture::model::{FixtureUse, Frame, RunOn, RunOrder, WorkOffset};
+    let (mut s, setup, ops, gcode) = stopped_at_the_second("nc-restart-refused");
+    let on = |ops: &[String], try_as: &str| json!({"setup": setup, "operations": ops, "try_as": try_as, "restart": true});
+    assert!(refused(&mut s, "cam.program.create", on(&ops[1..], "")).contains("give `try_as`"));
+    assert!(refused(&mut s, "cam.program.create", on(&ops, "T")).contains("every toolpath of the setup"));
+    let id = on_from(&mut s, &setup, &ops[1..]);
+    let holder = FixtureUse {
+        id: String::new(),
+        def: vise("0"),
+        config: plain(),
+        at: None,
+        offset: Some(WorkOffset::G54),
+        idle: false,
+        group: None,
+        joined: None,
+        piece: None,
+        jaws: None,
+    };
+    let mut second = holder.clone();
+    (second.id, second.offset) = ("vise-2".into(), Some(WorkOffset::Standard { number: 55 }));
+    second.at = Some(Frame { origin: [203.2, 0.0, 0.0], ..Frame::IDENTITY });
+    {
+        let su = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0];
+        su.workholding = vec![holder, second];
+        su.run_on = vec![RunOn { use_id: "vise-2".into(), offset_place: None }];
+        su.run_order = RunOrder::ByPart;
+        assert_eq!(su.runs().len(), 2, "{:?}", su.run_findings());
+    }
+    let raw = "the vises after the stop are still raw";
+    assert!(refused(&mut s, "cam.program.create", on(&ops[1..], "T")).contains(raw));
+    let posted = json!({"setup": setup, "program": id});
+    assert!(refused(&mut s, "cam.post", posted.clone()).contains(raw));
+    // Tool by tool each vise is as far as the others, but for the one toolpath it starts at.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].run_order = RunOrder::ByTool;
+    run(&mut s, "cam.post", posted.clone());
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].post = "mazak-smooth".into();
+    assert!(refused(&mut s, "cam.program.create", on(&ops[1..], "T")).contains("Only on the Haas machines"));
+    assert!(refused(&mut s, "cam.post", posted).contains("Only on the Haas machines"));
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 

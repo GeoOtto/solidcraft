@@ -4487,7 +4487,7 @@ fn part_of(s: &Setup, machine: &Machine, t: &[Tool], paths: &[Toolpath], run_fir
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
-        part_file: Some(crate::PartFile { run_first: &run_first, left_out, restart: false }),
+        part_file: Some(crate::PartFile { run_first: &run_first, left_out, restart: None }),
     };
     post_programs(&job).unwrap_or_default()
 }
@@ -4533,6 +4533,8 @@ fn a_restart_stops_before_its_first_tool_and_says_what_is_done() {
         let mut s = setup(54);
         s.operations = order.iter().map(|id| operation(id, Compensation::Wear)).collect();
         let first = ["SAMPLE_OP50".to_string()];
+        let (done, not_here) = (["Face A name".to_string()], ["Face C name".to_string()]);
+        let restart = restart.then_some(crate::Restart { done: &done, not_here: &not_here });
         let job = PostJob {
             program_number: 5001,
             comment: "SAMPLE_OP50T1".into(),
@@ -4560,7 +4562,10 @@ fn a_restart_stops_before_its_first_tool_and_says_what_is_done() {
         assert!(at(&text, says) < at(&text, "M00"), "{text}");
     }
     // What was stopped isn't run again, and nothing turns this setup.
-    assert!(!text.contains("RUN SAMPLE_OP50 FIRST") && !text.contains("G69") && text.matches("M00").count() == 1, "{text}");
+    assert!(
+        !text.contains("RUN SAMPLE_OP50 FIRST") && !text.contains("PRESS RESET") && !text.contains("G69") && text.matches("M00").count() == 1,
+        "{text}"
+    );
     // Up to Z home before the stop and again after it, then everything a tool needs, once more.
     let lines: Vec<&str> = text.lines().collect();
     let stop = at(&text, "M00");
@@ -4572,6 +4577,10 @@ fn a_restart_stops_before_its_first_tool_and_says_what_is_done() {
     let plain = post(&order, &paths, &left, false);
     let from_first_tool = |t: &str| t[t.find("(FACE B NAME)").unwrap()..].to_string();
     assert_eq!(from_first_tool(&text), from_first_tool(&plain));
+    // A setup with tilted toolpaths, cut already or not: the operator takes the tilt off.
+    let tilted = Toolpath { work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0])), ..face("Face A") };
+    let text = post(&order, &paths, &[tilted], true);
+    assert!(at(&text, "(PRESS RESET FIRST, THE TILT MAY STILL BE ON)") < at(&text, "(TOOL CLEAR OF THE PART BEFORE START)"), "{text}");
     // A setup turned by its measured angle: the turn a stopped program left on goes off before
     // anything moves, and the angle it left is asked for.
     let order = ["Probe angle", "Face A", "Face B"];

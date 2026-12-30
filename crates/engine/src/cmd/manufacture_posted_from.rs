@@ -16,7 +16,7 @@ use solidcraft_cam_sheet::naming;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{FixtureUse, Operation, Setup, Tool, Toolpath};
-use solidcraft_doc::manufacture_program::{LastPost, PostedFrom};
+use solidcraft_doc::manufacture_program::{LastPost, NcProgram, PostedFrom};
 
 use super::manufacture_fixture_files::{Stamps, models_of, stamps_now};
 use super::manufacture_shape_print::{moves_print, shape_print, text_print};
@@ -353,7 +353,7 @@ fn not_told(last: &[PostedFrom], now: &[PostedFrom]) -> bool {
 /// What of `last` is not as it was, for its setup as it is `now`. The moves are only held against
 /// each other where the toolpath is made: with all it is made from the same it comes out the same.
 /// Files nothing can be said of are not among them ([`not_told`]).
-fn changed(s: &Session, setup: &Setup, last: &LastPost, now: &[PostedFrom]) -> Vec<Since> {
+fn differs(last: &LastPost, now: &[PostedFrom]) -> Vec<PostedFrom> {
     let its = |list: &[PostedFrom], p: &PostedFrom| list.iter().find(|n| n.what == p.what && n.id == p.id).map(|n| n.print.clone());
     let as_was = |p: &&PostedFrom| match its(now, p) {
         // A fixture that came or went, files and all, is told by itself.
@@ -362,8 +362,12 @@ fn changed(s: &Session, setup: &Setup, last: &LastPost, now: &[PostedFrom]) -> V
         Some(print) => !print.is_empty() && print == p.print,
     };
     let new = |p: &&PostedFrom| p.what != what::MOVES && !is_of_files(p) && its(&last.from, p).is_none();
-    let other = last.from.iter().filter(|p| !as_was(p)).chain(now.iter().filter(new));
-    let mut out: Vec<Since> = other.map(|p| said(s, setup, p)).collect();
+    last.from.iter().filter(|p| !as_was(p)).chain(now.iter().filter(new)).cloned().collect()
+}
+
+/// What [`differs`] found, as it is said.
+fn since(s: &Session, setup: &Setup, other: &[PostedFrom]) -> Vec<Since> {
+    let mut out: Vec<Since> = other.iter().map(|p| said(s, setup, p)).collect();
     out.sort();
     out.dedup();
     // A toolpath that came or went is in the list of them already.
@@ -401,9 +405,44 @@ fn said(s: &Session, setup: &Setup, p: &PostedFrom) -> Since {
     }
 }
 
+impl Told {
+    /// Whether what `posted` left on the machine was cut by something else than the design has now,
+    /// for `restart`, which goes on with that part: a change of the toolpath it starts at or of one
+    /// below it (what the program was stopped for, as a rule) is none of what was cut.
+    pub(super) fn changed_above(&self, m: &Manufacture, posted: &NcProgram, restart: &NcProgram) -> bool {
+        let Some(setup) = m.setup(&posted.setup) else { return true };
+        let live: Vec<&Operation> = setup.operations.iter().filter(|o| !o.suppressed).collect();
+        let start = live.iter().position(|o| restart.takes(&o.id)).unwrap_or(live.len());
+        let (above, below) = live.split_at(start);
+        let was: &[String] = posted.last_post.as_ref().map_or(&[], |l| &l.toolpaths);
+        // What it had cut when it came to the first of those cut now.
+        let cut: Vec<&str> = was.iter().map(String::as_str).take_while(|id| !below.iter().any(|o| o.id == *id)).collect();
+        // One made since is not on the part: it is told as not cut yet.
+        let still: Vec<&str> = above.iter().map(|o| o.id.as_str()).filter(|id| was.iter().any(|w| w == id)).collect();
+        let is_above = |id: &str| cut.contains(&id) || still.contains(&id);
+        let outright = |id: &String| setup.part_bodies.contains(id) || setup.stock.bodies().contains(id);
+        let had = |p: &PostedFrom| posted.last_post.iter().flat_map(|l| &l.from).any(|f| f.what == p.what && f.id == p.id);
+        let below_changed = self.differs.iter().any(|p| p.what == what::TOOLPATH && !is_above(&p.id));
+        self.differs.iter().any(|p| match p.what.as_str() {
+            what::TOOLPATH | what::MOVES | what::SKETCH | what::EARLIER => is_above(&p.id),
+            what::FIXES => p.id.is_empty() || is_above(&p.id),
+            what::ORDER => was.is_empty() || cut != still,
+            what::TOOL => above.iter().any(|o| o.tool == p.id && is_above(&o.id)),
+            // One number for the picks of all of them. What a toolpath above picked shows in its
+            // moves too, or it is told as not generated.
+            what::PICKS => !below_changed,
+            // One that came in with a toolpath below; one the setup itself names is the part.
+            what::BODY => outright(&p.id) || had(p),
+            _ => true,
+        })
+    }
+}
+
 /// What a look found of one posted program.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Told {
+    /// The things it was made from that are not as they were.
+    differs: Vec<PostedFrom>,
     /// What was changed since; nothing, where it is as posted.
     pub(super) since: Vec<Since>,
     /// A fixture's file could not be read, now or when it was posted: whether that was changed
@@ -496,7 +535,8 @@ impl Look {
             let mut setup = s.doc.manufacture.setup(&p.setup)?.clone();
             super::manufacture_nc_program::as_posted("cam.program", s, &mut setup, &p.id).ok()?;
             let now = reads(s, &self.st, &setup, &self.made);
-            Some((p.id.clone(), Told { since: changed(s, &setup, last, &now), files_away: not_told(&last.from, &now) }))
+            let differs = differs(last, &now);
+            Some((p.id.clone(), Told { since: since(s, &setup, &differs), differs, files_away: not_told(&last.from, &now) }))
         });
         LookDone(Looked { session: s.uid, found: Arc::new(found.collect()), of: self.of })
     }

@@ -126,6 +126,9 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         proven_to: r.proven_to,
     };
     fill(CMD, s, &mut program, typed)?;
+    if let Some(why) = super::manufacture_try_files::no_restart(&s.doc.manufacture, &program) {
+        return Err(bad(CMD, format!("`restart`: {why}")));
+    }
     let id = add(CMD, s, program)?;
     Ok(json!({ "program": id }))
 }
@@ -141,7 +144,7 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     let its = || setup.operations.iter().filter(|o| from.takes(&o.id));
     let try_as = from.try_as.or_else(|| Some(super::manufacture_try_files::try_letter(its())));
     let operations = Some(its().map(|o| o.id.clone()).collect());
-    let next = NcProgram { try_as, operations, name: None, number: None, last_post: None, ..from.clone() };
+    let next = NcProgram { try_as, operations, restart: false, name: None, number: None, last_post: None, ..from.clone() };
     let id = add(CMD, s, next)?;
     Ok(json!({ "program": id }))
 }
@@ -322,7 +325,11 @@ pub(super) fn part_alerts(s: &Session, part: &NcProgram) -> Vec<String> {
     super::manufacture_try_files::red_lines(
         &s.doc.manufacture,
         part,
-        |p| state(s, p, &now, found.as_deref()).0 == ProgramState::Changed,
+        |p| {
+            let its = found.as_deref().and_then(|f| f.iter().find(|(id, _)| *id == p.id)).filter(|_| part.restart);
+            state(s, p, &now, found.as_deref()).0 == ProgramState::Changed
+                && its.is_none_or(|(_, told)| told.changed_above(&s.doc.manufacture, p, part))
+        },
         |id| now.contains_key(id),
     )
 }

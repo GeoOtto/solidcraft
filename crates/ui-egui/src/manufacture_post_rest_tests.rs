@@ -247,9 +247,18 @@ fn a_stopped_part_goes_on_from_the_toolpath_picked() {
     let (mut h, setup) = in_a_jobs_folder();
     let ops = ops(&h);
     let ctx = h.ctx.clone();
-    // From the first one it is the whole setup, which has its own way.
+    let machine = h.dir.join("CNC");
+    std::fs::create_dir_all(&machine).unwrap();
+    h.app.preferences.cam_machine_folders.insert("haas-vf-2ss".into(), machine.to_string_lossy().into_owned());
+    // From the first one it is the whole setup, which has its own way; a line typed by hand above
+    // it cuts nothing.
     assert!(from_item(&mut h.app, &ctx, &setup, &ops[0]).is_none());
-    assert!(from_item(&mut h.app, &ctx, &setup, &ops[1]).is_some());
+    assert!(from_item(&mut h.app, &ctx, &setup, &ops[1]).unwrap().enabled);
+    let kept = h.app.session.doc.manufacture.setups[0].operations[0].kind.clone();
+    let first = |h: &mut Harness, kind| std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).setups[0].operations[0].kind = kind;
+    first(&mut h, serde_json::from_value(json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "check"})).unwrap());
+    assert!(from_item(&mut h.app, &ctx, &setup, &ops[1]).is_none());
+    first(&mut h, kept);
     assert!(post(&mut h.app, &setup, &Part::From(ops[1].clone())).is_none());
     let made = programs(&h)[0].clone();
     assert!(made.restart && made.operations.as_deref() == Some(&ops[1..]) && made.try_as.is_some(), "{made:?}");
@@ -260,4 +269,39 @@ fn a_stopped_part_goes_on_from_the_toolpath_picked() {
     assert_eq!(save(&mut h.app, &setup, &Part::From(ops[1].clone())).unwrap(), made.id);
     let alone = save(&mut h.app, &setup, &Part::Only(ops[1..].to_vec())).unwrap();
     assert!(alone != made.id && !programs(&h).iter().find(|p| p.id == alone).unwrap().restart);
+}
+
+/// A setup that finishes one vise before the next can't be gone on with: the menu says why.
+#[test]
+fn a_setup_cut_vise_by_vise_says_why_it_cant_go_on_partway() {
+    use solidcraft_engine::doc::manufacture::model::{Frame, RunOn, RunOrder, WorkOffset};
+    let (mut h, setup) = in_a_jobs_folder();
+    let from = ops(&h)[1].clone();
+    let ctx = h.ctx.clone();
+    let root = h.dir.join("vises");
+    std::fs::create_dir_all(&root).unwrap();
+    crate::manufacture_workholding::tests::library_with_a_vise(&root);
+    h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
+    let mut f = crate::manufacture_workholding::WorkholdingFields::default();
+    crate::manufacture_workholding::refresh(&mut h.app, &mut f);
+    f.uses.push(crate::manufacture_workholding::fresh_use(&h.app.session.doc, &f.library[0].clone(), &f));
+    let held = crate::manufacture_workholding::workholding_param(&h.app.session.doc, &f).unwrap().unwrap();
+    h.app.run("cam.setup.update", serde_json::json!({"setup": setup, "workholding": held})).unwrap();
+    let mut first = h.app.session.doc.manufacture.setups[0].workholding[0].clone();
+    first.offset = Some(WorkOffset::G54);
+    let mut second = first.clone();
+    (second.id, second.offset) = ("vise-2".into(), Some(WorkOffset::Standard { number: 55 }));
+    second.at = Some(Frame { origin: [200.0, 0.0, -80.0], ..Frame::IDENTITY });
+    let order = |h: &mut Harness, order: RunOrder| {
+        let su = &mut std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).setups[0];
+        su.workholding = vec![first.clone(), second.clone()];
+        su.run_on = vec![RunOn { use_id: "vise-2".into(), offset_place: None }];
+        su.run_order = order;
+        assert_eq!(su.runs().len(), 2, "{:?}", su.run_findings());
+    };
+    order(&mut h, RunOrder::ByPart);
+    let item = from_item(&mut h.app, &ctx, &setup, &from).unwrap();
+    assert!(!item.enabled && item.tip.as_deref() == Some(&*tr!("ui.cam.nc.post_from_by_part")), "{:?}", item.tip);
+    order(&mut h, RunOrder::ByTool);
+    assert!(from_item(&mut h.app, &ctx, &setup, &from).unwrap().enabled);
 }

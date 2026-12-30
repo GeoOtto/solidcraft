@@ -1681,6 +1681,9 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let mut setup = the_setup(CMD, s, &r.setup)?;
     let it_had: Vec<String> = setup.operations.iter().map(|o| o.id.clone()).collect();
     let saved = r.program.as_deref().map(|id| super::manufacture_nc_program::as_posted(CMD, s, &mut setup, id)).transpose()?;
+    if let Some(why) = saved.as_ref().and_then(|p| super::manufacture_try_files::no_restart(&s.doc.manufacture, p)) {
+        return Err(bad(CMD, why));
+    }
     if let Some(machine) = &r.machine {
         if !s.doc.manufacture.machines.iter().any(|m| m.id == *machine) {
             return Err(bad(CMD, format!("`machine`: no machine {machine:?} in the program")));
@@ -1800,8 +1803,11 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
     let rest = saved.as_ref().filter(|_| !holds_all(s, &setup)).map(|p| super::manufacture_try_files::rest_of(s, p));
-    let part_file =
-        rest.as_ref().map(|(run_first, left_out)| cam_post::PartFile { run_first, left_out, restart: saved.as_ref().is_some_and(|p| p.restart) });
+    let on = saved.as_ref().filter(|p| p.restart).map(|p| {
+        super::manufacture_try_files::done_and_not(&s.doc.manufacture, p, |id| toolpaths.iter().any(|t| t.operation == id && !t.moves.is_empty()))
+    });
+    let restart = on.as_ref().map(|(done, not_here)| cam_post::Restart { done, not_here });
+    let part_file = rest.as_ref().map(|(run_first, left_out)| cam_post::PartFile { run_first, left_out, restart });
     // What it leaves out is judged by where it stands in the whole setup.
     let whole = Setup { operations: part_file.and(s.doc.manufacture.setup(&setup.id)).unwrap_or(&setup).operations.clone(), ..setup.clone() };
     let (mut programs, refused) =

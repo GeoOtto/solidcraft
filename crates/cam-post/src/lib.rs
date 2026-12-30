@@ -66,9 +66,19 @@ pub struct PartFile<'a> {
     pub run_first: &'a [String],
     /// The setup's toolpaths that aren't in it and stand above its last one, in the setup's order.
     pub left_out: &'a [Toolpath],
-    /// It goes on with a part a stopped program left on the machine: from its first toolpath to the
-    /// setup's end, with nothing run before it. It starts with a stop.
-    pub restart: bool,
+    /// Set when it goes on with a part a stopped program left on the machine: from its first toolpath
+    /// to the setup's end, with nothing run before it. It starts with a stop.
+    pub restart: Option<Restart<'a>>,
+}
+
+/// What a program that goes on with a stopped part says of the setup's toolpaths that aren't in it,
+/// by name. Whether one was cut only the design knows, so it is told here.
+#[derive(Clone, Copy, Debug)]
+pub struct Restart<'a> {
+    /// Posted before, ahead of the one it starts at.
+    pub done: &'a [String],
+    /// Not cut by any program posted so far, or not known to be.
+    pub not_here: &'a [String],
 }
 
 /// The lines at the top of a part file: what has to run before it, and any lines typed by hand
@@ -78,23 +88,20 @@ pub(crate) fn part_file_lines(job: &PostJob<'_>) -> Vec<String> {
     let typed =
         part.left_out.iter().filter(|tp| tp.moves.iter().any(|m| matches!(&m.kind, MoveKind::Manual { action: ManualAction::PassThrough { .. } })));
     let mut out = Vec::new();
-    if part.restart {
-        let name = |tp: &Toolpath| op_name(&job.setups, &tp.operation).to_string();
-        let place = |tp: &Toolpath| job.setups.iter().find_map(|s| s.setup.operations.iter().position(|o| o.id == tp.operation));
-        let start = job.setups.iter().flat_map(|s| s.toolpaths).find(|tp| !tp.moves.is_empty());
-        out.extend(start.map(|tp| format!("STARTS AT: {}", name(tp))));
-        // One taken out of it further down is not cut yet.
-        let (done, not_here): (Vec<&Toolpath>, Vec<&Toolpath>) = part
-            .left_out
-            .iter()
-            .filter(|tp| tp.moves.iter().any(|m| !matches!(m.kind, MoveKind::Manual { .. })))
-            .partition(|tp| place(tp) <= start.and_then(place));
-        for (says, which) in [("ALREADY DONE", done), ("NOT IN HERE", not_here)] {
+    if let Some(restart) = part.restart {
+        let own = || job.setups.iter().flat_map(|s| s.toolpaths);
+        let start = own().find(|tp| !tp.moves.is_empty());
+        out.extend(start.map(|tp| format!("STARTS AT: {}", op_name(&job.setups, &tp.operation))));
+        for (says, which) in [("ALREADY DONE", restart.done), ("NOT IN HERE", restart.not_here)] {
             if !which.is_empty() {
-                out.push(format!("{says}: {}", which.into_iter().map(name).collect::<Vec<_>>().join(", ")));
+                out.push(format!("{says}: {}", which.join(", ")));
             }
         }
         out.push("SAME PART, NOT MOVED SINCE".into());
+        // No maker's page says what a `G255` does with no `G254` on, so none is written.
+        if own().chain(part.left_out).any(|tp| tp.work_plane.is_some()) {
+            out.push("PRESS RESET FIRST, THE TILT MAY STILL BE ON".into());
+        }
         out.push("TOOL CLEAR OF THE PART BEFORE START".into());
         out.push("A TOOL CHANGED SINCE NEEDS ITS LENGTH AND DIAMETER SET".into());
     } else {

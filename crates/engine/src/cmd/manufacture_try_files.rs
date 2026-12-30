@@ -7,9 +7,9 @@ use std::path::Path;
 use solidcraft_cam_sheet::tries::{self, PostAs};
 use solidcraft_cam_sheet::{filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
-use solidcraft_doc::manufacture_program::NcProgram;
+use solidcraft_doc::manufacture_program::{LastPost, NcProgram};
 
-use model::{AngleUse, Operation, Passes, Setup, Strategy, Toolpath};
+use model::{AngleUse, Operation, Passes, RunOrder, Setup, Strategy, Toolpath};
 
 use crate::{Result, Session};
 
@@ -172,6 +172,64 @@ pub fn before(m: &Manufacture, program: &NcProgram) -> Before {
     out
 }
 
+/// Why `program`, which goes on with a part a stopped one left on the machine, can't be posted as
+/// its setup is now; the reason the window's menu gives too.
+pub fn no_restart(m: &Manufacture, program: &NcProgram) -> Option<String> {
+    let setup = m.setup(&program.setup).filter(|_| program.restart)?;
+    let machine = program.machine.clone().or_else(|| setup.machine.clone());
+    let mut cutting = setup.operations.iter().filter(|o| !o.suppressed && !by_hand(o));
+    if program.try_as.is_none() {
+        Some("a program that goes on with a stopped part is a try: give `try_as`".into())
+    } else if super::manufacture_output::program_ext(m, &Setup { machine, ..setup.clone() }) == "eia" {
+        Some("Only on the Haas machines for now. Post Whole Setup works on the Mazak.".into())
+    } else if by_part(setup) {
+        Some(NOT_BY_PART.into())
+    } else if cutting.all(|o| program.takes(&o.id)) {
+        Some("it has every toolpath of the setup, so it starts at the first one: post the whole setup".into())
+    } else {
+        None
+    }
+}
+
+/// Lines typed by hand, which cut nothing the program knows of.
+pub fn by_hand(op: &Operation) -> bool {
+    matches!(op.kind.strategy(), Some(Strategy::ManualNc(_)))
+}
+
+/// Whether `setup` finishes one of several parts before the next. Stopped in the second vise, the
+/// third is still raw stock, and a file from a later toolpath on would cut that one too.
+pub fn by_part(setup: &Setup) -> bool {
+    setup.run_order == RunOrder::ByPart && setup.runs().len() > 1
+}
+
+const NOT_BY_PART: &str =
+    "The setup finishes one vise before the next, so the vises after the stop are still raw. Untick those vises in the setup first.";
+
+/// The toolpaths of its setup that aren't in `program`, one that goes on with a stopped part, by
+/// name: those a posted program had before the first one it starts at, and the others, with its own
+/// that aren't `made`. Lines typed by hand are told apart from both.
+pub(super) fn done_and_not(m: &Manufacture, program: &NcProgram, made: impl Fn(&str) -> bool) -> (Vec<String>, Vec<String>) {
+    let live: Vec<&Operation> = m.setup(&program.setup).into_iter().flat_map(|s| &s.operations).filter(|o| !o.suppressed).collect();
+    let start = live.iter().position(|o| program.takes(&o.id)).unwrap_or(live.len());
+    let below = |id: &String| live.iter().skip(start).any(|o| o.id == *id);
+    let mut posted: Vec<&LastPost> =
+        m.nc_programs.iter().filter(|p| p.setup == program.setup && p.id != program.id).filter_map(|p| p.last_post.as_ref()).collect();
+    posted.sort_by_key(|l| l.at.as_str());
+    let was_cut = |i: usize, id: &str| {
+        // One moved up since the program was posted stood after the stop in it.
+        let last = posted.iter().rev().find(|l| l.toolpaths.iter().any(|t| t == id));
+        i < start && last.is_some_and(|l| l.toolpaths.iter().take_while(|t| !below(t)).any(|t| t == id))
+    };
+    let (mut done, mut not_here) = (Vec::new(), Vec::new());
+    for (i, o) in live.iter().enumerate().filter(|(_, o)| !by_hand(o)) {
+        if program.takes(&o.id) && made(&o.id) {
+            continue;
+        }
+        if was_cut(i, &o.id) { done.push(o.name.clone()) } else { not_here.push(o.name.clone()) }
+    }
+    (done, not_here)
+}
+
 /// What a post of `program` has to know of the rest of its setup: the programs to run before it, and
 /// the made toolpaths above its last one that aren't in it, in the setup's order.
 pub(super) fn rest_of(s: &Session, program: &NcProgram) -> (Vec<String>, Vec<Toolpath>) {
@@ -202,9 +260,14 @@ pub(super) fn red_lines(m: &Manufacture, program: &NcProgram, changed: impl Fn(&
     let name = |id: &String| m.setup(&program.setup).and_then(|s| s.operations.iter().find(|o| o.id == *id)).map_or(id.clone(), |o| o.name.clone());
     let mut out = Vec::new();
     for p in &b.programs {
-        if m.nc_programs.iter().any(|x| x.id == p.id && changed(x)) {
+        if let Some(x) = m.nc_programs.iter().find(|x| x.id == p.id).filter(|x| changed(x)) {
             let file = p.short();
-            out.push(if program.restart {
+            let by_one_number = x.last_post.as_ref().is_some_and(|l| l.from.is_empty());
+            out.push(if program.restart && by_one_number {
+                format!(
+                    "couldn't tell whether what {file} left on the machine is still right: the job was changed since, and {file} was posted by an older version, which didn't keep what"
+                )
+            } else if program.restart {
                 format!(
                     "{file} was changed after it was posted: what is on the machine was cut by the old one, and this program counts on the new cut"
                 )
