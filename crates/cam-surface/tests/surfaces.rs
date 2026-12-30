@@ -945,7 +945,9 @@ fn parallel_reports_progress_and_stops_at_the_next_pass_once_cancelled() {
             flag.store(true, Ordering::Relaxed);
         }
     };
-    let r = parallel::parallel(&part, &ball(10.0), &square, &set, Stop::on(&flag).with_progress(&cancel));
+    // Four at once at most: a computer with a core for each of the 15 passes starts them all before
+    // the first word of progress, and none is left to cancel.
+    let r = solidcraft_cam_par::with_threads(4, || parallel::parallel(&part, &ball(10.0), &square, &set, Stop::on(&flag).with_progress(&cancel)));
     assert!(matches!(r, Err(SurfaceError::Cancelled)), "{r:?}");
     assert_eq!(*after.borrow(), 0, "a pass started after Cancel");
 }
