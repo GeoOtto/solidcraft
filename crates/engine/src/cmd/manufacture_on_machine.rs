@@ -44,6 +44,11 @@ pub(crate) fn as_it_stands(s: &Session, setup: &model::Setup) -> (model::Setup, 
 /// dropped when it can't be; a fixture that is gone takes it without a word. A typed place was
 /// read on `was`, and says nothing of another machine (Verify Vera).
 fn work_out(s: &Session, setup: &mut model::Setup, was: Option<&str>) -> Option<String> {
+    // Worked out again below, with the holding vise's.
+    let from_table = |p: &model::OffsetPlace| matches!(p.from, model::OffsetFrom::Fixture { .. });
+    for run in &mut setup.run_on {
+        run.offset_place = run.offset_place.take().filter(|p| !from_table(p));
+    }
     let place = setup.offset_place.take()?;
     let model::OffsetFrom::Fixture { use_id, mount } = place.from.clone() else {
         if was.is_some() && was != setup.machine.as_deref() {
@@ -64,7 +69,7 @@ fn work_out(s: &Session, setup: &mut model::Setup, was: Option<&str>) -> Option<
         Err(EngineError::BadParams { msg, .. }) => return Some(format!("the stock can't be measured: {msg}")),
         Err(e) => return Some(format!("the stock can't be measured: {e}")),
     };
-    let placed = match solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, around) {
+    let placed = match solidcraft_cam_fixture::place_setup(setup, around) {
         Ok(p) => p,
         Err(e) => return Some(e.0),
     };
@@ -74,6 +79,12 @@ fn work_out(s: &Session, setup: &mut model::Setup, was: Option<&str>) -> Option<
     let place = model::OffsetPlace { at, from: model::OffsetFrom::Fixture { use_id, mount } };
     let problem = place.problem();
     if problem.is_none() {
+        // Every other vise the setup runs in stands on the same table: its offset is as far off
+        // as its copy of the part.
+        for run in setup.run_on.iter_mut().filter(|r| r.offset_place.is_none()) {
+            let motion = placed.runs.iter().find(|r| r.fixture == run.use_id).map(|r| r.motion.origin);
+            run.offset_place = motion.and_then(|d| place.moved(d).ok());
+        }
         setup.offset_place = Some(place);
     }
     problem

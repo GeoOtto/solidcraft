@@ -97,7 +97,7 @@ fn an_edit_sends_the_workholding_only_when_it_changed() {
 }
 
 /// A vise of three boxes exported to STEP in `dir`, added to the library there as its default.
-fn library_with_a_vise(dir: &std::path::Path) {
+pub(crate) fn library_with_a_vise(dir: &std::path::Path) {
     let mut s = solidcraft_engine::Session::default();
     for (name, corner, size) in
         [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]

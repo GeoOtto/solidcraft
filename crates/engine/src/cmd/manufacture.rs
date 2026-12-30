@@ -983,6 +983,8 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
         zero_from: None,
         made_by: None,
         offset_place: offset_place(cmd, r.offset_place.as_ref())?.flatten(),
+        run_on: Vec::new(),
+        run_order: Default::default(),
         stock,
         stock_rule,
         fixture_bodies,
@@ -1003,7 +1005,9 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
     // A new setup runs in the work offset of the vise holding its stock, when it has one.
     let was = setup.follow_holding_offset();
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, None)?;
+    run_in(cmd, &mut setup, r.run_on.as_deref(), r.run_order)?;
     super::manufacture_on_machine::settle(s, &mut setup, None);
+    mfg::refresh_run_findings(&mut setup);
     Ok((setup, was))
 }
 
@@ -1229,6 +1233,7 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
         None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(cmd, e))?,
     }
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, Some(&before.wcs))?;
+    run_in(cmd, &mut setup, r.run_on.as_deref(), r.run_order)?;
     // A typed place is for the zero this call leaves, so it goes in after any zero move.
     match offset_place(cmd, r.offset_place.as_ref())? {
         Some(place) => {
@@ -1241,7 +1246,38 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
         setup.fixture_avoid = avoid;
     }
     setup.clear_settled_findings();
+    // The vises it also runs in, checked against the workholding as it now is (Verify Vera, #616):
+    // one turned or set up another way is left out of the runs and named, never refused.
+    mfg::refresh_run_findings(&mut setup);
     Ok((i, setup, was))
+}
+
+/// The other vises `setup` cuts the same part in, and their order; left out, each stays. They are
+/// set up as the vise holding the stock now is. One the setup does not have is refused; one that
+/// can't hold the part so is left out of the runs and named (`refresh_run_findings`).
+fn run_in(cmd: &str, setup: &mut Setup, on: Option<&[String]>, order: Option<model::RunOrder>) -> Result<()> {
+    if let Some(ids) = on {
+        let mut runs: Vec<model::RunOn> = Vec::new();
+        for id in ids {
+            if !setup.workholding.iter().any(|u| u.use_id() == id) {
+                return Err(bad(cmd, format!("`run_on`: the setup has no vise {id:?}")));
+            }
+            if runs.iter().any(|r| &r.use_id == id) {
+                continue;
+            }
+            let kept = setup.run_on.iter().find(|r| &r.use_id == id).and_then(|r| r.offset_place.clone());
+            runs.push(model::RunOn { use_id: id.clone(), offset_place: kept });
+        }
+        // The one holding the stock always runs.
+        let holder = model::holding_use(&setup.workholding).map(|u| u.use_id().to_string());
+        runs.retain(|r| Some(&r.use_id) != holder.as_ref());
+        setup.run_on = runs;
+    }
+    if let Some(order) = order {
+        setup.run_order = order;
+    }
+    setup.hold_alike();
+    Ok(())
 }
 
 /// The work offset place `p` asks for: `None` when left out, `Some(None)` to clear it, else a

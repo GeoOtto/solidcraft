@@ -448,6 +448,7 @@ fn v_jaws_on_a_bar_and_a_pin_in_a_tube_are_not_in_the_stock() {
             unchecked: Vec::new(),
             as_drawn: Vec::new(),
             fitted: Vec::new(),
+            copies: Vec::new(),
         };
         !stock_inside(&setup(stock, vise(&hash), plain()), &solids, &[], &|| false).is_empty()
     };
@@ -473,6 +474,7 @@ fn a_look_at_the_stock_stopped_in_its_last_body_is_not_kept() {
         unchecked: Vec::new(),
         as_drawn: Vec::new(),
         fitted: Vec::new(),
+        copies: Vec::new(),
     };
     // No other test has this bar, so nothing of it is kept from one.
     let bar = Stock::Cylinder { center: [0.0; 3], radius: 23.5, z_min: -30.0, z_max: 0.0 };

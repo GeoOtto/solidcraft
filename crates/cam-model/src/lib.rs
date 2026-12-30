@@ -59,7 +59,10 @@ pub use probe::{
     AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, DEFAULT_CORRECTION_LIMIT, DEFAULT_SIZE_TOLERANCE, MAX_PROBE_PICKS, Probe, ProbeAxis,
     ProbeCycle, ProbeKind, ProbeLeftOut, ProbePrint, ProbeUpdate, angle_probe_not_first,
 };
-pub use setup::{FixtureLink, OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock, StockChange, StockRule, TypedStock, Wcs, WorkOffset};
+pub use setup::{
+    FixtureLink, OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, PostLeftOut, Run, RunOn, RunOrder, SawCut, Setup, Stock, StockChange, StockRule,
+    TypedStock, Visit, Wcs, WorkOffset, post_slot, run_visits,
+};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
 pub use toolpath::{
     CompSide, CompSpan, Coolant, Finding, FindingKind, JAWS_IN_DOUBT, LIBRARY_GONE, LIBRARY_NEWER, LOCKED_WHY, LeftOutChar, Move, MoveKind, MoveRole, STOCK_STANDS_IN, ShownMove, TOO_LONG, Toolpath,

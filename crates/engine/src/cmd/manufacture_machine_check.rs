@@ -14,7 +14,7 @@ use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sheet::SheetUnits;
 use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, PostedReport, TimeOptions, check_posted, program_time, tool_lengths};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{AxisKind, FindingKind, Machine, NcMotion, NcTime, OffsetFrom, Setup, TOO_LONG, WorkOffset};
+use solidcraft_doc::manufacture::model::{AxisKind, FindingKind, Machine, NcMotion, NcTime, OffsetFrom, OffsetPlace, Setup, TOO_LONG, WorkOffset};
 
 use super::manufacture_output::length_words;
 
@@ -89,36 +89,51 @@ pub(crate) fn check_programs(
         out.unchecked.push(format!("the program was not checked on the {}: only Haas programs are read back so far", machine.name));
         return out;
     }
-    // Where the setup's offset sits on the machine, when typed (#433): the whole program is then
-    // checked on the machine; else each offset's window.
-    let offsets = setup.offset_place.as_ref().map(|p| vec![(setup.wcs.offset, p.at)]);
+    // Where each offset the program runs in sits on the machine, when known (#433): the setup's
+    // own, and in a setup cut in several vises each vise's (`RunOn::offset_place`). With every one
+    // known the whole program is checked on the machine, each part in its own offset; else each
+    // offset's window.
+    let placed = placed_offsets(setup);
+    let known: Vec<_> = placed.iter().filter_map(|(o, p)| p.map(|p| (*o, p))).collect();
+    let offsets = (known.len() == placed.len()).then(|| known.iter().map(|(o, p)| (*o, p.at)).collect::<Vec<_>>());
     // A place worked out from a table nobody measured proves nothing: the ranges to probe the
-    // offset in are given as well, and it is said in red (Verify Vera).
-    let nominal = setup.offset_place.as_ref().is_some_and(|p| matches!(p.from, OffsetFrom::Fixture { .. }))
+    // offset in are given as well, and it is said in red.
+    let from_table = |p: &OffsetPlace| matches!(p.from, OffsetFrom::Fixture { .. });
+    let nominal = offsets.is_some()
+        && known.iter().any(|(_, p)| from_table(p))
         && super::manufacture_on_machine::table(m, &machine.id).is_some_and(|t| !t.measured);
     if nominal {
+        let names: Vec<String> = known.iter().filter(|(_, p)| from_table(p)).map(|(o, _)| offset_name(*o)).collect();
         out.unchecked.push(format!(
             "travel on the {} was checked with the maker's numbers for where its table is, not measured on this machine: probe {} inside the ranges given",
             machine.name,
-            offset_name(setup.wcs.offset)
+            names.join(", ")
         ));
     }
     let places = if nominal { vec![offsets.clone(), None] } else { vec![offsets.clone()] };
-    // Say where the check put the offset (Verify Vera, #445).
-    if let Some(p) = &setup.offset_place {
-        out.notes.push(format!(
-            "Checked on the machine with {} at X {}, Y {}, Z {} ({}): the check holds only if the offset is set there",
-            offset_name(setup.wcs.offset),
-            length_words(p.at[0], units),
-            length_words(p.at[1], units),
-            length_words(p.at[2], units),
-            match &p.from {
-                OffsetFrom::Typed => "typed in the setup".to_string(),
-                OffsetFrom::Fixture { use_id, .. } => {
-                    let name = setup.workholding.iter().find(|u| u.use_id() == use_id).map_or(use_id.as_str(), |u| u.def.name.as_str());
-                    format!("worked out from where {name} is set on the table")
+    // Say where the check put each offset.
+    if offsets.is_some() {
+        for (o, p) in &known {
+            out.notes.push(format!(
+                "Checked on the machine with {} at X {}, Y {}, Z {} ({}): the check holds only if the offset is set there",
+                offset_name(*o),
+                length_words(p.at[0], units),
+                length_words(p.at[1], units),
+                length_words(p.at[2], units),
+                match &p.from {
+                    OffsetFrom::Typed => "typed in the setup".to_string(),
+                    OffsetFrom::Fixture { use_id, .. } => {
+                        let name = setup.workholding.iter().find(|u| u.use_id() == use_id).map_or(use_id.as_str(), |u| u.def.name.as_str());
+                        format!("worked out from where {name} is set on the table")
+                    }
                 }
-            }
+            ));
+        }
+    } else if !known.is_empty() {
+        let missing: Vec<String> = placed.iter().filter(|(_, p)| p.is_none()).map(|(o, _)| offset_name(*o)).collect();
+        out.notes.push(format!(
+            "Not checked on the machine as a whole: where {} sits on the table is not known, so every offset gets the range it must be probed in",
+            missing.join(", ")
         ));
     }
     let posted: Vec<_> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| (o.name.as_str(), o.compensation)).collect();
@@ -202,6 +217,56 @@ fn say(out: &mut MachineLines, report: PostedReport, of: &str, machine: &Machine
     }
     out.notes.extend(report.notes);
 }
+
+/// Each work offset the setup's programs run in, with where it sits on the machine when typed:
+/// the setup's own first, then each other vise it cuts a copy in (as readers take the setup:
+/// a vise left out of the runs is not posted, so not asked).
+fn placed_offsets(setup: &Setup) -> Vec<(WorkOffset, Option<&OffsetPlace>)> {
+    let mut out = vec![(setup.wcs.offset, setup.offset_place.as_ref())];
+    for run in setup.runs().iter().skip(1) {
+        let at = setup.run_on.iter().find(|r| r.use_id == run.use_id).and_then(|r| r.offset_place.as_ref());
+        if !out.iter().any(|(o, _)| *o == run.offset) {
+            out.push((run.offset, at));
+        }
+    }
+    out
+}
+
+/// In a setup cut in several vises with the holding vise's offset place typed: each other vise
+/// whose typed place is not where its copy stands from the holding vise's (more than 0.001 in
+/// off, along the WCS axes, which the offsets share), said in words: the
+/// machine check takes the typed places, so the copies would be checked, and cut, off their stock.
+pub(crate) fn places_off_spacing(s: &crate::Session, setup: &Setup, units: SheetUnits) -> Vec<String> {
+    let mut out = Vec::new();
+    let su = solidcraft_doc::manufacture::setup_for_readers(&s.doc.manufacture.setups, setup);
+    let Some(holder) = su.offset_place.as_ref().map(|p| p.at) else { return out };
+    if su.runs().len() < 2 {
+        return out;
+    }
+    let runs = super::manufacture_runs::Runs::of(s, &su, &mut Vec::new());
+    let all = su.runs();
+    for (name, id, motion) in runs.placed().skip(1) {
+        let Some(typed) = su.run_on.iter().find(|r| r.use_id == id).and_then(|r| r.offset_place.as_ref()).map(|p| p.at) else { continue };
+        let Some(offset) = all.iter().find(|r| r.use_id == id).map(|r| r.offset) else { continue };
+        let want = [holder[0] + motion.origin[0], holder[1] + motion.origin[1], holder[2] + motion.origin[2]];
+        let off = (0..3).map(|k| (typed[k] - want[k]).abs()).fold(0.0, f64::max);
+        if off > SPACING_TOLERANCE {
+            let xyz = |p: [f64; 3]| format!("X {}, Y {}, Z {}", length_words(p[0], units), length_words(p[1], units), length_words(p[2], units));
+            out.push(format!(
+                "{} is typed at {}, but {name} stands where its part needs {} at {} ({} off): check the typed place or where the vise stands in the setup",
+                offset_name(offset),
+                xyz(typed),
+                offset_name(offset),
+                xyz(want),
+                length_words(off, units)
+            ));
+        }
+    }
+    out
+}
+
+/// How far a typed offset place may be from where its vise's copy stands, mm (0.001 in).
+const SPACING_TOLERANCE: f64 = 0.0254;
 
 /// "Lines 80-95 not checked: <why>", one line for each operation and reason: the stretches of
 /// one operation with one reason fold into one line, which names the first stretch and how many

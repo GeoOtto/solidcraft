@@ -1009,6 +1009,10 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     if let Some(workholding) = crate::manufacture_workholding::workholding_param(doc, &f.workholding)? {
         p.insert("workholding".into(), workholding);
     }
+    let (run_on, run_order) = crate::manufacture_same_part::params(&f.workholding);
+    for (key, value) in [("run_on", run_on), ("run_order", run_order)] {
+        p.extend(value.map(|v| (key.to_string(), v)));
+    }
     if let Some(avoid) = crate::manufacture_workholding::clearance_param(doc, &f.workholding)? {
         p.insert("fixture_avoid".into(), avoid);
     }
@@ -3593,6 +3597,7 @@ pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<c
     }
     // The setup runs in the work offset of the vise holding the stock (as the engine makes it).
     crate::manufacture_workholding::follow_offsets(&mut f.workholding, &mut f.offset);
+    crate::manufacture_same_part::settle(&mut f.workholding);
     if !again && f.preview.as_ref().is_some_and(|(was, _)| *was == params) {
         return;
     }
@@ -3610,6 +3615,7 @@ pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<c
     f.workholding.build.off_picture = made.as_ref().and_then(|p| p.off_picture.first().cloned());
     if let Some(made) = made.as_ref().and_then(|p| p.made.as_ref()) {
         crate::manufacture_workholding::take_turns(&mut f.workholding, &made.0.workholding);
+        f.workholding.same_part.drawn(&made.0);
     }
     f.preview = Some((params, made));
 }

@@ -39,11 +39,13 @@ pub fn pre_op_findings(setups: &[Setup], setup: &Setup) -> Vec<SetupFinding> {
 }
 
 impl Setup {
-    /// A copy with [`pre_op_findings`], [`Setup::offset_findings`] and a dovetail that was changed in
-    /// Design added to its findings, for what reports a setup (the sheet, Post and Simulate warnings).
+    /// A copy with [`pre_op_findings`], [`Setup::offset_findings`], [`Setup::run_findings`] and a
+    /// dovetail that was changed in Design added to its findings, for what reports a setup (the
+    /// sheet, Post and Simulate warnings).
     pub fn with_pre_op_findings(&self, setups: &[Setup]) -> Setup {
         let mut out = self.clone();
-        for f in pre_op_findings(setups, self).into_iter().chain(self.offset_findings()).chain(self.changed_tenon()) {
+        let found = pre_op_findings(setups, self).into_iter().chain(self.offset_findings()).chain(self.run_findings());
+        for f in found.chain(self.changed_tenon()) {
             if !out.findings.contains(&f) {
                 out.findings.push(f);
             }

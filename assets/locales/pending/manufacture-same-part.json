@@ -1,0 +1,74 @@
+{
+  "en": {
+    "ui.cam.fix_by_part": "By part",
+    "ui.cam.fix_by_tool": "By tool",
+    "ui.cam.fix_run_order": "Order",
+    "ui.cam.fix_run_order_tip": "By tool: one tool cuts every part before the next tool. By part: one part is finished before the next.",
+    "ui.cam.fix_same_part": "Same part in",
+    "ui.cam.fix_same_part_holder": "This vise holds the stock. The toolpaths are made here.",
+    "ui.cam.fix_same_part_tip": "Cuts the same part in every vise you tick, each in its own work offset. You program it once, in the vise holding the stock."
+  },
+  "ar": {
+    "ui.cam.fix_by_part": "حسب القطعة",
+    "ui.cam.fix_by_tool": "حسب الأداة",
+    "ui.cam.fix_run_order": "الترتيب",
+    "ui.cam.fix_run_order_tip": "حسب الأداة: تقطع الأداة كل القطع قبل الأداة التالية. حسب القطعة: تُنهى قطعة قبل التالية.",
+    "ui.cam.fix_same_part": "القطعة نفسها في",
+    "ui.cam.fix_same_part_holder": "هذه الملزمة تمسك الخام. تُنشأ مسارات الأداة هنا.",
+    "ui.cam.fix_same_part_tip": "تُقطع القطعة نفسها في كل ملزمة تحددها، كلٌّ بإزاحة العمل الخاصة بها. تبرمجها مرة واحدة في الملزمة التي تمسك الخام."
+  },
+  "de": {
+    "ui.cam.fix_by_part": "Nach Teil",
+    "ui.cam.fix_by_tool": "Nach Werkzeug",
+    "ui.cam.fix_run_order": "Reihenfolge",
+    "ui.cam.fix_run_order_tip": "Nach Werkzeug: ein Werkzeug bearbeitet alle Teile, dann kommt das nächste. Nach Teil: ein Teil wird fertig, dann kommt das nächste.",
+    "ui.cam.fix_same_part": "Gleiches Teil in",
+    "ui.cam.fix_same_part_holder": "Dieser Schraubstock hält das Rohteil. Die Werkzeugwege entstehen hier.",
+    "ui.cam.fix_same_part_tip": "Fertigt das gleiche Teil in jedem angekreuzten Schraubstock, jeweils in seiner eigenen Nullpunktverschiebung. Programmiert wird es einmal, in dem Schraubstock, der das Rohteil hält."
+  },
+  "he": {
+    "ui.cam.fix_by_part": "לפי חלק",
+    "ui.cam.fix_by_tool": "לפי כלי",
+    "ui.cam.fix_run_order": "סדר",
+    "ui.cam.fix_run_order_tip": "לפי כלי: כלי אחד חותך את כל החלקים לפני הכלי הבא. לפי חלק: חלק אחד מסתיים לפני הבא.",
+    "ui.cam.fix_same_part": "אותו חלק ב־",
+    "ui.cam.fix_same_part_holder": "המלחציים האלה מחזיקים את חומר הגלם. מסלולי הכלי נוצרים כאן.",
+    "ui.cam.fix_same_part_tip": "חותך את אותו חלק בכל מלחציים שתסמן, כל אחד בהיסט העבודה שלו. מתכנתים פעם אחת, במלחציים שמחזיקים את חומר הגלם."
+  },
+  "ja": {
+    "ui.cam.fix_by_part": "部品ごと",
+    "ui.cam.fix_by_tool": "工具ごと",
+    "ui.cam.fix_run_order": "順序",
+    "ui.cam.fix_run_order_tip": "工具ごと: 1本の工具ですべての部品を加工してから次の工具へ。部品ごと: 1つの部品を仕上げてから次の部品へ。",
+    "ui.cam.fix_same_part": "同じ部品を加工",
+    "ui.cam.fix_same_part_holder": "このバイスが素材を保持しています。ツールパスはここで作られます。",
+    "ui.cam.fix_same_part_tip": "チェックしたすべてのバイスで、それぞれのワークオフセットを使って同じ部品を加工します。プログラムは素材を保持するバイスで1回だけ作ります。"
+  },
+  "ko": {
+    "ui.cam.fix_by_part": "부품별",
+    "ui.cam.fix_by_tool": "공구별",
+    "ui.cam.fix_run_order": "순서",
+    "ui.cam.fix_run_order_tip": "공구별: 한 공구로 모든 부품을 가공한 뒤 다음 공구로 갑니다. 부품별: 한 부품을 끝낸 뒤 다음 부품으로 갑니다.",
+    "ui.cam.fix_same_part": "같은 부품 가공",
+    "ui.cam.fix_same_part_holder": "이 바이스가 소재를 잡고 있습니다. 공구 경로는 여기서 만들어집니다.",
+    "ui.cam.fix_same_part_tip": "선택한 모든 바이스에서 각자의 공작물 좌표계로 같은 부품을 가공합니다. 프로그램은 소재를 잡은 바이스에서 한 번만 만듭니다."
+  },
+  "vi": {
+    "ui.cam.fix_by_part": "Theo chi tiết",
+    "ui.cam.fix_by_tool": "Theo dao",
+    "ui.cam.fix_run_order": "Thứ tự",
+    "ui.cam.fix_run_order_tip": "Theo dao: một dao cắt mọi chi tiết rồi mới đổi dao. Theo chi tiết: xong một chi tiết rồi mới đến chi tiết tiếp theo.",
+    "ui.cam.fix_same_part": "Cùng chi tiết ở",
+    "ui.cam.fix_same_part_holder": "Ê tô này giữ phôi. Đường chạy dao được tạo ở đây.",
+    "ui.cam.fix_same_part_tip": "Cắt cùng một chi tiết trong mọi ê tô bạn chọn, mỗi ê tô dùng gốc phôi riêng. Bạn chỉ lập trình một lần, ở ê tô đang giữ phôi."
+  },
+  "zh": {
+    "ui.cam.fix_by_part": "按零件",
+    "ui.cam.fix_by_tool": "按刀具",
+    "ui.cam.fix_run_order": "顺序",
+    "ui.cam.fix_run_order_tip": "按刀具：一把刀加工完所有零件后再换下一把。按零件：做完一个零件再做下一个。",
+    "ui.cam.fix_same_part": "同一零件",
+    "ui.cam.fix_same_part_holder": "此虎钳夹持毛坯。刀具路径在这里生成。",
+    "ui.cam.fix_same_part_tip": "在每个勾选的虎钳中加工同一零件，各用自己的工件坐标系。只需在夹持毛坯的虎钳中编程一次。"
+  }
+}

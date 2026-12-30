@@ -66,7 +66,7 @@ pub(super) fn put_in(mine: &mut Vec<FixtureSolid>, u: &FixtureUse, at: &PlacedFi
     for b in &model.bodies {
         let solid = solidcraft_kernel::transform_matrix(&b.body, frame_matrix(&at.frame))
             .map_err(|e| format!("its soft jaws can't be moved into place: {e}"))?;
-        mine.push(FixtureSolid { fixture: u.use_id().to_string(), body: format!("{CHANGED}{}", b.name), solid });
+        mine.push(FixtureSolid { fixture: at.id.clone(), body: format!("{CHANGED}{}", b.name), solid });
     }
     Ok(())
 }
@@ -147,7 +147,7 @@ fn cut_now(s: &Session, setup: &Setup, u: &FixtureUse) -> Option<(Vec<Body>, f64
     let stock_box = super::manufacture_toolpath::fixture_stock_box(s, setup);
     let go = || false;
     let mine = |x: &FixtureUse| x.use_id() == u.use_id();
-    let mut solids = solids_where(&setup.workholding, &setup.stock, Some(Path::new(&folder)), stock_box, &go, true, &mine).ok()?;
+    let mut solids = solids_where(&setup.workholding, &setup.stock, Some(Path::new(&folder)), stock_box, &go, true, &mine, &[]).ok()?;
     let st = s.world_state().ok()?;
     let cut = cut_to_part(&mut solids, setup, &held(setup, &st), &go);
     if !cut.done.iter().any(|f| f == u.use_id()) {

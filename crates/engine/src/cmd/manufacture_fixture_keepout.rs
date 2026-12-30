@@ -671,6 +671,10 @@ pub(crate) fn fixture_keepout_key_from(
     let mut text = super::manufacture_fixture_piece::uses_text(&setup.workholding);
     text.extend(serde_json::to_vec(&setup.fixture_bodies).unwrap_or_default());
     text.extend(serde_json::to_vec(&setup.wcs).unwrap_or_default());
+    // A vise that holds a copy of the part stands closed on it, not as its own numbers say.
+    for copy in super::manufacture_fixture_solids::copy_vises(setup) {
+        text.extend(format!("copy {copy};").as_bytes());
+    }
     // The fixtures are placed around the stock: a box stock that changes size or gains a tenon
     // moves them (Verify Vera, #340 condition 3).
     text.extend(serde_json::to_vec(&setup.stock).unwrap_or_default());
@@ -681,7 +685,7 @@ pub(crate) fn fixture_keepout_key_from(
         // A fitted jaw set can have a file of its own (Verify Vera, 2026-12-23). Which set is fitted
         // is the placement's to say; when it can't, every set the fixture has counts.
         let own_file = |u: &FixtureUse| u.def.jaw_sets.iter().any(|j| j.model.is_some());
-        let placed = setup.workholding.iter().any(own_file).then(|| solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).ok());
+        let placed = setup.workholding.iter().any(own_file).then(|| solidcraft_cam_fixture::place_setup(setup, stock_box).ok());
         let placed = placed.flatten();
         for u in &setup.workholding {
             text.extend(stamps.entry(&u.def.id).as_bytes());

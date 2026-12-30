@@ -97,7 +97,7 @@ fn probed(s: &mut Session, probe: &str, picks: &[ZeroPick]) -> Toolpath {
     let su = setup(s);
     let of = |id: &str| id == op.as_str().unwrap();
     let (op, tool) = (su.operations.iter().find(|o| of(&o.id)).unwrap(), &s.doc.manufacture.tools[0]);
-    let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, &t, &|_| true, &|| false).unwrap();
+    let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, None, tool, &t, &|_| true, &|| false).unwrap();
     assert!(hits.is_empty() && unread.is_empty(), "{hits:?} {unread:?}");
     t
 }
@@ -275,7 +275,7 @@ fn a_probe_between_the_jaws_is_clear_of_the_bed_beside_the_housing() {
         let su = setup(s);
         let op = su.operations.iter().find(|o| Some(o.id.as_str()) == op.as_str()).unwrap();
         let tool = &s.doc.manufacture.tools[0];
-        let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t, &|_| true, &|| false).unwrap();
+        let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, None, tool, t, &|_| true, &|| false).unwrap();
         assert!(unread.is_empty(), "{unread:?}");
         hits
     };
@@ -366,7 +366,7 @@ fn a_jaw_under_any_side_a_probe_goes_down_is_met() {
     let hits = |s: &Session, op: &Value, t: &Toolpath| {
         let (su, tool) = (setup(s), &s.doc.manufacture.tools[0]);
         let op = su.operations.iter().find(|o| Some(o.id.as_str()) == op.as_str()).unwrap();
-        super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t, &|_| true, &|| false).unwrap().0
+        super::super::manufacture_toolpath::library_fixture_hits(s, su, op, None, tool, t, &|_| true, &|| false).unwrap().0
     };
     assert!(cycles(&made).len() == 1 && hits(&s, &on_stock, &made).is_empty(), "{made:?}");
     // The jaws' tops are at z -15 and they hold the blank at y 0 and y 50.

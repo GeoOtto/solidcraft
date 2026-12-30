@@ -139,6 +139,8 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_axis_angles", "constraint_angle"),
     ("ui.cam_op_plane_x", "axis_edge"),
     ("ui.cam.fix_clear_row", "plane"),
+    ("ui.cam.fix_same_part", "cam_fixture"),
+    ("ui.cam.fix_run_order", "list"),
     ("ui.cam_op_clearance", "plane"),
     ("ui.cam_op_retract", "plane_midplane"),
     ("ui.cam_op_engrave_clearance", "plane"),

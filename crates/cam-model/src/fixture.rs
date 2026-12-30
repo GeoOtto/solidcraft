@@ -1027,6 +1027,11 @@ pub enum SetupFinding {
     /// The stock was changed in Design so that its dovetail tenon is another, or no longer under its
     /// middle: the setup no longer holds it by one. Worked out each time, never stored.
     ChangedTenon,
+    /// A vise the setup also runs on ([`crate::Setup::run_on`], by use id) is left out of its runs,
+    /// `why` in shop words. Red: the part the programmer meant to cut there is not cut. Worked out
+    /// each time ([`crate::Setup::run_findings`]), except a vise turned from the holding one,
+    /// which the document stores, since it takes the fixtures placed.
+    RunLeftOut { fixture: String, why: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -1103,6 +1108,7 @@ impl SetupFinding {
             | SetupFinding::StockBehind { .. }
             | SetupFinding::ChangedStockGone
             | SetupFinding::ChangedTenon
+            | SetupFinding::RunLeftOut { .. }
             | SetupFinding::Other => true,
         }
     }

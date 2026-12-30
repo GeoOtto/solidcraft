@@ -202,6 +202,8 @@ pub struct WorkholdingFields {
     pub on_sides_left: Option<Option<[f64; 4]>>,
     /// Said once when the folder in Preferences had no library and one was found beside it.
     pub library_found: Option<String>,
+    /// The vises that get the same part.
+    pub same_part: crate::manufacture_same_part::SamePartFields,
 }
 
 impl WorkholdingFields {
@@ -630,6 +632,7 @@ pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
     f.design = s["fixture_bodies"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_owned)).collect();
     f.design_was = Some(f.design.clone());
     f.build.on_machine = crate::manufacture_on_machine::OnMachine::opened(&s["offset_place"]);
+    f.same_part = crate::manufacture_same_part::SamePartFields::opened(s);
     let avoid = serde_json::from_value::<Option<FixtureAvoid>>(s["fixture_avoid"].clone()).ok().flatten();
     clearance_opens(doc, &mut f, FixtureAvoid::of(avoid, None));
     f
@@ -1842,6 +1845,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     if let Some(i) = remove {
         build::remove(f, i);
     }
+    crate::manufacture_same_part::show(ui, f);
     build::show_save(ui, f);
     build::give_places(f);
 }
@@ -1925,4 +1929,4 @@ pub(crate) fn sync_fixture_folder(session: &mut solidcraft_engine::Session, pref
 
 #[cfg(test)]
 #[path = "manufacture_workholding_tests.rs"]
-mod tests;
+pub(crate) mod tests;

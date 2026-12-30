@@ -276,6 +276,7 @@ mod manufacture_print_view;
 pub mod manufacture_probe_pick;
 mod manufacture_rev_compare;
 mod manufacture_rows;
+mod manufacture_same_part;
 mod manufacture_saved_toolpaths;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;

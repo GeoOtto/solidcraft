@@ -206,6 +206,16 @@ pub struct SetupCreateParams {
     /// Left out or `{"set": null}`: the shop default, .100" (2.54 mm) both ways.
     #[serde(default)]
     pub fixture_avoid: Option<FixtureAvoidParams>,
+    /// The other vises the same part is cut in, by their ids in `workholding`, each in its own work
+    /// offset: the part is programmed once, and one program runs it in each. Each is set up as the
+    /// vise holding the stock is; one that can't be is left out and named. `[]`: only that one.
+    #[serde(default)]
+    pub run_on: Option<Vec<String>>,
+    /// The order they are cut in: `by_tool` (each toolpath in every vise before the next, the
+    /// default) or `by_part` (one part finished before the next).
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub run_order: Option<solidcraft_doc::manufacture::model::RunOrder>,
 }
 
 /// A model of an operation's own; `set: null` goes back to the setup's part.
@@ -321,6 +331,18 @@ pub struct SetupUpdateParams {
     /// null}` goes back to the shop default. Left out: kept.
     #[serde(default)]
     pub fixture_avoid: Option<FixtureAvoidParams>,
+    /// The other vises the same part is cut in, by their ids in `workholding`, each in its own work
+    /// offset: the part is programmed once, and one program runs it in each. Each is set up as the
+    /// vise holding the stock is; one that can't be is left out and named. `[]`: only that one.
+    /// Left out: kept.
+    #[serde(default)]
+    pub run_on: Option<Vec<String>>,
+    /// The order they are cut in: `by_tool` (each toolpath in every vise before the next, the
+    /// default) or `by_part` (one part finished before the next). Left out:
+    /// kept.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub run_order: Option<solidcraft_doc::manufacture::model::RunOrder>,
 }
 
 /// Name one setup.

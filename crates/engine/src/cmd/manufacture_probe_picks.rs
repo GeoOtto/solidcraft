@@ -43,7 +43,9 @@ use solidcraft_kernel_api::Vec3;
 use solidcraft_kernel_api::regions::Regions as _;
 
 use super::manufacture::{from_wcs, stock_as_box};
-use super::manufacture_fixture_solids::{FixtureSolids, box_stock_solid, design_to_wcs, fixture_solids, read_model_for_picture, solids_in_memory, solids_where};
+use super::manufacture_fixture_solids::{
+    FixtureSolids, box_stock_solid, copy_vises, design_to_wcs, fixture_solids, read_model_for_picture, solids_in_memory, solids_where,
+};
 use super::manufacture_fixture_view::wcs_to_design;
 use super::manufacture_plane::Plane;
 use super::manufacture_soft_jaws as soft_jaws;
@@ -548,7 +550,7 @@ impl<'a> Standing<'a> {
             if in_memory {
                 solids_in_memory(setup, folder, look.stock_box, &wanted)
             } else {
-                solids_where(&setup.workholding, &setup.stock, folder, look.stock_box, cancel, true, &wanted)
+                solids_where(&setup.workholding, &setup.stock, folder, look.stock_box, cancel, true, &wanted, &copy_vises(setup))
             }
         } else {
             Err("it has no fixture".into())

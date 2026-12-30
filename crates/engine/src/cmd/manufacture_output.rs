@@ -451,7 +451,7 @@ fn part_issues(
     let issues: Vec<SimulationIssue> = hits
         .iter()
         .enumerate()
-        .filter(|(k, (rapid, h))| said.insert((h.operation.as_str(), *rapid, kind_of(&h.kind))) || *k < MAX_PART_HITS)
+        .filter(|(k, (rapid, h))| said.insert((h.operation.as_str(), h.run.as_deref(), *rapid, kind_of(&h.kind))) || *k < MAX_PART_HITS)
         .map(|(_, (rapid, h))| {
             let design = [h.at.x, h.at.y, h.at.z];
             let event = cam_sim::SimEvent {
@@ -465,7 +465,13 @@ fn part_issues(
                 went_in: h.went_in,
                 aside: None,
             };
-            let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
+            // In a setup cut in several vises, the vise it happens in ("Face 1 in vise-2 (G55)"),
+            // and another vise's stock said as such, never as the part.
+            let name = match &h.run {
+                Some(run) => format!("{} {run}", name_of(&h.operation)),
+                None => name_of(&h.operation),
+            };
+            let mut issue = issue_on(&h.operation, &name, &event, *rapid, units);
             if let Some(corners) = h.corners {
                 issue.message = issue.message.replace(CUTS_IN, &corner_words(corners, units));
             }
@@ -473,6 +479,13 @@ fn part_issues(
                 for (cutter, probe) in [("the flutes", "the probe's ball"), ("the shank", "the probe's stem"), ("the holder", "the probe's body")] {
                     issue.message = issue.message.replace(cutter, probe);
                 }
+            }
+            if let Some(met) = &h.met {
+                let said = issue.message.replace("hits the part", &format!("hits {met}"));
+                issue.message = match said.strip_prefix(RAPID).and_then(|l| l.strip_prefix("into the part")) {
+                    Some(rest) => format!("{RAPID}into {met}{rest}"),
+                    None => said,
+                };
             }
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue
@@ -525,6 +538,14 @@ fn part_issues(
         unchecked.push("the part check was stopped before every toolpath was checked".into());
     }
     let whole = check.cancelled;
+    // Several vises: the height the moves between them were checked at, said (Verify Vera).
+    if let Some(h) = check.link_height {
+        let offset = check.link_offset.as_deref().unwrap_or("G54");
+        warnings.push(format!(
+            "the moves between vises were checked going over at {} on the work Z ({offset}), just over every vise, stock and pass; the program goes higher, to machine Z home (G53 Z0.)",
+            length_words(h, display_units(s))
+        ));
+    }
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
     // Named with the tolerance it was made to, so the shop knows what it trusts (Verify Vera).
     for op in &check.made_against_part {
@@ -770,7 +791,7 @@ fn build_sheet_with(
 /// `stock_box` as [`fixture_stock_box`] has it. One that can't be placed is listed all the same,
 /// with the jaws picked for it: the machinist loads it either way.
 pub(super) fn workholding_extras(setup: &Setup, stock_box: Option<StockBox>) -> sheet::SetupExtras {
-    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).ok();
+    let placed = solidcraft_cam_fixture::place_setup(setup, stock_box).ok();
     let workholding = setup
         .workholding
         .iter()
@@ -874,10 +895,12 @@ fn manual_note(tp: &Toolpath) -> Option<&'static str> {
 
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     // With what its pre-op link says (`Setup::made_by`), and whether its soft jaws were cut to the
-    // part as it was, for the sheet and the red warnings.
+    // part as it was, for the sheet and the red warnings, and the vises it also runs in checked
+    // against the workholding as it is now: one edited since, say turned, is left out and named.
     let m = &s.doc.manufacture;
     m.setup(id)
-        .map(|x| super::manufacture_soft_jaws::with_findings(super::manufacture_stock_joint::follow(s, x).with_pre_op_findings(&m.setups), s))
+        .map(|x| solidcraft_doc::manufacture::setup_for_readers(&m.setups, &super::manufacture_stock_joint::follow(s, x)))
+        .map(|x| super::manufacture_soft_jaws::with_findings(x, s))
         .map(|x| super::manufacture_fixture_piece::with_elsewhere(s, super::manufacture_stock_joint::with_misses(s, x)))
         .map(|x| super::manufacture_stock_holding::with_heights(s, x))
         .map(|x| super::manufacture_fixtures::with_library_changes(s, x))
@@ -1847,6 +1870,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         (hits, notes, unchecked, stock_hits, stock.notes)
     };
     unchecked.extend(on_machine.unchecked);
+    // A vise's typed offset place that disagrees with where it stands (several parts per run).
+    unchecked.extend(super::manufacture_machine_check::places_off_spacing(s, &setup, units));
     unchecked.extend(finding_holds(&setup, &shared, units));
     // Read off the moves posted now, so a toolpath kept from before says it too.
     let held = fixture_stock_box(s, &setup);

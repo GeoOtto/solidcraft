@@ -756,6 +756,18 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::StockAboveBed { fixture, .. }
         | SetupFinding::OffsetDiffersFromFixture { fixture, .. }
         | SetupFinding::SoftJaws { fixture, .. } => call(fixture),
+        // Its words name the vise and the one holding the stock by their ids.
+        SetupFinding::RunLeftOut { fixture, why } => {
+            *why = why
+                .split(' ')
+                .map(|word| {
+                    let (id, end) = word.strip_suffix([':', ',']).map_or((word, ""), |id| (id, &word[id.len()..]));
+                    format!("{}{end}", fixture_name(id, workholding))
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            call(fixture);
+        }
         // These name fixtures the setup does not hold, or none.
         SetupFinding::FixtureMissing { .. }
         | SetupFinding::FixtureTwiceInTemplate { .. }
@@ -1030,6 +1042,7 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             "changed_tenon",
             "The stock was changed in Design, and its dovetail is no longer as typed or under its middle, so the vise is placed as on a plain blank: check how the part is held".to_string(),
         ),
+        SetupFinding::RunLeftOut { fixture: _, why } => ("run_left_out", format!("Not cut in another vise: {why}")),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }

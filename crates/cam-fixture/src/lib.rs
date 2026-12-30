@@ -29,8 +29,8 @@ use solidcraft_cam_model::{FixtureDef, FixtureKind, FixtureLibrary, Frame, PartR
 use solidcraft_format::{Family, FormatError, Formats, Newer};
 
 pub use place::{
-    Joint, PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, along_line, bottom_of, hold_stock_in, jaw_line, jaw_points,
-    joints, mount_place, offset_on_machine, on_a_flat_face, place, stock_bounds,
+    Joint, PlaceError, PlacedBody, PlacedFixture, PlacedParallel, PlacedRun, Placement, StockBox, along_line, bottom_of, hold_stock_in, jaw_line,
+    jaw_points, joints, mount_place, offset_on_machine, on_a_flat_face, place, place_runs, place_setup, stock_bounds,
 };
 
 /// The largest fixture library file read, in bytes.

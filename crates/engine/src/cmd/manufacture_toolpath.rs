@@ -6291,13 +6291,16 @@ pub struct ShownToolpath {
 
 /// How long a toolpath takes on the machine, as Simulate and the setup sheet add it up before a
 /// program is posted: its moves at their feeds, and its rapids at the setup's machine's rapid rate.
-/// Speeding up and slowing down, tool changes and the moves between toolpaths are not in it.
+/// Speeding up and slowing down, tool changes and the moves between toolpaths are not in it. In a
+/// setup cut in several vises it is the time for all of them, without the moves between them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CutTime {
     /// The moves at feed, s.
     pub feed_s: f64,
     /// The rapids, s; `None` while the setup has no machine to give their rate.
     pub rapid_s: Option<f64>,
+    /// How many vises the setup is cut in, each in the times above; a vise left out isn't one.
+    pub vises: usize,
 }
 
 impl CutTime {
@@ -6310,6 +6313,8 @@ impl CutTime {
 /// `e`'s toolpath for the viewport, with what its setup's machine takes for it now.
 fn shown_of(s: &Session, e: &Entry) -> ShownToolpath {
     let rapid = rapid_rate(&s.doc.manufacture, &e.setup);
+    let vises = s.doc.manufacture.setups.iter().find(|x| x.id == e.setup).map_or(1, |x| x.runs().len());
+    let times = vises as f64;
     ShownToolpath {
         operation: e.operation.clone(),
         setup: e.setup.clone(),
@@ -6317,7 +6322,7 @@ fn shown_of(s: &Session, e: &Entry) -> ShownToolpath {
         axis: e.axis,
         findings: with_travel(s, e),
         generate_time_s: e.stats.generate_time_s,
-        cut_time: CutTime { feed_s: e.motion.feed_time, rapid_s: e.motion.rapid_time(rapid) },
+        cut_time: CutTime { feed_s: e.motion.feed_time * times, rapid_s: e.motion.rapid_time(rapid).map(|r| r * times), vises },
         probe_depth: e.toolpath.probe_depth(),
     }
 }
@@ -9264,20 +9269,42 @@ fn fixtures_of(
 /// avoid distance: real contact only. The design's fixture bodies are left out (the part check
 /// measures them itself). With them, the library fixtures that could not be read, and those
 /// checked as they are drawn whose numbers are not sure (`kept_off_as_drawn`). Nothing is looked
-/// for where `reached` says no to the box they stand in, in the operation's frame.
+/// for where `reached` says no to the box they stand in, in the operation's frame. `copy` is the
+/// motion, in the setup's coordinates, to the copy of the part it is cut in, if not the first.
 ///
 /// # Errors
 /// The operation's frame, a fixture section or the kernel refused, in words.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn library_fixture_hits(
     s: &Session,
     setup: &Setup,
     op: &Operation,
+    copy: Option<&Frame>,
     tool: &Tool,
     t: &Toolpath,
     reached: &dyn Fn((Vec3, Vec3)) -> bool,
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
-    let mut fixtures = LibraryFixtures::read(s, setup, op, t, cancel)?;
+    let mut fixtures = LibraryFixtures::read(s, setup, op, copy, t, cancel)?;
+    let (hits, more) = fixtures.hits(tool, reached)?;
+    Ok((hits, more, fixtures.unread))
+}
+
+/// [`library_fixture_hits`] of `moves` written in the frame `to_frame` takes the setup's
+/// coordinates to; `measures` is whether they probe a fixture.
+///
+/// # Errors
+/// As [`library_fixture_hits`].
+pub(crate) fn library_hits_from(
+    s: &Session,
+    setup: &Setup,
+    to_frame: &[[f64; 4]; 4],
+    tool: &Tool,
+    (moves, measures): (&[Move], bool),
+    reached: &dyn Fn((Vec3, Vec3)) -> bool,
+    cancel: &dyn Fn() -> bool,
+) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
+    let mut fixtures = LibraryFixtures::read_from(s, setup, to_frame, (moves, measures), cancel);
     let (hits, more) = fixtures.hits(tool, reached)?;
     Ok((hits, more, fixtures.unread))
 }
@@ -9294,12 +9321,30 @@ pub(crate) struct LibraryFixtures {
 }
 
 impl LibraryFixtures {
+    /// Round `t` as it is cut in `copy` ([`library_fixture_hits`]).
+    ///
     /// # Errors
     /// The operation's work plane could not be read.
-    pub(crate) fn read(s: &Session, setup: &Setup, op: &Operation, t: &Toolpath, cancel: &dyn Fn() -> bool) -> std::result::Result<Self, String> {
-        use super::manufacture_fixture_keepout::{Library, fixture_keepout_as_cut, wcs_to_operation};
+    pub(crate) fn read(
+        s: &Session,
+        setup: &Setup,
+        op: &Operation,
+        copy: Option<&Frame>,
+        t: &Toolpath,
+        cancel: &dyn Fn() -> bool,
+    ) -> std::result::Result<Self, String> {
+        use super::manufacture_fixture_keepout::{SAME_FRAME, then, wcs_to_operation, wcs_to_work_plane};
+        let unread = || "the toolpath's work plane could not be read".to_string();
+        let to_frame = wcs_to_operation(op).ok_or_else(unread)?;
+        // Seen from the toolpath, the fixtures round a copy stand as far the other way.
+        let back = copy.map_or(Some(SAME_FRAME), |m| wcs_to_work_plane(m.origin, m.x, m.z)).ok_or_else(unread)?;
+        Ok(Self::read_from(s, setup, &then(&back, &to_frame), (&t.moves, measures_a_fixture(op)), cancel))
+    }
+
+    /// Round `moves`, as [`library_hits_from`] takes them.
+    fn read_from(s: &Session, setup: &Setup, to_frame: &[[f64; 4]; 4], (moves, measures): (&[Move], bool), cancel: &dyn Fn() -> bool) -> Self {
+        use super::manufacture_fixture_keepout::{Library, fixture_keepout_as_cut};
         use super::manufacture_soft_jaws as soft_jaws;
-        let to_frame = wcs_to_operation(op).ok_or_else(|| "the toolpath's work plane could not be read".to_string())?;
         let setup = &*super::manufacture_stock_joint::follow(s, setup);
         let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
         // Soft jaws as they are cut: the blank would stand in the pocket the part sits in.
@@ -9308,14 +9353,15 @@ impl LibraryFixtures {
         // they would be said as not checked, which they are.
         let library = Setup { fixture_bodies: Vec::new(), ..setup.clone() };
         let files = stamps_now(s);
-        let mut keepout = fixture_keepout_as_cut(&library, &[], Library::read(folder, files.as_deref()), fixture_stock_box(s, setup), &to_frame, held.as_ref(), cancel);
+        let mut keepout =
+            fixture_keepout_as_cut(&library, &[], Library::read(folder, files.as_deref()), fixture_stock_box(s, setup), to_frame, held.as_ref(), cancel);
         keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
         let as_drawn = keepout.doubted.iter().filter(|(_, why)| solidcraft_doc::manufacture::model::kept_off_as_drawn(why));
         let unread = keepout.unchecked.iter().chain(as_drawn).cloned().collect();
         // A probing goes down every side it measures: at each of those places, as Generate looked, so a
         // jaw moved in since is met here too (Verify Vera, 2026-12-26).
-        let (moves, from) = solidcraft_cam_toolpath::probe::as_run(&t.moves, measures_a_fixture(op));
-        Ok(LibraryFixtures { keepout, unread, moves, from })
+        let (moves, from) = solidcraft_cam_toolpath::probe::as_run(moves, measures);
+        LibraryFixtures { keepout, unread, moves, from }
     }
 
     /// Whether every fixture was read; one that stands as drawn was.

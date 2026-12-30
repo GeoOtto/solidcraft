@@ -384,6 +384,7 @@ pub mod manufacture_probe_picks;
 mod manufacture_program_names;
 mod manufacture_rebuild;
 pub mod manufacture_reversed_jaws;
+pub mod manufacture_runs;
 mod manufacture_same_part;
 pub mod manufacture_saved_toolpaths;
 pub mod manufacture_saw_cut;

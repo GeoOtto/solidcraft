@@ -10,13 +10,13 @@
 use std::sync::Mutex;
 
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{FixtureUse, HeldShape, JawCut, PartRole, Setup, SetupFinding, SoftJawNote, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{FixtureUse, HeldShape, JawCut, PartRole, Setup, SetupFinding, SoftJawNote, Stock, Wcs, holding_use};
 use solidcraft_geom::Aabb3;
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_piece::PieceNow;
-use super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, PART_IN_WORKHOLDING_VOLUME, Unchecked, design_to_wcs};
+use super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, PART_IN_WORKHOLDING_VOLUME, Unchecked, design_to_wcs, frame_matrix};
 use super::manufacture_same_part::same_part;
 use crate::Session;
 
@@ -156,7 +156,10 @@ pub(super) fn is_cut(u: &FixtureUse, fitted: Option<&str>, body: &str) -> bool {
 /// Whether `solid` of `solids` is a soft jaw of `setup`, cut to the part or changed in the design.
 pub(super) fn is_cut_jaw(setup: &Setup, solids: &FixtureSolids, solid: &FixtureSolid) -> bool {
     let fitted = solids.fitted.iter().find(|(f, _)| *f == solid.fixture).map(|(_, j)| j.as_str());
-    let Some(u) = setup.workholding.iter().find(|u| u.use_id() == solid.fixture) else { return false };
+    // A vise holding a copy of the part has the holding vise's jaws.
+    let copied = solids.copies.iter().any(|(f, _)| *f == solid.fixture);
+    let own = || setup.workholding.iter().find(|u| u.use_id() == solid.fixture);
+    let Some(u) = holding_use(&setup.workholding).filter(|_| copied).or_else(own) else { return false };
     if super::manufacture_soft_jaw_piece::changed(u) {
         super::manufacture_soft_jaw_piece::is_changed_jaw(&solid.body)
     } else {
@@ -257,7 +260,39 @@ pub fn cut_to_part(solids: &mut FixtureSolids, setup: &Setup, held: &Held, cance
             Err(why) => leave_out(solids, id, why),
         }
     }
+    copy_cut(solids, setup, &mut out);
     out
+}
+
+/// The jaws of each vise that holds a copy of the part, cut as the holding vise's are.
+fn copy_cut(solids: &mut FixtureSolids, setup: &Setup, out: &mut Cut) {
+    let Some(holder) = holding_use(&setup.workholding).filter(|u| u.config.cut.is_some()).map(FixtureUse::use_id) else { return };
+    let why = solids.unchecked.iter().find(|u| u.fixture == holder).map(|u| u.reason.clone());
+    if why.is_none() && !out.done.iter().any(|f| f == holder) {
+        return;
+    }
+    for (id, motion) in solids.copies.clone() {
+        if !solids.solids.iter().any(|s| s.fixture == id) {
+            continue;
+        }
+        if let Some(why) = &why {
+            leave_out(solids, &id, why.clone());
+            continue;
+        }
+        let moved = |s: &FixtureSolid| {
+            let solid = solidcraft_kernel::transform_matrix(&s.solid, frame_matrix(&motion)).ok()?;
+            Some(FixtureSolid { fixture: id.clone(), body: s.body.clone(), solid: solid.with_color(s.solid.color()) })
+        };
+        let cut: Option<Vec<_>> = solids.solids.iter().filter(|s| s.fixture == holder).map(moved).collect();
+        match cut {
+            Some(cut) => {
+                solids.solids.retain(|s| s.fixture != id);
+                solids.solids.extend(cut);
+                out.done.push(id);
+            }
+            None => leave_out(solids, &id, format!("the cut jaws of {holder} can't be moved into it")),
+        }
+    }
 }
 
 /// Everything a fixture's cut jaws depend on. The picture cuts them on its own thread as the setup

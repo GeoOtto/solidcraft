@@ -48,6 +48,8 @@ pub fn built(folder: &str, id: &str) -> Option<Vec<u8>> {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         // Vises stand open as far as a block of this size needs.
         stock: Stock::Box { min: [-50.0, -50.0, 0.0], max: [50.0, 50.0, 25.0], tenon: None },
         stock_rule: None,
