@@ -2,17 +2,17 @@
 //! what a post goes by (`cam.program.*`), and whether anything in one was
 //! changed since it was posted.
 
-use std::collections::{BTreeSet, HashMap};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{Value, json};
-use solidcraft_cam_sheet::filing::Spelled;
+use solidcraft_cam_sheet::filing::{self, Spelled};
 use solidcraft_cam_sheet::{JobContext, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
-use solidcraft_doc::manufacture_program::{MAX_NC_PROGRAMS, NcProgram};
+use solidcraft_doc::manufacture_program::{LastPost, MAX_NC_PROGRAMS, NcProgram};
 
 use model::{MoveKind, Setup, Toolpath};
 
@@ -34,17 +34,17 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("cam_program")
         .contract(&CREATE)
         .output(output_schema_for::<ProgramId>)
-        .params("setup: id; name?, number?, machine?, folder? (as in cam.program.update; default the setup's and the shop's standard); operations?: [ids] (default all of the setup's, also those added until it is first posted) → program: id. The setup's first posts under its own name; a later one takes the next stage (OP50-2) and its number"),
+        .params("setup: id; name?, number?, machine?, folder? (as in cam.program.update; default the setup's and the shop's standard); operations?: [ids] (default all of the setup's, also those added until it is first posted); try_as?: R|S|F|D|T, a try of a part of the setup, under the setup's name and number with the try's mark → program: id. The setup's first posts under its own name; a later one that is no try takes the next stage (OP50-2) and its number"),
     CommandSpec::new("cam.program.update", "Edit NC Program", crate::checked!("cam.program.update", update))
         .icon("cam_program")
         .contract(&UPDATE)
         .output(output_schema_for::<ProgramId>)
-        .params("program: id; name? (\"\" for the shop's standard name); number? (0 for op x 100 + stage); machine? (\"\" for the setup's); folder? (\"\" for the op's folder); operations?: [ids] → program"),
+        .params("program: id; name? (\"\" for the shop's standard name); number? (0 for op x 100 + stage); machine? (\"\" for the setup's); folder? (\"\" for the op's folder); operations?: [ids]; try_as? (\"\" for the setup's program) → program"),
     CommandSpec::new("cam.program.copy", "Copy NC Program", crate::checked!("cam.program.copy", copy))
         .icon("copy")
         .contract(&COPY)
         .output(output_schema_for::<ProgramId>)
-        .params("program: id → program: id of the copy, under the same setup with the next stage and number, not posted yet"),
+        .params("program: id → program: id of the copy, a try of the same toolpaths under the same setup, not posted yet"),
     CommandSpec::new("cam.program.delete", "Delete NC Program", crate::checked!("cam.program.delete", delete))
         .icon("cam_program")
         .contract(&DELETE)
@@ -78,7 +78,7 @@ fn ticked(cmd: &str, setup: &Setup, ids: &[String]) -> Result<Option<Vec<String>
 /// a later one the next after every stage the op's setups and their programs have.
 fn next_stage(s: &Session, setup: &Setup) -> Option<u32> {
     let m = &s.doc.manufacture;
-    if !m.nc_programs.iter().any(|p| p.setup == setup.id) {
+    if !m.nc_programs.iter().any(|p| p.setup == setup.id && p.try_as.is_none()) {
         return None;
     }
     let op = |x: &Setup| super::manufacture_output::op_number(x, &s.cam_job);
@@ -110,7 +110,8 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.program.create";
     let r: ProgramCreateParams = crate::schema::read(CMD, p)?;
     let setup = s.doc.manufacture.setup(&r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?;
-    let mut program = NcProgram { setup: setup.id.clone(), stage: next_stage(s, setup), ..NcProgram::default() };
+    let stage = next_stage(s, setup).filter(|_| r.try_as.as_deref().is_none_or(str::is_empty));
+    let mut program = NcProgram { setup: setup.id.clone(), stage, ..NcProgram::default() };
     let typed = ProgramUpdateParams {
         program: String::new(),
         name: r.name,
@@ -118,6 +119,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         machine: r.machine,
         folder: r.folder,
         operations: r.operations,
+        try_as: r.try_as,
     };
     fill(CMD, s, &mut program, typed)?;
     let id = add(CMD, s, program)?;
@@ -129,8 +131,13 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     let r: ProgramRef = crate::schema::read(CMD, p)?;
     let from = &s.doc.manufacture.nc_programs[find(CMD, s, &r.program)?];
     let setup = s.doc.manufacture.setup(&from.setup).ok_or_else(|| bad(CMD, "its setup is gone"))?;
-    // Its own name, number and last post are the first one's.
-    let next = NcProgram { stage: next_stage(s, setup), name: None, number: None, last_post: None, ..from.clone() };
+    // Its own name, number and last post are the first one's. It is made to split the toolpaths, which
+    // makes each a try of a part of the setup (George, 2026-12-27: "We don't split up unless you
+    // actually make a part 2").
+    let its = || setup.operations.iter().filter(|o| from.takes(&o.id));
+    let try_as = from.try_as.or_else(|| Some(super::manufacture_try_files::try_letter(its())));
+    let operations = Some(its().map(|o| o.id.clone()).collect());
+    let next = NcProgram { try_as, operations, name: None, number: None, last_post: None, ..from.clone() };
     let id = add(CMD, s, next)?;
     Ok(json!({ "program": id }))
 }
@@ -157,12 +164,23 @@ fn fill(cmd: &str, s: &Session, next: &mut NcProgram, r: ProgramUpdateParams) ->
     if let Some(folder) = r.folder {
         next.folder = text(folder);
     }
-    if let Some(ids) = &r.operations {
-        let setup = m.setup(&next.setup).ok_or_else(|| bad(cmd, "its setup is gone"))?;
-        let all = ticked(cmd, setup, ids)?;
-        // Posted before, it names them also when that is all of them ([`posted`]).
-        next.operations = if next.last_post.is_some() { all.or_else(|| Some(setup.operations.iter().map(|o| o.id.clone()).collect())) } else { all };
+    if let Some(letter) = r.try_as {
+        let mut letters = letter.trim().chars();
+        next.try_as = letters.next();
+        if letters.next().is_some() {
+            return Err(bad(cmd, "`try_as` is one letter: R, S, F, D or T, or \"\" for the setup's program"));
+        }
     }
+    let setup = || m.setup(&next.setup).ok_or_else(|| bad(cmd, "its setup is gone"));
+    let mut operations = next.operations.clone();
+    if let Some(ids) = &r.operations {
+        operations = ticked(cmd, setup()?, ids)?;
+    }
+    // Posted before ([`posted`]), or a try, it names them also when that is all of them.
+    if operations.is_none() && (next.try_as.is_some() || next.last_post.is_some() && r.operations.is_some()) {
+        operations = Some(setup()?.operations.iter().map(|o| o.id.clone()).collect());
+    }
+    next.operations = operations;
     next.check().map_err(|e| bad(cmd, e))
 }
 
@@ -173,6 +191,10 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
     let mut next = s.doc.manufacture.nc_programs[i].clone();
     let id = r.program.clone();
     fill(CMD, s, &mut next, r)?;
+    // A try made the setup's program is one more of them, when it has one already.
+    if s.doc.manufacture.nc_programs[i].try_as.is_some() && next.try_as.is_none() && next.stage.is_none() {
+        next.stage = s.doc.manufacture.setup(&next.setup).and_then(|x| next_stage(s, x));
+    }
     if s.doc.manufacture.nc_programs[i] != next {
         manufacture(s).nc_programs[i] = next;
     }
@@ -192,13 +214,13 @@ fn posted(s: &mut Session, p: &Value) -> Result<Value> {
     let r: ProgramPostedParams = crate::schema::read(CMD, p)?;
     let id = match r.program {
         Some(id) => id,
-        None => match s.doc.manufacture.nc_programs.iter().find(|x| x.setup == r.setup) {
+        None => match s.doc.manufacture.nc_programs.iter().find(|x| x.setup == r.setup && x.try_as.is_none()) {
             Some(first) => first.id.clone(),
             None => {
                 if s.doc.manufacture.setup(&r.setup).is_none() {
                     return Err(bad(CMD, format!("no setup {:?}", r.setup)));
                 }
-                add(CMD, s, NcProgram { setup: r.setup, ..NcProgram::default() })?
+                add(CMD, s, NcProgram { setup: r.setup.clone(), ..NcProgram::default() })?
             }
         },
     };
@@ -207,13 +229,30 @@ fn posted(s: &mut Session, p: &Value) -> Result<Value> {
         let of = s.doc.manufacture.setup(&s.doc.manufacture.nc_programs[i].setup)?;
         Some(of.operations.iter().map(|o| o.id.clone()).collect())
     });
+    // A try of all of the setup that was proven is the setup's program from here on.
+    let is = &s.doc.manufacture.nc_programs[i];
+    let all = || s.doc.manufacture.setup(&is.setup).is_some_and(|x| x.operations.iter().all(|o| o.suppressed || is.takes(&o.id)));
+    let proven = is.try_as.is_some() && filing::parse_program_name(&r.posted.name).name.is_some_and(|n| n.try_mark.is_none()) && all();
     let program = &mut manufacture(s).nc_programs[i];
+    if proven {
+        program.try_as = None;
+    }
+    let its_folder = |l: &LastPost| l.files.first().map(|f| folder_of(f).to_ascii_lowercase());
+    let folder = its_folder(&r.posted);
     program.last_post = Some(r.posted);
     // From here on it is a file that may be running: a toolpath made later goes in it only when it
     // is ticked.
     if program.operations.is_none() {
         program.operations = posted.filter(|ids| !ids.is_empty());
     }
+    // The parts it was proven from are in the archive now. One in another folder is a file that is
+    // still there to be run: its row stays until a person clears it (Verify Vera, 2026-12-27).
+    let gone = |p: &NcProgram| {
+        let last = p.last_post.as_ref().filter(|l| its_folder(l) == folder);
+        last.and_then(|l| l.files.first()).is_some_and(|f| r.archived.iter().any(|a| a.eq_ignore_ascii_case(file_name(f))))
+    };
+    let setup = r.setup;
+    manufacture(s).nc_programs.retain(|p| p.id == id || p.setup != setup || p.try_as.is_none() || !gone(p));
     Ok(json!({ "program": id }))
 }
 
@@ -236,8 +275,38 @@ pub(super) fn posted_of_the_same(program: &NcProgram, setup: &Setup) -> Vec<Stri
     let Some(last) = &program.last_post else { return Vec::new() };
     let now: BTreeSet<&str> = setup.operations.iter().map(|o| o.id.as_str()).collect();
     let was: BTreeSet<&str> = last.toolpaths.iter().map(String::as_str).collect();
-    let name = |f: &String| f.rsplit(['/', '\\']).next().map(str::to_string);
-    if now == was { last.files.iter().filter_map(name).collect() } else { Vec::new() }
+    if now == was { file_names(program) } else { Vec::new() }
+}
+
+/// A path's last part, and the folder before it.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once(['/', '\\']).map_or("", |(folder, _)| folder)
+}
+
+/// The names of the files `program`'s last post wrote.
+fn file_names(program: &NcProgram) -> Vec<String> {
+    let files = program.last_post.iter().flat_map(|l| &l.files);
+    files.map(|f| file_name(f).to_string()).collect()
+}
+
+/// The files last posted of `setup`: its tries of a part of it, and its own program when that was
+/// not posted as a try, proven or as a new revision.
+pub(super) fn filed(m: &Manufacture, setup: &str) -> (Vec<String>, Vec<String>) {
+    let of = |part: bool| m.nc_programs.iter().filter(move |p| p.setup == setup && p.try_as.is_some() == part);
+    let unproven = of(false).filter(|p| p.last_post.as_ref().is_some_and(|l| !l.keep));
+    (of(true).flat_map(file_names).collect(), unproven.flat_map(file_names).collect())
+}
+
+/// What is said in red when `part`, a try of a part of its setup, is posted: what has to run
+/// before it and does not hold any more.
+pub(super) fn part_alerts(s: &Session, part: &NcProgram) -> Vec<String> {
+    let statuses = super::manufacture_toolpath::statuses(s);
+    let now: Made<'_> = statuses.made().iter().map(|(id, t)| (id.as_str(), t.as_ref())).collect();
+    super::manufacture_try_files::red_lines(&s.doc.manufacture, part, |p| state(s, p, &now) == ProgramState::Changed, |id| now.contains_key(id))
 }
 
 /// What a program of `setup` is made from: everything typed that reaches the file (its toolpaths'
@@ -307,6 +376,8 @@ pub struct ProgramRow {
     pub number: u32,
     /// Where it goes; `None` with no job's folder and none picked.
     pub folder: Option<String>,
+    /// For a try of a part of the setup: what is run before it, without the part's number (`OP50R1`).
+    pub run_first: Vec<String>,
 }
 
 /// [`ProgramRow`]s as last given: the design's session and revision, the job, and the toolpaths.
@@ -368,7 +439,9 @@ pub(super) fn posted_folder(p: &NcProgram) -> Option<&Path> {
 type Made<'a> = HashMap<&'a str, &'a Toolpath>;
 
 fn row(s: &Session, p: &NcProgram, now: &Made<'_>) -> ProgramRow {
-    let mut row = ProgramRow { id: p.id.clone(), state: state(s, p, now), name: p.name.clone(), number: 0, folder: p.folder.clone() };
+    let mut row =
+        ProgramRow { id: p.id.clone(), state: state(s, p, now), name: p.name.clone(), number: 0, folder: p.folder.clone(), run_first: Vec::new() };
+    row.run_first = super::manufacture_try_files::before(&s.doc.manufacture, p).programs.iter().map(|x| x.short()).collect();
     let Some(setup) = s.doc.manufacture.setup(&p.setup) else { return row };
     if let Ok(names) = super::manufacture_program_names::program_names(s, setup, Some(p.id.as_str()).filter(|id| !id.is_empty()), p.number) {
         row.name = row.name.or(names.name.map(|n| n.to_string()));

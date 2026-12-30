@@ -25,6 +25,10 @@ pub struct ProgramCreateParams {
     /// The toolpaths in it, by id. Without it: all of the setup's, also those added later.
     #[serde(default)]
     pub operations: Option<Vec<String>>,
+    /// A try of a part of the setup, posted under the setup's own name and number with the try's mark:
+    /// `R` rough, `S` semi-finish, `F` finish, `D` drill, `T` anything else.
+    #[serde(default)]
+    pub try_as: Option<String>,
 }
 
 /// Change a saved program. A field left out keeps what it has.
@@ -48,6 +52,9 @@ pub struct ProgramUpdateParams {
     /// The toolpaths in it, by id. All of the setup's: until it is posted, those added later go in too.
     #[serde(default)]
     pub operations: Option<Vec<String>>,
+    /// A try of a part of the setup, by its letter (`R`, `S`, `F`, `D` or `T`); empty for the setup's program.
+    #[serde(default)]
+    pub try_as: Option<String>,
 }
 
 /// One saved program.
@@ -74,6 +81,10 @@ pub struct ProgramPostedParams {
     /// program that took all of them keeps these.
     #[serde(default)]
     pub toolpaths: Option<Vec<String>>,
+    /// `cam.post`'s `archived`: a try of a part of the setup whose file is one of them has nothing
+    /// left to run, and goes.
+    #[serde(default)]
+    pub archived: Vec<String>,
 }
 
 /// The result of `cam.program.create`, `.copy`, `.update` and `.posted`.

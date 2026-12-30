@@ -97,9 +97,15 @@ pub(crate) fn program_ext(m: &Manufacture, setup: &Setup) -> &'static str {
 
 /// The setup's control, when it takes only so many characters in a program's name. A short part
 /// name a design file holds that the control would not take counts as none.
-fn name_limit<'a>(m: &'a Manufacture, setup: &Setup, letter: Option<&'a str>) -> Option<Control<'a>> {
+pub(super) fn name_limit<'a>(m: &'a Manufacture, setup: &Setup, letter: Option<&'a str>) -> Option<Control<'a>> {
     let short_part = m.short_part.as_deref().filter(|n| check_short_part(n).is_ok());
     (program_ext(m, setup) == "eia").then_some(Control { max: tries::MAZAK_NAME_LEN, short_part, letter })
+}
+
+/// Whether `posted`, a setup with only the toolpaths a program posts, has all the setup cuts.
+fn holds_all(s: &Session, posted: &Setup) -> bool {
+    let of = s.doc.manufacture.setup(&posted.id);
+    of.is_some_and(|x| x.operations.iter().filter(|o| !o.suppressed).all(|o| posted.operations.iter().any(|p| p.id == o.id)))
 }
 
 /// What `post_as` asks for, as the naming rules take it.
@@ -540,6 +546,7 @@ fn post_program(
     others: &BTreeSet<u32>,
     comment: &str,
     toolpaths: &[Toolpath],
+    part_file: Option<cam_post::PartFile<'_>>,
 ) -> std::result::Result<Vec<cam_post::Program>, String> {
     let id = setup.machine.as_deref().ok_or("the setup has no machine: edit the setup and pick one, then post")?;
     let machine = m.machines.iter().find(|x| x.id == id).ok_or_else(|| format!("machine {id:?} is not in the program"))?;
@@ -565,7 +572,7 @@ fn post_program(
         kinematics: kinematics.as_ref().map(|k| k as &dyn cam_post::RotaryKinematics),
         options: machine.post_defaults.clone(),
         program_names: Vec::new(),
-        part_file: None,
+        part_file,
     };
     let pieces = cam_post::plan_programs(&job).map_err(|e| e.to_string())?;
     if pieces.len() > 1 {
@@ -584,8 +591,9 @@ fn post_program(
 }
 
 /// The programs of `toolpaths`, leaving out each operation the post refuses (a move or code the
-/// control has no correct form for), with the id and a line per one left out. Refused as a whole only when
-/// nothing can be posted for a reason that is not one operation's (no machine).
+/// control has no correct form for), with the id and a line per one left out. `part_file`
+/// is for a program with some of the setup's toolpaths. Refused as a whole only when nothing can be
+/// posted for a reason that is not one operation's (no machine).
 pub(crate) fn post_what_can_be(
     m: &Manufacture,
     setup: &Setup,
@@ -593,11 +601,12 @@ pub(crate) fn post_what_can_be(
     others: &BTreeSet<u32>,
     comment: &str,
     toolpaths: &[Toolpath],
+    part_file: Option<cam_post::PartFile<'_>>,
 ) -> std::result::Result<(Vec<cam_post::Program>, Vec<(String, String)>), String> {
     if toolpaths.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let whole = match post_program(m, setup, numbers, others, comment, toolpaths) {
+    let whole = match post_program(m, setup, numbers, others, comment, toolpaths, part_file) {
         Ok(p) => return Ok((p, Vec::new())),
         Err(e) => e,
     };
@@ -606,7 +615,7 @@ pub(crate) fn post_what_can_be(
     let mut kept = Vec::new();
     let mut left_out = Vec::new();
     for t in toolpaths {
-        match post_program(m, setup, numbers, others, comment, std::slice::from_ref(t)) {
+        match post_program(m, setup, numbers, others, comment, std::slice::from_ref(t), part_file) {
             Ok(_) => kept.push(t.clone()),
             Err(e) => left_out.push((t.operation.clone(), format!("{} is left out of the program: {e}", name_of(&t.operation)))),
         }
@@ -615,7 +624,7 @@ pub(crate) fn post_what_can_be(
         // Nothing posts alone either: a reason of the whole setup (its machine), so refused.
         return Err(whole);
     }
-    match post_program(m, setup, numbers, others, comment, &kept) {
+    match post_program(m, setup, numbers, others, comment, &kept, part_file) {
         Ok(p) => Ok((p, left_out)),
         Err(e) => Err(e),
     }
@@ -1593,14 +1602,26 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // own name (`OP50 ACME-1234 26-1177`).
     let program = s.doc.manufacture.clone();
     let limit = name_limit(&program, &setup, lettered.as_ref().and_then(|o| o.letter.as_deref()));
-    let post_as = post_as_of(&r);
+    // A try of a part of the setup is posted as one, whatever it is asked to be in plain words.
+    let post_as = match (post_as_of(&r), saved.as_ref().and_then(|p| p.try_as)) {
+        (PostAs::Program, Some(letter)) => PostAs::Try { letter, number: r.try_number },
+        // One that holds all of the setup is proven as any try of it.
+        (PostAs::Proven | PostAs::NextRevision, Some(_)) if !holds_all(s, &setup) => {
+            return Err(bad(CMD, "this program is a try of a part of the setup: post the whole setup as proven or as a new revision"));
+        }
+        (asked, _) => asked,
+    };
     let mut named = None;
     match (&names.name, ops_folder.clone().filter(|_| r.path.is_none())) {
         (Some(own), Some(folder)) => {
             let there = super::manufacture_filing::listing(&folder)?;
             let archived = super::manufacture_filing::archived_names(&folder)?;
-            let same = saved.as_ref().map(|p| super::manufacture_nc_program::posted_of_the_same(p, &setup)).unwrap_or_default();
-            named = Some(tries::name_post(post_as, own, &there, &archived, limit, &same).map_err(|e| bad(CMD, e))?);
+            let same_toolpaths = saved.as_ref().map(|p| super::manufacture_nc_program::posted_of_the_same(p, &setup)).unwrap_or_default();
+            let (parts, unproven) = super::manufacture_nc_program::filed(&s.doc.manufacture, &setup.id);
+            // Only a try of a part of the setup goes on with the revision of a program not proven yet.
+            let unproven = if saved.as_ref().is_some_and(|p| p.try_as.is_some()) { unproven } else { Vec::new() };
+            let filed = tries::Filed { same_toolpaths: &same_toolpaths, parts: &parts, unproven: &unproven };
+            named = Some(tries::name_post(post_as, own, &there, &archived, limit, filed).map_err(|e| bad(CMD, e))?);
         }
         _ if post_as != PostAs::Program => {
             return Err(bad(
@@ -1642,7 +1663,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // inside it (George, 2026-12-22).
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
-    let (mut programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &full, &toolpaths).map_err(|e| bad(CMD, e))?;
+    let rest = saved.as_ref().filter(|p| p.try_as.is_some() && !holds_all(s, &setup)).map(|p| super::manufacture_try_files::rest_of(s, p));
+    let part_file = rest.as_ref().map(|(run_first, left_out)| cam_post::PartFile { run_first, left_out });
+    let (mut programs, refused) =
+        post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &full, &toolpaths, part_file).map_err(|e| bad(CMD, e))?;
     let cuts_nothing = nothing_posted(&toolpaths, &programs, &refused);
     let (mut not_posted, refused): (Vec<String>, Vec<String>) = refused.into_iter().unzip();
     let in_file = |id: &str| {
@@ -1666,6 +1690,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         super::manufacture_machine_check::name_operations(t, &setup, &posted);
     }
     post_notes.extend(on_machine.alerts);
+    if let Some(part) = saved.as_ref().filter(|p| p.try_as.is_some()) {
+        post_notes.extend(super::manufacture_nc_program::part_alerts(s, part));
+        warnings.extend(super::manufacture_try_files::same_number(&s.doc.manufacture, part, &setup));
+    }
     // Said for the op's own folder, where the other setup's program is moved to the archive.
     let files_away = r.path.is_none() || r.keep_earlier;
     if files_away || asked.is_some() || op.is_none() {
@@ -1823,10 +1851,13 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
     write_file(&sheet_path, json.as_bytes())?;
     // The earlier try or revision last, once this program and its sheet are there.
+    let mut archived = Vec::new();
     if let Some(n) = &named {
         let old: Vec<String> =
             n.archive.iter().filter(|f| !files.iter().any(|w| w.file_name().is_some_and(|w| w.eq_ignore_ascii_case(f.as_str())))).cloned().collect();
         warnings.extend(super::manufacture_filing::archive_programs(op, &folder, &old));
+        // One that couldn't be moved is still there to be run.
+        archived = old.into_iter().filter(|f| !folder.join(f).exists()).collect();
     }
     let written: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
     let cycle_time = (!written.is_empty()).then(|| built.setups.first().and_then(|x| x.cycle_time)).flatten();
@@ -1867,6 +1898,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         alerts,
         posted,
         toolpaths: it_had,
+        archived,
     };
     on_screen(CMD, out, units)
 }

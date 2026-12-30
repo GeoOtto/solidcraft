@@ -7,7 +7,7 @@ use crate::scenario::Harness;
 
 /// Two toolpaths of OP50 on a Haas, made, in a design whose job is filed in a made-up part's
 /// folder. With its setup.
-fn in_a_jobs_folder() -> (Harness, String) {
+pub(crate) fn in_a_jobs_folder() -> (Harness, String) {
     let mut h = two_faces();
     let folder = h.dir.join("TEST-1").join("G-Code");
     std::fs::create_dir_all(&folder).unwrap();
@@ -23,26 +23,26 @@ fn in_a_jobs_folder() -> (Harness, String) {
     (h, setup)
 }
 
-fn click(h: &mut Harness, at: &str) {
+pub(crate) fn click(h: &mut Harness, at: &str) {
     crate::scenario::clear_handles();
     h.frames(2);
     h.step(&json!({"click": {"handle": at}})).unwrap();
     h.frames(2);
 }
 
-fn form(h: &Harness) -> Option<&ProgramForm> {
+pub(crate) fn form(h: &Harness) -> Option<&ProgramForm> {
     match h.app.manufacture.as_ref()?.form.as_ref()? {
         Form::Program(f) => Some(f),
         _ => None,
     }
 }
 
-fn programs(h: &Harness) -> Vec<NcProgram> {
+pub(crate) fn programs(h: &Harness) -> Vec<NcProgram> {
     h.app.session.doc.manufacture.nc_programs.clone()
 }
 
 /// Waits until the post of program `id` is kept with it, `n` red lines or not.
-fn wait_for_post(h: &mut Harness, id: &str, before: Option<&str>) {
+pub(crate) fn wait_for_post(h: &mut Harness, id: &str, before: Option<&str>) {
     let (id, before) = (id.to_string(), before.map(str::to_string));
     wait_for(h, "the post", &|h| {
         let at = find(&h.app, &id).and_then(|p| p.last_post.as_ref()).map(|l| l.at.clone());
@@ -157,10 +157,12 @@ fn the_form_picks_the_try_and_leaves_a_toolpath_out() {
     // The name and number were left as they stood: they follow the standard.
     assert_eq!((saved.name.clone(), saved.number, saved.folder.clone()), (None, None, None));
     wait_for_post(&mut h, &saved.id, None);
-    assert_eq!(post_as::choice(&h.app.manufacture_actions.post_as, &saved.id), "try_rough");
+    // What it is a try of stays with it, also when the design is opened again.
+    assert_eq!((saved.try_as, post_as::choice(&h.app.manufacture_actions.post_as, &saved.id)), (Some('R'), "program"));
     let last = programs(&h)[0].last_post.clone().unwrap();
-    assert_eq!((last.left_out.len(), last.files.len()), (0, 2), "{last:?}");
-    assert_eq!(ProgramForm::edit(&h.app, &saved.id).unwrap().left, vec![op]);
+    assert_eq!((last.left_out.len(), last.files.len(), last.name.as_str()), (0, 2, "TEST-1_OP50R1"), "{last:?}");
+    let again = ProgramForm::edit(&h.app, &saved.id).unwrap();
+    assert_eq!((again.left, again.post_as), (vec![op], 1));
 }
 
 /// A click picks a program and lights its row alone; a click on its setup lets it go, and so does
@@ -291,11 +293,12 @@ fn post_with_new_toolpaths_asks_and_never_writes_the_posted_file_again() {
     let left = in_no_program(&h.app, &setup);
     assert_eq!(left.len(), 1);
     assert_eq!(program_rows(&h.app.session)[0].state, ProgramState::Posted);
+    // A press opens the menu, and nothing is written until something is picked in it.
     click(&mut h, "cam:post");
-    let f = form(&h).expect("it asks");
+    assert!(form(&h).is_none() && solidcraft_ui_registry::handle_at("menu:cam:post_rest").is_some());
+    let (f, said) = first_asked(&h.app, &setup, Some(&first), None).expect("outside a folder its form asks");
     assert_eq!((f.editing.as_deref(), f.left.as_slice()), (Some(first.as_str()), [new.clone()].as_slice()));
-    let said = h.app.manufacture.as_ref().and_then(|w| w.error.clone()).unwrap();
-    assert!(said.contains(&left[0]), "{said}");
+    assert!(said.is_some_and(|said| said.contains(&left[0])));
     assert!(h.app.manufacture_actions.running.is_none() && programs(&h)[0].last_post.as_ref() == Some(&last));
     // Picked by itself, or from its menu, it is posted as asked.
     assert!(first_asked(&h.app, &setup, Some(&first), Some(&first)).is_none());
@@ -336,4 +339,29 @@ fn a_setup_without_an_op_number_is_named_by_its_own_name() {
     // Saved as it stands it goes on following the setup.
     let form = ProgramForm::first(&h.app, &setup);
     assert_eq!(form.save(&h.app).unwrap().1["name"], json!(""));
+}
+
+/// A rough alone starts as a rough try and a part of the setup as a try of what it does, until a
+/// person picks; the whole setup is its program.
+#[test]
+fn the_form_starts_on_the_try_its_toolpaths_make() {
+    let (mut h, setup) = in_a_jobs_folder();
+    let ops: Vec<String> = h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect();
+    let mut f = ProgramForm::first(&h.app, &setup);
+    assert_eq!(f.post_as, 0);
+    f.left.push(ops[1].clone());
+    f.by_toolpaths(&h.app);
+    assert_eq!(post_as::letter(f.post_as), Some('T'), "a part of it, only faced");
+    let m = std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture);
+    let passes = serde_json::to_value(&m.setups[0].operations[0].kind).unwrap()["passes"].clone();
+    let rough = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [], "passes": passes, "optimal_load": 2.0});
+    m.setups[0].operations[1].kind = serde_json::from_value(rough).unwrap();
+    let mut f = ProgramForm::first(&h.app, &setup);
+    assert_eq!(f.post_as, 1);
+    (f.post_as, f.by_hand) = (0, true);
+    f.left.push(ops[0].clone());
+    f.by_toolpaths(&h.app);
+    assert_eq!(f.post_as, 0, "picked by a person");
+    h.app.run("cam.job.set", json!({})).unwrap();
+    assert_eq!(ProgramForm::first(&h.app, &setup).post_as, 0, "with no folder there are no tries");
 }

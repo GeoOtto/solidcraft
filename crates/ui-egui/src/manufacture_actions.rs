@@ -33,7 +33,7 @@ use solidcraft_engine::doc::manufacture_program::NcProgram;
 use crate::manufacture_check_reads::Reads;
 use crate::manufacture_playback_view::PlayMark;
 use crate::manufacture_stopping::{Ends, Work};
-use crate::{SolveApp, tr, ui_kit};
+use crate::{SolveApp, manufacture_post_rest as post_rest, tr, ui_kit};
 
 /// What the last press of either button gave, for the setup it was pressed on, and the one
 /// running now.
@@ -53,6 +53,8 @@ pub(crate) struct State {
     pub(crate) simulate_off: Option<(String, String)>,
     /// What the next post is for, and the short part name being typed.
     pub(crate) post_as: crate::manufacture_post_as::State,
+    /// What the names in the Post menu and the program form go by.
+    pub(crate) names: crate::manufacture_post_rest::Names,
     /// What a finished post wrote, until it is kept with its saved program.
     to_keep: Vec<ToKeep>,
     /// The saved program whose post `last` is, once it is kept.
@@ -70,6 +72,8 @@ struct ToKeep {
     posted: Value,
     /// The setup's toolpaths when it was posted.
     toolpaths: Value,
+    /// The programs that went to the archive for it.
+    archived: Value,
 }
 
 impl ToKeep {
@@ -78,7 +82,8 @@ impl ToKeep {
         let (document, program) = program.cloned()?;
         let answer = answer.as_ref().ok()?;
         let posted = answer.get("posted").filter(|p| !p.is_null())?.clone();
-        Some(Self { document, setup: setup.to_string(), program, posted, toolpaths: answer["toolpaths"].clone() })
+        let archived = answer.get("archived").cloned().unwrap_or_else(|| json!([]));
+        Some(Self { document, setup: setup.to_string(), program, posted, toolpaths: answer["toolpaths"].clone(), archived })
     }
 }
 
@@ -1457,11 +1462,12 @@ fn keep_posted(app: &mut SolveApp) {
     let here = app.session.document_id.clone();
     let (kept, others) = std::mem::take(&mut app.manufacture_actions.to_keep).into_iter().partition::<Vec<_>, _>(|p| p.document == here);
     app.manufacture_actions.to_keep = others;
+    app.manufacture_actions.names.forget();
     for p in kept {
         if crate::manufacture_nc_program::find(app, &p.program).is_none() {
             continue;
         }
-        match app.run("cam.program.posted", json!({ "setup": p.setup, "program": p.program, "posted": p.posted, "toolpaths": p.toolpaths })) {
+        match app.run("cam.program.posted", json!({ "setup": p.setup, "program": p.program, "posted": p.posted, "toolpaths": p.toolpaths, "archived": p.archived })) {
             Ok(_) => app.manufacture_actions.posted = Some(p.program),
             Err(e) => log::warn!("what was posted is not kept with its program: {e}"),
         }
@@ -1506,7 +1512,7 @@ fn since_id() -> egui::Id {
 /// only `one`, the toolpath picked when it is a single one. With no setup
 /// picked (several setups, none chosen) the buttons are greyed and say to pick one. Post posts the
 /// setup's saved program again: the `picked` one when it is the setup's, else the first that has
-/// something to post. Given back is the form Post opens in place of that, and what it says
+/// something to post; with toolpaths made since, it asks which in a menu. Given back is the form Post opens in place of that, and what it says
 /// ([`first_asked`](crate::manufacture_nc_program::first_asked)).
 pub(crate) fn buttons(
     app: &mut SolveApp,
@@ -1555,7 +1561,25 @@ pub(crate) fn buttons(
             post_button = post_button.on_disabled_hover_text(tr!("ui.cam.post_waits_generate").to_string());
         }
         crate::scenario::publish_target("cam:post", post_button.rect);
-        let id = setup.filter(|_| post_button.clicked())?;
+        let id = setup?;
+        let press = post_rest::press(app, id);
+        let listed = press == post_rest::Press::Asks && (post_button.clicked() || ui_kit::Menu::response_is_open(&post_button));
+        let items = if listed { post_rest::menu(app, ui.ctx(), id, picked) } else { Vec::new() };
+        match ui_kit::Menu::button_items(&post_button, &items).map(|item| item.id).as_deref() {
+            Some("cam:post_rest") => return post_rest::post(app, id, &post_rest::Part::Rest),
+            Some("cam:post_whole") => return post_rest::post(app, id, &post_rest::Part::Whole),
+            Some("cam:post_again") => {
+                post_program(app, picked?, None);
+                return None;
+            }
+            _ => {}
+        }
+        if !post_button.clicked() || press == post_rest::Press::Asks {
+            return None;
+        }
+        if press == post_rest::Press::Whole && picked.is_none() {
+            return post_rest::post(app, id, &post_rest::Part::Whole);
+        }
         let program = crate::manufacture_nc_program::to_post(app, id, picked);
         let asked = crate::manufacture_nc_program::first_asked(app, id, program.as_deref(), picked);
         if let Some(program) = program.filter(|_| asked.is_none()) {

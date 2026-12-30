@@ -39,9 +39,16 @@ pub struct NcProgram {
     /// The toolpaths ticked, by id. `None`: every one of the setup, also those added later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operations: Option<Vec<String>>,
+    /// It is a try of a part of the setup, run on its own, and its letter ([`TRY_LETTERS`]): it has the
+    /// setup's own name and number, with the try's mark. `None`: the setup's program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_as: Option<char>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_post: Option<LastPost>,
 }
+
+/// What a try is of: rough, semi-finish, finish, drill, anything else.
+pub const TRY_LETTERS: [char; 5] = ['R', 'S', 'F', 'D', 'T'];
 
 /// What the last post wrote.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -106,6 +113,9 @@ impl NcProgram {
         if self.operations.as_ref().is_some_and(|o| o.len() > MAX_OPERATIONS) {
             return Err("too many toolpaths".into());
         }
+        if self.try_as.is_some_and(|c| !TRY_LETTERS.contains(&c)) {
+            return Err("a try is R (rough), S (semi-finish), F (finish), D (drill) or T (anything else)".into());
+        }
         Ok(())
     }
 }
@@ -138,6 +148,9 @@ mod tests {
         for number in [0, 100_000] {
             assert!(NcProgram { number: Some(number), ..ok.clone() }.check().is_err());
         }
+        for (letter, taken) in [('R', true), ('T', true), ('A', false), ('r', false)] {
+            assert_eq!(NcProgram { try_as: Some(letter), ..ok.clone() }.check().is_ok(), taken, "{letter}");
+        }
         assert!(NcProgram { folder: Some(" ".into()), ..ok }.check().is_err());
     }
 
@@ -146,6 +159,11 @@ mod tests {
         let p = NcProgram { id: "nc-1".into(), setup: "setup-1".into(), ..NcProgram::default() };
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(json, r#"{"id":"nc-1","setup":"setup-1"}"#);
+        // A design from before the tries: every program in it is the setup's own.
         assert_eq!(serde_json::from_str::<NcProgram>(&json).unwrap(), p);
+        let rough = NcProgram { try_as: Some('R'), ..p };
+        let json = serde_json::to_string(&rough).unwrap();
+        assert_eq!(json, r#"{"id":"nc-1","setup":"setup-1","try_as":"R"}"#);
+        assert_eq!(serde_json::from_str::<NcProgram>(&json).unwrap(), rough);
     }
 }

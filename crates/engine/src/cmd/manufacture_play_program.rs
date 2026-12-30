@@ -109,7 +109,7 @@ impl ProgramRuns {
         }
         let names = super::manufacture_program_names::program_names(s, setup, None, None)?;
         let comment = names.name.as_ref().map_or_else(|| setup.name.clone(), ToString::to_string);
-        let (programs, refused) = super::manufacture_output::post_what_can_be(mfg, setup, &names.numbers, &names.others, &comment, &toolpaths)?;
+        let (programs, refused) = super::manufacture_output::post_what_can_be(mfg, setup, &names.numbers, &names.others, &comment, &toolpaths, None)?;
         if cancel() {
             return Err(STOPPED.into());
         }

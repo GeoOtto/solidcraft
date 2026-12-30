@@ -138,8 +138,149 @@ fn a_posted_program_keeps_the_toolpaths_it_was_posted_with() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// George, 2026-12-27: "get one toolpath made, like a large rough, or maybe 2 toolpaths made, post
+/// them, set up the part in the machine, run that, and then start programming the rest of it".
 #[test]
-fn a_copy_posts_its_own_toolpaths_under_the_next_stage_and_number() {
+fn the_rest_of_a_setup_is_posted_as_a_try_that_says_what_runs_first() {
+    let (mut s, setup, op) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-rest");
+    let made = |s: &mut Session, name: &str| {
+        let p = json!({"setup": setup, "tool": "em10", "name": name, "kind": face(),
+            "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+        run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+    };
+    let part = |s: &mut Session, letter: &str, ids: &[&String]| {
+        let p = json!({"setup": setup, "operations": ids, "try_as": letter});
+        run(s, "cam.program.create", p)["program"].as_str().unwrap().to_string()
+    };
+    let there = |of: &std::path::Path| {
+        let mut names: Vec<String> = std::fs::read_dir(of)
+            .unwrap()
+            .map(|f| f.unwrap())
+            .filter(|f| f.path().extension().is_some_and(|e| e == "nc"))
+            .map(|f| f.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let red = |r: &Value, words: &str| r["alerts"].as_array().unwrap().iter().filter(|a| a.as_str().unwrap().contains(words)).count();
+    let rough = part(&mut s, "R", &[&op]);
+    assert_eq!(file_of(&post(&mut s, &setup, Some(&rough))), "700001_OP50R1.nc");
+    let (second, third) = (made(&mut s, "Finish"), made(&mut s, "Deburr"));
+    assert_eq!(states(&s), [ProgramState::Posted], "what is made later is not in it");
+    // Posted once more the same rough is the next try, and only that one is run before the rest.
+    let again = post(&mut s, &setup, Some(&rough));
+    let folder = std::path::PathBuf::from(again["folder"].as_str().unwrap());
+    assert_eq!(there(&folder), ["700001_OP50R2.nc"]);
+    let rest = part(&mut s, "T", &[&second, &third]);
+    let first = |s: &Session, id: &str| program_rows(s).iter().find(|r| r.id == *id).unwrap().run_first.clone();
+    assert_eq!((first(&s, &rough).len(), first(&s, &rest)), (0, vec!["OP50R2".to_string()]));
+    let r = post(&mut s, &setup, Some(&rest));
+    assert_eq!(
+        (there(&folder).as_slice(), r["posted"]["number"].as_u64()),
+        (["700001_OP50R2.nc".to_string(), "700001_OP50T1.nc".to_string()].as_slice(), Some(5001))
+    );
+    // The tries of a setup share its O number, which any Haas has from more than one file then.
+    let same = |r: &Value| r["warnings"].as_array().unwrap().iter().any(|w| w == "the same O number as OP50R2");
+    assert!(same(&r) && !same(&again), "{r}");
+    // The operator reads it too, at the top; the rough itself says nothing of the kind.
+    let text = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+    assert!(text("700001_OP50T1.nc").contains("RUN 700001_OP50R2 FIRST"), "{}", text("700001_OP50T1.nc"));
+    assert!(!text("700001_OP50R2.nc").contains("FIRST"));
+    assert_eq!((red(&r, "same program name"), red(&r, "another setup's"), red(&r, "OP50R2"), red(&r, "not cut yet")), (0, 0, 0, 0), "{r}");
+    // Just the last one, posted before: after the program that has the one above it.
+    let one = part(&mut s, "D", &[&third]);
+    assert_eq!(first(&s, &one), ["OP50R2", "OP50T1"]);
+    // The rough changed since it was posted: what runs after it counts on the new one.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1234.0}));
+    let r = post(&mut s, &setup, Some(&one));
+    assert_eq!((file_of(&r).as_str(), red(&r, "OP50R2 was changed after it was posted"), red(&r, "OP50T1 was")), ("700001_OP50D1.nc", 1, 0), "{r}");
+    // One above it that no program has is not cut yet, but one that is suppressed is no part of it.
+    let fourth = made(&mut s, "Chamfer");
+    run(&mut s, "cam.operation.move", json!({"operation": fourth, "setup": setup, "before": third}));
+    let r = post(&mut s, &setup, Some(&one));
+    assert_eq!(red(&r, "Chamfer stands above this program's toolpaths and is in no posted program: not cut yet"), 1, "{r}");
+    run(&mut s, "cam.operation.update", json!({"operation": fourth, "suppressed": true}));
+    assert_eq!(red(&post(&mut s, &setup, Some(&one)), "not cut yet"), 0);
+    // The whole setup goes beside its parts, which stay until it is proven.
+    let whole = run(&mut s, "cam.program.create", json!({"setup": setup}))["program"].as_str().unwrap().to_string();
+    let r = post(&mut s, &setup, Some(&whole));
+    assert_eq!((file_of(&r).as_str(), red(&r, "still in the folder"), first(&s, &whole).len()), ("700001_OP50.nc", 0, 0), "{r}");
+    assert_eq!(there(&folder).len(), 4);
+    let refusal = refused(&mut s, "cam.post", json!({"setup": setup, "program": rest, "post_as": "proven"}));
+    assert!(refusal.contains("a try of a part"), "{refusal}");
+    let mut p = json!({"setup": setup, "program": whole});
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "program": whole, "post_as": "proven"}));
+    assert_eq!((there(&folder), r["archived"].as_array().map(Vec::len)), (vec!["700001_OP50.nc".to_string()], Some(3)));
+    // One that went to another folder too is still there to be run: its row stays.
+    let m = manufacture(&mut s);
+    let kept = m.nc_programs.iter_mut().find(|p| p.id == one).and_then(|p| p.last_post.as_mut()).unwrap();
+    kept.files[0] = kept.files[0].replace("OP50/", "machine/");
+    (p["posted"], p["archived"]) = (r["posted"].clone(), r["archived"].clone());
+    run(&mut s, "cam.program.posted", p);
+    let left: Vec<&str> = s.doc.manufacture.nc_programs.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(left, [one.as_str(), whole.as_str()]);
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+/// The name is found when it is posted, not when its form opened, and undo leaves the file alone.
+#[test]
+fn a_file_that_turned_up_since_is_never_written_over_and_undo_never_reuses_a_name() {
+    let (mut s, setup, op) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-rest-race");
+    let p = json!({"setup": setup, "operations": [op], "try_as": "R"});
+    let rough = run(&mut s, "cam.program.create", p)["program"].as_str().unwrap().to_string();
+    let folder = gcode.join("OP50");
+    std::fs::create_dir_all(&folder).unwrap();
+    let theirs = folder.join("700001_OP50R1.nc");
+    std::fs::write(&theirs, "%\nO05001 (theirs)\n%\n").unwrap();
+    assert_eq!(file_of(&post(&mut s, &setup, Some(&rough))), "700001_OP50R2.nc");
+    assert!(std::fs::read_to_string(&theirs).unwrap().contains("theirs"), "nobody's file was touched");
+    // The post isn't in the design any more, its file still is in the folder.
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc.manufacture.nc_programs.iter().all(|p| p.last_post.is_none()));
+    let p = json!({"setup": setup, "operations": [op], "try_as": "R"});
+    let rough = run(&mut s, "cam.program.create", p)["program"].as_str().unwrap().to_string();
+    let r = post(&mut s, &setup, Some(&rough));
+    assert_eq!(file_of(&r), "700001_OP50R3.nc", "{r}");
+    assert!(folder.join("700001_OP50R2.nc").exists(), "{r}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+/// The rough went out as the setup's own program: the rest is a try for the same revision, never over it.
+#[test]
+fn the_rest_after_a_rough_posted_as_the_setup_keeps_its_file_and_its_revision() {
+    let (mut s, setup, op) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-rest-of-program");
+    post(&mut s, &setup, None);
+    let first = s.doc.manufacture.nc_programs[0].id.clone();
+    let copy = run(&mut s, "cam.program.copy", json!({"program": first}))["program"].as_str().unwrap().to_string();
+    let made = s.doc.manufacture.nc_programs[1].clone();
+    assert_eq!((made.try_as, made.stage, made.operations), (Some('T'), None, Some(vec![op.clone()])), "only faced");
+    assert_eq!(file_of(&post(&mut s, &setup, Some(&copy))), "700001_OP50T1.nc");
+    // One moved ahead of what is cut already is told: the checks go by the list.
+    let ahead = run(&mut s, "cam.operation.duplicate", json!({"operation": op}))["operation"].as_str().unwrap().to_string();
+    run(&mut s, "cam.operation.move", json!({"operation": ahead, "before": op}));
+    run(&mut s, "cam.program.delete", json!({"program": copy}));
+    let rest =
+        run(&mut s, "cam.program.create", json!({"setup": setup, "operations": [ahead], "try_as": "F"}))["program"].as_str().unwrap().to_string();
+    let r = post(&mut s, &setup, Some(&rest));
+    assert!(r["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("is in OP50 already")), "{r}");
+    // Made the setup's program it is one more of them, and a letter that is no try's is refused.
+    run(&mut s, "cam.program.update", json!({"program": rest, "try_as": ""}));
+    let made = &s.doc.manufacture.nc_programs[1];
+    assert_eq!((made.try_as, made.stage), (None, Some(2)));
+    for letter in ["A", "RR"] {
+        refused(&mut s, "cam.program.update", json!({"program": rest, "try_as": letter}));
+    }
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+#[test]
+fn a_second_program_posts_its_own_toolpaths_under_the_next_stage_and_number() {
     let (mut s, setup, op) = session_with_setup("OP50");
     with_machine(&mut s, &setup);
     let gcode = job_folder(&mut s, "nc-copy");
@@ -153,7 +294,7 @@ fn a_copy_posts_its_own_toolpaths_under_the_next_stage_and_number() {
         .unwrap()
         .to_string();
     let first = run(&mut s, "cam.program.create", json!({"setup": setup}))["program"].as_str().unwrap().to_string();
-    let copy = run(&mut s, "cam.program.copy", json!({"program": first}))["program"].as_str().unwrap().to_string();
+    let copy = run(&mut s, "cam.program.create", json!({"setup": setup}))["program"].as_str().unwrap().to_string();
     assert_eq!(states(&s).as_slice(), [ProgramState::NotPosted; 2]);
     run(&mut s, "cam.program.update", json!({"program": first, "operations": [op]}));
     run(&mut s, "cam.program.update", json!({"program": copy, "operations": [second]}));
@@ -166,7 +307,7 @@ fn a_copy_posts_its_own_toolpaths_under_the_next_stage_and_number() {
     assert!(a["alerts"].as_array().unwrap().iter().all(|x| !x.as_str().unwrap().contains("same program name")), "{a}");
     // Another setup of the op never takes the copy's number, and one more copy takes neither's.
     let other = second_setup(&mut s, &setup, "OP50-3");
-    let third = run(&mut s, "cam.program.copy", json!({"program": copy}))["program"].as_str().unwrap().to_string();
+    let third = run(&mut s, "cam.program.create", json!({"setup": setup}))["program"].as_str().unwrap().to_string();
     assert_eq!(s.doc.manufacture.nc_programs.iter().find(|p| p.id == third).unwrap().stage, Some(4));
     let of = |s: &Session, id: &str, p: Option<&str>| {
         let x = s.doc.manufacture.setup(id).unwrap().clone();
@@ -195,7 +336,7 @@ fn a_program_goes_into_the_op_folder_that_is_there_whichever_name_it_has() {
     assert_eq!(shown(first_program(&s, &setup)), folder);
     let r = post(&mut s, &setup, None);
     assert_eq!(r["folder"].as_str(), folder.as_deref(), "{r}");
-    assert!(own.join("700001_OP50-1A.nc").is_file() && !gcode.join("OP50").exists());
+    assert!(own.join("700001_OP50.nc").is_file() && !gcode.join("OP50").exists());
     assert_eq!(shown(program_rows(&s)[0].clone()), folder);
     // One with that folder typed goes to the same place, so the same name there is said.
     let first = json!(program_rows(&s)[0].id);

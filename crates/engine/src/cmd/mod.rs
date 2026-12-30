@@ -404,6 +404,7 @@ mod manufacture_tools;
 mod manufacture_tools_link;
 pub mod manufacture_trace;
 pub mod manufacture_true_shape;
+pub mod manufacture_try_files;
 pub mod manufacture_zero;
 pub mod manufacture_zero_click;
 mod markups;

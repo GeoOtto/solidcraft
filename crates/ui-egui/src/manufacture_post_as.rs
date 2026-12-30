@@ -4,6 +4,8 @@
 
 use serde_json::{Value, json};
 
+use solidcraft_engine::doc::manufacture_program::TRY_LETTERS;
+
 use crate::{SolveApp, tr, ui_kit};
 
 /// `cam.post`'s `post_as` for each choice, in the order the list shows them.
@@ -21,6 +23,16 @@ pub(crate) fn names() -> [&'static str; 8] {
         tr!("manufacture.post_as.proven"),
         tr!("manufacture.post_as.next_revision"),
     ]
+}
+
+/// The try letter of the choice at `i` of [`CHOICES`]; `None` for one that is no try.
+pub(crate) fn letter(i: usize) -> Option<char> {
+    TRY_LETTERS.get(i.checked_sub(1)?).copied()
+}
+
+/// The place in [`CHOICES`] of the try with `letter`.
+pub(crate) fn of_letter(letter: char) -> usize {
+    TRY_LETTERS.iter().position(|l| *l == letter).map_or(0, |i| i + 1)
 }
 
 /// What is picked, and the short part name being typed.

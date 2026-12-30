@@ -275,6 +275,9 @@ pub struct PostResult {
     /// The setup's toolpaths when it was posted, by id (`cam.program.posted`'s `toolpaths`): one
     /// made while the program was being written is not in it.
     pub toolpaths: Vec<String>,
+    /// The programs of the op's folder that went to the archive for this one, by file name: the
+    /// tries it was proven from, the try or revision before (`cam.program.posted`'s `archived`).
+    pub archived: Vec<String>,
 }
 
 /// Set the job the design is being programmed for. Every field left out is cleared.

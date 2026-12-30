@@ -1955,6 +1955,11 @@ pub(crate) enum RowAction {
         post_as: Option<&'static str>,
     },
     EditProgram(String),
+    /// Post some of the setup's toolpaths as a try, or all of them as its program.
+    PostPart {
+        setup: String,
+        part: crate::manufacture_post_rest::Part,
+    },
     /// Show a file in its folder.
     ShowFile(String),
 }
@@ -2209,6 +2214,12 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             }
             None => crate::manufacture_actions::post_program(app, &program, post_as),
         },
+        RowAction::PostPart { setup, part } => {
+            if let Some((form, why)) = crate::manufacture_post_rest::post(app, &setup, &part) {
+                w.open_form(Form::Program(Box::new(form)));
+                w.error = why;
+            }
+        }
         RowAction::EditProgram(id) => {
             if let Some(form) = crate::manufacture_nc_program::ProgramForm::edit(app, &id) {
                 w.open_form(Form::Program(Box::new(form)));
@@ -2611,7 +2622,13 @@ fn program_view(
             }
             if several {
                 let first = ops.iter().find(|o| together.iter().any(|t| t == *o)).copied().unwrap_or(&oid);
-                match row_menu(&row, || several_menu(&together, &id, first, suppressed, was)) {
+                match row_menu(&row, || {
+                    let mut menu = several_menu(&together, &id, first, suppressed, was);
+                    let only = RowAction::PostPart { setup: id.clone(), part: crate::manufacture_post_rest::Part::Only(together.clone()) };
+                    // After Generate and Simulate.
+                    menu.insert(2, (crate::manufacture_post_rest::only_item(app, ui.ctx(), &id, &together), SeveralAction::Row(only)));
+                    menu
+                }) {
                     Some(SeveralAction::Row(a)) => asked = Some(a),
                     Some(SeveralAction::Eyes(shown)) => {
                         let ops: Vec<&str> = together.iter().map(String::as_str).collect();
@@ -2626,6 +2643,9 @@ fn program_view(
                 let mut menu = operation_menu(&oid, &id, suppressed, &ops);
                 // After Edit, Generate and Simulate.
                 menu.splice(3..3, compare_item(app, &oid));
+                let one = std::slice::from_ref(&oid);
+                let only = RowAction::PostPart { setup: id.clone(), part: crate::manufacture_post_rest::Part::Only(one.to_vec()) };
+                menu.insert(3, (crate::manufacture_post_rest::only_item(app, ui.ctx(), &id, one), only));
                 menu
             }) {
                 asked = Some(a);

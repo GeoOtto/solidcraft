@@ -36,6 +36,26 @@ pub struct Tried {
     pub piece: Option<u32>,
 }
 
+/// What the design knows of the files in the op's folder, by name.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Filed<'a> {
+    /// The ones this program's last post wrote, when it still holds the same toolpaths: only those may
+    /// a new try send to the archive. Any other try in the folder holds something else and may be
+    /// running (George, 2026-12-27: a rough is posted and run while the rest is programmed).
+    pub same_toolpaths: &'a [String],
+    /// The tries that each hold a part of the setup.
+    pub parts: &'a [String],
+    /// The setup's own program, when it was posted and never as proven: a try of a part of it is for
+    /// the same revision still.
+    pub unproven: &'a [String],
+}
+
+impl Filed<'_> {
+    fn has(files: &[String], t: &Tried) -> bool {
+        files.iter().any(|f| f.eq_ignore_ascii_case(&t.file))
+    }
+}
+
 /// A post's name and what it does to the programs already in the op's folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Named {
@@ -82,7 +102,9 @@ fn stem_of(file: &str) -> (&str, Option<u32>) {
         let n = n.chars().all(|c| c.is_ascii_digit()).then(|| n.parse().ok())??;
         Some((s, Some(n)))
     };
-    marked(" O").or_else(|| marked(".").filter(|(s, _)| parse_program_name(s).name.is_some_and(|p| p.spelled != Spelled::default() || p.try_mark.is_some()))).unwrap_or((stem, None))
+    marked(" O")
+        .or_else(|| marked(".").filter(|(s, _)| parse_program_name(s).name.is_some_and(|p| p.spelled != Spelled::default() || p.try_mark.is_some())))
+        .unwrap_or((stem, None))
 }
 
 /// `file` read as a program of the same part, op and stage as `like`, under its full name or a
@@ -119,10 +141,6 @@ fn same_program(file: &str, like: &ProgramName, control: Option<Control<'_>>) ->
 /// is one more than the highest used for that letter, archived tries included, so no two different
 /// tries ever share a name.
 ///
-/// `same_toolpaths` are the files this program's last post wrote, when it still holds the same
-/// toolpaths: only those may a new try send to the archive. Any other try in the folder holds
-/// something else and may be running (George posts a rough, runs it, and programs the rest).
-///
 /// A program that is in the folder already keeps the name its file has, `OP50` or `OP50-1A`.
 pub fn name_post(
     post_as: PostAs,
@@ -130,7 +148,7 @@ pub fn name_post(
     folder: &[String],
     archived: &[String],
     control: Option<Control<'_>>,
-    same_toolpaths: &[String],
+    filed: Filed<'_>,
 ) -> Result<Named, String> {
     let read = |files: &[String]| -> Vec<Tried> { files.iter().filter_map(|f| same_program(f, own, control)).collect() };
     let there = read(folder);
@@ -150,14 +168,15 @@ pub fn name_post(
         notes.push(format!("the newest program in the folder is revision {r}, so this one is too (the setup's name says {})", own.revision()));
         name.rev = r.to_string();
     }
-    let has_program = released.is_some_and(|r| r == name.rev);
+    let has_program = there.iter().any(|t| t.name.try_mark.is_none() && t.name.rev == name.rev && !Filed::has(filed.unproven, t));
     let next = |rev: &str| next_revision(rev).ok_or_else(|| format!("there is no revision after {rev} in the shop's naming standard"));
     let older_programs =
         |rev: &str| there.iter().filter(|t| t.name.try_mark.is_none() && rank(&t.name.rev) < rank(rev)).map(|t| t.file.clone()).collect::<Vec<_>>();
     // Filed under a proven program's name while another is being tried: what is in it may be the
     // changes still being proven (Verify Vera, #719).
     let being_tried = |name: &ProgramName| {
-        newest(true).map(|rev| {
+        let whole = there.iter().filter(|t| t.name.try_mark.is_some() && !Filed::has(filed.parts, t));
+        whole.map(|t| t.name.rev.as_str()).max_by_key(|r| rank(r)).map(|rev| {
             format!("tries for revision {rev} are still in the folder, but this is filed as {name}, the name of a proven program. While it is being proven, post it as a try; when it is, post as Proven")
         })
     };
@@ -185,7 +204,7 @@ pub fn name_post(
                 None => used.saturating_add(1),
             };
             // An earlier try of the same toolpaths goes, so nobody runs the old one.
-            let its = |t: &&Tried| same_toolpaths.iter().any(|f| f.eq_ignore_ascii_case(&t.file));
+            let its = |t: &&Tried| Filed::has(filed.same_toolpaths, t);
             let earlier = there.iter().filter(its).filter(|t| of_letter(&t.name).is_some_and(|n| n != number)).map(|t| t.file.clone()).collect();
             name.try_mark = Some((letter, number));
             earlier

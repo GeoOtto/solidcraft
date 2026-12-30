@@ -7,11 +7,12 @@
 use egui::{FontId, Rect, Sense, pos2, vec2};
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_nc_program::{ProgramRow, ProgramState, first_program, program_rows};
+use solidcraft_engine::cmd::manufacture_try_files::{before, try_letter};
 use solidcraft_engine::doc::manufacture_program::NcProgram;
 use solidcraft_theme::Tokens;
 
 use crate::manufacture_window::RowAction;
-use crate::{SolveApp, manufacture_post_as as post_as, manufacture_rows as rows, tr, ui_kit};
+use crate::{SolveApp, manufacture_post_as as post_as, manufacture_post_rest as post_rest, manufacture_rows as rows, tr, ui_kit};
 
 /// The design's saved program `id`.
 pub(crate) fn find<'a>(app: &'a SolveApp, id: &str) -> Option<&'a NcProgram> {
@@ -19,7 +20,8 @@ pub(crate) fn find<'a>(app: &'a SolveApp, id: &str) -> Option<&'a NcProgram> {
 }
 
 /// The program Post writes for `setup`: the `picked` one when it is the setup's, else the first not
-/// posted yet, else the first that was changed, else its first. `None` when the setup was never posted.
+/// posted yet, else one with all its toolpaths, else the first that was changed, else its first.
+/// `None` when the setup was never posted.
 pub(crate) fn to_post(app: &SolveApp, setup: &str, picked: Option<&str>) -> Option<String> {
     let its = || app.session.doc.manufacture.nc_programs.iter().filter(|p| p.setup == setup);
     if let Some(p) = its().find(|p| Some(p.id.as_str()) == picked) {
@@ -27,9 +29,12 @@ pub(crate) fn to_post(app: &SolveApp, setup: &str, picked: Option<&str>) -> Opti
     }
     let rows = program_rows(&app.session);
     let is = |id: &str, state: ProgramState| rows.iter().any(|r| r.id == id && r.state == state);
-    [ProgramState::NotPosted, ProgramState::Changed]
-        .into_iter()
-        .find_map(|state| its().find(|p| is(&p.id, state)))
+    // Its parts stay beside the whole one; it is that one that goes on.
+    let whole = |p: &&NcProgram| p.try_as.is_none() && post_rest::holds_all(app, p) && its().any(|x| x.try_as.is_some());
+    its()
+        .find(|p| is(&p.id, ProgramState::NotPosted))
+        .or_else(|| its().find(whole))
+        .or_else(|| its().find(|p| is(&p.id, ProgramState::Changed)))
         .or_else(|| its().next())
         .map(|p| p.id.clone())
 }
@@ -83,7 +88,11 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, programs: &[Progr
         }
     }
     let left = in_no_program(app, setup);
-    if !left.is_empty() {
+    if post_rest::press(app, setup) == post_rest::Press::Asks && !left.is_empty() {
+        if show_new(app, ui, setup, &left) {
+            asked.action = Some(RowAction::PostPart { setup: setup.to_string(), part: post_rest::Part::Rest });
+        }
+    } else if !left.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(crate::manufacture_tree_row::indent());
             ui_kit::status_line(ui, &tr!("ui.cam.nc.in_none", names = &left.join(", ")), ui_kit::StatusTone::Warning);
@@ -92,12 +101,43 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, programs: &[Progr
     asked
 }
 
+/// The row under the programs for the toolpaths made since, `left` by name, and the button that
+/// posts them; whether it was pressed.
+fn show_new(app: &SolveApp, ui: &mut egui::Ui, setup: &str, left: &[String]) -> bool {
+    let t = Tokens::get();
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), crate::manufacture_tree_row::height(true)), Sense::hover());
+    let picture = ui_kit::row_height() * 1.05;
+    let start = rect.left() + crate::manufacture_tree_row::indent();
+    let at = Rect::from_min_size(pos2(start, rect.center().y - picture / 2.0), vec2(picture, picture));
+    crate::icons::paint_icon(ui.painter(), at, "cam_program", 1.0);
+    let ready = crate::manufacture_actions::can_post(app, setup);
+    let place = egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center));
+    let button = ui
+        .scope_builder(place, |ui| ui.add_enabled_ui(ready, |ui| ui_kit::button(ui, tr!("ui.cam.nc.post_rest"), ui_kit::Button::Small)).inner)
+        .inner;
+    crate::scenario::publish_target(&format!("cam:nc-rest:{setup}"), button.rect);
+    let start = at.right() + t.space_8;
+    let room = button.rect.left() - t.space_4 - start;
+    let count = if left.len() == 1 {
+        tr!("ui.cam.nc.new_toolpath").to_string()
+    } else {
+        tr!("ui.cam.nc.new_toolpaths", count = &left.len().to_string()).to_string()
+    };
+    let name = rows::words(ui, &count, ui_kit::type_face::semibold(t.font_label), t.form_ink, room);
+    let detail = rows::words(ui, tr!("ui.cam.nc.not_posted"), FontId::proportional(t.font_small), t.form_dim, room);
+    let top = rect.center().y - (name.size().y + detail.size().y) / 2.0;
+    ui.painter().galley(pos2(start, top + name.size().y), detail, t.form_dim);
+    ui.painter().galley(pos2(start, top), name, t.form_ink);
+    response.on_hover_text(left.join("\n"));
+    button.clicked()
+}
+
 /// The names of `setup`'s toolpaths that none of its programs has: one made after they were split
 /// is posted by nothing until it is ticked.
 pub(crate) fn in_no_program(app: &SolveApp, setup: &str) -> Vec<String> {
     let m = &app.session.doc.manufacture;
-    let taken = |id: &str| m.nc_programs.iter().any(|p| p.setup == setup && p.takes(id));
-    m.setup(setup).into_iter().flat_map(|s| &s.operations).filter(|o| !o.suppressed && !taken(&o.id)).map(|o| o.name.clone()).collect()
+    let left = post_rest::new_toolpaths(app, setup);
+    m.setup(setup).into_iter().flat_map(|s| &s.operations).filter(|o| left.contains(&o.id)).map(|o| o.name.clone()).collect()
 }
 
 /// The name on `row`: the file as it was posted, or as it will be.
@@ -111,18 +151,40 @@ fn shown_name(app: &SolveApp, row: &ProgramRow, program: &NcProgram) -> String {
     }
 }
 
-/// The words under a program's name, and whether they are said in the warning color.
-pub(crate) fn state_words(row: &ProgramRow, program: &NcProgram) -> (String, bool) {
-    let number = |n: u32| format!("O{n:05}");
+/// The words under a program's name, and whether they are said in the warning color. A part of its
+/// setup says which part, and what is run before it while something above it was never cut.
+pub(crate) fn state_words(app: &SolveApp, row: &ProgramRow, program: &NcProgram) -> (String, bool) {
+    let m = &app.session.doc.manufacture;
+    let parts = m.nc_programs.iter().any(|p| p.setup == program.setup && p.try_as.is_some());
+    let what = program.try_as.map(|letter| {
+        let its: Vec<&str> =
+            m.setup(&program.setup).into_iter().flat_map(|s| &s.operations).filter(|o| program.takes(&o.id)).map(|o| o.name.as_str()).collect();
+        match its.as_slice() {
+            [one] => (*one).to_string(),
+            all => format!("{} · {}", post_as::names()[post_as::of_letter(letter)], tr!("ui.cam.nc.toolpaths_in", count = &all.len().to_string())),
+        }
+    });
+    let number = |n: u32| match &what {
+        Some(what) => what.clone(),
+        None if parts && post_rest::holds_all(app, program) => format!("O{n:05} · {}", tr!("ui.cam.nc.whole_setup")),
+        None => format!("O{n:05}"),
+    };
     let Some(last) = &program.last_post else {
         return (format!("{} · {}", number(row.number), tr!("ui.cam.nc.not_posted")), false);
     };
     let at = crate::revision_dialog::local_time_words(&last.at).unwrap_or_default();
     if row.state == ProgramState::Changed {
         (format!("{} · {}", number(last.number), tr!("ui.cam.nc.changed")), true)
+    } else if !row.run_first.is_empty() && !before(m, program).never_posted.is_empty() {
+        (format!("{} · {}", number(last.number), run_first_words(row)), true)
     } else {
         (format!("{} · {}", number(last.number), tr!("ui.cam.nc.posted_at", time = &at)), false)
     }
+}
+
+/// What is run before `row`'s program: `run OP50R1, OP50D1 first`.
+fn run_first_words(row: &ProgramRow) -> String {
+    tr!("ui.cam.nc.run_first", programs = &row.run_first.join(", ")).to_string()
 }
 
 fn show_row(app: &SolveApp, ui: &mut egui::Ui, row: &ProgramRow, program: &NcProgram, picked: bool) -> egui::Response {
@@ -166,14 +228,15 @@ fn show_row(app: &SolveApp, ui: &mut egui::Ui, row: &ProgramRow, program: &NcPro
     let room = right - t.space_4 - start;
     let full = shown_name(app, row, program);
     let name = rows::words(ui, &full, ui_kit::type_face::semibold(t.font_label), ink, room);
-    let (words, orange) = state_words(row, program);
+    let (words, orange) = state_words(app, row, program);
     let detail = rows::words(ui, &words, FontId::proportional(t.font_small), if orange { t.warning } else { soft }, room);
     let top = rect.center().y - (name.size().y + detail.size().y) / 2.0;
     ui.painter().galley(pos2(start, top + name.size().y), detail, soft);
     ui.painter().galley(pos2(start, top), name, ink);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, picked, format!("{full} · {words}")));
     crate::scenario::publish_target(&format!("cam:nc:{}", row.id), Rect::from_min_max(at.min, pos2(right, rect.bottom())));
-    response.on_hover_text(format!("{full}\n{words}"))
+    let first = if row.run_first.is_empty() { String::new() } else { format!("\n{}", run_first_words(row)) };
+    response.on_hover_text(format!("{full}\n{words}{first}"))
 }
 
 /// The tries a program is posted as by its menu, one at a time.
@@ -184,14 +247,18 @@ fn menu(app: &SolveApp, program: &NcProgram) -> Vec<ui_kit::Item> {
     use ui_kit::Item;
     let ready = crate::manufacture_actions::can_post(app, &program.setup);
     let folder = can_have_tries(app, program);
+    // A part of the setup is only ever a try.
+    let m = &app.session.doc.manufacture;
+    let its_own = !m.nc_programs.iter().any(|p| p.setup == program.setup && p.try_as.is_none());
+    let whole = folder && (program.try_as.is_none() || its_own && post_rest::holds_all(app, program));
     let last = program.last_post.as_ref();
     let names = post_as::names();
     let tries: Vec<Item> = TRIES.map(|i| Item::action(post_as::CHOICES[i], names[i], "cam_post").on(ready && folder)).collect();
     vec![
         Item::action("nc_post", tr!("manufacture.output.post"), "cam_post").on(ready),
         Item::submenu("nc_try", tr!("ui.cam.nc.post_try"), "cam_post", tries),
-        Item::action("proven", tr!("ui.cam.nc.proven"), "shield").on(ready && folder),
-        Item::action("next_revision", tr!("ui.cam.nc.next_revision"), "cam_op_number").on(ready && folder),
+        Item::action("proven", tr!("ui.cam.nc.proven"), "shield").on(ready && whole),
+        Item::action("next_revision", tr!("ui.cam.nc.next_revision"), "cam_op_number").on(ready && whole),
         Item::sep(),
         Item::action("nc_edit", tr!("ui.cam.edit"), "edit"),
         Item::action("nc_copy", tr!("ui.cam.nc.copy"), "copy"),
@@ -284,6 +351,8 @@ pub struct ProgramForm {
     /// The toolpaths that are not in it, by id.
     pub left: Vec<String>,
     post_as: usize,
+    /// Whether that was picked by a person: until then it goes by the toolpaths ticked.
+    by_hand: bool,
     /// The name, number and folder the standard gives, as the boxes show them.
     standard: [String; 3],
 }
@@ -294,7 +363,20 @@ impl ProgramForm {
     pub fn first(app: &SolveApp, setup: &str) -> Self {
         let standard = standard(app, setup, &first_program(&app.session, setup));
         let [name, number, folder] = standard.clone();
-        ProgramForm { setup: setup.into(), editing: None, name, number, machine: None, folder, left: Vec::new(), post_as: 0, standard }
+        let mut f = ProgramForm {
+            setup: setup.into(),
+            editing: None,
+            name,
+            number,
+            machine: None,
+            folder,
+            left: Vec::new(),
+            post_as: 0,
+            by_hand: false,
+            standard,
+        };
+        f.by_toolpaths(app);
+        f
     }
 
     /// The form for the saved program `id`; `None` when there is none.
@@ -309,8 +391,47 @@ impl ProgramForm {
         let setup = app.session.doc.manufacture.setup(&p.setup)?;
         let left = setup.operations.iter().filter(|o| !p.takes(&o.id)).map(|o| o.id.clone()).collect();
         let picked = post_as::choice(&app.manufacture_actions.post_as, id);
-        let post_as = post_as::CHOICES.iter().position(|c| *c == picked).unwrap_or_default();
-        Some(ProgramForm { setup: p.setup, editing: Some(p.id), name, number, machine: p.machine, folder, left, post_as, standard })
+        let post_as = p.try_as.map_or_else(|| post_as::CHOICES.iter().position(|c| *c == picked).unwrap_or_default(), post_as::of_letter);
+        Some(ProgramForm { setup: p.setup, editing: Some(p.id), name, number, machine: p.machine, folder, left, post_as, by_hand: true, standard })
+    }
+
+    /// What it is posted as while nobody picked that: a part of the setup is a try, and so is a rough
+    /// alone, as nothing in it finishes; anything else is the setup's program.
+    fn by_toolpaths(&mut self, app: &SolveApp) {
+        if self.by_hand {
+            return;
+        }
+        let setup = app.session.doc.manufacture.setup(&self.setup);
+        let cutting = || setup.into_iter().flat_map(|s| &s.operations).filter(|o| !o.suppressed);
+        let letter = try_letter(cutting().filter(|o| !self.left.contains(&o.id)));
+        let whole = letter != 'R' && !cutting().any(|o| self.left.contains(&o.id));
+        self.post_as = if whole || !self.has_folder(app) { 0 } else { post_as::of_letter(letter) };
+    }
+
+    /// Whether it goes to a folder, which names a try by what is in it.
+    fn has_folder(&self, app: &SolveApp) -> bool {
+        app.session.cam_job.sheet_folder.is_some() || !self.folder.trim().is_empty()
+    }
+
+    /// The name of each choice with what it would post under beside it, once the folder is read. The
+    /// name box shows the picked one's while nobody typed there.
+    fn named_choices(&mut self, app: &mut SolveApp, ctx: &egui::Context) -> Vec<String> {
+        let folder = self.folder.trim().to_string();
+        let names = post_as::names();
+        let full: Vec<Option<String>> = (0..names.len())
+            .map(|i| match post_as::CHOICES[i] {
+                "next_revision" => None,
+                _ => post_rest::next_full(app, ctx, &self.setup, post_as::letter(i), &folder),
+            })
+            .collect();
+        if let Some(name) = full.get(self.post_as).cloned().flatten()
+            && !self.standard[0].is_empty()
+            && self.name == self.standard[0]
+        {
+            (self.name, self.standard[0]) = (name.clone(), name);
+        }
+        let short = solidcraft_engine::cmd::manufacture_try_files::short_name;
+        names.iter().zip(&full).map(|(n, full)| full.as_ref().map_or_else(|| (*n).to_string(), |f| format!("{n} · {}", short(f)))).collect()
     }
 
     /// The program number typed: 0 when the box is as the standard fills it, `Err` with what is
@@ -346,6 +467,7 @@ impl ProgramForm {
         let mut p = json!({
             "name": own(&self.name, name), "number": number, "folder": own(&self.folder, folder),
             "machine": self.machine.clone().unwrap_or_default(), "operations": ops,
+            "try_as": post_as::letter(self.post_as).map(String::from).unwrap_or_default(),
         });
         Ok(match &self.editing {
             Some(id) => {
@@ -370,7 +492,7 @@ fn standard(app: &SolveApp, setup: &str, row: &ProgramRow) -> [String; 3] {
 /// The form as it is saved: what to run, and what to post it as once that is done (`None`: Save).
 pub(crate) struct Pressed {
     pub run: (&'static str, Value),
-    /// The choice the form has now, by its place in [`post_as::CHOICES`].
+    /// The choice it posts as, by its place in [`post_as::CHOICES`]; a try is saved with the program.
     pub post_as: usize,
     pub post: bool,
 }
@@ -404,12 +526,15 @@ pub(crate) fn show_form(
         ui_kit::choice_row(ui, tr!("ui.cam.machine"), "cam_nc_machine", &mut at, &words)
     });
     f.machine = machines.get(at).map(|(id, _)| id.clone()).filter(|id| !id.is_empty() && Some(id) != of_setup.as_ref());
-    let tries = app.session.cam_job.sheet_folder.is_some() || !f.folder.trim().is_empty();
-    if tries {
+    if f.has_folder(app) {
         let tip = tr!("manufacture.post_as.tip");
+        let choices = f.named_choices(app, ui.ctx());
+        let choices: Vec<&str> = choices.iter().map(String::as_str).collect();
+        let was = f.post_as;
         ui_kit::with_row_label_tooltip(ui, tip, |ui| {
-            ui_kit::choice_row(ui, tr!("manufacture.post_as.label"), "cam_nc_post_as", &mut f.post_as, &post_as::names())
+            ui_kit::choice_row(ui, tr!("manufacture.post_as.label"), "cam_nc_post_as", &mut f.post_as, &choices)
         });
+        f.by_hand |= f.post_as != was;
     } else {
         f.post_as = 0;
     }
@@ -436,6 +561,9 @@ pub(crate) fn show_form(
             } else if !was && on {
                 f.left.retain(|l| l != id);
             }
+            if on != was {
+                f.by_toolpaths(app);
+            }
         }
     });
     // Over the buttons, so the boxes keep their place as it comes and goes.
@@ -450,11 +578,11 @@ pub(crate) fn show_form(
     if let Some(why) = f.no_machine(app).filter(|_| post) {
         *error = Some(why);
     } else if let Some(run) = run {
-        *pressed = Some(Pressed { run, post_as: f.post_as, post });
+        *pressed = Some(Pressed { run, post_as: if post_as::letter(f.post_as).is_some() { 0 } else { f.post_as }, post });
     }
     open
 }
 
 #[cfg(test)]
 #[path = "manufacture_nc_program_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -122,8 +122,9 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
         .iter()
         .filter(|x| x.id == setup.id || (x.operations.iter().any(|o| !o.suppressed) && letter_of(x) == piece))
         .flat_map(|x| {
-            // A setup with saved programs posts each of them; one with none posts as it stands.
-            let saved: Vec<_> = m.nc_programs.iter().filter(|p| p.setup == x.id).map(Some).collect();
+            // A setup with saved programs posts each of them; one with none posts as it stands. A try
+            // of a part of it has the setup's own name and number.
+            let saved: Vec<_> = m.nc_programs.iter().filter(|p| p.setup == x.id && p.try_as.is_none()).map(Some).collect();
             let units = if saved.is_empty() { vec![None] } else { saved };
             units.into_iter().map(move |program| (x, program))
         })
@@ -145,8 +146,17 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
         .collect();
     let mut given = filing::job_numbers(&job.iter().map(|x| (x.wanted(), programs_of(m, x.setup, x.program))).collect::<Vec<_>>());
     let mut out = ProgramNames::default();
-    let own = |x: &Named<'_>| x.setup.id == setup.id && program.is_none_or(|p| x.program.is_some_and(|x| x.id == p));
-    let at = job.iter().position(own);
+    let saved = program.and_then(|id| m.nc_programs.iter().find(|p| p.id == id));
+    let at = match saved.filter(|p| p.try_as.is_none()) {
+        Some(p) => job.iter().position(|x| x.program.is_some_and(|x| x.id == p.id)),
+        // A try goes by the setup's own program, whether that is saved yet or not.
+        None => {
+            let stage = saved.and_then(|p| p.stage);
+            let of_setup = |own: bool| job.iter().position(|x| x.setup.id == setup.id && (!own || x.program.and_then(|p| p.stage) == stage));
+            of_setup(true).or_else(|| of_setup(false))
+        }
+    };
+    let own = |x: &Named<'_>| at.and_then(|at| job.get(at)).is_some_and(|its| std::ptr::eq(its, x));
     if let Some(at) = at {
         out.numbers = given.remove(at);
     }
@@ -168,7 +178,8 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
     };
     let Some(this) = at.and_then(|at| job.get(at)) else { return Ok(out) };
     // Two programs typed the same name take turns in the archive, whatever their setups are called.
-    if let Some(typed) = this.program.and_then(|p| p.name.as_ref()) {
+    let posts = saved.or(this.program);
+    if let Some(typed) = posts.and_then(|p| p.name.as_ref()) {
         let in_use = |folder: &std::path::Path| {
             let is =
                 |x: &NcProgram| super::manufacture_nc_program::posted_folder(x).or(x.folder.as_deref().map(std::path::Path::new)) == Some(folder);
@@ -187,7 +198,7 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
             })
         };
         let twin = |x: &&NcProgram| {
-            this.program.is_some_and(|p| p.id != x.id && goes(p) == goes(x)) && x.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(typed))
+            posts.is_some_and(|p| p.id != x.id && goes(p) == goes(x)) && x.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(typed))
         };
         if m.nc_programs.iter().any(|x| twin(&x)) {
             out.alerts.push(format!("another NC program is named {typed} too, and posts over this one: give one of them another name"));
