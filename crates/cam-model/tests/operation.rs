@@ -1,7 +1,7 @@
 //! How operations are written and read, and how ones saved before a field existed read.
 
 use solidcraft_cam_model::{
-    Boundary3d, CutDirection, DrillCycle, FlowLines, OperationKind, Passes, Strategy, ThreadDirection, ThreadFeed, ThreadHand,
+    Boundary3d, CutDirection, DrillCycle, FlowLines, Operation, OperationKind, Passes, SameSize, Strategy, ThreadDirection, ThreadFeed, ThreadHand,
 };
 
 const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
@@ -688,4 +688,23 @@ fn a_faces_own_ends_follow_the_diameter_when_the_tool_changes() {
     for (old, new) in [(0.0, 10.0), (10.0, f64::NAN), (f64::INFINITY, 10.0), (10.0, 10.0)] {
         assert_eq!(saved.for_another_tool(old, new), saved, "{old} {new}");
     }
+}
+
+#[test]
+fn holes_picked_by_size_read_none_from_older_files_and_round_trip() {
+    let old = format!(
+        r#"{{"id":"op1","name":"Pocket","tool":"t1","preset":null,"spindle_rpm":8000.0,"cutting_feed":1000.0,"plunge_feed":300.0,
+        "coolant":"flood","kind":{{"kind":"three_axis","strategy":"pocket2d","faces":["f1"],{PASSES}}},"suppressed":false}}"#
+    );
+    let mut op: Operation = serde_json::from_str(&old).unwrap();
+    assert_eq!(op.same_size, None);
+    assert!(serde_json::to_value(&op).unwrap().get("same_size").is_none(), "nothing new in a design that doesn't use it");
+    op.same_size = Some(SameSize { sizes: vec![6.35, 8.5], left_out: vec!["b::f".into()] });
+    assert_eq!(serde_json::from_str::<Operation>(&serde_json::to_string(&op).unwrap()).unwrap(), op);
+    let short: SameSize = serde_json::from_str(r#"{"sizes":[6.35]}"#).unwrap();
+    assert!(short.left_out.is_empty() && short.has(6.3505) && !short.has(6.36));
+    // Sizes no hole can have, and one said twice.
+    let bad = SameSize { sizes: vec![f64::NAN, -1.0, 0.0, 6.35, 6.35], left_out: Vec::new() };
+    assert_eq!(bad.usable().map(|s| s.sizes), Some(vec![6.35]));
+    assert_eq!(SameSize { sizes: vec![f64::INFINITY], left_out: Vec::new() }.usable(), None);
 }

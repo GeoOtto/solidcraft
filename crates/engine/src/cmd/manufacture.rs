@@ -1654,6 +1654,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         free_feed: r.free_feed.filter(|f| *f != 0.0),
         note: r.note.as_deref().map_or_else(String::new, |n| n.trim().to_string()),
         formulas: given_formulas(&s.doc, r.formulas),
+        same_size: r.same_size.map(given_same_size),
     };
     if let (Some(folder), Some(_)) = (&r.feeds_folder, tool) {
         let typed = [r.spindle_rpm.is_some(), r.cutting_feed.is_some(), r.plunge_feed.is_some()];
@@ -1717,6 +1718,11 @@ fn left_for(cmd: &'static str, s: &Session, si: usize, at: usize, asked: &[Leave
         out.push((i, op));
     }
     Ok(out)
+}
+
+/// The sizes a command gave, as a toolpath keeps them; the check of the toolpath drops an empty list.
+fn given_same_size(given: crate::schema::manufacture::SameSizeParam) -> model::SameSize {
+    model::SameSize { sizes: given.sizes, left_out: given.left_out }
 }
 
 /// The math a command gave, as a toolpath keeps it.
@@ -1812,6 +1818,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = r.formulas {
         op.formulas = given_formulas(&s.doc, v);
+    }
+    if let Some(v) = r.same_size {
+        op.same_size = Some(given_same_size(v));
     }
     if !r.clear_import_gaps.is_empty() {
         let imported =

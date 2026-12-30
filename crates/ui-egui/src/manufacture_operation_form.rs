@@ -999,6 +999,8 @@ pub struct OperationForm {
     pub note: Option<String>,
     /// The `note` that only says what was done, with nothing to look at: it is no warning.
     pub(crate) plain_note: Option<String>,
+    /// Whether every hole of the picked sizes is taken.
+    pub(crate) all_of_size: crate::manufacture_same_size::AllOfSize,
     /// The name the form last filled in by itself, and the tool and type it was made for: while
     /// the name box still holds it, a new tool or type names the operation again; once typed
     /// over, the name is the person's and stays.
@@ -1528,6 +1530,7 @@ impl OperationForm {
             measured_for: None,
             note: None,
             plain_note: None,
+            all_of_size: Default::default(),
             auto_name: String::new(),
             named_for: None,
             filled: Filled::default(),
@@ -1720,6 +1723,7 @@ impl OperationForm {
         }
         if form.kept_kind.is_none() {
             crate::manufacture_formula_boxes::show(doc, &mut form, o);
+            form.all_of_size = crate::manufacture_same_size::AllOfSize::saved(o, &form.geometry);
         }
         // The boxes the shop's table filled follow it again once the tool or type changes.
         for filled in &o.feeds_filled {
@@ -4351,6 +4355,13 @@ impl OperationForm {
         {
             o.insert("formulas".into(), json!(crate::manufacture_formula_boxes::typed(doc, &mut self.clone())));
         }
+        let same_size = self.all_of_size.to_save(self);
+        if (!same_size.sizes.is_empty() || self.editing.is_some())
+            && self.kept_kind.is_none()
+            && let Some(o) = p.as_object_mut()
+        {
+            o.insert("same_size".into(), json!(same_size));
+        }
         let name = self.name.trim();
         if !name.is_empty()
             && let Some(o) = p.as_object_mut()
@@ -5220,6 +5231,7 @@ pub(crate) fn show(
     holes_for_tool(app, form);
     chamfer_holes::refresh(app, form);
     drop_covered(app, Some(ui.ctx()), form);
+    crate::manufacture_same_size::follow(app, form);
     refresh_under(app, Some(ui.ctx()), form);
     my_defaults::tip_by_holes(&app.session.doc, form);
     refresh_shown(app, form);
@@ -5329,11 +5341,7 @@ pub(crate) fn show(
     form.focus = ui.memory(|m| m.focused());
     match press {
         Press::None => {}
-        Press::SameDiameter => {
-            form.auto_holes = false;
-            let sizes: Vec<f64> = form.diameters.iter().map(|(_, d)| *d).collect();
-            add_holes(app, form, |d| sizes.iter().any(|s| (s - d).abs() <= HOLE_SIZE_TOL));
-        }
+        Press::SameDiameter(asked) => crate::manufacture_same_size::act(app, form, asked),
         Press::DiameterRange => {
             form.auto_holes = false;
             let doc = &app.session.doc;
@@ -7234,6 +7242,11 @@ fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, wan
         *list = picked.refs;
     } else if picked.refs.iter().all(|r| list.contains(r)) {
         list.retain(|g| !picked.refs.contains(g));
+        // Said, since a click meant only to look at a hole takes it out as well.
+        if into_geometry {
+            form.plain_note = Some(tr!("ui.cam_op_taken_out").to_string());
+            form.note.clone_from(&form.plain_note);
+        }
     } else {
         for r in picked.refs {
             if !list.contains(&r) {
@@ -7655,7 +7668,7 @@ fn read_side(app: &SolveApp, form: &mut OperationForm) {
 }
 
 /// Whether the form's round walls are bosses.
-fn on_bosses(form: &OperationForm) -> bool {
+pub(crate) fn on_bosses(form: &OperationForm) -> bool {
     matches!(form.strategy, StrategyChoice::Bore | StrategyChoice::ThreadMill) && !form.internal
 }
 
@@ -7676,17 +7689,20 @@ fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) ->
         if on_bosses(form) { tr!("ui.cam_op_bosses_added", count = &count) } else { tr!("ui.cam_op_holes_added", count = &count) }.to_string();
     measure(app, form);
     form.plain_note = (added > 0).then(|| note.clone());
-    // A drill bigger than a hole opens it up: said, since a range typed too wide takes such holes.
-    let doc = &app.session.doc;
-    if let Some(tool) = doc.manufacture.tool(&form.tool).filter(|t| t.kind == ToolKind::Drill) {
-        let least = tool.diameter - DRILL_FITS;
-        let small = form.geometry[before..].iter().filter(|r| form.diameters.iter().any(|(d, mm)| d == *r && *mm < least)).count();
-        if small > 0 {
-            let size = length_input::shown(doc, tool.diameter);
-            note = format!("{note} {}", tr!("ui.cam_op_holes_added_small", count = &small.to_string(), size = &size));
-        }
+    if let Some(small) = opened_up(&app.session.doc, form, form.geometry.get(before..).unwrap_or_default()) {
+        note = format!("{note} {small}");
     }
     form.note = Some(note);
+}
+
+/// What is said of the holes in `added` a drill bigger than them opens up: a range typed too wide
+/// takes such holes.
+pub(crate) fn opened_up(doc: &Document, form: &OperationForm, added: &[String]) -> Option<String> {
+    let tool = doc.manufacture.tool(&form.tool).filter(|t| t.kind == ToolKind::Drill)?;
+    let least = tool.diameter - DRILL_FITS;
+    let small = added.iter().filter(|r| form.diameters.iter().any(|(d, mm)| d == *r && *mm < least)).count();
+    let size = length_input::shown(doc, tool.diameter);
+    (small > 0).then(|| tr!("ui.cam_op_holes_added_small", count = &small.to_string(), size = &size).to_string())
 }
 
 /// What a Tool axis row asks of the work plane.
@@ -7884,7 +7900,7 @@ enum Press {
     /// Take the picks of this pick list row out (a whole loop at once).
     Remove(usize),
     /// Add every hole the diameter of one already picked.
-    SameDiameter,
+    SameDiameter(crate::manufacture_same_size::Asked),
     /// Add every hole whose diameter is in the typed range.
     DiameterRange,
     /// Take the holes of this tap size on the part, in place of the last one's; `None`: of none.
@@ -8519,9 +8535,8 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         let chamfer = form.strategy == StrategyChoice::Chamfer;
         if form.pick_into == PickInto::Geometry && (geometry == Geometry::Holes || chamfer) {
             let bosses = on_bosses(form);
-            let same = if bosses { tr!("ui.cam_op_same_diameter_bosses") } else { tr!("ui.cam_op_same_diameter") };
-            if !form.diameters.is_empty() && tip(ui, tr!("ui.cam_op_tip_same_diameter"), |ui| whole_button(ui, "cam_op_same_diameter", same)) {
-                press = Press::SameDiameter;
+            if let Some(asked) = crate::manufacture_same_size::rows(ui, form) {
+                press = Press::SameDiameter(asked);
             }
             // A bore or a thread is picked on its wall: a range of sizes is there, folded away.
             let folds = matches!(form.strategy, StrategyChoice::Bore | StrategyChoice::ThreadMill);
@@ -8566,7 +8581,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
 }
 
 /// A button in the boxes' column, wider where its words need it.
-fn whole_button(ui: &mut egui::Ui, key: &str, words: &str) -> bool {
+pub(crate) fn whole_button(ui: &mut egui::Ui, key: &str, words: &str) -> bool {
     let room = ui_kit::ContentWidth::button(ui, words) + solidcraft_theme::Tokens::get().space_8;
     ui_kit::with_control_room(ui, room, |ui| ui_kit::action_row(ui, key, words))
 }

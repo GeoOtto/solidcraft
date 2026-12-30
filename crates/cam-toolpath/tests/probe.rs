@@ -726,6 +726,7 @@ fn probe_op(p: Probe) -> Operation {
         free_feed: None,
         note: String::new(),
         formulas: Vec::new(),
+        same_size: None,
     }
 }
 

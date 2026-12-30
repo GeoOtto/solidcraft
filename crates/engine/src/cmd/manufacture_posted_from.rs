@@ -128,6 +128,7 @@ fn as_posted(op: &Operation) -> Operation {
     op.feeds_source = Default::default();
     op.feeds_filled.clear();
     op.formulas.clear();
+    op.same_size = None;
     op
 }
 

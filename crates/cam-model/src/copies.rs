@@ -84,6 +84,7 @@ fn same_cut(a: &Operation, b: &Operation) -> bool {
         free_feed: _,
         note: _,
         formulas,
+        same_size: _,
         edits,
         feeds_source: _,
         feeds_filled: _,

@@ -6015,6 +6015,7 @@ pub(crate) fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) 
         free_feed: None,
         note: String::new(),
         formulas: Vec::new(),
+        same_size: None,
         kind: kind.clone(),
         suppressed: false,
         fixture_avoid: None,
@@ -6546,6 +6547,7 @@ fn what_it_cuts(op: &Operation) -> Operation {
     op.name.clear();
     op.note.clear();
     op.formulas.clear();
+    op.same_size = None;
     op.preset = None;
     op.feeds_source = Default::default();
     op.feeds_filled.clear();

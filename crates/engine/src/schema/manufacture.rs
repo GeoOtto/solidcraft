@@ -435,6 +435,17 @@ pub struct SetupFixtureInDesign {
     pub component: u64,
 }
 
+/// Every hole of some diameters, but for those taken out by hand.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SameSizeParam {
+    /// The diameters, mm. Empty: only what was picked.
+    pub sizes: Vec<f64>,
+    /// Holes of those diameters left out, as picks are named.
+    #[serde(default)]
+    pub left_out: Vec<String>,
+}
+
 /// Add an operation to a setup.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -511,6 +522,10 @@ pub struct OperationCreateParams {
     /// tool and the design's parameters.
     #[serde(default)]
     pub formulas: Vec<FieldFormulaParam>,
+    /// The holes are every one of these diameters: the window adds those the picks in `kind` miss
+    /// whenever the toolpath is opened. It changes no cut by itself.
+    #[serde(default)]
+    pub same_size: Option<SameSizeParam>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, the speeds and
     /// feeds this call leaves out are filled in from it, never left blank; a named `preset` wins.
     #[serde(default)]
@@ -615,6 +630,10 @@ pub struct OperationUpdateParams {
     /// altogether: kept where it still makes its number.
     #[serde(default)]
     pub formulas: Option<Vec<FieldFormulaParam>>,
+    /// The holes are every one of these diameters (see `cam.operation.create`). No sizes: only what
+    /// is picked. Left out: kept.
+    #[serde(default)]
+    pub same_size: Option<SameSizeParam>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, a changed tool or
     /// kind of cut fills afresh every value that was filled before; typed values stay.
     #[serde(default)]

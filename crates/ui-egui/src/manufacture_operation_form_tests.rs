@@ -16,7 +16,7 @@ pub(crate) fn run(app: &mut SolveApp, id: &str, params: Value) -> Value {
 }
 
 /// A 10 mm flat end mill with one preset, in the CAM model's JSON.
-fn end_mill() -> Value {
+pub(crate) fn end_mill() -> Value {
     json!({
         "id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3,
         "kind": "flat_end_mill", "description": "10 mm 3 flute", "vendor": null, "product_id": null,

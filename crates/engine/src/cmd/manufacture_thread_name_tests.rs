@@ -32,6 +32,7 @@ fn threading(name: Option<&str>, per_inch: f64, major: Option<f64>) -> Operation
         free_feed: None,
         note: String::new(),
         formulas: Vec::new(),
+        same_size: None,
         imported: None,
         copy_of: None,
     }

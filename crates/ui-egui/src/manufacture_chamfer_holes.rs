@@ -129,6 +129,16 @@ pub(crate) fn add_by_diameter(app: &mut SolveApp, form: &mut OperationForm, keep
     take(app, form, new);
 }
 
+/// The top edges a chamfer can take, each with the diameter of the hole it goes round, for holes of
+/// the kind `picks` are: with a chamfer modelled, or sharp.
+pub(crate) fn edges_by_size(app: &mut SolveApp, form: &OperationForm, picks: &[String]) -> Vec<(String, f64)> {
+    let holes = all_holes(app, form);
+    let Ok(st) = app.session.world_state() else { return Vec::new() };
+    let past = (!picks.is_empty()).then_some(form.modelled_chamfer_angle.is_some());
+    let round = holes.iter().filter(|(r, _)| goes_round(&st, &app.session, &form.setup, form.plane(), r));
+    round.flat_map(|(r, d)| tops(app, &st, form, std::slice::from_ref(r), past).edges.into_iter().map(|e| (e, *d))).collect()
+}
+
 /// The diameter of the hole each picked edge goes round, by edge; none for any other edge.
 pub(crate) fn picked_diameters(app: &SolveApp, form: &OperationForm) -> Vec<(String, f64)> {
     use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, face_level};

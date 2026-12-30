@@ -61,6 +61,10 @@ pub struct Operation {
     /// are the ones every reader reads. Empty: plain numbers, as in every older design.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub formulas: Vec<crate::FieldFormula>,
+    /// Holes picked by size: every hole of these diameters is taken. The picks themselves are in
+    /// `kind`, as for any toolpath, so this changes no cut. `None`: only what was clicked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_size: Option<SameSize>,
     /// Hand edits of the generated toolpath, applied in order after every generation
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -99,6 +103,37 @@ pub struct OwnModel {
     /// The bodies stand in place of the setup's part, not beside it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_place: bool,
+}
+
+/// Every hole of some diameters, but for those a person took out ([`Operation::same_size`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SameSize {
+    /// The diameters, mm.
+    pub sizes: Vec<f64>,
+    /// Holes of those diameters taken out by hand, as picks are named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+}
+
+impl SameSize {
+    /// How close two diameters are to count as one size, mm.
+    pub const WITHIN: f64 = 0.001;
+
+    /// Whether a hole `diameter` across is of one of the sizes.
+    pub fn has(&self, diameter: f64) -> bool {
+        self.sizes.iter().any(|s| (s - diameter).abs() <= Self::WITHIN)
+    }
+
+    /// Without the sizes no hole can have, and each only once; `None` when no size is left.
+    pub fn usable(self) -> Option<Self> {
+        let mut kept = Self { sizes: Vec::new(), left_out: self.left_out };
+        for size in self.sizes {
+            if size.is_finite() && size > 0.0 && !kept.has(size) {
+                kept.sizes.push(size);
+            }
+        }
+        (!kept.sizes.is_empty()).then_some(kept)
+    }
 }
 
 impl Operation {
