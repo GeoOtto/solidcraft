@@ -542,7 +542,7 @@ fn stock_that_cannot_be_modelled_is_refused() {
     assert!(DexelStock::boxed([0.0; 3], [1.0e6, 1.0e6, 1.0], 0.01).is_err());
     assert!(DexelStock::boxed([0.0; 3], [10.0, 10.0, 0.0], 0.5).is_err());
     assert!(DexelStock::boxed([0.0; 3], [10.0, 10.0, 10.0], f64::NAN).is_err());
-    assert!(DexelStock::from_stock(&solidcraft_cam_model::Stock::Body { body: "b".into(), also: Vec::new() }, 0.5).is_err());
+    assert!(DexelStock::from_stock(&solidcraft_cam_model::Stock::Body { body: "b".into(), also: Vec::new(), tenon: None }, 0.5).is_err());
     // A cylinder of radius 10 at 0.1: the columns inside the circle make up π·100 within 1%.
     let c = DexelStock::cylinder([0.0, 0.0, 0.0], 10.0, 0.0, 1.0, 0.1).unwrap();
     assert!((c.volume() - PI * 100.0).abs() / (PI * 100.0) < 0.01, "{}", c.volume());
@@ -1545,6 +1545,8 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         offset_place: None,
         workholding: Vec::new(),
         fixture_links: Vec::new(),
+        stock_piece: None,
+        stock_typed: None,
         findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),

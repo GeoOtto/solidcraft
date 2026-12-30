@@ -84,6 +84,12 @@ fn cut_a_corner(s: &mut Session, component: u64) {
     run(s, "component.activate", json!({"component": 0}));
 }
 
+/// Turns the eye of `component` on.
+fn show(s: &mut Session, component: u64) {
+    let o = s.doc.occurrences.iter().find(|o| o.component == component).unwrap().id;
+    run(s, "browser.visibility", json!({"paths": [[o]], "visible": true}));
+}
+
 fn bodies_named(s: &Session, component: u64) -> Vec<String> {
     let st = s.model.state();
     let owners = s.doc.model_body_components(&st);
@@ -152,7 +158,7 @@ fn a_plate_changed_in_design_is_used_as_it_is_there() {
     assert!((volume(&with) - volume(&solids) - 1000.0).abs() < 1e-6);
     // Never the part or the stock of a setup by itself.
     let pieces = fixture_piece_bodies(&s);
-    assert!(pieces.contains("Clamp") && !pieces.contains("Part") && pieces.len() == 2, "{pieces:?}");
+    assert!(pieces.contains("Clamp") && pieces.contains("Stock") && !pieces.contains("Part") && pieces.len() == 3, "{pieces:?}");
     // The setup dropped: a person's own work stays in the design.
     run(&mut s, "cam.setup.delete", json!({"setup": setup}));
     assert!(s.doc.components.iter().any(|c| c.id == id));
@@ -251,7 +257,9 @@ fn a_fixture_from_the_library_stays_drawn_from_it() {
     let (_dir, mut s, mut def) = job();
     def.source = "Fusion".into();
     let setup = create(&mut s, &[plate("p", &def, 300.0)]);
-    assert!(uses(&s, &setup)[0].piece.is_none());
+    // It is in the design to be changed there, and the setup's record says it is as in the library.
+    let piece = uses(&s, &setup)[0].piece.clone().unwrap();
+    assert_eq!(piece_now(&s, &piece), PieceNow::AsInLibrary);
 }
 
 #[test]
@@ -471,7 +479,7 @@ fn an_export_of_the_whole_design_leaves_the_setups_fixtures_out() {
         let design = s.doc.clone();
         for ((cmd, name), (files, _)) in WHOLE.iter().zip(&before) {
             let (now, reply) = written(&mut s, dir.path(), cmd, json!({"path": name}));
-            assert_eq!(reply["fixtures_left_out"], json!(["Ring plate"]), "{cmd} {name}: {reply}");
+            assert_eq!(reply["fixtures_left_out"], json!(["Ring plate", "Stock, Setup 1"]), "{cmd} {name}: {reply}");
             let names = |files: &[(String, Vec<u8>)]| files.iter().map(|(n, b)| (n.clone(), b.len())).collect::<Vec<_>>();
             assert_eq!(names(&now), names(files), "{cmd} {name}, assembly {assembly}");
             assert!(now == *files, "{cmd} {name}, assembly {assembly}: the file isn't the one without the plate");
@@ -494,16 +502,17 @@ fn a_fixture_is_exported_when_it_is_named_or_the_design_itself_is_written() {
     let (files, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step", "bodies": [name]}));
     assert!(reply.get("fixtures_left_out").is_none() && text(&files).contains(&name), "{reply}");
     // Showing it doesn't make it part of the customer's file.
-    run(&mut s, "browser.visibility", json!({"items": [name], "visible": true}));
+    let c = component(&s, &setup);
+    show(&mut s, c);
     assert!(s.body_visible(&name));
     let (files, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step", "visible_only": true}));
-    assert_eq!(reply["fixtures_left_out"], json!(["Ring plate"]));
+    assert_eq!(reply["fixtures_left_out"], json!(["Ring plate", "Stock, Setup 1"]));
     assert!(text(&files).contains("Part") && !text(&files).contains(&name));
     // Nor does writing its threads modelled, or a stamp, which is the design's own.
     let (_, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step", "stamp": true}));
     let stamp = reply["stamp"].clone();
     let (files, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step", "stamp": true, "model_threads": "all"}));
-    assert_eq!((&reply["fixtures_left_out"], &reply["stamp"]), (&json!(["Ring plate"]), &stamp), "{reply}");
+    assert_eq!((&reply["fixtures_left_out"], &reply["stamp"]), (&json!(["Ring plate", "Stock, Setup 1"]), &stamp), "{reply}");
     assert!(stamp.is_object() && !text(&files).contains(&name));
     let (files, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.json"}));
     assert!(reply.get("fixtures_left_out").is_none() && text(&files).contains("Ring plate"));
@@ -531,7 +540,7 @@ fn a_linked_fixture_changed_in_the_design_is_said_not_used() {
         checked(s, &setup, Some(dir.path())).1.findings.into_iter().filter(|f| matches!(f, SetupFinding::LinkedChangeNotUsed { .. })).collect()
     };
     let (_, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step"}));
-    assert_eq!(reply["fixtures_left_out"].as_array().map(Vec::len), Some(2), "{reply}");
+    assert_eq!(reply["fixtures_left_out"].as_array().map(Vec::len), Some(3), "{reply}");
     assert!(fixture_piece_bodies(&s).contains("Vise body"));
     assert!(said(&s).is_empty());
     run(&mut s, "component.break_link", json!({"component": linked}));
@@ -565,7 +574,8 @@ fn a_drawing_of_the_plate_itself_draws_it() {
     assert_eq!(of(&mut s, json!({})).unwrap(), 1);
     assert_eq!(of(&mut s, json!({"source": {"occurrences": [[place]]}})).unwrap(), 1);
     assert_eq!(of(&mut s, json!({"source": {"occurrences": [[], [place]]}})).unwrap(), 2);
-    assert_eq!(of(&mut s, json!({"hide_bodies": part})).unwrap(), 1);
+    // The stock is one more the design hides, drawn here with the plate.
+    assert_eq!(of(&mut s, json!({"hide_bodies": part})).unwrap(), 2);
     run(&mut s, "drawing.create", json!({}));
     let mut listed = |mut p: Value| {
         (p["sheet"], p["shows"]) = (json!("Sheet 1"), json!("all"));
@@ -575,7 +585,7 @@ fn a_drawing_of_the_plate_itself_draws_it() {
     };
     assert_eq!(listed(json!({})), [(false, true)]);
     assert_eq!(listed(json!({"source": {"occurrences": [[place]]}})), [(false, false), (true, true)]);
-    assert_eq!(listed(json!({"hide_bodies": part})), [(false, false), (true, true)]);
+    assert_eq!(listed(json!({"hide_bodies": part})), [(false, false), (true, true), (false, true)]);
 }
 
 /// A pocket cut in Design through the parts of an assembly, with no body named, takes no metal from
@@ -594,7 +604,7 @@ fn a_cut_that_names_no_body_leaves_the_fixtures_alone() {
     run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 5, "corner": [0, 0, 30], "body_name": "Strap"}));
     run(&mut s, "component.activate", json!({"component": 0}));
     let fixtures = fixture_piece_bodies(&s);
-    assert!(fixtures.contains("Strap") && fixtures.len() == 2 && !fixtures.contains("Part"), "{fixtures:?}");
+    assert!(fixtures.contains("Strap") && fixtures.contains("Stock") && fixtures.len() == 3 && !fixtures.contains("Part"), "{fixtures:?}");
     let volumes = |s: &Session| -> std::collections::BTreeMap<String, f64> {
         let st = s.model.state();
         st.bodies.iter().map(|b| (b.name.clone(), crate::kernel::measure(&b.body).unwrap().volume)).collect()
@@ -617,8 +627,11 @@ fn a_cut_that_names_no_body_leaves_the_fixtures_alone() {
         assert_eq!(s.undo.len(), steps);
     }
     // With its eye on it is still a fixture.
-    let plate_body = fixtures.iter().find(|n| *n != "Strap").unwrap().clone();
-    run(&mut s, "browser.visibility", json!({"items": [plate_body], "visible": true}));
+    let plate_body = fixtures.iter().find(|n| *n != "Strap" && *n != "Stock").unwrap().clone();
+    let st = s.model.state();
+    let of = st.bodies.iter().zip(s.doc.model_body_components(&st)).find(|(b, _)| b.name == plate_body).unwrap().1;
+    show(&mut s, of);
+    assert!(s.body_visible(&plate_body));
     run(&mut s, "solid.extrude", cut.clone());
     assert_eq!(moved(&s), ["Part"]);
     run(&mut s, "edit.undo", json!({}));

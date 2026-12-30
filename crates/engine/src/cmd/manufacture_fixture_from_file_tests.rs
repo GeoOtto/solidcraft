@@ -1,0 +1,604 @@
+//! A library vise in a setup is a component of the design with its jaws inside it: the library's
+//! until a person changes it there.
+
+use serde_json::Value;
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::{DatumKind, FixtureConfig, FixtureDatum, FixtureDef, Frame, JawSet, Opening, Setup, SetupFinding, ZeroPick};
+
+use super::super::manufacture_fixture_solids::tests::{plain, vise, vise_with_housing, write_vise};
+use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, workholding_key};
+use super::super::manufacture_stock_joint;
+use super::*;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+/// A library folder with a vise, and a design with a part.
+fn job() -> (tempfile::TempDir, Session, FixtureDef) {
+    let dir = tempfile::Builder::new().prefix("solidcraft-vise-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let def = vise(&write_vise(dir.path()));
+    let mut s = Session { cam_fixture_folder: Some(dir.path().to_string_lossy().into_owned()), ..Session::default() };
+    run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Part"}));
+    (dir, s, def)
+}
+
+fn held(id: &str, def: &FixtureDef, config: FixtureConfig) -> FixtureUse {
+    FixtureUse { id: id.into(), def: def.clone(), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }
+}
+
+fn open(mm: f64) -> FixtureConfig {
+    FixtureConfig { opening: Opening::Value { mm }, ..plain() }
+}
+
+fn create(s: &mut Session, uses: &[FixtureUse]) -> String {
+    run(s, "cam.setup.create", json!({"part_bodies": ["Part"], "workholding": uses}))["setup"].as_str().unwrap().to_string()
+}
+
+fn uses(s: &Session, setup: &str) -> Vec<FixtureUse> {
+    s.doc.manufacture.setup(setup).unwrap().workholding.clone()
+}
+
+fn piece(s: &Session, setup: &str) -> DesignPiece {
+    uses(s, setup)[0].piece.clone().unwrap()
+}
+
+fn jaw(s: &Session, setup: &str, moves: bool) -> u64 {
+    piece(s, setup).moving.iter().find(|c| c.moves == moves && c.set.is_none()).unwrap().component
+}
+
+/// The setup as its checks read it.
+fn read(s: &Session, setup: &str) -> Setup {
+    manufacture_stock_joint::follow(s, s.doc.manufacture.setup(setup).unwrap()).into_owned()
+}
+
+fn checked(s: &Session, setup: &str, folder: &Path) -> FixtureSolids {
+    fixture_solids(&read(s, setup), Some(folder), None, &|| false).unwrap()
+}
+
+fn bodies(s: &Session, component: u64) -> Vec<String> {
+    let st = s.model.state();
+    let owners = s.doc.model_body_components(&st);
+    st.bodies.iter().zip(owners).filter(|(_, o)| *o == component).map(|(b, _)| b.name.clone()).collect()
+}
+
+/// Where body `name` is in the whole design, low and high corner.
+fn in_design(s: &Session, name: &str) -> ([f64; 3], [f64; 3]) {
+    let b = s.world_state().unwrap().body(name).unwrap().body.exact_bounds().unwrap();
+    ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z])
+}
+
+/// Cuts a block off the end of `body`'s top, working in `component`.
+fn cut_an_end(s: &mut Session, component: u64, body: &str) {
+    let (_, max) = in_design(s, body);
+    run(s, "component.activate", json!({"component": component}));
+    let corner = [max[0] - 10.0, max[1] - 5.0, max[2] - 10.0];
+    run(s, "solid.box", json!({"length": 20, "width": 10, "height": 20, "corner": corner, "operation": "cut", "targets": [body]}));
+    run(s, "component.activate", json!({"component": 0}));
+}
+
+fn volume(solids: &FixtureSolids, body: &str) -> f64 {
+    solids.solids.iter().find(|x| x.body == body).unwrap().solid.volume_at(0.0).unwrap()
+}
+
+fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6)
+}
+
+#[test]
+fn a_picked_vise_stands_in_the_design_as_open_as_the_setup_has_it() {
+    let (dir, mut s, def) = job();
+    let before = s.doc.clone();
+    let setup = create(&mut s, &[held("v", &def, open(70.0))]);
+    let p = piece(&s, &setup);
+    assert_eq!((p.names.clone(), p.moving.len()), (vec!["Body".to_string()], 2));
+    let c = |id: u64| s.doc.components.iter().find(|c| c.id == id).unwrap().clone();
+    assert_eq!(c(p.component).name, "Vise");
+    let (fixed, moving) = (jaw(&s, &setup, false), jaw(&s, &setup, true));
+    assert_eq!(
+        (c(fixed).name.as_str(), c(fixed).parent, c(moving).name.as_str(), c(moving).parent),
+        ("Fixed jaw", p.component, "Moving jaw", p.component)
+    );
+    assert_eq!((bodies(&s, p.component), bodies(&s, fixed), bodies(&s, moving)), (vec!["Body".into()], vec!["Fixed".into()], vec!["Moving".into()]));
+    // Every body stands in the design where the checks have it.
+    let solids = checked(&s, &setup, dir.path());
+    assert!(solids.unchecked.is_empty() && solids.solids.len() == 3, "{:?}", solids.unchecked);
+    let w = s.doc.manufacture.setup(&setup).unwrap().wcs.clone();
+    for x in &solids.solids {
+        let b = x.solid.exact_bounds().unwrap();
+        let (min, max) = in_design(&s, &x.body);
+        let to = |p: [f64; 3]| [p[0] + w.origin[0], p[1] + w.origin[1], p[2] + w.origin[2]];
+        assert!(near(min, to([b.min.x, b.min.y, b.min.z])) && near(max, to([b.max.x, b.max.y, b.max.z])), "{}: {min:?} {max:?} {b:?}", x.body);
+        assert!(!s.body_visible(&x.body), "the setup draws {}", x.body);
+    }
+    // One click on the vise's eye shows the whole of it, and the design holds its text once.
+    let o = s.doc.occurrences.iter().find(|o| o.component == p.component).unwrap().id;
+    run(&mut s, "browser.visibility", json!({"paths": [[o]], "visible": true}));
+    assert!(["Body", "Fixed", "Moving"].iter().all(|b| s.body_visible(b)));
+    let texts: Vec<Arc<str>> =
+        s.doc.features.iter().filter_map(|f| if let FeatureKind::Import { step, .. } = &f.kind { Some(step.clone()) } else { None }).collect();
+    // The last one is the stock's.
+    assert!(texts.len() == 4 && texts[..3].iter().all(|t| Arc::ptr_eq(t, &texts[0])));
+    assert!(s.doc.timeline_groups.iter().any(|g| g.name == "Vise" && g.features.len() == 3), "folded in one line of the history");
+    assert_eq!(s.active_component, 0);
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((s.doc.components.len(), s.doc.features.len(), s.doc.manufacture.setups.len()), (before.components.len(), before.features.len(), 0));
+}
+
+#[test]
+fn an_untouched_vise_is_the_librarys_and_puts_nothing_out_of_date() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let now = read(&s, &setup);
+    assert_eq!(changed_parts(&now.workholding[0]), &[]);
+    assert!(!now.findings.iter().any(|f| matches!(f, SetupFinding::PieceEdited { .. } | SetupFinding::PieceElsewhere { .. })), "{:?}", now.findings);
+    // As one that was never brought in.
+    let mut without = now.clone();
+    without.workholding[0].piece = None;
+    assert_eq!(workholding_key(&now), workholding_key(&without));
+    // Renamed bodies and components, and a sketch in it, change no metal.
+    let vise = piece(&s, &setup);
+    run(&mut s, "body.rename", json!({"body": "Moving", "name": "Slide"}));
+    run(&mut s, "component.rename", json!({"component": vise.component, "name": "Left vise"}));
+    assert_eq!(workholding_key(&read(&s, &setup)), workholding_key(&without));
+    assert_eq!(checked(&s, &setup, dir.path()).solids.len(), 3);
+    // One that was not read is not checked, whatever the library has.
+    let raw = fixture_solids(s.doc.manufacture.setup(&setup).unwrap(), Some(dir.path()), None, &|| false).unwrap();
+    assert!(raw.solids.is_empty() && raw.unchecked.len() == 1);
+}
+
+#[test]
+fn a_jaw_changed_in_the_design_is_checked_as_it_is_and_slides() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, open(70.0))]);
+    let (key, full) = (workholding_key(&read(&s, &setup)), volume(&checked(&s, &setup, dir.path()), "Moving"));
+    let moving = jaw(&s, &setup, true);
+    cut_an_end(&mut s, moving, "Moving");
+    let now = read(&s, &setup);
+    assert!(now.findings.contains(&SetupFinding::PieceEdited { fixture: "v".into() }), "{:?}", now.findings);
+    assert_ne!(workholding_key(&now), key);
+    let solids = checked(&s, &setup, dir.path());
+    assert!(solids.unchecked.is_empty() && solids.solids.len() == 3, "{:?}", solids.unchecked);
+    assert!((full - volume(&solids, "Moving") - 10.0 * 5.0 * 10.0).abs() < 1e-3);
+    // Opened further, it goes along: only where its component stands changes.
+    let y = |s: &Session| in_design(s, "Moving").0[1];
+    let was = (y(&s), s.doc.features.len());
+    let mut wider = uses(&s, &setup);
+    wider[0].config = open(80.0);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": wider}));
+    assert!((y(&s) - was.0 - 10.0).abs() < 1e-6 && s.doc.features.len() == was.1, "{} to {}", was.0, y(&s));
+    let solids = checked(&s, &setup, dir.path());
+    let b = solids.solids.iter().find(|x| x.body == "Moving").unwrap().solid.exact_bounds().unwrap();
+    let origin = s.doc.manufacture.setup(&setup).unwrap().wcs.origin;
+    assert!((b.min.y + origin[1] - y(&s)).abs() < 1e-6);
+}
+
+#[test]
+fn a_body_added_in_the_moving_jaw_slides_with_it() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, open(70.0))]);
+    let moving = jaw(&s, &setup, true);
+    let (_, max) = in_design(&s, "Moving");
+    run(&mut s, "component.activate", json!({"component": moving}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": max, "operation": "new_body", "body_name": "Stop"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    let at = |s: &Session| {
+        let solids = checked(s, &setup, dir.path());
+        assert!(solids.unchecked.is_empty() && solids.solids.len() == 4, "{:?}", solids.unchecked);
+        solids.solids.iter().map(|x| x.solid.exact_bounds().unwrap()).map(|b| b.max.y).fold(f64::MIN, f64::max)
+    };
+    let was = at(&s);
+    let mut wider = uses(&s, &setup);
+    wider[0].config = open(80.0);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": wider}));
+    assert!((at(&s) - was - 10.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_part_that_is_gone_or_mixed_up_is_not_checked_but_kept_off() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let moving = jaw(&s, &setup, true);
+    // What a toolpath keeps off, and why it isn't sure.
+    let kept_off = |s: &Session| {
+        let now = read(s, &setup);
+        let got = super::super::manufacture_fixture_solids::solids_to_keep_off(&now, (Some(dir.path()), None), None, &|| false).unwrap();
+        (got.solids.iter().map(|x| x.body.clone()).collect::<Vec<_>>(), got.as_drawn.len())
+    };
+    assert_eq!(kept_off(&s), (vec!["Body".into(), "Fixed".into(), "Moving".into()], 0));
+    // The base joined to the jaw would slide with it.
+    let one = run(&mut s, "solid.combine", json!({"operation": "join", "target": "Moving", "tools": ["Body"]}));
+    let said = checked(&s, &setup, dir.path()).unchecked;
+    assert!(said.len() == 1, "{said:?} {one}");
+    let (bodies, unsure) = kept_off(&s);
+    assert!(unsure == 1 && ["Body", "Fixed", "Moving"].iter().all(|b| bodies.iter().any(|x| x == b)), "{bodies:?} {unsure}");
+    run(&mut s, "edit.undo", json!({}));
+    // The jaw deleted there.
+    run(&mut s, "component.delete", json!({"component": moving}));
+    let said = checked(&s, &setup, dir.path()).unchecked;
+    assert!(said.len() == 1 && said[0].reason.contains("no longer in the design"), "{said:?}");
+    assert_eq!(kept_off(&s), (vec!["Body".into(), "Fixed".into(), "Moving".into()], 1));
+}
+
+#[test]
+fn a_rolled_back_history_leaves_an_unchanged_vise_checked() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    run(&mut s, "timeline.roll_to", json!({"position": 1}));
+    assert!(checked(&s, &setup, dir.path()).unchecked.is_empty());
+    run(&mut s, "timeline.roll_to_end", json!({}));
+    let moving = jaw(&s, &setup, true);
+    cut_an_end(&mut s, moving, "Moving");
+    run(&mut s, "timeline.roll_to", json!({"position": 1}));
+    let said = checked(&s, &setup, dir.path()).unchecked;
+    assert!(said.len() == 1 && said[0].reason.contains("rolled back"), "{said:?}");
+}
+
+#[test]
+fn two_of_one_vise_are_changed_apart_and_a_saved_file_holds_its_text_once() {
+    let (dir, mut s, def) = job();
+    let mut second = held("w", &def, plain());
+    second.at = Some(Frame { origin: [300.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    let setup = create(&mut s, &[held("v", &def, plain()), second]);
+    let of = |s: &Session, i: usize| uses(s, &setup)[i].piece.clone().unwrap();
+    assert!(of(&s, 0).components().all(|c| of(&s, 1).components().all(|d| c != d)));
+    let jaw = of(&s, 1).moving.iter().find(|c| c.moves).unwrap().component;
+    let body = bodies(&s, jaw).remove(0);
+    cut_an_end(&mut s, jaw, &body);
+    let now = read(&s, &setup);
+    assert_eq!(now.workholding.iter().map(|u| changed_parts(u).len()).collect::<Vec<_>>(), [0, 1]);
+    // Saved, its kept model thrown away and opened again: the same.
+    let file = dir.path().join("job.sc");
+    run(&mut s, "file.save_as", json!({"path": file, "cache": false}));
+    let bytes = std::fs::read(&file).unwrap();
+    let names = String::from_utf8_lossy(&bytes);
+    let blobs: HashSet<&str> = names.match_indices("blobs/").filter_map(|(i, _)| names.get(i..i + 70)).collect();
+    assert_eq!(blobs.len(), 2, "one text for the vises, one for the stock: {blobs:?}");
+    let mut again = Session { cam_fixture_folder: s.cam_fixture_folder.clone(), ..Session::default() };
+    run(&mut again, "doc.open", json!({"path": file}));
+    let now = read(&again, &setup);
+    assert_eq!(now.workholding.iter().map(|u| changed_parts(u).len()).collect::<Vec<_>>(), [0, 1], "{:?}", now.workholding[0].piece);
+}
+
+#[test]
+fn a_setup_from_before_keeps_its_vise_and_the_librarys_copy_again_is_new() {
+    let (_dir, mut s, def) = job();
+    let folder = s.cam_fixture_folder.take();
+    // The library away: saved all the same, drawn from the library.
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    assert!(uses(&s, &setup)[0].piece.is_none());
+    s.cam_fixture_folder = folder;
+    let components = s.doc.components.len();
+    let mut wider = uses(&s, &setup);
+    wider[0].config = open(80.0);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": wider}));
+    assert_eq!(s.doc.components.len(), components, "nothing was picked");
+    // Picked again.
+    let mut other = uses(&s, &setup);
+    other[0].id = "again".into();
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": other}));
+    assert_eq!(s.doc.components.len(), components + 3);
+    let first = piece(&s, &setup).component;
+    let mut library = uses(&s, &setup);
+    library[0].piece = None;
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": library}));
+    assert!(piece(&s, &setup).component != first && s.doc.components.len() == components + 3, "the unchanged one went");
+    // Gone with the setup, and its stock.
+    run(&mut s, "cam.setup.delete", json!({"setup": setup}));
+    assert_eq!(s.doc.components.len(), components - 1);
+}
+
+#[test]
+fn a_jaw_set_swapped_brings_only_its_own_plates() {
+    let (dir, mut s, mut def) = job();
+    let set = |name: &str, fixed: &str, moving: &str| JawSet {
+        name: name.into(),
+        fixed_bodies: vec![fixed.into()],
+        moving_bodies: vec![moving.into()],
+        seat: None,
+        grips: Default::default(),
+        model: None,
+        frame: None,
+        replaces: Vec::new(),
+        grip_inset: None,
+    };
+    // Two sets of plates in the vise's own file.
+    let mut lib = Session::default();
+    for (name, corner, size) in [
+        ("Body", [-60, -40, 0], [120, 130, 50]),
+        ("Hard A", [-60, -20, 50], [120, 20, 40]),
+        ("Hard B", [-60, 50, 50], [120, 20, 40]),
+        ("Soft A", [-60, -20, 50], [120, 20, 45]),
+        ("Soft B", [-60, 50, 50], [120, 20, 45]),
+    ] {
+        run(
+            &mut lib,
+            "solid.box",
+            json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name}),
+        );
+    }
+    let file = dir.path().join("vise.step");
+    run(&mut lib, "file.export", json!({"path": file.to_string_lossy()}));
+    def.model.sha256 = super::super::manufacture_fixture_solids::sha256_hex(&std::fs::read(&file).unwrap());
+    def.parts.truncate(1);
+    def.jaw_sets = vec![set("Hard", "Hard A", "Hard B"), set("Soft", "Soft A", "Soft B")];
+    let with = |name: &str| FixtureConfig { jaw_set: Some(name.into()), ..plain() };
+    let setup = create(&mut s, &[held("v", &def, with("Hard"))]);
+    let sets = |s: &Session| piece(s, &setup).moving.iter().map(|c| (c.set.clone().unwrap(), c.moves)).collect::<Vec<_>>();
+    assert_eq!(sets(&s), [("Hard".to_string(), false), ("Hard".to_string(), true)]);
+    let vise = piece(&s, &setup).component;
+    let swap = |s: &mut Session, name: &str| {
+        let mut u = uses(s, &setup);
+        u[0].config = with(name);
+        run(s, "cam.setup.update", json!({"setup": setup, "workholding": u}));
+    };
+    swap(&mut s, "Soft");
+    assert_eq!((piece(&s, &setup).component, sets(&s)), (vise, vec![("Soft".to_string(), false), ("Soft".to_string(), true)]));
+    // A changed plate is kept while another set is fitted, and is there again with its own.
+    let plate = piece(&s, &setup).moving[1].component;
+    cut_an_end(&mut s, plate, "Soft B");
+    let cut = volume(&checked(&s, &setup, dir.path()), "Soft B");
+    swap(&mut s, "Hard");
+    let solids = checked(&s, &setup, dir.path());
+    assert!(solids.unchecked.is_empty() && solids.solids.len() == 3, "{:?}", solids.unchecked);
+    assert!(piece(&s, &setup).moving.iter().any(|c| c.component == plate));
+    swap(&mut s, "Soft");
+    let solids = checked(&s, &setup, dir.path());
+    assert!(solids.unchecked.is_empty() && solids.solids.len() == 3, "{:?}", solids.unchecked);
+    assert!((volume(&solids, "Soft B") - cut).abs() < 1e-6 && cut < 120.0 * 20.0 * 45.0 - 1.0);
+}
+
+/// What the checks say of where the jaws and the floor of the changed vise are now.
+fn grip_said(s: &Session, setup: &str, folder: &Path) -> Vec<(bool, Option<f64>)> {
+    let of = |f: SetupFinding| if let SetupFinding::PieceGripMoved { floor, by, .. } = f { Some((floor, by)) } else { None };
+    checked(s, setup, folder).findings.into_iter().filter_map(of).collect()
+}
+
+/// Cuts the box from `lo` to `hi`, in the design's axes, off `body` in `component`.
+fn cut_box(s: &mut Session, component: u64, body: &str, lo: [f64; 3], hi: [f64; 3]) {
+    run(s, "component.activate", json!({"component": component}));
+    let size = [0, 1, 2].map(|k| hi[k] - lo[k]);
+    run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": lo, "operation": "cut", "targets": [body]}));
+    run(s, "component.activate", json!({"component": 0}));
+}
+
+#[test]
+fn a_jaw_face_or_a_floor_cut_back_is_red_and_says_how_far() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let vise = piece(&s, &setup);
+    let (fixed, moving) = (jaw(&s, &setup, false), jaw(&s, &setup, true));
+    // An end taken off a jaw changes nothing where it holds.
+    let (lo, hi) = in_design(&s, "Moving");
+    cut_box(&mut s, moving, "Moving", [lo[0], lo[1], lo[2]], [lo[0] + 5.0, hi[1], hi[2]]);
+    assert_eq!(grip_said(&s, &setup, dir.path()), []);
+    // The moving jaw's face .050 back.
+    cut_box(&mut s, moving, "Moving", lo, [hi[0], lo[1] + 1.27, hi[2]]);
+    let said = grip_said(&s, &setup, dir.path());
+    assert!(matches!(said[..], [(false, Some(by))] if (by - 1.27).abs() < 1e-6), "{said:?}");
+    assert!(SetupFinding::PieceGripMoved { fixture: "v".into(), floor: false, by: Some(1.27) }.is_red());
+    run(&mut s, "edit.undo", json!({}));
+    // The face of the other one gone over its whole height there: a pocket right through it.
+    let (lo, hi) = in_design(&s, "Fixed");
+    let across = [lo[0] + 1.0, lo[1] - 1.0, lo[2] + 0.5];
+    cut_box(&mut s, fixed, "Fixed", across, [hi[0] - 1.0, hi[1] + 1.0, hi[2] + 1.0]);
+    let said = grip_said(&s, &setup, dir.path());
+    assert!(matches!(said[..], [(false, None)]), "{said:?}");
+    run(&mut s, "edit.undo", json!({}));
+    // What the part sits on, .100 lower.
+    let (lo, hi) = in_design(&s, "Body");
+    cut_box(&mut s, vise.component, "Body", [lo[0], lo[1], hi[2] - 2.54], hi);
+    let said = grip_said(&s, &setup, dir.path());
+    assert!(matches!(said[..], [(true, Some(by))] if (by - 2.54).abs() < 1e-6), "{said:?}");
+}
+
+#[test]
+fn a_named_place_the_zero_is_taken_from_is_red_once_it_is_cut() {
+    let (dir, mut s, mut def) = job();
+    let end = Frame { origin: [-60.0, 25.0, 25.0], x_axis: [0.0, 1.0, 0.0], z_axis: [-1.0, 0.0, 0.0] };
+    def.datums = vec![FixtureDatum {
+        id: "end".into(),
+        name: "Left end".into(),
+        kind: DatumKind::Plane,
+        frame: end,
+        moves_with_jaw: false,
+        on_fixed_jaw: false,
+    }];
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let vise = piece(&s, &setup).component;
+    let said = |s: &Session, datum: Option<&str>| -> Vec<Option<f64>> {
+        let mut setup = read(s, &setup);
+        let on = |d: &str| ZeroPick::Datum { fixture: "v".into(), datum: d.into() };
+        setup.zero_from = datum.map(|d| vec![on(d)]);
+        let of = |f: SetupFinding| if let SetupFinding::PieceDatumMoved { by, .. } = f { Some(by) } else { None };
+        fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap().findings.into_iter().filter_map(of).collect()
+    };
+    assert_eq!(said(&s, Some("end")), []);
+    // The other end cut back moves nothing the zero is taken from.
+    let (lo, hi) = in_design(&s, "Body");
+    cut_box(&mut s, vise, "Body", [hi[0] - 3.0, lo[1], lo[2]], hi);
+    assert_eq!(said(&s, Some("end")), []);
+    // The end itself .100 back, said only of a zero that is on it.
+    cut_box(&mut s, vise, "Body", lo, [lo[0] + 2.54, hi[1], hi[2]]);
+    assert!(matches!(said(&s, Some("end"))[..], [Some(by)] if (by - 2.54).abs() < 1e-6), "{:?}", said(&s, Some("end")));
+    assert_eq!((said(&s, None), said(&s, Some("another"))), (vec![], vec![]));
+    assert!(SetupFinding::PieceDatumMoved { fixture: "v".into(), datum: "Left end".into(), by: Some(2.54) }.is_red());
+    run(&mut s, "edit.undo", json!({}));
+    // A slot right through, where the named place was.
+    let (y, z) = ((lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0);
+    cut_box(&mut s, vise, "Body", [lo[0] - 1.0, y - 5.0, z - 5.0], [hi[0] + 1.0, y + 5.0, z + 5.0]);
+    assert_eq!(said(&s, Some("end")), [None]);
+}
+
+#[test]
+fn a_body_put_on_the_vise_or_taken_off_it_is_said_and_isnt_red() {
+    let (dir, mut s, _) = job();
+    let (def, _) = vise_with_housing(dir.path());
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let vise = piece(&s, &setup).component;
+    let said = |s: &Session| -> Vec<SetupFinding> {
+        let of = |f: &SetupFinding| matches!(f, SetupFinding::PieceBodyGone { .. } | SetupFinding::PieceBodyStays { .. });
+        read(s, &setup).findings.into_iter().filter(of).collect()
+    };
+    assert_eq!(said(&s), []);
+    let (_, max) = in_design(&s, "Moving");
+    run(&mut s, "component.activate", json!({"component": vise}));
+    let stop = json!({"length": 10, "width": 10, "height": 10, "corner": max, "operation": "new_body", "body_name": "Stop"});
+    run(&mut s, "solid.box", stop);
+    let stays = SetupFinding::PieceBodyStays { fixture: "v".into(), body: "Stop".into() };
+    assert_eq!(said(&s), [stays.clone()]);
+    run(&mut s, "solid.remove", json!({"bodies": ["Nut"]}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    let gone = SetupFinding::PieceBodyGone { fixture: "v".into(), body: "Nut".into() };
+    assert_eq!(said(&s), [gone.clone(), stays.clone()]);
+    assert!(!gone.is_red() && !stays.is_red());
+    // What is there now is what a tool is kept off.
+    let solids = checked(&s, &setup, dir.path());
+    let names: Vec<&str> = solids.solids.iter().map(|x| x.body.as_str()).collect();
+    assert!(solids.unchecked.is_empty() && names.len() == 4 && !names.contains(&"Nut"), "{names:?} {:?}", solids.unchecked);
+}
+
+/// The bodies of `s` and their volumes.
+fn volumes(s: &Session) -> std::collections::BTreeMap<String, f64> {
+    s.model.state().bodies.iter().map(|b| (b.name.clone(), crate::kernel::measure(&b.body).unwrap().volume)).collect()
+}
+
+/// [`job`] with the part in a component of its own, held in the vise, and the design itself active.
+fn assembly() -> (tempfile::TempDir, Session) {
+    let (dir, mut s, def) = job();
+    run(&mut s, "component.create", json!({"name": "Block"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    run(&mut s, "component.move_bodies", json!({"bodies": ["Part"], "component": "Block"}));
+    create(&mut s, &[held("v", &def, plain())]);
+    // Sketches for the cuts below: a disk over the vise's length, and a round bar's line across its jaws.
+    run(&mut s, "sketch.create", json!({"plane": "XZ", "name": "Disk"}));
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0": [30, -200], "p1": [35, 200]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "sketch.create", json!({"plane": "XZ", "name": "Bar"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [30, -5], "radius": 2}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "sketch.create", json!({"plane": "YZ", "name": "Way"}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 5], [90, 5]], "ids": ["way"]}));
+    run(&mut s, "sketch.finish", json!({}));
+    (dir, s)
+}
+
+#[test]
+fn no_cut_that_names_no_body_takes_a_vise() {
+    let (_dir, mut s) = assembly();
+    let before = volumes(&s);
+    let corner = json!([20, -30, -90]);
+    for (command, params) in [
+        ("solid.extrude", json!({"sketch": "Bar", "operation": "cut", "distance": 300, "direction": "symmetric"})),
+        ("solid.revolve", json!({"sketch": "Disk", "axis": "Z", "operation": "cut"})),
+        ("solid.sweep", json!({"sketch": "Bar", "path_sketch": "Way", "path": ["way"], "operation": "cut"})),
+        ("solid.hole", json!({"position": [30, 25, 30], "diameter": 6})),
+        ("solid.box", json!({"length": 20, "width": 130, "height": 130, "corner": corner, "operation": "cut", "targets": ["*"]})),
+        ("solid.cylinder", json!({"radius": 5, "height": 200, "base": [30, 25, -100], "operation": "cut", "targets": ["*"]})),
+    ] {
+        let asked = params.get("targets").is_some();
+        let said = run(&mut s, command, params);
+        assert_eq!(said["warning"].as_str().is_some_and(|w| w.contains("fixtures were left out")), asked, "{command}: {said}");
+        let now = volumes(&s);
+        let changed: Vec<&str> = before.iter().filter(|(n, v)| now.get(*n).is_none_or(|w| (*v - w).abs() > 1e-6)).map(|(n, _)| n.as_str()).collect();
+        assert_eq!(changed, ["Part"], "{command}");
+        run(&mut s, "edit.undo", json!({}));
+    }
+}
+
+#[test]
+fn a_cut_keeps_the_bodies_on_its_list_through_a_new_name_and_does_without_one_deleted() {
+    let (_dir, mut s) = assembly();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 20, "height": 30, "corner": [0, 60, 0], "operation": "new_body", "body_name": "Other"}));
+    run(&mut s, "component.create", json!({"name": "Second"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    run(&mut s, "component.move_bodies", json!({"bodies": ["Other"], "component": "Second"}));
+    let full = volumes(&s)["Other"];
+    let cut = run(&mut s, "solid.extrude", json!({"sketch": "Bar", "operation": "cut", "distance": 300, "direction": "symmetric"}));
+    let (less, part) = (volumes(&s)["Other"], volumes(&s)["Part"]);
+    assert!(less < full - 1.0);
+    run(&mut s, "body.rename", json!({"body": "Other", "name": "Block 2"}));
+    assert!((volumes(&s)["Block 2"] - less).abs() < 1e-6, "still cut");
+    run(&mut s, "component.delete", json!({"component": "Second"}));
+    let id = cut["feature"].as_u64().unwrap();
+    assert!(s.model.result(id).unwrap().error.is_none());
+    assert!((volumes(&s)["Part"] - part).abs() < 1e-6, "still cut");
+}
+
+#[test]
+fn what_reads_the_whole_design_reads_the_part_and_no_vise_or_stock() {
+    let (_dir, mut s, def) = job();
+    // The part goes through the vise's bed, and has its color.
+    let setup = create(&mut s, &[held("V", &def, open(60.0))]);
+    let vise = piece(&s, &setup).component;
+    let hidden = bodies(&s, vise);
+    assert!(!hidden.is_empty() && s.doc.manufacture.setup(&setup).unwrap().stock_piece.is_some());
+    // Shown or not, neither is the part.
+    for shown in [false, true] {
+        let all: Vec<String> = s.model.state().bodies.iter().map(|b| b.name.clone()).filter(|b| b != "Part").collect();
+        run(&mut s, "browser.visibility", json!({"items": all, "visible": shown}));
+        // The part is loose in the design, so the design has no component to list.
+        let bom = run(&mut s, "assembly.bom", json!({}));
+        assert_eq!((bom["rows"].as_array().map(Vec::len), bom["total_occurrences"].as_u64()), (Some(0), Some(0)), "{bom}");
+        assert_eq!(run(&mut s, "inspect.interference", json!({}))["interferences"], json!([]));
+        assert_eq!(run(&mut s, "inspect.machinability", json!({}))["bodies_checked"], json!(["Part"]));
+        let alike = run(&mut s, "select.same_look", json!({"body": "Part"}));
+        assert!(!alike.to_string().contains(hidden[0].as_str()), "{alike}");
+    }
+    // A component of the job's own is the one line.
+    run(&mut s, "component.create", json!({"name": "Bracket"}));
+    let bom = run(&mut s, "assembly.bom", json!({}));
+    assert_eq!((bom["rows"].as_array().map(Vec::len), bom["total_occurrences"].as_u64()), (Some(1), Some(1)), "{bom}");
+    run(&mut s, "component.activate", json!({"component": 0}));
+    // The vise by its own name is asked for.
+    let own = run(&mut s, "assembly.bom", json!({"component": vise}));
+    assert!(own["total_occurrences"].as_u64() > Some(0), "its jaws: {own}");
+    let with = run(&mut s, "inspect.interference", json!({"bodies": ["Part", hidden[0]]}));
+    assert!(with["interferences"].is_array(), "{with}");
+}
+
+#[test]
+fn a_jaw_that_moves_in_one_setup_is_no_news_to_another() {
+    let (_dir, mut s, def) = job();
+    let first = create(&mut s, &[held("V", &def, open(60.0))]);
+    let as_came = super::super::manufacture_fixture_left_out::as_they_came(&s);
+    let state = s.model.state();
+    let of_vise: std::collections::HashSet<String> = piece(&s, &first).components().flat_map(|c| bodies(&s, c)).collect();
+    assert_eq!(as_came, of_vise, "of {:?}", state.bodies.iter().map(|b| &b.name).collect::<Vec<_>>());
+    // One a person worked on is.
+    let moving = jaw(&s, &first, true);
+    let name = bodies(&s, moving).remove(0);
+    cut_an_end(&mut s, moving, &name);
+    assert!(!super::super::manufacture_fixture_left_out::as_they_came(&s).contains(&name));
+}
+
+#[test]
+fn change_in_design_opens_the_vise_and_brings_in_one_the_library_didnt_give() {
+    let (_dir, mut s, def) = job();
+    // The library is out of reach when the setup is saved: it is saved all the same, and says so.
+    let folder = s.cam_fixture_folder.replace("/no such folder".into());
+    let made = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "workholding": [held("v", &def, open(70.0))]}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    assert_eq!(made["not_in_design"], json!([def.called()]), "{made}");
+    assert!(uses(&s, &setup)[0].piece.is_none());
+    let refused = s.execute("cam.setup.fixture_in_design", &json!({"setup": setup, "fixture": "v"})).unwrap_err().to_string();
+    assert!(refused.contains("can't be read"), "{refused}");
+    // Pressed once the library is back, it comes in, shown and ready to work in.
+    s.cam_fixture_folder = folder;
+    let now = run(&mut s, "cam.setup.fixture_in_design", json!({"setup": setup, "fixture": "v"}));
+    let p = piece(&s, &setup);
+    assert_eq!((now["component"].as_u64(), s.active_component), (Some(p.component), p.component));
+    assert!(["Body", "Fixed", "Moving"].iter().all(|b| s.body_visible(b)));
+    // Shown and worked in, it is still no part of a setup that names none.
+    let next = run(&mut s, "cam.setup.create", json!({"workholding": []}))["setup"].as_str().unwrap().to_string();
+    assert_eq!(s.doc.manufacture.setup(&next).unwrap().part_bodies, ["Part"]);
+    // Pressed again, it is the same one; with the history rolled back there is nothing to open.
+    run(&mut s, "component.activate", json!({"component": 0}));
+    let again = run(&mut s, "cam.setup.fixture_in_design", json!({"setup": setup, "fixture": "v"}));
+    assert_eq!((again["component"].as_u64(), piece(&s, &setup)), (Some(p.component), p));
+    assert!(s.execute("cam.setup.fixture_in_design", &json!({"setup": setup, "fixture": "w"})).is_err());
+    run(&mut s, "component.activate", json!({"component": 0}));
+    run(&mut s, "timeline.roll_to", json!({"position": 1}));
+    assert!(s.execute("cam.setup.fixture_in_design", &json!({"setup": setup, "fixture": "v"})).is_err());
+}

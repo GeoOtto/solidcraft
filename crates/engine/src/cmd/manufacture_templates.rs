@@ -442,8 +442,10 @@ fn kept_zero(setup: &Setup) -> Option<&Vec<ZeroPick>> {
 #[must_use]
 pub fn left_out(setup: &Setup) -> Vec<TemplateLeaves> {
     let mut out = Vec::new();
-    if matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. }) {
+    if !setup.typed_stock().is_typed() {
         out.push(TemplateLeaves::Stock);
+    } else if setup.stock_typed.is_some() {
+        out.push(TemplateLeaves::StockChanges);
     }
     if !setup.fixture_bodies.is_empty() {
         out.push(TemplateLeaves::DesignFixtures);
@@ -655,11 +657,8 @@ fn stands_off(cmd: &str, s: &Session, setup: &Setup) -> Option<[f64; 3]> {
 }
 
 /// The template a setup's choices make.
-fn template_of(setup: &Setup, id: String, name: String) -> Template {
-    let stock = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => None,
-        other => Some(other.clone()),
-    };
+pub(super) fn template_of(setup: &Setup, id: String, name: String) -> Template {
+    let stock = Some(setup.typed_stock()).filter(|s| s.is_typed()).cloned();
     Template {
         version: TEMPLATE_VERSION,
         id,

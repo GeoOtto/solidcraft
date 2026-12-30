@@ -350,7 +350,7 @@ fn a_tube_is_gripped_across_its_outer_diameter() {
 
 #[test]
 fn a_body_stock_needs_its_box() {
-    let body_stock = Stock::Body { body: "Casting".into(), also: Vec::new() };
+    let body_stock = Stock::Body { body: "Casting".into(), also: Vec::new(), tenon: None };
     assert!(place(&[uses(vise(), config(QuarterTurn::R0, None))], &body_stock, None).is_err());
     let p = place(&[uses(vise(), config(QuarterTurn::R0, None))], &body_stock, Some(([0.0, 0.0, -30.0], [80.0, 60.0, 0.0]))).unwrap();
     assert_frame(&p.fixtures[0].frame, [40.0, 0.0, -80.0], X);
@@ -1450,7 +1450,7 @@ fn a_joint_can_say_where_the_vise_stands_across_its_jaws_too() {
     let (_, open, misses) = at(wide_vise(), fixed, 80.0, Opening::ToStock, &long_stock());
     assert!(near(open, width) && matches!(misses[..], [JointMiss::OffJaw { by }] if near(by, 20.0)), "{open} {misses:?}");
     // A casting narrower where the jaws are: the opening typed for it is taken as it is.
-    let body = Stock::Body { body: "Casting".into(), also: vec![] };
+    let body = Stock::Body { body: "Casting".into(), also: vec![], tenon: None };
     let sized = |across: f64, def: FixtureDef| {
         let mut config = config(QuarterTurn::R0, None);
         config.opening = Opening::Value { mm: 20.0 };

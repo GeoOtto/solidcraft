@@ -592,7 +592,8 @@ mod desktop {
         if let Some(missing) = asked.into_iter().flatten().find(|n| state.bodies.iter().all(|b| b.name != **n)) {
             return Err(bad(LAY, format!("no body `{missing}`")));
         }
-        let wanted = |name: &str| asked.map_or_else(|| s.body_visible(name), |a| a.iter().any(|n| n == name));
+        let fixtures = super::super::manufacture_fixture_left_out::not_the_part(s);
+        let wanted = |name: &str| asked.map_or_else(|| s.body_visible(name) && !fixtures.contains(name), |a| a.iter().any(|n| n == name));
         let bodies: Vec<String> = state.bodies.iter().filter(|b| !b.body.is_mesh() && wanted(&b.name)).map(|b| b.name.clone()).collect();
         if bodies.is_empty() {
             return Err(bad(LAY, "no solid is shown to lay the print on"));

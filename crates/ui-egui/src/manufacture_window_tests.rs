@@ -616,6 +616,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         pick: None,
         nc: None,
         nc_pressed: None,
+        to_design: None,
         form: None,
         open_forms: Default::default(),
         error: None,
@@ -2887,4 +2888,99 @@ fn a_command_in_the_list_keeps_the_open_form_and_what_is_typed_in_it() {
     open_on(&mut h, &mut w, &ops[0]);
     apply(&mut h.app, &ctx, &mut w, Some(("cam.setup.delete", json!({"setup": second}))), AskedBy::List);
     assert!(w.form.is_none() && w.error.is_none(), "{:?}", w.error);
+}
+
+/// "Change in Design" on a fixture's card saves what is typed in the setup, then stands on the Design
+/// tabs with that fixture's component shown and the one to work in.
+#[test]
+fn change_in_design_saves_the_setup_and_opens_the_fixtures_component() {
+    crate::i18n::install();
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-change-in-design-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut h = crate::scenario::Harness::new();
+    let folder = root.to_string_lossy().into_owned();
+    h.app.preferences.cam_fixture_library.clone_from(&folder);
+    h.app.run("solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Part"})).unwrap();
+    let plate = json!({"folder": folder, "name": "Ring plate", "length": 200, "width": 150, "thickness": 40});
+    let made = h.app.run("cam.fixtures.new_plate", plate).unwrap();
+    let at = json!({"origin": [0, 0, -100], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]});
+    let uses = json!([{"id": "plate", "def": made["fixture"], "config": {"name": ""}, "at": at}]);
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "workholding": uses})).unwrap()["setup"].as_str().unwrap().to_string();
+    let component = h.app.session.doc.manufacture.setup(&setup).unwrap().workholding[0].piece.as_ref().unwrap().component;
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.program");
+    let program = program(&mut h.app);
+    let mut w = h.app.manufacture.take().unwrap();
+    row_action(&mut h.app, &program, &mut w, RowAction::EditSetup(setup.clone()), &mut None);
+    match &mut w.form {
+        Some(Form::Setup(f)) => f.offset = "G57".into(),
+        other => panic!("a setup form: {other:?}"),
+    }
+    h.app.manufacture = Some(w);
+    let ctx = egui::Context::default();
+    let mut frame = |app: &mut SolveApp, events: Vec<egui::Event>| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2400.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| form_content_in_unit(app, ui));
+        out.textures_delta.clear();
+    };
+    for _ in 0..3 {
+        frame(&mut h.app, Vec::new());
+    }
+    let pos = crate::scenario::handle_at("cam:fix-design:plate").expect("the button is on the card");
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut h.app, vec![egui::Event::PointerMoved(pos), button(true)]);
+    frame(&mut h.app, vec![button(false)]);
+    let w = h.app.manufacture.as_ref().unwrap();
+    assert!(w.form.is_none() && w.error.is_none(), "{:?}", w.error);
+    assert_eq!(h.app.session.doc.manufacture.setup(&setup).unwrap().wcs.offset, solidcraft_engine::doc::manufacture::model::WorkOffset::Standard { number: 57 });
+    assert_eq!((h.app.session.active_component, h.app.ui.tab.as_str()), (component, "MODEL"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The setup's form knows a stock changed in Design, and has one button back to what was typed; the
+/// button undoes in one step.
+#[test]
+fn a_stock_changed_in_design_is_locked_in_the_form_until_its_button_puts_it_back() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("solid.box", json!({"length": 60, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let stock = json!({"kind": "box", "min": [-2, -2, -2], "max": [62, 32, 22]});
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock": stock})).unwrap()["setup"].as_str().unwrap().to_string();
+    let typed = h.app.session.doc.manufacture.setup(&setup).unwrap().stock.clone();
+    let component = h.app.session.doc.manufacture.setup(&setup).unwrap().stock_piece.as_ref().unwrap().component;
+    h.app.run("component.activate", json!({"component": component})).unwrap();
+    let corner = json!({"length": 20, "width": 10, "height": 60, "corner": [52, 27, -20], "operation": "cut", "targets": ["Stock"]});
+    h.app.run("solid.box", corner).unwrap();
+    h.app.run("component.activate", json!({"component": 0})).unwrap();
+    let now = |app: &SolveApp| {
+        let s = app.session.doc.manufacture.setup(&setup).unwrap();
+        (s.stock.clone(), s.stock_typed.is_some())
+    };
+    let changed = now(&h.app);
+    assert!(changed.1 && changed.0 != typed);
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.program");
+    let program = program(&mut h.app);
+    let mut w = h.app.manufacture.take().unwrap();
+    row_action(&mut h.app, &program, &mut w, RowAction::EditSetup(setup.clone()), &mut None);
+    assert!(matches!(&w.form, Some(Form::Setup(f)) if f.stock.changed));
+    h.app.manufacture = Some(w);
+    let ctx = egui::Context::default();
+    let mut frame = |app: &mut SolveApp, events: Vec<egui::Event>| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2400.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| form_content_in_unit(app, ui));
+        out.textures_delta.clear();
+    };
+    for _ in 0..3 {
+        frame(&mut h.app, Vec::new());
+    }
+    assert_eq!(now(&h.app), changed, "opening the form changes nothing");
+    let pos = crate::scenario::handle_at("cam:stock-as-typed").expect("the button is over the stock's rows");
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut h.app, vec![egui::Event::PointerMoved(pos), button(true)]);
+    frame(&mut h.app, vec![button(false)]);
+    assert_eq!(now(&h.app), (typed, false));
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(now(&h.app), changed);
 }

@@ -296,7 +296,7 @@ mod tests {
             let vertex = vertex_names(st.body(body).unwrap()).into_iter().find(|n| n.contains(&name)).expect("a corner of the hole");
             let mfg = Arc::make_mut(&mut s.doc_mut().manufacture);
             match on {
-                "stock" => mfg.setups[0].stock = Stock::Body { body: body.into(), also: Vec::new() },
+                "stock" => mfg.setups[0].stock = Stock::Body { body: body.into(), also: Vec::new(), tenon: None },
                 "design_fixture" => mfg.setups[0].fixture_bodies = vec![body.into()],
                 _ => {}
             }

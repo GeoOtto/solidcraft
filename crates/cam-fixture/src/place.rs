@@ -805,6 +805,44 @@ pub fn jaw_line(workholding: &[FixtureUse], placement: &Placement, use_id: &str)
     Some(([p.x, p.y, p.z], [at.x.x, at.x.y, at.x.z]))
 }
 
+/// A line from inside the stock toward what holds it ([`grip_lines`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GripLine {
+    pub from: [f64; 3],
+    pub toward: [f64; 3],
+    /// Down to what the stock sits on, not across to a jaw.
+    pub floor: bool,
+}
+
+/// Lines from inside the gripped band of the stock out to the jaws of fixture `use_id`, and down to
+/// what the stock sits on beside each jaw, in the setup's WCS: what they meet first is what holds the
+/// stock there. Empty for a fixture that holds none.
+#[must_use]
+pub fn grip_lines(workholding: &[FixtureUse], placement: &Placement, use_id: &str, stock: &StockBox) -> Vec<GripLine> {
+    let grip = placement.fixtures.iter().find(|f| f.id == use_id).and_then(|f| f.grip).filter(|g| *g > 0.0);
+    let (Some((seat, at)), Some(grip)) = (seat_now(workholding, placement, use_id), grip) else { return Vec::new() };
+    let half = v3([(stock.1[0] - stock.0[0]) / 2.0, (stock.1[1] - stock.0[1]) / 2.0, 0.0]);
+    let middle = v3([stock.0[0], stock.0[1], stock.0[2]]) + half;
+    let reach = |d: Vec3| (d.x * half.x).abs() + (d.y * half.y).abs();
+    let (long, deep) = (reach(at.x), reach(at.y));
+    // Along the jaws from where they stand, no further than the stock and the jaws both go.
+    let off = (at.shift - middle).dot(at.x).clamp(-long, long);
+    let wide = seat.jaw_width.filter(|w| w.is_finite() && *w > 0.0).map_or(long, |w| (w / 2.0).min(long));
+    let mut out = Vec::new();
+    for along in [0.0, -0.7, 0.7] {
+        let on = middle + at.x * (off + along * wide).clamp(-0.95 * long, 0.95 * long);
+        for side in [1.0, -1.0] {
+            let toward = at.y * side;
+            let mut line = |from: Vec3, d: Vec3, floor| out.push(GripLine { from: [from.x, from.y, from.z], toward: [d.x, d.y, d.z], floor });
+            for up in [0.2, 0.5, 0.8] {
+                line(on + at.z * (up * grip), toward, false);
+            }
+            line(on + toward * (0.95 * deep) + at.z * (0.1 * grip), at.z * -1.0, true);
+        }
+    }
+    out
+}
+
 /// How far along the line through `point` in the unit direction `along` the ray from `origin`
 /// toward `direction` passes nearest it, mm. `None` when they run too near the same way to tell.
 #[must_use]

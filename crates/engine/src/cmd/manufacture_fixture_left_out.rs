@@ -12,12 +12,9 @@ use solidcraft_doc::{Document, ModelBody};
 use crate::params::bad;
 use crate::{Result, Session};
 
-/// The design components that are or show a fixture, or cut jaws, of any setup.
+/// The design components that are or show a fixture, cut jaws or the stock of any setup.
 pub fn fixture_components(doc: &Document) -> BTreeSet<u64> {
-    let uses = doc.manufacture.setups.iter().flat_map(|s| &s.workholding);
-    let own = uses.flat_map(|u| [&u.piece, &u.jaws]).flatten().map(|p| p.component);
-    let linked = doc.manufacture.setups.iter().flat_map(|s| &s.fixture_links).map(|l| l.component);
-    own.chain(linked).filter(|c| *c != 0).collect()
+    doc.manufacture.workholding()
 }
 
 /// Every component that is workholding: the fixtures, and what stands only inside one.
@@ -81,10 +78,29 @@ pub(super) fn works_on_fixture(s: &Session) -> bool {
 /// Takes the setups' fixtures out of the `bodies` a feature that names none works on, also one with
 /// its eye on: it is not the part, unless it is what is worked on.
 pub(super) fn leave_out_fixtures(s: &Session, bodies: &mut Vec<&ModelBody>) {
-    if !works_on_fixture(s) {
-        let fixtures = super::manufacture_fixture_piece::fixture_piece_bodies(s);
-        bodies.retain(|b| !fixtures.contains(&b.name));
+    let fixtures = not_the_part(s);
+    bodies.retain(|b| !fixtures.contains(&b.name));
+}
+
+/// The bodies a check or list that names none leaves out: the setups' fixtures and stock, also with
+/// their eyes on, unless one of them is what is worked on.
+pub(super) fn not_the_part(s: &Session) -> std::collections::HashSet<String> {
+    if works_on_fixture(s) { Default::default() } else { super::manufacture_fixture_piece::fixture_piece_bodies(s) }
+}
+
+/// The fixtures' bodies no step has worked on since they were brought in or made; never a setup's stock.
+pub(super) fn as_they_came(s: &Session) -> std::collections::HashSet<String> {
+    let fixtures = workholding_components(&s.doc);
+    if fixtures.is_empty() {
+        return Default::default();
     }
+    let stock: BTreeSet<u64> = s.doc.manufacture.setups.iter().filter_map(|x| x.stock_piece.as_ref()).map(|p| p.component).collect();
+    let st = s.model.state();
+    let owners = s.doc.model_body_components(&st);
+    let touched: BTreeSet<&str> = st.bodies_changed_since_made().into_iter().collect();
+    let brought = |b: &ModelBody| s.doc.feature(b.feature).is_some_and(|f| matches!(f.kind, solidcraft_doc::FeatureKind::Import { .. }));
+    let as_came = |b: &ModelBody, owner: u64| fixtures.contains(&owner) && !stock.contains(&owner) && brought(b) && !touched.contains(b.name.as_str());
+    st.bodies.iter().zip(owners).filter(|(b, owner)| as_came(b, *owner)).map(|(b, _)| b.name.clone()).collect()
 }
 
 /// The bodies a cut or intersect takes that takes every body and names none: all but the

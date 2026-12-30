@@ -314,7 +314,7 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let placed = fixture::place(&setup.workholding, &setup.stock, stock_box).map_err(|e| bad(CMD, e.to_string()))?;
     let mut findings = placed.findings.clone();
-    let of_pieces = |f: &&SetupFinding| matches!(f, SetupFinding::PieceEdited { .. } | SetupFinding::PieceFaceGone { .. });
+    let of_pieces = |f: &&SetupFinding| super::manufacture_fixture_piece::is_of_a_change(f);
     findings.extend(setup.findings.iter().filter(of_pieces).cloned());
     if let Some(folder) = &r.folder {
         let dir = Path::new(folder);

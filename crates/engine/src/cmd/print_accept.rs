@@ -603,7 +603,9 @@ fn round(s: &Session, cand: &PrintCandidate, diameter: bool) -> std::result::Res
     }
     if faces.is_empty() {
         let at = cand.at.first().ok_or("the hole's place is not known")?;
+        let fixtures = super::manufacture_fixture_left_out::not_the_part(s);
         faces = round_faces_at(&st, radius, *at);
+        faces.retain(|(body, _)| !fixtures.contains(body));
     }
     for (body, index) in faces {
         let Some(b) = st.body(&body) else { continue };
@@ -1078,7 +1080,9 @@ fn reader_side(s: &Session, record: &PrintRecord, view: View) -> std::result::Re
     let named: std::collections::HashSet<&str> = sizes.flat_map(|z| &z.candidates).flat_map(|c| &c.faces).map(|f| f.body.as_str()).collect();
     let of_print = st.bodies.iter().any(|b| named.contains(b.name.as_str()));
     let mut out: Option<f64> = None;
-    for b in st.bodies.iter().filter(|b| !of_print || named.contains(b.name.as_str())) {
+    let fixtures = super::manufacture_fixture_left_out::not_the_part(s);
+    let shown = |b: &str| if of_print { named.contains(b) } else { !fixtures.contains(b) };
+    for b in st.bodies.iter().filter(|b| shown(&b.name)) {
         let Ok(within) = b.body.exact_bounds() else { continue };
         let far = match view {
             View::Front => within.min.y,

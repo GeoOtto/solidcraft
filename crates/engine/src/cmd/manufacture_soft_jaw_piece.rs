@@ -33,7 +33,7 @@ pub(super) fn is_changed_jaw(body: &str) -> bool {
 }
 
 /// Whether `u` holds stock in jaws cut to it.
-fn has_cut_jaws(u: &FixtureUse) -> bool {
+pub(super) fn has_cut_jaws(u: &FixtureUse) -> bool {
     u.config.cut.is_some() && !u.idle && u.at.is_none()
 }
 
@@ -116,7 +116,7 @@ pub(super) fn settle(cmd: &str, s: &mut Session, setup: &Setup, u: &FixtureUse, 
             }
         };
         let (made, _) = bodies_of(s, component).and_then(keep).ok()?;
-        Some(DesignPiece { component, made, opening: Some(opening), read: None })
+        Some(DesignPiece::of_shapes(component, made, Some(opening)))
     }) else {
         return Ok(());
     };
@@ -129,7 +129,7 @@ pub(super) fn settle(cmd: &str, s: &mut Session, setup: &Setup, u: &FixtureUse, 
 }
 
 /// Puts `text` in the import `feature` for what it had.
-fn write(s: &mut Session, feature: u64, text: &str) {
+pub(super) fn write(s: &mut Session, feature: u64, text: &str) {
     let mut doc = (*s.doc).clone();
     if let Some(f) = doc.feature_mut(feature)
         && let FeatureKind::Import { step, records, .. } = &mut f.kind
@@ -168,13 +168,19 @@ fn cut_now(s: &Session, setup: &Setup, u: &FixtureUse) -> Option<(Vec<Body>, f64
 
 /// `bodies` as the text of a STEP file.
 fn step_of(bodies: &[Body]) -> Option<String> {
-    let bodies = bodies.iter().enumerate().map(|(i, body)| ExportBody { name: format!("Soft jaw {}", i + 1), body, color: None }).collect();
-    let product = ExportProduct { name: "Soft jaws".into(), bodies, children: Vec::new() };
+    let named: Vec<(String, &Body)> = bodies.iter().enumerate().map(|(i, body)| (format!("Soft jaw {}", i + 1), body)).collect();
+    text_of("Soft jaws", &named)
+}
+
+/// `bodies`, by name, as the text of a STEP file of the part `name`.
+pub(super) fn text_of(name: &str, bodies: &[(String, &Body)]) -> Option<String> {
+    let bodies = bodies.iter().map(|(name, body)| ExportBody { name: name.clone(), body, color: None }).collect();
+    let product = ExportProduct { name: name.into(), bodies, children: Vec::new() };
     solidcraft_kernel::step_export_products(&[product], 0, &StepHeader::default()).ok()
 }
 
 /// The import that made component `id`, and its file's text.
-fn import_of(s: &Session, id: u64) -> Option<(u64, Arc<str>)> {
+pub(super) fn import_of(s: &Session, id: u64) -> Option<(u64, Arc<str>)> {
     s.doc.features.iter().filter(|f| f.component == id).find_map(|f| match &f.kind {
         FeatureKind::Import { step, .. } => Some((f.id, step.clone())),
         _ => None,
@@ -182,7 +188,7 @@ fn import_of(s: &Session, id: u64) -> Option<(u64, Arc<str>)> {
 }
 
 /// How many bodies feature `id` was brought in with.
-fn bodies_in(s: &Session, id: u64) -> usize {
+pub(super) fn bodies_in(s: &Session, id: u64) -> usize {
     s.doc.features.iter().find(|f| f.id == id).map_or(0, |f| f.body_names.len())
 }
 
@@ -212,7 +218,7 @@ pub(super) fn bring_in(s: &mut Session, (name, body): (&str, &str), count: usize
     if let Some(e) = s.model.result(feature).and_then(|r| r.error.clone()) {
         return Err(bad(CMD, format!("{name:?} could not be brought in: {e}")));
     }
-    s.execute("browser.visibility", &serde_json::json!({ "items": names, "visible": false }))?;
+    super::manufacture_fixture_piece::hide(s, component)?;
     Ok(component)
 }
 

@@ -115,6 +115,9 @@ pub struct ManufactureWindow {
     /// The NC program form was pressed: what its program posts as, and whether it is posted once
     /// it is saved.
     pub(crate) nc_pressed: Option<(usize, bool)>,
+    /// "Change in Design" was pressed on this fixture (by use id) of the setup being saved, which has
+    /// an id already when it is not a new one.
+    to_design: Option<(Option<String>, String)>,
     pub form: Option<Form>,
     /// The other forms open, waiting with what is typed in them.
     pub(crate) open_forms: crate::manufacture_open_forms::OpenForms,
@@ -213,6 +216,7 @@ pub fn open(app: &mut SolveApp) {
         pick: None,
         nc: None,
         nc_pressed: None,
+        to_design: None,
         form: None,
         open_forms: Default::default(),
         error: None,
@@ -717,9 +721,19 @@ pub(crate) fn earlier_setups(program: &Value, this: Option<&str>) -> Vec<(String
         .collect()
 }
 
-/// The design's body names.
+/// The design's body names, none of the fixtures the setups put there (a vise has many) unless a
+/// setup was given one by hand.
 pub(crate) fn design_bodies(app: &SolveApp) -> Vec<String> {
-    app.session.world_state().map(|st| st.bodies.iter().map(|b| b.name.clone()).collect()).unwrap_or_default()
+    let fixtures = solidcraft_engine::cmd::manufacture_fixture_piece::fixture_piece_bodies(&app.session);
+    // One a setup was given by hand stays in its list.
+    let setups = &app.session.doc.manufacture.setups;
+    let picked = |b: &String| {
+        setups.iter().any(|x| x.stock_typed.is_none() && x.stock.bodies().contains(b) || x.part_bodies.contains(b) || x.fixture_bodies.contains(b))
+    };
+    let named = |st: std::sync::Arc<solidcraft_engine::doc::ModelState>| {
+        st.bodies.iter().map(|b| b.name.clone()).filter(|b| !fixtures.contains(b) || picked(b)).collect()
+    };
+    app.session.world_state().map(named).unwrap_or_default()
 }
 
 /// The design's body names, and the program's setups other than `except` as `(id, name)`, for
@@ -1335,7 +1349,11 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         // comes and goes above it (George, 2026-12-23: "i keep getting kicked out of the text boxes").
         ui_kit::with_label_icons(ui, icons, |ui| {
             ui_kit::with_steady_rows(ui, |ui| match w.form.take() {
-                Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
+                Some(Form::Setup(mut f)) => {
+                    let open = setup_form(app, ui, &mut f, &mut run, &mut w.error);
+                    w.to_design = f.workholding.to_design.take().map(|fixture| (f.editing.clone(), fixture));
+                    w.form = open.then_some(Form::Setup(f));
+                }
                 Some(Form::Operation(mut f)) => {
                     w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
                 }
@@ -1387,6 +1405,15 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     let ctx = ui.ctx().clone();
     apply(app, &ctx, &mut w, run, AskedBy::Form);
+    let to_design = w.to_design.take().filter(|_| w.error.is_none() && w.form.is_none());
+    if let Some((editing, fixture)) = to_design
+        && let Some(setup) = editing.or_else(|| match &w.pick {
+            Some(Pick::Setup(id)) => Some(id.clone()),
+            _ => None,
+        })
+    {
+        change_in_design(app, &mut w, &setup, &fixture);
+    }
     let post = w.nc_pressed.take().filter(|_| w.error.is_none()).and_then(|(post_as, post)| Some((w.nc.clone()?, post_as, post)));
     app.manufacture = Some(w);
     if let Some((id, post_as, post)) = post {
@@ -1394,6 +1421,18 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         if post {
             crate::manufacture_actions::post_program(app, &id, None);
         }
+    }
+}
+
+/// Goes to the component of `fixture` of the saved `setup` on the Design tabs, to change it there.
+fn change_in_design(app: &mut SolveApp, w: &mut ManufactureWindow, setup: &str, fixture: &str) {
+    match app.run("cam.setup.fixture_in_design", json!({ "setup": setup, "fixture": fixture })) {
+        Ok(_) => {
+            app.ui.ribbon_context = None;
+            app.ui.tab = "MODEL".into();
+            crate::workspace::sync_context(app);
+        }
+        Err(e) => w.error = Some(e),
     }
 }
 
@@ -1653,7 +1692,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
     match result {
         Ok(v) => {
             w.error = None;
-            w.note = kept_feeds(&app.session.doc, &v).or_else(|| crate::manufacture_templates::not_kept(&v));
+            w.note = kept_feeds(&app.session.doc, &v).or_else(|| crate::manufacture_templates::not_kept(&v)).or_else(|| not_in_design(&v));
             w.open_forms.keep(&app.session.doc);
             w.form = match by {
                 AskedBy::Form => None,
@@ -1686,6 +1725,13 @@ pub(crate) fn kept_feeds(doc: &solidcraft_engine::doc::Document, answer: &Value)
     let name = |id: &str| setups.iter().flat_map(|s| &s.operations).find(|o| o.id == id).map(|o| o.name.clone());
     let names: Vec<String> = kept.iter().filter_map(Value::as_str).map(|id| name(id).unwrap_or_else(|| id.to_string())).collect();
     Some(tr!("ui.cam.setup_feeds_kept", names = &names.join(", ")).to_string())
+}
+
+/// What to say when a saved setup's new fixtures couldn't be brought into the design: which ones,
+/// and what to press later.
+fn not_in_design(answer: &Value) -> Option<String> {
+    let names: Vec<&str> = answer["not_in_design"].as_array()?.iter().filter_map(Value::as_str).collect();
+    (!names.is_empty()).then(|| tr!("ui.cam.fix_not_in_design", names = &names.join(", ")).to_string())
 }
 
 /// The In-process stock box beside Simulate and Post ([`pinned`]), saying `words`.
@@ -3692,6 +3738,11 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         ui_kit::text(ui, &more, ui_kit::Text::Note("cam_setup_more"));
     }
     if let Some(id) = &f.editing
+        && std::mem::take(&mut f.stock.put_back)
+    {
+        *run = Some(("cam.setup.stock_as_typed", json!({ "setup": id })));
+    }
+    if let Some(id) = &f.editing
         && f.refit
         && ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.refit_stock"), "cam_stock", true, false).clicked()
     {
@@ -3701,25 +3752,28 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     let folder = app.preferences.cam_tool_library.trim();
     let uses_folder = f.editing.is_some() && !folder.is_empty();
     let away = uses_folder && f.shop_reach.away(Some(ui.ctx()), folder);
-    form_buttons(
-        ui,
-        || {
-            let id = if f.editing.is_some() { "cam.setup.update" } else { "cam.setup.create" };
-            setup_params(&app.session.doc, f).map(|mut p| {
-                // A changed material fills the shop's speeds and feeds afresh in the operations
-                // that took them.
-                if let (true, Some(p)) = (uses_folder, p.as_object_mut()) {
-                    p.insert("feeds_folder".into(), json!(folder));
-                    // Save never waits on the shared drive: it was read beside the window.
-                    let how = if away { "feeds_folder_away" } else { "feeds_folder_as_read" };
-                    p.insert(how.into(), json!(true));
-                }
-                (id, p)
-            })
-        },
-        run,
-        error,
-    )
+    let call = || {
+        let id = if f.editing.is_some() { "cam.setup.update" } else { "cam.setup.create" };
+        setup_params(&app.session.doc, f).map(|mut p| {
+            // A changed material fills the shop's speeds and feeds afresh in the operations
+            // that took them.
+            if let (true, Some(p)) = (uses_folder, p.as_object_mut()) {
+                p.insert("feeds_folder".into(), json!(folder));
+                // Save never waits on the shared drive: it was read beside the window.
+                let how = if away { "feeds_folder_away" } else { "feeds_folder_as_read" };
+                p.insert(how.into(), json!(true));
+            }
+            (id, p)
+        })
+    };
+    // Pressed on a fixture's card: what is typed is saved first, then its component is opened.
+    if f.workholding.to_design.is_some() {
+        match call() {
+            Ok(save) => *run = Some(save),
+            Err(e) => *error = Some(e),
+        }
+    }
+    form_buttons(ui, call, run, error)
 }
 
 /// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].

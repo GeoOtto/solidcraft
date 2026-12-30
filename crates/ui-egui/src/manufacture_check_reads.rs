@@ -5,15 +5,18 @@
 //! Read are the model and where its bodies stand, the design's units, the machines and tools, the
 //! setup itself, every setup before it (its stock may come from them), and one after it that is
 //! linked to it as its pre-op (`Setup::made_by`). The toolpaths, and the library fixtures through
-//! their keys, are compared beside this ([`crate::manufacture_actions::is_current`]).
+//! their keys, are compared beside this ([`crate::manufacture_actions::is_current`]). The vises,
+//! jaws and stock the design has for a setup that isn't read are not read either.
 
+use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 use solidcraft_engine::Session;
 use solidcraft_engine::doc::joints::Assembly;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::{Setup, Tool};
-use solidcraft_engine::doc::{Component, Mat, ModelState, Occurrence};
+use solidcraft_engine::doc::{Component, Document, Mat, ModelState, Occurrence, ThreadInfo};
 
 use crate::manufacture_actions::Revision;
 
@@ -22,20 +25,60 @@ pub(crate) struct Design {
     manufacture: Arc<Manufacture>,
     /// Only to tell it from another: a design that was closed is not kept in memory for this.
     model: Weak<ModelState>,
+    bodies: Vec<BodyRead>,
+    threads: Vec<ThreadInfo>,
     units: String,
     components: Vec<Component>,
     occurrences: Vec<Occurrence>,
     assembly: Assembly,
-    body_components: std::collections::BTreeMap<String, u64>,
-    body_offsets: std::collections::BTreeMap<String, Mat>,
+    body_components: BTreeMap<String, u64>,
+    body_offsets: BTreeMap<String, Mat>,
+}
+
+/// One body of a design, to tell it from another without keeping it in memory.
+struct BodyRead {
+    name: String,
+    /// The component it is in.
+    owner: u64,
+    shape: Weak<dyn Any + Send + Sync>,
+}
+
+fn bodies_read(d: &Document, model: &ModelState) -> Vec<BodyRead> {
+    let read = |(b, owner): (&solidcraft_engine::doc::ModelBody, u64)| BodyRead {
+        name: b.name.clone(),
+        owner,
+        shape: Arc::downgrade(&b.display_identity()),
+    };
+    model.bodies.iter().zip(d.model_body_components(model)).map(read).collect()
+}
+
+/// The components `m` made for the setups a check of `setup` doesn't read, with what is in them;
+/// none that a setup it does read has too.
+fn of_other_setups(m: &Manufacture, components: &[Component], setup: &str) -> BTreeSet<u64> {
+    let read = setups_read(m, setup).unwrap_or_default();
+    let mut own = BTreeSet::new();
+    let mut others = BTreeSet::new();
+    for x in &m.setups {
+        let list = if read.iter().any(|r| r.id == x.id) { &mut own } else { &mut others };
+        let pieces = x.workholding.iter().flat_map(|u| [&u.piece, &u.jaws]).flatten().chain(&x.stock_piece);
+        list.extend(pieces.map(|p| p.component));
+        own.extend(x.fixture_links.iter().map(|l| l.component));
+    }
+    others.retain(|c| *c != 0 && !own.contains(c));
+    // A component made inside another comes after it in the list or not: until nothing is added.
+    while components.iter().any(|c| others.contains(&c.parent) && !own.contains(&c.id) && others.insert(c.id)) {}
+    others
 }
 
 impl Design {
     fn of(s: &Session) -> Self {
         let d = &s.doc;
+        let model = s.model.state();
         Self {
             manufacture: d.manufacture.clone(),
-            model: Arc::downgrade(&s.model.state()),
+            model: Arc::downgrade(&model),
+            bodies: bodies_read(d, &model),
+            threads: model.threads.clone(),
             units: d.units.clone(),
             components: d.components.clone(),
             occurrences: d.occurrences.clone(),
@@ -48,14 +91,61 @@ impl Design {
     /// Whether a check of `setup` reads the same in `s` as in this design.
     fn reads_the_same(&self, s: &Session, setup: &str) -> bool {
         let d = &s.doc;
+        self.units == d.units
+            && self.assembly == d.assembly
+            && (Arc::ptr_eq(&self.manufacture, &d.manufacture) || same_program(&self.manufacture, &d.manufacture, setup))
+            && (self.same_whole(s) || self.same_but_others(s, setup))
+    }
+
+    /// The same model, and all of it where it was.
+    fn same_whole(&self, s: &Session) -> bool {
+        let d = &s.doc;
         Weak::ptr_eq(&self.model, &Arc::downgrade(&s.model.state()))
-            && self.units == d.units
             && self.occurrences == d.occurrences
             && self.components == d.components
-            && self.assembly == d.assembly
             && self.body_components == d.body_components
             && self.body_offsets == d.body_offsets
-            && (Arc::ptr_eq(&self.manufacture, &d.manufacture) || same_program(&self.manufacture, &d.manufacture, setup))
+    }
+
+    /// The same but for what the design has for setups a check of `setup` doesn't read: saving one
+    /// puts its vises and its stock in the design, hidden.
+    fn same_but_others(&self, s: &Session, setup: &str) -> bool {
+        let d = &s.doc;
+        let was = of_other_setups(&self.manufacture, &self.components, setup);
+        let now = of_other_setups(&d.manufacture, &d.components, setup);
+        if was.is_empty() && now.is_empty() {
+            return false;
+        }
+        let model = s.model.state();
+        let bodies = bodies_read(d, &model);
+        let left_out = |bodies: &[BodyRead], others: &BTreeSet<u64>| -> BTreeSet<String> {
+            bodies.iter().filter(|b| others.contains(&b.owner)).map(|b| b.name.clone()).collect()
+        };
+        let (was_bodies, now_bodies) = (left_out(&self.bodies, &was), left_out(&bodies, &now));
+        // A setup that is read names bodies: one of those counts whoever it was made for.
+        let named = |x: &Setup| {
+            let stock = x.stock.bodies();
+            x.part_bodies.iter().chain(&x.fixture_bodies).chain(&stock).any(|b| was_bodies.contains(b) || now_bodies.contains(b))
+        };
+        if setups_read(&d.manufacture, setup).unwrap_or_default().into_iter().any(named) {
+            return false;
+        }
+        self.bodies
+            .iter()
+            .filter(|b| !was.contains(&b.owner))
+            .map(|b| (&b.name, b.owner))
+            .eq(bodies.iter().filter(|b| !now.contains(&b.owner)).map(|b| (&b.name, b.owner)))
+            && self
+                .bodies
+                .iter()
+                .filter(|b| !was.contains(&b.owner))
+                .zip(bodies.iter().filter(|b| !now.contains(&b.owner)))
+                .all(|(a, b)| Weak::ptr_eq(&a.shape, &b.shape))
+            && self.threads.iter().filter(|t| !was_bodies.contains(&t.body)).eq(model.threads.iter().filter(|t| !now_bodies.contains(&t.body)))
+            && self.components.iter().filter(|c| !was.contains(&c.id)).eq(d.components.iter().filter(|c| !now.contains(&c.id)))
+            && self.occurrences.iter().filter(|o| !was.contains(&o.component)).eq(d.occurrences.iter().filter(|o| !now.contains(&o.component)))
+            && self.body_components.iter().filter(|(_, c)| !was.contains(c)).eq(d.body_components.iter().filter(|(_, c)| !now.contains(c)))
+            && self.body_offsets.iter().filter(|(b, _)| !was_bodies.contains(*b)).eq(d.body_offsets.iter().filter(|(b, _)| !now_bodies.contains(*b)))
     }
 }
 
@@ -149,6 +239,35 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Saving a later setup puts its stock in the design, hidden: no check of the first reads that,
+    /// also not once it is changed there. A body of the design itself is read.
+    #[test]
+    fn the_stock_a_later_setup_has_in_the_design_leaves_the_first_ones_check_standing() {
+        let mut s = Session::default();
+        let run = |s: &mut Session, id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "body_name": "Part"}));
+        let setup = json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}});
+        let first = run(&mut s, "cam.setup.create", setup.clone())["setup"].as_str().unwrap().to_string();
+        let mut reads = Reads::default();
+        reads.look(&s);
+        let was = reads.of(&s, &first);
+        let second = run(&mut s, "cam.setup.create", setup)["setup"].as_str().unwrap().to_string();
+        let stock = s.doc.manufacture.setup(&second).unwrap().stock_piece.as_ref().unwrap().component;
+        assert_eq!(reads.of(&s, &first), was, "before a look");
+        reads.look(&s);
+        assert_eq!(reads.of(&s, &first), was);
+        let of_second = reads.of(&s, &second);
+        run(&mut s, "component.activate", json!({"component": stock}));
+        run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [0, 0, -400], "operation": "new"}));
+        run(&mut s, "component.activate", json!({"component": 0}));
+        reads.look(&s);
+        assert_eq!(reads.of(&s, &first), was);
+        assert_ne!(reads.of(&s, &second), of_second);
+        run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [0, 0, -400], "operation": "new", "body_name": "Mine"}));
+        reads.look(&s);
+        assert_ne!(reads.of(&s, &first), was);
+    }
+
     /// OP50 split into OP50 and OP50-2 (George, 2026-12-26): what was checked of OP50 holds, also
     /// under a new name, and OP60, which starts from OP50-2 now, is checked again.
     #[test]
@@ -158,7 +277,8 @@ mod tests {
         run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "body_name": "Part"}));
         let id = |v: serde_json::Value| v["setup"].as_str().unwrap().to_string();
         let first = id(run(&mut s, "cam.setup.create", json!({"name": "OP50", "part_bodies": ["Part"]})));
-        let after = id(run(&mut s, "cam.setup.create", json!({"name": "OP60", "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": first}})));
+        let after =
+            id(run(&mut s, "cam.setup.create", json!({"name": "OP60", "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": first}})));
         let mut reads = Reads::default();
         reads.look(&s);
         let was = (reads.of(&s, &first), reads.of(&s, &after));

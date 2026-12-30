@@ -885,7 +885,7 @@ pub fn begin_picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &s
         _ => None,
     };
     let contour = matches!(strategy, Strategy::Contour2d { .. });
-    let stock = if contour && meets_raw_stock(setup, oi) { StockShape::of(&setup.stock, plane.as_ref()) } else { None };
+    let stock = if contour && meets_raw_stock(setup, oi) { StockShape::of(&super::manufacture::outline_of_stock(s, setup), plane.as_ref()) } else { None };
     let bodies = super::manufacture_own_model::machined_in_form(&st, setup, editing, kind);
     Some(PicksFitJob { st, bodies, frame, tool: tool.clone(), strategy: strategy.clone(), stock })
 }
@@ -3450,7 +3450,7 @@ fn part_prisms(st: &ModelState, setup: &Setup, frame: &Frame, names: &[&String],
         _ => f64::NEG_INFINITY,
     };
     for &name in names {
-        let stock = matches!(&setup.stock, Stock::Body { body, also } if body == name || also.contains(name));
+        let stock = matches!(&setup.stock, Stock::Body { body, also, .. } if body == name || also.contains(name));
         if stock || setup.fixture_bodies.contains(name) || found.read.contains(name) {
             continue;
         }
@@ -5867,14 +5867,16 @@ fn tap_stops(
 fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, strategy: &Strategy, make: bool, g: &mut Geometry, stop: Stop<'_>) -> bool {
     let op = &setup.operations[oi];
     let Strategy::Bore { internal, passes, radial_passes, .. } = strategy else { return true };
+    let outline = super::manufacture::outline_of_stock(s, setup);
     let plane = match &op.kind {
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
         _ => None,
     };
     // An open slot runs out past the stock's outline: how far the stock reaches beyond its mouth
-    // (the stock's box; for stock given as a body, from the mouth itself).
+    // (the stock's box; for stock given as a body, from the mouth itself, unless it is a typed one
+    // changed in Design).
     if !g.open_slots.is_empty()
-        && let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref())
+        && let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&outline, plane.as_ref())
     {
         use solidcraft_math::prelude::*;
         for slot in &mut g.open_slots {
@@ -5884,7 +5886,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         }
     }
     if !*internal {
-        let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()) else { return true };
+        let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&outline, plane.as_ref()) else { return true };
         for b in &mut g.bores {
             let far = [lo[0], hi[0]].iter().flat_map(|x| [lo[1], hi[1]].map(|y| len([x - b.at.x, y - b.at.y, 0.0]))).fold(0.0_f64, f64::max);
             b.start_diameter = Some(2.0 * far).filter(|d| *d > b.diameter);
@@ -5897,7 +5899,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
     let top = passes.top;
     // A bore that goes past the end of its hole still starts from a hole made to that end: what is
     // under the part there is air, or no more than a skin of the stock.
-    let under = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()).map_or(f64::NEG_INFINITY, |(lo, _)| lo[2]);
+    let under = solidcraft_cam_toolpath::face::stock_extent(&outline, plane.as_ref()).map_or(f64::NEG_INFINITY, |(lo, _)| lo[2]);
     let through = |m: &HoleMade, bottom: f64| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
     for b in &mut g.bores {
         let bottom = b.down_to(passes);
@@ -6105,7 +6107,7 @@ pub fn drill_depths(s: &Session, setup: &str, editing: Option<&str>, tool: &str,
             OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
             _ => None,
         };
-        let (low, _) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()).ok()?;
+        let (low, _) = solidcraft_cam_toolpath::face::stock_extent(&super::manufacture::outline_of_stock(s, &setup), plane.as_ref()).ok()?;
         for h in &mut g.holes {
             *h = solidcraft_cam_toolpath::drill::to_stock_bottom(h, low[2]);
         }
@@ -6502,10 +6504,10 @@ fn what_it_cuts(op: &Operation) -> Operation {
 /// `setup` with only what its toolpaths depend on besides its operations: its name cuts nothing, so
 /// OP50 becoming OP50-2 (`cam.setup.next_part`), or any new name, leaves them all current. The line
 /// that a piece came over without its change by hand holds another setup's name, and cuts nothing
-/// either.
+/// either. Nor does which component of the design shows its stock: the stock itself is here.
 pub(super) fn without_name(setup: &Setup) -> Setup {
     let findings = setup.findings.iter().filter(|f| !matches!(f, SetupFinding::PieceNotCopied { .. })).cloned().collect();
-    Setup { name: String::new(), operations: Vec::new(), findings, ..setup.clone() }
+    Setup { name: String::new(), operations: Vec::new(), findings, stock_piece: None, ..setup.clone() }
 }
 
 /// Operation `op_id`'s own values, its tool's and its setup's, as one number: nothing of the
@@ -10400,7 +10402,7 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
             part_bottom = Some(part_bottom.map_or(z, |t| t.min(z)));
         }
     }
-    let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
+    let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&super::manufacture::outline_of_stock(s, &setup)) };
     let clear = r.clear.then(|| {
         let plane = r.work_plane.map(|w| (w.origin, w.x_axis, w.z_axis));
         super::manufacture_clear_top::clear_heights(s, &r.setup, r.before.as_deref(), plane, &r.fixtures_ignored, None)

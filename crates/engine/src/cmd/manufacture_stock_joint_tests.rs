@@ -333,7 +333,7 @@ fn jaws_past_a_body_stock_are_said_with_the_setups_warnings() {
     let to = click(&s, [50.0, 10.0, 100.0], [50.0, 10.0, 0.0]).unwrap().unwrap();
     let joined = Some(StockJoint { point: JawPoint::default(), to: to.to, at: to.at, near: Some(to.near), offset: [900.0, 0.0], keep_grip: true, across: None });
     let mut su = setup(&s).clone();
-    su.stock = Stock::Body { body: "Part".into(), also: vec![] };
+    su.stock = Stock::Body { body: "Part".into(), also: vec![], tenon: None };
     su.workholding = vec![FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined, piece: None, jaws: None }];
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0] = su;
     let now = with_misses(&s, follow(&s, setup(&s)).into_owned());
@@ -351,7 +351,7 @@ fn the_sheet_lists_the_vise_round_a_body_stock() {
     let def = vise(&write_vise(dir.path()));
     let s = job();
     let mut su = setup(&s).clone();
-    su.stock = Stock::Body { body: "Part".into(), also: vec![] };
+    su.stock = Stock::Body { body: "Part".into(), also: vec![], tenon: None };
     let turn = |body: &str, y: f64| Some(JawTurn { bodies: vec![body.into()], about: [0.0, y, 0.0], back: 0.0, rise: 0.0 });
     let turns = vec![JawsTurned { set: None, fixed: turn("Fixed", -10.0), moving: turn("Moving", 60.0) }];
     let config = FixtureConfig { reversed: Some(ReversedJaws { fixed: true, moving: true, turns }), ..plain() };
@@ -594,4 +594,32 @@ fn stock_the_first_side_leaves_where_the_vise_holds_is_said() {
     later.workholding[0].config.opening = Opening::ValueOnPart { mm: 31.27 };
     let (_, lines) = said(&s, &later);
     assert!(lines.iter().any(|l| l.contains("so it is loose by 0.0500\"")), "{lines:?}");
+}
+
+#[test]
+fn a_vise_on_a_corner_of_the_stock_that_was_cut_away_in_design_says_so() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    for (at, gone) in [([50.0, 40.0, -50.0], true), ([-10.0, 40.0, -50.0], false)] {
+        let mut s = job();
+        let corner = click(&s, [60.0, 50.0, 100.0], [60.0, 50.0, 0.0]).unwrap().unwrap();
+        let joint =
+            StockJoint { point: JawPoint::default(), to: corner.to, at: corner.at, near: Some(corner.near), offset: [0.0; 2], keep_grip: corner.keep_grip, across: None };
+        let def = vise(&hash);
+        let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined: Some(joint), piece: None, jaws: None };
+        let id = setup(&s).id.clone();
+        let stock = json!({"kind": "box", "min": [0, 0, -30], "max": [60, 50, 1]});
+        run(&mut s, "cam.setup.update", json!({"setup": id, "stock": stock, "workholding": [u]}));
+        let stood = follow(&s, setup(&s)).workholding[0].joined.as_ref().unwrap().at;
+        let piece = setup(&s).stock_piece.clone().unwrap();
+        let body = super::super::manufacture_fixture_piece::piece_bodies(&s, &piece).remove(0);
+        run(&mut s, "component.activate", json!({"component": piece.component}));
+        run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 80, "corner": at, "operation": "cut", "targets": [body]}));
+        run(&mut s, "component.activate", json!({"component": 0}));
+        assert!(setup(&s).stock_typed.is_some());
+        let now = follow(&s, setup(&s)).into_owned();
+        assert!(same(now.workholding[0].joined.as_ref().unwrap().at, stood), "the vise stays where it stood");
+        let said = now.findings.iter().any(|f| matches!(f, SetupFinding::JointLost { why, .. } if why.contains("cut away there in Design")));
+        assert_eq!(said, gone, "{:?}", now.findings);
+    }
 }

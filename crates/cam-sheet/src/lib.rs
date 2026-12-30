@@ -581,9 +581,10 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         machine: machine.map(|m| m.name.clone()),
         work_offset: setup.wcs.offset,
         work_offset_code: work_offset_code(setup.wcs.offset),
-        stock: setup.stock.clone(),
-        stock_size: stock_size(&setup.stock).or_else(|| extras.stock_box.and_then(box_size)),
-        stock_box: stock_box(&setup.stock).or(extras.stock_box.filter(|b| box_size(*b).is_some())),
+        // As it is sawn: what a person then cut off it in Design is a step before loading.
+        stock: setup.typed_stock().clone(),
+        stock_size: stock_size(setup.typed_stock()).or_else(|| extras.stock_box.and_then(box_size)),
+        stock_box: stock_box(setup.typed_stock()).or(extras.stock_box.filter(|b| box_size(*b).is_some())),
         part: extras.part,
         fixtures: extras.fixtures,
         workholding: extras.workholding,
@@ -608,8 +609,13 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         tools,
         operations,
         findings: setup_findings(setup, &extras.placement_findings, input.units()),
-        before_loading: saw_steps(input, setup),
+        before_loading: changed_step(setup).into_iter().chain(saw_steps(input, setup)).collect(),
     }
+}
+
+/// What to do to stock whose shape was changed in Design after its size was given.
+fn changed_step(setup: &Setup) -> Option<String> {
+    setup.stock_typed.as_ref().map(|_| "Stock changed in Design: cut it to the shape in the picture first".to_string())
 }
 
 /// Each saw cut made between the earlier setup and this one, as the machinist reads it: in the
@@ -731,12 +737,16 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::JointMisses { fixture, .. }
         | SetupFinding::JointLost { fixture, .. }
         | SetupFinding::PieceEdited { fixture }
+        | SetupFinding::PieceBodyGone { fixture, .. }
+        | SetupFinding::PieceBodyStays { fixture, .. }
         | SetupFinding::PieceElsewhere { fixture }
         | SetupFinding::LibraryDiffers { fixture }
         | SetupFinding::LinkedChangeNotUsed { fixture }
         | SetupFinding::PieceNotCopied { fixture, .. }
         | SetupFinding::TenonCut { fixture }
         | SetupFinding::PieceFaceGone { fixture, .. }
+        | SetupFinding::PieceGripMoved { fixture, .. }
+        | SetupFinding::PieceDatumMoved { fixture, .. }
         | SetupFinding::JawsAboveStock { fixture, .. }
         | SetupFinding::JawsAbovePart { fixture, .. }
         | SetupFinding::JawsAbovePartBottom { fixture, .. }
@@ -758,6 +768,9 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::PartPastStock { .. }
         | SetupFinding::StockBehind { .. }
         | SetupFinding::StockCaughtUp { .. }
+        | SetupFinding::ZeroWentWithStock { .. }
+        | SetupFinding::ChangedStockGone
+        | SetupFinding::ChangedTenon
         | SetupFinding::Other => {}
     }
     out
@@ -911,6 +924,12 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::PieceEdited { fixture } => {
             ("piece_edited", format!("{fixture}: it was changed in this design, so it is used as it is here, not as the fixture library has it"))
         }
+        SetupFinding::PieceBodyGone { fixture, body } => {
+            ("piece_body_gone", format!("{fixture}: {body} was taken off it in this design, so nothing keeps a tool off where it was"))
+        }
+        SetupFinding::PieceBodyStays { fixture, body } => {
+            ("piece_body_stays", format!("{fixture}: {body} doesn't move with the jaws. Put it in the jaw's component in Design if it should"))
+        }
         SetupFinding::PieceElsewhere { fixture } => {
             ("piece_elsewhere", format!("{fixture}: its component stands somewhere else in the design than in this setup. The setup's place is used"))
         }
@@ -940,6 +959,23 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
                 None => format!("{fixture}: it was changed in this design, and the flat face it stands on is gone: check how it stands"),
             },
         ),
+        SetupFinding::PieceGripMoved { fixture, floor, by } => {
+            let what = if *floor { "what the part sits on" } else { "a jaw face" };
+            let moved = match by {
+                Some(by) if *by > 0.0 => format!("{what} is {} away from the stock now", length(*by, units, true)),
+                Some(by) => format!("{what} is {} into the stock now", length(-by, units, true)),
+                None => format!("{what} is gone where it holds the stock"),
+            };
+            ("piece_grip_moved", format!("{fixture}: it was changed in this design, and {moved}: check how the part is held"))
+        }
+        SetupFinding::PieceDatumMoved { fixture, datum, by } => {
+            let moved = match by {
+                Some(by) if *by > 0.0 => format!("is {} back from where it was", length(*by, units, true)),
+                Some(by) => format!("stands {} out from where it was", length(-by, units, true)),
+                None => "is gone".to_string(),
+            };
+            ("piece_datum_moved", format!("{fixture}: it was changed in this design, and {datum}, which this setup's zero is taken from, {moved}: check the zero"))
+        }
         SetupFinding::JointOffStation { fixture, on, by } => (
             "joint_off_station",
             format!("{fixture}: joined to the part {} off its spot on {on}: move the joint, or stand it on something else", length(*by, units, true)),
@@ -980,6 +1016,20 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::StockCaughtUp { from, to } => {
             ("stock_caught_up", format!("Stock sized again to the part: {} to {}", size(from, units), size(to, units)))
         }
+        SetupFinding::ZeroWentWithStock { by } => {
+            let way = |(d, axis): (&f64, &str)| {
+                (d.abs() > 1e-6).then(|| format!("{axis} {}{}", if *d < 0.0 { "-" } else { "+" }, length(d.abs(), units, true)))
+            };
+            let moved: Vec<String> = by.iter().zip(["X", "Y", "Z"]).filter_map(way).collect();
+            ("zero_went_with_stock", format!("The stock was changed in Design, and zero went with it: {}", moved.join(", ")))
+        }
+        SetupFinding::ChangedStockGone => {
+            ("changed_stock_gone", "The stock changed in Design was deleted there: the setup is back on its typed size".to_string())
+        }
+        SetupFinding::ChangedTenon => (
+            "changed_tenon",
+            "The stock was changed in Design, and its dovetail is no longer as typed or under its middle, so the vise is placed as on a plain blank: check how the part is held".to_string(),
+        ),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }

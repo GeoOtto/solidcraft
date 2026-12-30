@@ -54,6 +54,8 @@ pub fn built(folder: &str, id: &str) -> Option<Vec<u8>> {
         fixture_bodies: Vec::new(),
         workholding: uses,
         fixture_links: Vec::new(),
+        stock_piece: None,
+        stock_typed: None,
         fixture_avoid: None,
         part_bodies: Vec::new(),
         operations: Vec::new(),

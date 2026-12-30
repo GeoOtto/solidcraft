@@ -7,6 +7,7 @@ use solidcraft_doc::manufacture::model::{FixtureConfig, JawCut, SetupFinding, So
 
 use super::super::manufacture_fixture_piece::piece_elsewhere;
 use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, tests as solids_tests};
+use super::super::manufacture_toolpath::fixture_stock_box;
 use super::super::{manufacture_soft_jaws, manufacture_stock_joint};
 use super::*;
 
@@ -73,7 +74,7 @@ fn metal(s: &Session, component: u64) -> f64 {
 fn checked(s: &Session, setup: &str) -> (FixtureSolids, Vec<SetupFinding>) {
     let folder = s.cam_fixture_folder.clone().unwrap();
     let now = manufacture_stock_joint::follow(s, s.doc.manufacture.setup(setup).unwrap()).into_owned();
-    let mut solids = fixture_solids(&now, Some(Path::new(&folder)), None, &|| false).unwrap();
+    let mut solids = fixture_solids(&now, Some(Path::new(&folder)), fixture_stock_box(s, &now), &|| false).unwrap();
     let held = manufacture_soft_jaws::held(&now, &s.world_state().unwrap());
     let cut = cut_to_part(&mut solids, &now, &held, &|| false);
     (solids, cut.findings)
@@ -112,7 +113,8 @@ fn cut_jaws_are_a_hidden_component_and_one_undo_takes_them_back_with_the_setup()
     assert!((metal(&s, piece.component) - 2.0 * (JAW - POCKET)).abs() < 1e-3);
     assert_eq!(piece_now(&s, &piece), PieceNow::AsInLibrary);
     // The part and its stock are not taken for them, nor the other way round.
-    assert_eq!(super::super::manufacture_fixture_piece::fixture_piece_bodies(&s).len(), 2);
+    let pieces = super::super::manufacture_fixture_piece::fixture_piece_bodies(&s);
+    assert!(bodies.iter().all(|b| pieces.contains(b)) && !pieces.contains("Part"), "{pieces:?}");
     // They stand in the design where the setup has the vise.
     let world = s.world_state().unwrap();
     let (solids, _) = checked(&s, &setup);
@@ -337,4 +339,23 @@ fn the_next_part_of_an_op_says_its_soft_jaws_came_without_a_hand_change() {
     assert!(still(&s));
     change(&mut s, own);
     assert!(!still(&s));
+}
+
+/// A typed blank changed in Design is no other kind of stock: its jaws are cut to the part as before.
+#[test]
+fn a_stock_changed_in_design_leaves_the_pocket_the_part_s_own() {
+    for (how, corner) in [("cut", [55.0, 45.0, -10.0]), ("join", [20.0, 20.0, -5.0])] {
+        let (_dir, mut s, setup) = job();
+        let stock = json!({"kind": "box", "min": [-1, -1, -30], "max": [61, 51, 1]});
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": stock}));
+        let was = jaw_metal(&checked(&s, &setup).0);
+        let piece = s.doc.manufacture.setup(&setup).unwrap().stock_piece.clone().unwrap();
+        let body = names(&s, piece.component).remove(0);
+        run(&mut s, "component.activate", json!({"component": piece.component}));
+        run(&mut s, "solid.box", json!({"length": 15, "width": 15, "height": 20, "corner": corner, "operation": how, "targets": [body]}));
+        run(&mut s, "component.activate", json!({"component": 0}));
+        assert!(s.doc.manufacture.setup(&setup).unwrap().stock_typed.is_some());
+        let now = jaw_metal(&checked(&s, &setup).0);
+        assert!((now - was).abs() < 1e-3 * was, "{how}: {now} against {was}");
+    }
 }

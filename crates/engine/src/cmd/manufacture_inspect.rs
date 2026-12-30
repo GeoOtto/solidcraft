@@ -90,7 +90,8 @@ fn arr(v: Vec3) -> [f64; 3] {
 /// The bodies a call measures and the tool axis, from `setup` (or the shown solids, +Z), and
 /// whether they are the setup's own part (false when none of its part bodies is found).
 fn part_of<'a>(s: &Session, st: &'a solidcraft_doc::ModelState, cmd: &str, setup: Option<&str>) -> Result<(Vec<&'a ModelBody>, Vec3, bool)> {
-    let solid = |b: &&ModelBody| !b.body.is_mesh() && !b.is_surface();
+    let fixtures = super::manufacture_fixture_left_out::not_the_part(s);
+    let solid = |b: &&ModelBody| !b.body.is_mesh() && !b.is_surface() && !fixtures.contains(&b.name);
     let (bodies, axis, own): (Vec<&ModelBody>, Vec3, bool) = match setup {
         Some(id) => {
             let su = s.doc.manufacture.setup(id).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))?;

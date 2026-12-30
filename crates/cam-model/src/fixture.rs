@@ -643,10 +643,73 @@ pub struct DesignPiece {
     /// opening.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<f64>,
+    /// The bodies of the library's model that stand in the component itself, by their names there: a
+    /// vise's base, or a whole riser. Then `made` is the hash of the model's file, each body is
+    /// known by its place in it, and what moves is in `moving`. Empty for a plate made in the design
+    /// and for cut jaws, whose `made` is of their shapes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// The parts that don't stand still with it, each a component inside it: the jaws, and the plates
+    /// of the jaw set fitted. Where each stands is written from the setup and read by nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moving: Vec<PieceChild>,
     /// The component as it is now. Never stored: whoever checks or draws the fixture reads it, and
     /// a fixture whose component was not read is not checked.
     #[serde(skip)]
     pub read: Option<PieceRead>,
+}
+
+impl DesignPiece {
+    /// A component of bodies known by their shapes: a plate made in the design, or cut jaws.
+    #[must_use]
+    pub fn of_shapes(component: u64, made: String, opening: Option<f64>) -> DesignPiece {
+        DesignPiece { component, made, opening, names: Vec::new(), moving: Vec::new(), read: None }
+    }
+
+    /// Whether it is a library fixture brought in as its file has it (see [`DesignPiece::names`]).
+    #[must_use]
+    pub fn is_from_file(&self) -> bool {
+        !self.names.is_empty() || !self.moving.is_empty()
+    }
+
+    /// Its component and those of its moving parts.
+    pub fn components(&self) -> impl Iterator<Item = u64> + '_ {
+        std::iter::once(self.component).chain(self.moving.iter().map(|m| m.component))
+    }
+}
+
+/// A part of a [`DesignPiece`] that moves by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PieceChild {
+    pub component: u64,
+    /// The hash of the file its bodies came from: the fixture's model, or a jaw set's own.
+    pub made: String,
+    /// Its bodies' names in that file.
+    pub names: Vec<String>,
+    /// On the moving jaw's side; else the fixed one's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moves: bool,
+    /// The jaw set whose plates these are. `None`: the vise's own jaw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<String>,
+}
+
+/// A group of a library fixture's bodies as a person changed it in the design.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChangedPart {
+    /// The library's bodies it stands for, by their names in the file.
+    pub names: Vec<String>,
+    /// The file those are of.
+    pub made: String,
+    /// The jaw set whose plates these are.
+    pub set: Option<String>,
+    /// Its bodies as they are now; `None`: they can't be read.
+    pub model: Option<ModelRef>,
+    /// What each body of `model` is called in the setup: the library's name for one that is still
+    /// that body.
+    pub bodies: Vec<String>,
+    /// Why it can't be checked as it is, in words.
+    pub doubt: Option<String>,
 }
 
 /// What reading a [`DesignPiece`]'s component gave.
@@ -658,6 +721,9 @@ pub enum PieceRead {
     /// A vise's soft jaws. `edited`: they are not as they were cut, and `model` holds them as they
     /// are.
     Jaws { edited: bool, model: ModelRef },
+    /// A library fixture brought in as its file has it: the use's definition stays the library's, and
+    /// these parts of it stand for the library's bodies. None: nobody changed it.
+    FromFile { changed: Vec<ChangedPart> },
     /// It can't be read, in words.
     Lost { why: String },
 }
@@ -848,6 +914,11 @@ pub enum SetupFinding {
     /// `fixture` is a component of the design that a person changed: it is taken as it is there,
     /// not as the library has it.
     PieceEdited { fixture: String },
+    /// `fixture` was changed in the design, and `body` of what stands still on it was taken away there.
+    PieceBodyGone { fixture: String, body: String },
+    /// `fixture` was changed in the design: `body` was added to what stands still on it, so it stays
+    /// where it is while the jaws open and close.
+    PieceBodyStays { fixture: String, body: String },
     /// The setup was made as the next part of `from`'s op (`cam.setup.next_part`), where a person had
     /// changed `fixture` in Design (its soft jaws, with `jaws`): the setup's own copy, `component`
     /// (`None`: not made yet), came without that change. Settled once that copy is changed too, or
@@ -868,6 +939,14 @@ pub enum SetupFinding {
     /// `fixture` was changed in the design, and no flat face is left on it at joint point `point`
     /// (from 1; `None`: the face it stands on), which the setup uses.
     PieceFaceGone { fixture: String, point: Option<u32> },
+    /// `fixture` was changed in the design where it holds the stock: a jaw's face there, or with
+    /// `floor` what the stock sits on, stands `by` mm further from the stock than the setup places
+    /// it (below 0: inside it), or is gone (`None`). Worked out by the checks, never stored.
+    PieceGripMoved { fixture: String, floor: bool, by: Option<f64> },
+    /// `fixture` was changed in the design at `datum`, a named place of it that this setup's zero is
+    /// taken from: its face went `by` mm back (below 0: came out), or is gone (`None`). Worked out by
+    /// the checks, never stored.
+    PieceDatumMoved { fixture: String, datum: String, by: Option<f64> },
     /// `fixture` is joined to the part `by` mm off the spot it stands on on `on`, which another
     /// fixture places.
     JointOffStation { fixture: String, on: String, by: f64 },
@@ -939,6 +1018,15 @@ pub enum SetupFinding {
     /// size `from` to `to` (as in `StockBehind`) with the first change to the part. A note, not
     /// red; saving the setup again takes it off.
     StockCaughtUp { from: Vec<f64>, to: Vec<f64> },
+    /// The stock was changed in Design and its picked zero went with it, by `by` in the axes of the
+    /// setup (mm). A note, not red; saving the setup again takes it off.
+    ZeroWentWithStock { by: crate::Vec3 },
+    /// The stock a person had changed in Design was deleted there: the stock is the typed one again.
+    /// Red; saving the setup again takes it off.
+    ChangedStockGone,
+    /// The stock was changed in Design so that its dovetail tenon is another, or no longer under its
+    /// middle: the setup no longer holds it by one. Worked out each time, never stored.
+    ChangedTenon,
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -976,7 +1064,7 @@ impl SetupFinding {
             // it is held by less (Verify Vera, 2026-12-25: with a floor).
             SetupFinding::GripTooShallow { grip, min, .. } => *grip < LEAST_GRIP || (min - GUESSED_GRIP).abs() > 1e-6,
             SetupFinding::JawsOnPartSides { .. } | SetupFinding::StockLeftWhereHeld { .. } | SetupFinding::JawsNotOnStockLeft { .. } => false,
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceBodyGone { .. } | SetupFinding::PieceBodyStays { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::ZeroWentWithStock { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
@@ -999,6 +1087,8 @@ impl SetupFinding {
             | SetupFinding::JointMisses { .. }
             | SetupFinding::JointLost { .. }
             | SetupFinding::PieceFaceGone { .. }
+            | SetupFinding::PieceGripMoved { .. }
+            | SetupFinding::PieceDatumMoved { .. }
             | SetupFinding::LibraryDiffers { .. }
             | SetupFinding::LinkedChangeNotUsed { .. }
             | SetupFinding::PieceNotCopied { .. }
@@ -1011,6 +1101,8 @@ impl SetupFinding {
             | SetupFinding::ZeroNotFromTemplate { .. }
             | SetupFinding::PartPastStock { .. }
             | SetupFinding::StockBehind { .. }
+            | SetupFinding::ChangedStockGone
+            | SetupFinding::ChangedTenon
             | SetupFinding::Other => true,
         }
     }

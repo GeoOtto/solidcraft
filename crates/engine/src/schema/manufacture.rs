@@ -345,6 +345,24 @@ pub struct FieldFormulaParam {
     pub unit: Option<String>,
 }
 
+/// Name one fixture of one setup.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SetupFixtureRef {
+    /// The setup's id.
+    pub setup: String,
+    /// Which of its fixtures: the use's id, or the library fixture's where the use has none.
+    pub fixture: String,
+}
+
+/// The result of `cam.setup.fixture_in_design`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SetupFixtureInDesign {
+    pub setup: String,
+    /// The fixture's component, now the active one.
+    pub component: u64,
+}
+
 /// Add an operation to a setup.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -635,6 +653,10 @@ pub struct SetupId {
     /// ("work offset changed from G57 to G55: kurt-2 holds the stock"); left out otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_changed: Option<String>,
+    /// The fixtures picked that aren't in the design yet, because the library couldn't be read;
+    /// `cam.setup.fixture_in_design` brings one in later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_in_design: Vec<String>,
 }
 
 /// The result of `cam.setup.next_part`.
@@ -671,6 +693,9 @@ pub struct SetupUpdated {
     /// fit the operation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feeds_kept: Vec<String>,
+    /// As [`SetupId::not_in_design`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_in_design: Vec<String>,
 }
 
 /// A setup whose zero followed an earlier setup's zero it was taken from.

@@ -3024,8 +3024,13 @@ fn select_same_look(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("select.same_look", "unknown face"));
     }
     let look = face.map_or_else(|| s.doc.model_display_look(body), |face| s.doc.model_face_look(body, face));
-    let items: Vec<_> =
-        state.bodies.iter().filter(|b| s.doc.model_used_looks(b).contains(&look)).take(10_001).map(|b| Sel::Body { name: b.name.clone() }).collect();
+    let mut fixtures = super::manufacture_fixture_left_out::not_the_part(s);
+    // One picked itself asks for its own kind too.
+    if fixtures.contains(name) {
+        fixtures.clear();
+    }
+    let alike = state.bodies.iter().filter(|b| !fixtures.contains(&b.name) && s.doc.model_used_looks(b).contains(&look));
+    let items: Vec<_> = alike.take(10_001).map(|b| Sel::Body { name: b.name.clone() }).collect();
     if items.len() > 10_000 {
         return Err(bad("select.same_look", "too many objects"));
     }

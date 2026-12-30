@@ -39,7 +39,10 @@ pub fn part_bodies(setup: &Setup, st: &ModelState) -> Vec<(String, Body)> {
 
 /// What the setup's jaws hold ([`Held`]).
 pub fn held(setup: &Setup, st: &ModelState) -> Held {
-    if let Stock::Body { body, also } = &setup.stock {
+    // A typed stock changed in Design is cut for as the typed one is: to the finished part.
+    if setup.stock_typed.is_none()
+        && let Stock::Body { body, also, .. } = &setup.stock
+    {
         let stock: Option<Vec<_>> = std::iter::once(body).chain(also).map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
         if let Some(bodies) = stock {
             return Held { bodies, finished: false };

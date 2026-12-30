@@ -722,7 +722,7 @@ fn simulating_finds_a_rapid_through_the_stock() {
     let found = stock_of(&s, &setup, fine.clone());
     assert!(found.issues.iter().all(|i| i.kind != "rapid_into_stock"), "{found:?}");
     // A stock body that is not in the design: nothing is claimed checked.
-    setup.stock = Stock::Body { body: "Gone".into(), also: Vec::new() };
+    setup.stock = Stock::Body { body: "Gone".into(), also: Vec::new(), tenon: None };
     put_setup(&mut s, &setup);
     let found = stock_of(&s, &setup, fine);
     assert!(found.unchecked.iter().any(|w| w.contains("Gone")), "{found:?}");
@@ -768,7 +768,7 @@ fn a_tool_that_is_not_center_cutting_feeding_straight_down_into_stock_is_one_red
     // Post, before any stock check, says the same of the setup's first toolpath from its moves alone.
     let glance = |s: &Session, setup: &solidcraft_doc::manufacture::model::Setup, path: &Toolpath| {
         let own = [(op.clone(), std::sync::Arc::new(path.clone()))];
-        super::super::manufacture_stock_check::plunges_at_a_glance(&s.doc.manufacture, setup, &own, DisplayUnits::Millimetres.into())
+        super::super::manufacture_stock_check::plunges_at_a_glance((&s.doc.manufacture, s.world_state().ok().as_deref()), setup, &own, DisplayUnits::Millimetres.into())
     };
     let quick = glance(&s, &setup, &path).unwrap();
     assert_eq!((&quick.message, quick.move_index, &quick.also_at), (&found[0].message, found[0].move_index, &found[0].also_at));
@@ -3134,7 +3134,7 @@ fn a_tap_past_the_bottom_of_a_through_hole_meets_only_air() {
         let (red, notes) = told(block(under), &paths);
         assert!(red.len() == 1 && red[0].contains(&format!("goes {past} past")) && notes.is_empty(), "{under}: {red:?} {notes:?}");
     }
-    let (red, notes) = told(Stock::Body { body: "Gone".into(), also: Vec::new() }, &paths);
+    let (red, notes) = told(Stock::Body { body: "Gone".into(), also: Vec::new(), tenon: None }, &paths);
     assert!(red.is_empty() && notes.len() == 1 && notes[0].contains("drills full size"), "{red:?} {notes:?}");
     // Looking along +X of the setup, the bar's end is at X = 12.7: the same hole from the side.
     let tilted: Vec<_> = paths

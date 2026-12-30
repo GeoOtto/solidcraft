@@ -430,6 +430,18 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
             setup.carry_with_part(t);
         }
     }
+    // What the setups have in the design as components of their own goes with them, once.
+    let pieces = |x: &solidcraft_doc::manufacture::model::Setup| -> Vec<u64> {
+        let of_uses = x.workholding.iter().flat_map(|u| [&u.piece, &u.jaws]);
+        of_uses.chain([&x.stock_piece]).flatten().map(|p| p.component).collect()
+    };
+    let own: std::collections::HashSet<u64> =
+        s.doc.manufacture.setups.iter().zip(&carried).filter(|(_, c)| **c).flat_map(|(x, _)| pieces(x)).collect();
+    for o in s.doc_mut().occurrences.iter_mut().filter(|o| o.parent == 0 && own.contains(&o.component)) {
+        for k in 0..3 {
+            o.transform[3][k] += t[k];
+        }
+    }
     serde_json::to_value(PrintZeroMoved {
         moved_mm: t,
         round_mm: zero.round_mm,

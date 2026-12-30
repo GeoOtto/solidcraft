@@ -248,7 +248,7 @@ fn a_dovetail_blank_keeps_only_the_tenon_below_its_top() {
     }
     let plain = Stock::Box { min: [0.0; 3], max: [1.0, 2.0, 3.0], tenon: None };
     assert!((box_stock_solid(&plain).unwrap().unwrap().volume_at(0.0).unwrap() - 6.0).abs() < 1e-9);
-    assert!(box_stock_solid(&Stock::Body { body: "Part".into(), also: Vec::new() }).unwrap().is_none());
+    assert!(box_stock_solid(&Stock::Body { body: "Part".into(), also: Vec::new(), tenon: None }).unwrap().is_none());
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn a_round_stock_is_held_by_its_outline_and_a_box_less_one_is_not_passed() {
     let zones = held_zones(&setup(tube, vise(&hash), plain()), None).unwrap();
     assert_eq!(zones, vec![("vise".to_owned(), ([5.0, 0.0, -30.0], [55.0, 50.0, 0.0]))]);
     // A body stock with no box given: the check can't be made, and says so.
-    let body = Stock::Body { body: "Part".into(), also: Vec::new() };
+    let body = Stock::Body { body: "Part".into(), also: Vec::new(), tenon: None };
     let why = held_zones(&setup(body.clone(), vise(&hash), plain()), None).unwrap_err();
     assert!(why.contains("box"), "{why}");
     let part = vec![("Part".to_owned(), box_stock_solid(&Stock::Box { min: [0.0; 3], max: [1.0; 3], tenon: None }).unwrap().unwrap())];
@@ -590,6 +590,9 @@ fn a_vise_added_to_stand_on_the_table_starts_beside_the_one_holding_the_stock() 
     let setup = super::super::manufacture::setup_preview(&s, &two).unwrap();
     let solids = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
     assert!(solids.findings.is_empty() && solids.unchecked.is_empty(), "{:?} {:?}", solids.findings, solids.unchecked);
+    // A third one goes past both, never into the second.
+    let at = table_place(&s, &two, "vise", None, Some(dir.path())).unwrap();
+    assert!(near(Vec3::new(at.origin[0], at.origin[1], at.origin[2]), [30.0 + TABLE_STEP_UNMEASURED + 120.0 + TABLE_GAP, 0.0, -80.0]), "{at:?}");
     assert!(table_place(&s, &params, "kurt", None, None).unwrap_err().contains("kurt"));
 }
 
@@ -837,7 +840,7 @@ fn reversed_jaws_are_read_off_the_model_and_stand_turned_in_every_check() {
     let drawn = crate::cmd::manufacture_pick::preview(&s, &asked(&workholding)).unwrap();
     assert!(drawn.open_too_far.is_empty() && drawn.reversed.is_empty(), "{drawn:?}");
     run(&mut s, "cam.setup.create", asked(&workholding));
-    let st = s.doc.manufacture.setups[0].clone();
+    let st = crate::cmd::manufacture_stock_joint::follow(&s, &s.doc.manufacture.setups[0]).into_owned();
     let turns = &st.workholding[0].config.reversed.as_ref().unwrap().turns;
     let fixed = turns[0].fixed.as_ref().unwrap();
     assert!((fixed.back - 40.0).abs() < 1e-6 && (fixed.rise - 20.0).abs() < 1e-6 && (fixed.about[1] + 30.0).abs() < 1e-6, "{fixed:?}");

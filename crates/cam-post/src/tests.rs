@@ -156,6 +156,8 @@ fn setup(offset: u32) -> Setup {
         offset_place: None,
         workholding: vec![],
         fixture_links: vec![],
+        stock_piece: None,
+        stock_typed: None,
         findings: vec![],
         part_bodies: vec![],
         operations: vec![],

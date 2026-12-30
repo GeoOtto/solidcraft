@@ -176,6 +176,8 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
         // The same zero, following the first part's when that is moved.
         zero_from: Some(vec![ZeroPick::Setup { setup: before.id.clone() }]),
         made_by: None,
+        stock_piece: None,
+        stock_typed: None,
         // The places a component has in the design are the first part's.
         fixture_links: before.fixture_links.iter().map(|l| FixtureLink { occurrences: Vec::new(), ..l.clone() }).collect(),
         operations: Vec::new(),
@@ -198,7 +200,7 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
     }
     m.setups.insert(last + 1, next);
     // A plate or soft jaws made in the design stand in one setup: the new part gets its own.
-    super::manufacture_fixture_piece::settle(CMD, s, &id, &[])?;
+    super::manufacture_fixture_piece::settle(CMD, s, &id, None)?;
     if let Some(x) = manufacture(s).setup_mut(&id) {
         for (fixture, jaws) in changed {
             let u = x.workholding.iter().find(|u| u.use_id() == fixture);

@@ -5078,6 +5078,8 @@ fn setup() -> Setup {
         offset_place: None,
         workholding: vec![],
         fixture_links: vec![],
+        stock_piece: None,
+        stock_typed: None,
         findings: vec![],
         part_bodies: vec![],
         operations: vec![],
@@ -5200,7 +5202,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
         new_passes: false,
     };
     let mut body = setup();
-    body.stock = Stock::Body { body: "Stock".into(), also: Vec::new() };
+    body.stock = Stock::Body { body: "Stock".into(), also: Vec::new(), tenon: None };
     let a = generate(&K, &body, &op(outside), &tool(), &geo).unwrap();
     let b = generate(&K, &body, &op(inside), &tool(), &geo).unwrap();
     assert_eq!(a.moves, b.moves);

@@ -304,6 +304,7 @@ pub fn save_form(
         let (id, line) = match leaves {
             TemplateLeaves::Stock => ("cam_template_no_stock", tr!("ui.cam.template_no_stock")),
             TemplateLeaves::StockPlace => ("cam_template_no_stock_place", tr!("ui.cam.template_no_stock_place")),
+            TemplateLeaves::StockChanges => ("cam_template_no_stock_changes", tr!("ui.cam.template_no_stock_changes")),
             TemplateLeaves::DesignFixtures => ("cam_template_no_design_fixtures", tr!("ui.cam.template_no_design_fixtures")),
             TemplateLeaves::Joints => ("cam_template_no_joints", tr!("ui.cam.template_no_joints")),
             TemplateLeaves::Material => ("cam_template_no_material", tr!("ui.cam.template_no_material")),

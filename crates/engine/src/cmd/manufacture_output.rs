@@ -1786,7 +1786,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let (part_hits, part_notes, mut unchecked, stock_hits, stock_notes) = if r.skip_checks {
         // Not checked here: what a check already found on these toolpaths, or that none did.
         // With none, the first toolpath's own moves still tell of a face mill coming straight down.
-        let glance = if r.found.is_none() { super::manufacture_stock_check::plunges_at_a_glance(&s.doc.manufacture, &setup, &shared, units) } else { None };
+        let glance = if r.found.is_none() { super::manufacture_stock_check::plunges_at_a_glance((&s.doc.manufacture, s.world_state().ok().as_deref()), &setup, &shared, units) } else { None };
         let mut found = r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]);
         found.extend(r.found.as_ref().and_then(|_| checked_on_another(s, &setup)));
         let found = found_kept(found);

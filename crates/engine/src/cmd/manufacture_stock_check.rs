@@ -23,8 +23,9 @@ use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{BodyShape, FindingKind, Holder, HolderSegment, Machine, Primitive, Setup, Stock, Tool, Toolpath};
-use solidcraft_geom::Vec2Geom;
-use solidcraft_math::Vec2;
+use solidcraft_geom::{Aabb3, Vec2Geom};
+use solidcraft_kernel::{Body, BoolOp};
+use solidcraft_math::{Vec2, Vec3};
 
 use cam_sim::process::conservative_erosion;
 use cam_sim::{Obstacle, OperationRun, SetupRun, SpindleBox, SpindleRing, SpindleShape};
@@ -69,7 +70,14 @@ pub(crate) fn holds(kind: &str) -> bool {
 /// comes straight down into the stock with a tool that isn't center cutting. The same line as the
 /// stock check's ([`super::manufacture_output::plunge_line`]). Nothing for a later toolpath, for
 /// stock that isn't a plain bar, plate or tube, or where its own making already says so.
-pub(crate) fn plunges_at_a_glance(m: &Manufacture, setup: &Setup, own: &[(String, Arc<Toolpath>)], units: SheetUnits) -> Option<SimulationIssue> {
+///
+/// A stock changed in Design is read as the design has it: `st`, `None` where it can't be.
+pub(crate) fn plunges_at_a_glance(
+    (m, st): (&Manufacture, Option<&ModelState>),
+    setup: &Setup,
+    own: &[(String, Arc<Toolpath>)],
+    units: SheetUnits,
+) -> Option<SimulationIssue> {
     let passes_by = |o: &&solidcraft_doc::manufacture::model::Operation| {
         !o.suppressed && !solidcraft_doc::manufacture::is_manual_nc(o) && !super::manufacture_toolpath::is_probing(o)
     };
@@ -78,6 +86,9 @@ pub(crate) fn plunges_at_a_glance(m: &Manufacture, setup: &Setup, own: &[(String
     if toolpath.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. })) {
         return None;
     }
+    let tool = m.tool(&op.tool)?;
+    // One changed in Design: the highest of its metal anywhere under the tool.
+    let changed = if setup.stock_typed.is_some() { stock_in_wcs(st?, setup)? } else { Vec::new() };
     let top = |x: f64, y: f64| match &setup.stock {
         Stock::Box { min, max, .. } => (min[0] <= x && x <= max[0] && min[1] <= y && y <= max[1]).then_some(max[2]),
         Stock::Cylinder { center, radius, z_max, .. } => ((x - center[0]).det_hypot(y - center[1]) <= *radius).then_some(*z_max),
@@ -85,10 +96,36 @@ pub(crate) fn plunges_at_a_glance(m: &Manufacture, setup: &Setup, own: &[(String
             let r = (x - center[0]).det_hypot(y - center[1]);
             (*inner_radius <= r && r <= *outer_radius).then_some(*z_max)
         }
-        Stock::Body { .. } | Stock::FromSetup { .. } => None,
+        Stock::Body { .. } | Stock::FromSetup { .. } => {
+            changed.iter().filter_map(|(body, bounds)| highest_under(body, bounds, [x, y], tool.diameter / 2.0)).reduce(f64::max)
+        }
     };
-    let plunges = cam_sim::at_a_glance(toolpath, m.tool(&op.tool)?, &top);
+    let plunges = cam_sim::at_a_glance(toolpath, tool, &top);
     super::manufacture_output::plunge_issue(&op.id, &op.name, &plunges, units)
+}
+
+/// The bodies of `setup`'s stock in its WCS, with their boxes. `None` when one can't be read.
+pub(super) fn stock_in_wcs(st: &ModelState, setup: &Setup) -> Option<Vec<(Body, Aabb3)>> {
+    let to_wcs = super::manufacture_fixture_solids::design_to_wcs(&setup.wcs);
+    let read = |n: &String| {
+        let body = solidcraft_kernel::transform_matrix(&st.body(n)?.body, to_wcs).ok()?;
+        let bounds = body.exact_bounds().ok()?;
+        Some((body, bounds))
+    };
+    setup.stock.bodies().iter().map(read).collect()
+}
+
+/// The highest Z of `body` within `radius` of `at`, or `None` with nothing of it there. The top of
+/// its box where that can't be cut out: a stock taken for higher than it is is only said, never cut.
+pub(super) fn highest_under(body: &Body, bounds: &Aabb3, at: [f64; 2], radius: f64) -> Option<f64> {
+    let base = Vec3::new(at[0], at[1], bounds.min.z - 1.0);
+    let under = solidcraft_kernel::cylinder(base, Vec3::new(0.0, 0.0, 1.0), radius, bounds.max.z - bounds.min.z + 2.0)
+        .and_then(|column| solidcraft_kernel::boolean(body, &column, BoolOp::Intersect));
+    match under {
+        Ok(None) => None,
+        Ok(Some(met)) => Some(met.exact_bounds().map_or(bounds.max.z, |b| b.max.z)),
+        Err(_) => Some(bounds.max.z),
+    }
 }
 
 /// How deep a stock hit may be and still be only the conservative stock's own extra material:

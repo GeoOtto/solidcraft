@@ -9953,3 +9953,54 @@ fn a_chain_along_a_walls_foot_below_the_higher_floor_says_so() {
         run(&mut s, "cam.operation.delete", json!({"operation": op}));
     }
 }
+
+/// Cuts a far corner off the stock of `setup` in its component, in the design's axes.
+fn cut_the_stocks_corner(s: &mut Session, setup: &str, size: [f64; 3], corner: [f64; 3]) {
+    let piece = s.doc.manufacture.setup(setup).unwrap().stock_piece.clone().unwrap();
+    let body = crate::cmd::manufacture_fixture_piece::piece_bodies(s, &piece).remove(0);
+    run(s, "component.activate", json!({"component": piece.component}));
+    run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "cut", "targets": [body]}));
+    run(s, "component.activate", json!({"component": 0}));
+    assert!(s.doc.manufacture.setup(setup).unwrap().stock_typed.is_some());
+}
+
+/// Vera, 2026-12-27: a boss bored from outside the stock, and an open slot, make the same moves
+/// after a far corner is cut off the stock in Design as before.
+#[test]
+fn a_corner_cut_off_the_stock_in_design_changes_no_bore() {
+    let moves = |s: &mut Session, op: &str| {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        run(s, "cam.toolpath", json!({"operation": op}))["toolpath"]["moves"].clone()
+    };
+    let (mut s, setup) = plate();
+    let on_plate = json!({"radius": 5, "height": 5, "base": [20, 20, 20], "axis": [0, 0, 1], "operation": "join", "targets": ["Part"]});
+    run(&mut s, "solid.cylinder", on_plate);
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 6.0)]}));
+    let wall = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 5.0).abs() < 1e-9));
+    let boss = json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "internal": false, "passes": passes(25.0, 20.0)});
+    let op = add_op_with(&mut s, &setup, "T2", boss);
+    let before = moves(&mut s, &op);
+    // Its own stock is no body for a toolpath to be made from.
+    let stock = s.doc.manufacture.setup(&setup).unwrap().stock_piece.clone().unwrap();
+    let stock = crate::cmd::manufacture_fixture_piece::piece_bodies(&s, &stock);
+    let why = s.execute("cam.operation.update", &json!({"operation": op, "model": {"set": {"bodies": stock}}})).unwrap_err().to_string();
+    assert!(why.contains("a fixture or the stock of a setup"), "{why}");
+    // The corner farthest from the boss stays: the rounds from outside are as wide as it is far.
+    cut_the_stocks_corner(&mut s, &setup, [10.0, 10.0, 100.0], [-8.0, 38.0, -20.0]);
+    assert!(before.as_array().is_some_and(|m| !m.is_empty()));
+    assert_eq!(moves(&mut s, &op), before, "the boss");
+
+    // A slot through the plate's front, bored round its three walls and out through its mouth.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 14, "width": 13, "height": 6, "corner": [44, -1, 15], "operation": "cut", "targets": ["Part"]}));
+    let wall = |n: [f64; 2], at: f64| {
+        face_named(&s, move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * n[0] + normal.y * n[1] > 0.99 && (point.x * n[0] + point.y * n[1] - at).abs() < 1e-9))
+    };
+    let walls = [wall([1.0, 0.0], 44.0), wall([-1.0, 0.0], -58.0), wall([0.0, -1.0], -12.0)];
+    let slot = json!({"kind": "three_axis", "strategy": "bore", "holes": walls, "internal": true, "passes": passes(20.0, 15.0)});
+    let op = add_op_with(&mut s, &setup, "T1", slot);
+    let before = moves(&mut s, &op);
+    cut_the_stocks_corner(&mut s, &setup, [10.0, 10.0, 100.0], [-8.0, 38.0, -20.0]);
+    assert!(before.as_array().is_some_and(|m| !m.is_empty()));
+    assert_eq!(moves(&mut s, &op), before, "the slot");
+}

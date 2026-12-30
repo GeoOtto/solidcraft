@@ -339,7 +339,7 @@ fn goes_with(z: f64, levels: &[Moved]) -> f64 {
 fn part_under(was: &Setup, before: Option<(f64, f64)>) -> (Option<f64>, Option<f64>) {
     let (lo, hi) = (before.map(|b| b.0), before.map(|b| b.1));
     let (Some(rule), Stock::Box { min: [.., z_min], max: [.., z_max], .. } | Stock::Cylinder { z_min, z_max, .. } | Stock::Tube { z_min, z_max, .. }) =
-        (was.stock_rule, &was.stock)
+        (was.stock_rule, was.typed_stock())
     else {
         return (lo, hi);
     };

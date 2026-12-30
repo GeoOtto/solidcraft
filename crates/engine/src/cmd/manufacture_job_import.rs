@@ -225,7 +225,8 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
     }
 
     let known = body_names(s)?;
-    let part_bodies: Vec<String> = known.iter().filter(|b| s.body_visible(b)).cloned().collect();
+    let fixtures = super::manufacture_fixture_piece::fixture_piece_bodies(s);
+    let part_bodies: Vec<String> = known.iter().filter(|b| s.body_visible(b) && !fixtures.contains(*b)).cloned().collect();
     let placements = Placements::of_design(s, &job.bodies)?;
     let mut setup_ids: BTreeMap<String, usize> = BTreeMap::new();
     let mut made_setups = Vec::new();
@@ -366,6 +367,8 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
             fixture_bodies,
             workholding: Vec::new(),
             fixture_links: Vec::new(),
+            stock_piece: None,
+            stock_typed: None,
             findings: Vec::new(),
             part_bodies: setup_parts,
             operations: Vec::new(),

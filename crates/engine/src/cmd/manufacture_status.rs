@@ -408,7 +408,11 @@ fn model_number(s: &Session) -> u64 {
     if let Some(n) = at.and_then(|i| list.get(i)).filter(|n| std::ptr::eq(n.state.as_ptr(), Arc::as_ptr(&st))) {
         return n.number;
     }
-    let bodies: Vec<(String, Body)> = st.bodies.iter().map(|b| (b.name.clone(), b.body.clone())).collect();
+    // A vise that is just as it came from the library is no news to a toolpath of another setup, nor is a
+    // jaw that only moved in the design: what a toolpath reads of its own fixtures is in its key.
+    let fixtures = crate::cmd::manufacture_fixture_left_out::as_they_came(s);
+    let news = st.bodies.iter().filter(|b| !fixtures.contains(&b.name));
+    let bodies: Vec<(String, Body)> = news.map(|b| (b.name.clone(), b.body.clone())).collect();
     let was = at.map(|i| list.remove(i));
     let same = was.filter(|n| n.bodies.len() == bodies.len() && n.bodies.iter().zip(&bodies).all(|((a, x), (b, y))| a == b && same_part(x, y)));
     let number = same.map_or_else(

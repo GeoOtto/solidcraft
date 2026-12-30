@@ -485,6 +485,8 @@ fn an_angle_probe_must_be_the_first_operation_its_setup_runs() {
         fixture_links: vec![],
         findings: vec![],
         stock_rule: None,
+        stock_piece: None,
+        stock_typed: None,
         part_bodies: vec!["Part".into()],
         operations: vec![op("z", "surface_z"), op("a", "angle_x"), op("w", "web_x")],
         material: None,

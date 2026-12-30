@@ -69,7 +69,7 @@ fn follow_preview(app: &mut SolveApp) {
         return;
     }
     let (setup, stock_box) = &*made;
-    let can = |u: &&FixtureUse| u.joined.is_some() || joint_where_it_stands(setup, u.use_id()).is_some();
+    let can = |u: &&FixtureUse| u.joined.is_some() || joint_where_it_stands(setup, *stock_box, u.use_id()).is_some();
     let line = |u: &FixtureUse| Some((u.use_id().to_string(), jaw_line(setup, *stock_box, u.use_id())?));
     let vises = setup.workholding.iter().filter(can).filter_map(line).collect();
     if let Some(f) = fields_mut(app) {
@@ -119,7 +119,10 @@ fn grab(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<Sliding> {
     let u = fields(app)?.uses.iter().find(|u| u.use_id() == id)?;
     let (start, typed, first) = match &u.joined {
         Some(j) => (length_input::eval(&app.session.doc, &j.along, Kind::Length).ok()?, j.along.clone(), None),
-        None => (0.0, String::new(), Some(joint_where_it_stands(&made(app)?.0, &id)?)),
+        None => {
+            let (setup, stock_box) = &*made(app)?;
+            (0.0, String::new(), Some(joint_where_it_stands(setup, *stock_box, &id)?))
+        }
     };
     Some(Sliding { id, line, grab, start, typed, first })
 }

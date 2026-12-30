@@ -178,6 +178,16 @@ impl Manufacture {
         }
     }
 
+    /// The design components that are or show a fixture, cut jaws or the stock of any setup: never the
+    /// part, so what is made or counted from the whole design leaves them out.
+    pub fn workholding(&self) -> std::collections::BTreeSet<u64> {
+        let uses = self.setups.iter().flat_map(|s| &s.workholding);
+        let own = uses.flat_map(|u| [&u.piece, &u.jaws]).flatten().map(|p| p.component);
+        let linked = self.setups.iter().flat_map(|s| &s.fixture_links).map(|l| l.component);
+        let stock = self.setups.iter().filter_map(|s| s.stock_piece.as_ref()).map(|p| p.component);
+        own.chain(linked).chain(stock).filter(|c| *c != 0).collect()
+    }
+
     /// The setup holding operation `id`, and the operation's index in it.
     pub fn find_operation(&self, id: &str) -> Option<(usize, usize)> {
         self.setups.iter().enumerate().find_map(|(si, s)| s.operations.iter().position(|o| o.id == id).map(|oi| (si, oi)))
@@ -2382,8 +2392,8 @@ mod tests {
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 0.0, 10.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Cylinder { center: [0.0; 3], radius: 0.0, z_min: 0.0, z_max: 1.0 }).is_err());
-        let bodies = |also: &[&str]| Stock::Body { body: "Blank".into(), also: also.iter().map(|b| (*b).to_string()).collect() };
-        assert!(check_stock(&Stock::Body { body: " ".into(), also: Vec::new() }).is_err());
+        let bodies = |also: &[&str]| Stock::Body { body: "Blank".into(), also: also.iter().map(|b| (*b).to_string()).collect(), tenon: None };
+        assert!(check_stock(&Stock::Body { body: " ".into(), also: Vec::new(), tenon: None }).is_err());
         assert!(check_stock(&bodies(&["Tab"])).is_ok());
         assert!(check_stock(&bodies(&[""])).is_err());
         assert!(check_stock(&bodies(&["Tab", "Blank"])).is_err(), "a body is named once");
@@ -2522,7 +2532,7 @@ mod tests {
         };
         assert!(check_workholding(&[FixtureUse { group: Some(group("https://shop", "Two vises")), ..held(plain(), None).remove(0) }], &stock).is_ok());
         // A body stock is placed against a stand-in box: the check is of the workholding alone.
-        assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into(), also: Vec::new() }).is_ok());
+        assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into(), also: Vec::new(), tenon: None }).is_ok());
         // Parallels under what an earlier setup leaves: its width isn't known, so they are not
         // refused as too thick for it.
         let parallels = Some(solidcraft_cam_model::Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None });

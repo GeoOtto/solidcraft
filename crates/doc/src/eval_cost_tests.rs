@@ -1674,6 +1674,33 @@ fn an_import_held_for_its_feature_is_not_read_ahead() {
     assert_eq!(import_snapshot(&model), import_snapshot(&fresh));
 }
 
+/// Components that each take some of one file's bodies (a vise's base and its jaws) read that file
+/// once between them, also when nothing is kept of it, as in the first evaluation after an update.
+#[test]
+fn components_with_the_same_file_read_it_once_between_them() {
+    let solids: Vec<Body> = (0..5)
+        .map(|i| kernel::box_solid(Vec3::new(20.0 * f64::from(i), 0.0, 0.0), Vec3::new(20.0 * f64::from(i) + 10.0, 10.0, 10.0)).unwrap())
+        .collect();
+    let step: Arc<str> = kernel::step_export(&solids.iter().collect::<Vec<_>>(), "Vise").unwrap().into();
+    let mut doc = Document::new("one file, five components");
+    for mine in 0..5u64 {
+        let component = doc.add_component(Some(&format!("Jaw{mine}")), 0).unwrap();
+        let skip = (0..5).filter(|k| *k != mine).collect();
+        let kind =
+            FeatureKind::Import { file: "vise.step".into(), step: step.clone(), components: Vec::new(), skip, records: None, body_index: None };
+        let id = doc.add_feature(kind, None).unwrap();
+        doc.feature_mut(id).unwrap().component = component;
+    }
+    let mut model = Model::new();
+    // Two cores at least, so the work ahead of the timeline runs on any machine.
+    let work = counted(|| super::parallel::with_cores(2, || model.evaluate(&doc)));
+    assert!(model.results.iter().all(|r| r.error.is_none()), "{:?}", model.results.iter().find(|r| r.error.is_some()));
+    assert_eq!(model.state().bodies.len(), 5);
+    assert_eq!(work.imports_prefetched, 1, "{work:?}");
+    let moved = counted(|| super::parallel::with_cores(2, || model.evaluate(&doc)));
+    assert_eq!((moved.imports_prefetched, moved.imports_read), (0, 0), "{moved:?}");
+}
+
 /// Snapshot of a model's bodies (name, cache key, owning component, quantized volume, face names)
 /// and threads for verifying cached replay matches fresh evaluation identically.
 fn import_snapshot(model: &Model) -> (Vec<(String, u64, u64, i64, Vec<String>)>, Vec<ThreadInfo>) {

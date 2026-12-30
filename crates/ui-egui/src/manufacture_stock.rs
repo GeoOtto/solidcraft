@@ -162,6 +162,11 @@ pub struct StockFields {
     /// The parameter the fields made when the form opened: an edit sends the stock only when it
     /// differs.
     pub loaded: Option<(String, Value)>,
+    /// The stock was changed in Design: its typed size is shown here, and locked until it is put
+    /// back to it.
+    pub changed: bool,
+    /// The button for that was pressed; the form takes it.
+    pub put_back: bool,
 }
 
 /// The sizes the form filled in itself, as it wrote them. A box that still holds its own follows
@@ -398,7 +403,8 @@ pub fn new_fields(doc: &Document, bodies: Vec<String>, setups: Vec<(String, Stri
 pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(String, String)>) -> StockFields {
     let mut f = new_fields(doc, bodies, setups);
     let len = |v: &Value| v.as_f64().map(|mm| length_input::shown(doc, mm)).unwrap_or_default();
-    let stock = &s["stock"];
+    f.changed = s["stock_typed"].is_object();
+    let stock = if f.changed { &s["stock_typed"]["stock"] } else { &s["stock"] };
     let rule = &s["stock_rule"];
     if rule.is_object() {
         f.side = len(&rule["side"]);
@@ -1198,7 +1204,8 @@ fn sizes(ui: &mut egui::Ui, f: &mut StockFields) {
 /// The stock's rows seldom changed, for the form's More: rounding a stock around the part up.
 pub(crate) fn show_more(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     if f.stock_type().relative() {
-        own_row(app, ui, Own::StockRoundTo, tr!("ui.cam.stock_round_to"), &mut f.round_to);
+        let locked = f.changed;
+        ui.add_enabled_ui(!locked, |ui| own_row(app, ui, Own::StockRoundTo, tr!("ui.cam.stock_round_to"), &mut f.round_to));
     }
 }
 
@@ -1309,6 +1316,20 @@ pub fn room_for_tenon(doc: &Document, f: &mut StockFields, before: StockType) {
 
 /// Draw the Stock section.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
+    if f.changed {
+        ui_kit::text(ui, tr!("ui.cam.stock_changed"), ui_kit::Text::Note("cam_stock_changed"));
+        ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.stock_as_typed_tip"), |ui| {
+            let button = ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.stock_as_typed"), "cam_stock", true, false);
+            crate::scenario::publish_target("cam:stock-as-typed", button.rect);
+            f.put_back = button.clicked();
+        });
+    }
+    let locked = f.changed;
+    ui.add_enabled_ui(!locked, |ui| rows(app, ui, f));
+}
+
+/// The section's shapes and the rows of the one picked.
+fn rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let before = f.stock_type();
     pick_shape(ui, f);
     f.read_still_part(&app.session);
@@ -1351,7 +1372,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
                 ui_kit::choice_row(ui, tr!("ui.cam.stock_proshop"), "cam_stock_proshop", &mut f.proshop.picked, &names);
             }
             sizes(ui, f);
-            if let Some(why) = smaller_than_part(&app.session.doc, f) {
+            // The changed one is held against the part by the engine, as it is.
+            if let Some(why) = Some(()).filter(|()| !f.changed).and_then(|()| smaller_than_part(&app.session.doc, f)) {
                 ui_kit::text(ui, &why, ui_kit::Text::Error("cam_stock_smaller"));
             }
             if t.dovetail() {

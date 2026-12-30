@@ -1,0 +1,50 @@
+{
+  "en": {
+    "cmd.cam.setup.fixture_in_design": "Change in Design",
+    "ui.cam.fix_in_design_tip": "Opens this fixture in the design, to measure it or change it for this job. The library's own isn't touched.",
+    "ui.cam.fix_not_in_design": "{names}: not in the design yet, because the fixture library couldn't be read. Press \"Change in Design\" on it later.",
+    "ui.cam.fix_piece_changed": "Changed in Design"
+  },
+  "ar": {
+    "cmd.cam.setup.fixture_in_design": "تغيير في التصميم",
+    "ui.cam.fix_in_design_tip": "يفتح هذا المثبت في التصميم لقياسه أو تغييره لهذه المهمة. لا يتغير الأصل في المكتبة.",
+    "ui.cam.fix_not_in_design": "{names}: ليس في التصميم بعد لأن مكتبة المثبتات تعذّرت قراءتها. اضغط \"تغيير في التصميم\" عليه لاحقًا.",
+    "ui.cam.fix_piece_changed": "تم تغييره في التصميم"
+  },
+  "de": {
+    "cmd.cam.setup.fixture_in_design": "In Konstruktion ändern",
+    "ui.cam.fix_in_design_tip": "Öffnet diese Vorrichtung in der Konstruktion, um sie zu messen oder für diesen Auftrag zu ändern. Die der Bibliothek bleibt unberührt.",
+    "ui.cam.fix_not_in_design": "{names}: noch nicht in der Konstruktion, weil die Vorrichtungsbibliothek nicht gelesen werden konnte. Später dort „In Konstruktion ändern“ drücken.",
+    "ui.cam.fix_piece_changed": "In Konstruktion geändert"
+  },
+  "he": {
+    "cmd.cam.setup.fixture_in_design": "שינוי בתכנון",
+    "ui.cam.fix_in_design_tip": "פותח את המתקן הזה בתכנון, כדי למדוד או לשנות אותו לעבודה זו. המתקן שבספרייה לא משתנה.",
+    "ui.cam.fix_not_in_design": "{names}: עדיין לא בתכנון, כי לא ניתן היה לקרוא את ספריית המתקנים. לחצו עליו \"שינוי בתכנון\" מאוחר יותר.",
+    "ui.cam.fix_piece_changed": "שונה בתכנון"
+  },
+  "ja": {
+    "cmd.cam.setup.fixture_in_design": "デザインで変更",
+    "ui.cam.fix_in_design_tip": "この治具をデザインで開き、測定したり、このジョブ用に変更したりします。ライブラリの治具は変わりません。",
+    "ui.cam.fix_not_in_design": "{names}: 治具ライブラリを読み取れなかったため、まだデザインにありません。後で「デザインで変更」を押してください。",
+    "ui.cam.fix_piece_changed": "デザインで変更済み"
+  },
+  "ko": {
+    "cmd.cam.setup.fixture_in_design": "디자인에서 변경",
+    "ui.cam.fix_in_design_tip": "이 고정구를 디자인에서 열어 측정하거나 이 작업용으로 변경합니다. 라이브러리의 고정구는 바뀌지 않습니다.",
+    "ui.cam.fix_not_in_design": "{names}: 고정구 라이브러리를 읽을 수 없어 아직 디자인에 없습니다. 나중에 \"디자인에서 변경\"을 누르세요.",
+    "ui.cam.fix_piece_changed": "디자인에서 변경됨"
+  },
+  "vi": {
+    "cmd.cam.setup.fixture_in_design": "Sửa trong thiết kế",
+    "ui.cam.fix_in_design_tip": "Mở đồ gá này trong thiết kế để đo hoặc sửa cho công việc này. Đồ gá trong thư viện không bị thay đổi.",
+    "ui.cam.fix_not_in_design": "{names}: chưa có trong thiết kế vì không đọc được thư viện đồ gá. Hãy nhấn \"Sửa trong thiết kế\" sau.",
+    "ui.cam.fix_piece_changed": "Đã sửa trong thiết kế"
+  },
+  "zh": {
+    "cmd.cam.setup.fixture_in_design": "在设计中更改",
+    "ui.cam.fix_in_design_tip": "在设计中打开此夹具，以便测量或为此作业更改。夹具库中的原件不受影响。",
+    "ui.cam.fix_not_in_design": "{names}：由于无法读取夹具库，尚未放入设计。请稍后点按“在设计中更改”。",
+    "ui.cam.fix_piece_changed": "已在设计中更改"
+  }
+}

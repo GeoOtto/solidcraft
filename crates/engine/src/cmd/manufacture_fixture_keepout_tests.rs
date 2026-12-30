@@ -392,7 +392,7 @@ fn a_jaw_in_the_stock_itself_is_said_and_one_in_the_box_around_it_is_not() {
         assert!(k.boxes.len() == 3 && k.unchecked.is_empty(), "{k:?}");
         k.doubted.into_iter().map(|(_, why)| why).collect::<Vec<_>>()
     };
-    let body = || Stock::Body { body: "Casting".into(), also: Vec::new() };
+    let body = || Stock::Body { body: "Casting".into(), also: Vec::new(), tenon: None };
     let sure = said(body(), &wrong, &casting);
     assert!(matches!(&sure[..], [why] if why.starts_with("the stock stands inside its ")), "{sure:?}");
     assert!(said(body(), &right, &casting).is_empty());

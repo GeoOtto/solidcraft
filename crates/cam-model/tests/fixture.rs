@@ -20,6 +20,8 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         offset_place: None,
         workholding,
         fixture_links: vec![],
+        stock_piece: None,
+        stock_typed: None,
         findings: vec![],
         stock_rule: None,
         part_bodies: vec!["Part".into()],
@@ -875,4 +877,29 @@ fn an_opening_on_the_part_is_saved_so_that_an_older_build_opens_it() {
     }
     assert_eq!(serde_json::from_str::<Before>(&json(Opening::ToPart)).unwrap(), Before::ToStock);
     assert_eq!(serde_json::from_str::<Before>(&json(Opening::ValueOnPart { mm: 25.4 })).unwrap(), Before::Value { mm: 25.4 });
+}
+
+#[test]
+fn a_stock_changed_in_design_keeps_the_typed_one_beside_it() {
+    use solidcraft_cam_model::StockChange;
+    let tenon = Tenon { width: 12.7, height: 4.0, angle: 20f64.to_radians(), along: StockAxis::X };
+    let typed = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: Some(tenon) };
+    let mut s = setup(typed.clone(), vec![]);
+    // An older setup, and one nobody changed, say nothing of it.
+    let older = serde_json::to_string(&s).unwrap();
+    assert!(!older.contains("stock_typed"), "{older}");
+    assert_eq!(serde_json::from_str::<Setup>(&older).unwrap().stock_typed, None);
+    let body: Stock = serde_json::from_str(r#"{"kind":"body","body":"Casting"}"#).unwrap();
+    assert_eq!(body, Stock::Body { body: "Casting".into(), also: vec![], tenon: None });
+
+    s.change_stock(StockChange::InDesign { bodies: vec!["Stock".into(), "Stock (1)".into()], tenon: Some(tenon), added: false });
+    assert_eq!(s.stock, Stock::Body { body: "Stock".into(), also: vec!["Stock (1)".into()], tenon: Some(tenon) });
+    assert_eq!(s.typed_stock(), &typed);
+    let out = serde_json::to_string(&s).unwrap();
+    assert_eq!(serde_json::from_str::<Setup>(&out).unwrap(), s);
+    // Changed once more, the typed one is still the typed one.
+    s.change_stock(StockChange::InDesign { bodies: vec!["Stock".into()], tenon: None, added: true });
+    assert_eq!((s.typed_stock(), s.stock.tenon(), s.stock_typed.as_ref().map(|t| t.added)), (&typed, None, Some(true)));
+    s.change_stock(StockChange::AsTyped);
+    assert_eq!(serde_json::to_string(&s).unwrap(), older);
 }

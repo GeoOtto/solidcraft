@@ -794,7 +794,7 @@ fn setup_stock(
             Ok(Stock::Cylinder { center, radius, z_min, z_max })
         }
         StockIn::Kind(StockKindIn::Body { body }) => match bodies.iter().find(|b| b.name == body) {
-            Some(_) => Ok(Stock::Body { body, also: Vec::new() }),
+            Some(_) => Ok(Stock::Body { body, also: Vec::new(), tenon: None }),
             None => Err(format!("setup {setup}: its stock body {body:?} is not in the job's bodies")),
         },
         StockIn::Kind(StockKindIn::PrecedingSetup { setup: from }) => match earlier.iter().find(|s| s.id == from) {

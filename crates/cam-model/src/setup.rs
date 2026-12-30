@@ -62,6 +62,16 @@ pub struct Setup {
     /// `stock`, never this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_rule: Option<StockRule>,
+    /// The component of the design that is this stock, when it is not a body picked there or what
+    /// an earlier setup left (George, 2026-12-27: "And the stock"). `None`: a setup from before, or
+    /// one whose stock could not be made. Readers of the stock read `stock`, never this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_piece: Option<crate::DesignPiece>,
+    /// The stock as it was typed or sized here, while `stock` is the body a person made of it in
+    /// Design. `None`: nobody changed it. Set and cleared by [`Setup::change_stock`] only, together
+    /// with `stock`; read by [`Setup::typed_stock`] and [`Setup::named_stock`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_typed: Option<TypedStock>,
     /// Bodies of the design that are fixtures (vise jaws, plates); used for collision checks. When
     /// `workholding` is also set, it decides placement and the setup sheet, and these are extra
     /// obstacles.
@@ -101,7 +111,104 @@ pub struct Setup {
     pub findings: Vec<crate::SetupFinding>,
 }
 
+/// The typed stock of a setup whose stock was changed in Design ([`Setup::stock_typed`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TypedStock {
+    /// The whole of it, in the setup's WCS.
+    pub stock: Stock,
+    /// Whether the changed stock has metal outside this one, or nobody could tell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
+}
+
+impl TypedStock {
+    /// The typed kind of stock with the reach of the box `(min, max)` in the WCS
+    /// ([`Setup::named_stock`]).
+    pub fn reaching(&self, (min, max): (Vec3, Vec3)) -> Option<Stock> {
+        let ([.., z_min], [.., z_max]) = (min, max);
+        Some(match self.stock {
+            Stock::Box { .. } => Stock::Box { min, max, tenon: None },
+            Stock::Cylinder { center, radius, .. } => Stock::Cylinder { center, radius, z_min, z_max },
+            Stock::Tube { center, outer_radius, inner_radius, .. } => Stock::Tube { center, outer_radius, inner_radius, z_min, z_max },
+            _ => return None,
+        })
+    }
+}
+
+/// A change of a setup's stock ([`Setup::change_stock`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum StockChange {
+    /// A person changed the typed stock in Design: it is `bodies` now, on `tenon` where that is as
+    /// it was, and `added` has [`TypedStock::added`].
+    InDesign { bodies: Vec<String>, tenon: Option<crate::Tenon>, added: bool },
+    /// Back to the stock as typed.
+    AsTyped,
+    /// The typed stock in the setup's new axes. The one changed in Design stands where it did.
+    Turned(Stock),
+    /// Another stock was given in the setup. A typed size goes under a stock changed in Design,
+    /// which stays the stock; a body or an earlier setup's result takes its place.
+    Given(Stock),
+}
+
 impl Setup {
+    /// The one place that sets or clears [`Setup::stock_typed`], and `stock` with it.
+    pub fn change_stock(&mut self, change: StockChange) {
+        match change {
+            StockChange::InDesign { bodies, tenon, added } => {
+                let mut bodies = bodies.into_iter();
+                let Some(body) = bodies.next() else { return };
+                let changed = Stock::Body { body, also: bodies.collect(), tenon };
+                let was = std::mem::replace(&mut self.stock, changed);
+                let stock = self.stock_typed.take().map_or(was, |t| t.stock);
+                self.stock_typed = Some(TypedStock { stock, added });
+            }
+            StockChange::AsTyped => {
+                if let Some(typed) = self.stock_typed.take() {
+                    self.stock = typed.stock;
+                }
+            }
+            StockChange::Turned(stock) => {
+                if let Stock::Body { tenon: tenon @ Some(_), .. } = &mut self.stock {
+                    *tenon = stock.tenon().copied();
+                }
+                *self.typed_stock_mut() = stock;
+            }
+            // The same bodies picked over again.
+            StockChange::Given(stock) if self.stock_typed.is_some() && stock.bodies() == self.stock.bodies() => {}
+            StockChange::Given(stock) => match &mut self.stock_typed {
+                Some(typed) if stock.is_typed() => typed.stock = stock,
+                _ => {
+                    self.stock_typed = None;
+                    self.stock = stock;
+                }
+            },
+        }
+    }
+
+    /// The stock as typed or sized in the setup: `stock`, unless that was changed in Design.
+    pub fn typed_stock(&self) -> &Stock {
+        self.stock_typed.as_ref().map_or(&self.stock, |t| &t.stock)
+    }
+
+    /// [`Setup::typed_stock`], to size or move it.
+    pub fn typed_stock_mut(&mut self) -> &mut Stock {
+        self.stock_typed.as_mut().map_or(&mut self.stock, |t| &mut t.stock)
+    }
+
+    /// The typed kind of a stock changed in Design with the reach of the changed one, whose box in
+    /// the WCS is `(min, max)`: what "+z" or a round stock's middle means on it. Only for finding a
+    /// place by its name, never for a check of metal. `None` for any other stock.
+    pub fn named_stock(&self, held: (Vec3, Vec3)) -> Option<Stock> {
+        self.stock_typed.as_ref()?.reaching(held)
+    }
+
+    /// A shape that holds all the metal of a stock changed in Design, whose box in the WCS is `held`:
+    /// round while nothing was added to a round one, else the box. `None` for any other stock.
+    pub fn shape_round_changed(&self, held: (Vec3, Vec3)) -> Option<Stock> {
+        let typed = self.stock_typed.as_ref()?;
+        if typed.added { Some(Stock::Box { min: held.0, max: held.1, tenon: None }) } else { self.named_stock(held) }
+    }
+
     /// The setup carried along with its part when the part moves by `t` in the design (a print's
     /// zero, George 2026-12-21): zero moves with the part, so everything stored in the WCS (the
     /// stock box, fixtures placed on the table, every operation's heights and places, the work
@@ -287,6 +394,10 @@ pub enum Stock {
         /// as the stock is saved as its bodies.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         also: Vec<String>,
+        /// The dovetail tenon of a typed blank that was changed in Design and still stands on it.
+        /// Written by [`Setup::change_stock`] only: a picked body has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tenon: Option<crate::Tenon>,
     },
     /// What the named earlier setup left behind, from simulation, less any saw cuts made by hand
     /// between the two setups.
@@ -309,16 +420,21 @@ impl Stock {
     /// stock.
     pub fn bodies(&self) -> Vec<String> {
         match self {
-            Stock::Body { body, also } => std::iter::once(body).chain(also).cloned().collect(),
+            Stock::Body { body, also, .. } => std::iter::once(body).chain(also).cloned().collect(),
             _ => Vec::new(),
         }
     }
 
-    /// The dovetail tenon on the bottom of the stock: a box's own, or the one an earlier setup's
-    /// result still stands on.
+    /// Whether it is a shape typed or sized in the setup, not a body or what an earlier one left.
+    pub fn is_typed(&self) -> bool {
+        matches!(self, Stock::Box { .. } | Stock::Cylinder { .. } | Stock::Tube { .. })
+    }
+
+    /// The dovetail tenon on the bottom of the stock: a box's own (also once that was changed in
+    /// Design), or the one an earlier setup's result still stands on.
     pub fn tenon(&self) -> Option<&crate::Tenon> {
         match self {
-            Stock::Box { tenon, .. } | Stock::FromSetup { tenon, .. } => tenon.as_ref(),
+            Stock::Box { tenon, .. } | Stock::Body { tenon, .. } | Stock::FromSetup { tenon, .. } => tenon.as_ref(),
             _ => None,
         }
     }
