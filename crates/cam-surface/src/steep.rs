@@ -1148,6 +1148,31 @@ fn clear_at(part: &dyn Surface, wide: &Stack, q: [f64; 2], z: f64, tol: f64, sto
     Ok(part.fits(wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
 }
 
+/// Takes out of an open run the points that lie back on the line it has just come along, where the next
+/// goes on: pushed to the wall from places close together, two can come out in the other order, and the
+/// tool went back a hair near both ends of the pass.
+fn no_step_back(run: &mut Vec<Pushed>, tolerance: f64) {
+    let mut out: Vec<Pushed> = Vec::with_capacity(run.len());
+    for (i, &q) in run.iter().enumerate() {
+        if let [.., u, v] = out[..]
+            && let Some(next) = run.get(i + 1)
+        {
+            let d = [v.p[0] - u.p[0], v.p[1] - u.p[1]];
+            let l = d[0].det_hypot(d[1]);
+            // How far past `v` along the line, and how far off it.
+            let past = |p: [f64; 2]| (d[0] * (p[0] - v.p[0]) + d[1] * (p[1] - v.p[1])) / l;
+            let off = (d[0] * (q.p[1] - v.p[1]) - d[1] * (q.p[0] - v.p[0])).abs() / l;
+            // On a round wall it lies a little beside the chord.
+            let back = past(q.p);
+            if l > 0.0 && (-l..=0.0).contains(&back) && off <= tolerance.max(-0.2 * back) && past(next.p) > 0.0 {
+                continue;
+            }
+        }
+        out.push(q);
+    }
+    *run = out;
+}
+
 /// The outline `lp` with points added where it goes in or out of what `kept` asks for, and a cell
 /// further in. A straight wall's outline has points at its two ends only: with both past the
 /// boundary, or on ground the shallow side cuts, the wall between them got no contour at all.
@@ -1348,6 +1373,7 @@ fn steep_passes(
                     pts.extend(along);
                 }
             }
+            let had = pieces.len();
             // Runs of kept points, joined round the loop when the whole loop is kept.
             let all = pts.iter().all(Option::is_some);
             let mut run: Vec<Pushed> = Vec::new();
@@ -1366,6 +1392,11 @@ fn steep_passes(
             }
             if all && let Some(&first) = run.first() {
                 run.push(first);
+            } else if run.len() >= 2 {
+                pieces.push(std::mem::take(&mut run));
+            }
+            for open in pieces.iter_mut().skip(had) {
+                no_step_back(open, s.tolerance);
             }
             if run.len() >= 2 {
                 pieces.push(run);

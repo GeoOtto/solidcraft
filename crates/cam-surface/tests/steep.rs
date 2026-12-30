@@ -1457,6 +1457,29 @@ fn a_ramp_goes_down_a_wall_that_does_not_close() {
     }
 }
 
+/// A pass along a wall that doesn't close goes on all the way: it stepped back a hair and on again near
+/// both its ends.
+#[test]
+fn an_open_contour_never_steps_back_along_the_wall() {
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
+    let region = vec![vec![[-20.0, 2.0], [20.0, 2.0], [20.0, 20.0], [-20.0, 20.0]]];
+    let set = SteepShallow { stepdown: 2.0, stepover: 2.0, direction: CutDirection::Climb, ..settings() };
+    let made = contours(&part, &ball(6.0), &region, &set, Stop::NEVER).unwrap();
+    let (mut on, mut back) = (0, Vec::new());
+    for w in made.moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Linear)) {
+        let (a, b) = (w[0].to, w[1].to);
+        if [a, b].iter().all(|p| p[2] > 3.5 && p[2] < 12.0 && (p[0].hypot(p[1]) - 13.0).abs() < 0.1) {
+            // Climbing round a boss it goes clockwise.
+            let turn = a[0] * b[1] - a[1] * b[0];
+            on += usize::from(turn < 0.0);
+            back.extend((turn > 1e-6).then_some((a, b)));
+        }
+    }
+    assert!(on > 50 && back.is_empty(), "{on} on, back at {back:?}");
+}
+
 /// A wall that doesn't close and is shorter than four steps is cut flat with Ramp on: down it in one
 /// step's length the tool would plunge.
 #[test]
