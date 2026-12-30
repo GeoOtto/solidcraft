@@ -387,6 +387,9 @@ impl Setup {
             if runs && empty && u.use_id() != holder.use_id() && u.def.id == holder.def.id {
                 let own = (u.config.on.take(), std::mem::take(&mut u.config.name));
                 u.config = crate::FixtureConfig { on: own.0, name: own.1, ..holder.config.clone() };
+                // Two different jaws are a jaw set of the holder's own copy, which the config names.
+                u.def.jaw_sets.retain(|j| j.pair.is_none());
+                u.def.jaw_sets.extend(holder.def.jaw_sets.iter().filter(|j| j.pair.is_some()).cloned());
             }
         }
     }

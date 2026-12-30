@@ -924,7 +924,8 @@ fn a_jaw_set_named_in_the_config_wins_over_the_pick() {
     c.gripper = true;
     c.jaw_set = Some("soft".into());
     let p = place(&[uses(vise_with_jaws(true), c)], &dovetail_stock(12.7, 4.0, 20.0, StockAxis::X), None).unwrap();
-    assert!(p.findings.is_empty(), "{:?}", p.findings);
+    // Never swapped for the dovetail set, and said in red: soft jaws don't hold dovetail stock.
+    assert!(matches!(&p.findings[..], [f @ SetupFinding::TenonDoesNotFit { .. }] if f.is_red()), "{:?}", p.findings);
     assert_eq!(p.fixtures[0].jaw_set.as_deref(), Some("soft"));
     // A vise standing idle on the table picks nothing.
     let mut c = config(QuarterTurn::R0, None);

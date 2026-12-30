@@ -352,6 +352,80 @@ fn three_vises_carry_g54_g55_g56_and_the_setup_runs_in_the_holding_ones() {
     assert_eq!((only_setup(&b).run_on.len(), only_setup(&b).run_order), (2, solidcraft_doc::manufacture::model::RunOrder::ByPart));
 }
 
+/// Two different jaws are a jaw set only the holding vise's own copy has. The other vises the part
+/// runs in get it too, and a template picks the two again from the library's vise.
+#[test]
+fn two_picked_jaws_go_on_every_vise_of_the_setup_and_into_its_template() {
+    use solidcraft_cam_fixture::pair::{fit, picked};
+    use solidcraft_doc::manufacture::model::{FixtureUse, JawGrip, JawSet};
+    let dir = folder();
+    std::fs::write(dir.path().join("vise.step"), b"vise model").unwrap();
+    let set = |name: &str, up: f64| JawSet {
+        name: name.into(),
+        fixed_bodies: vec![format!("{name} A")],
+        moving_bodies: vec![format!("{name} B")],
+        seat: Some(Seat { frame: Frame { origin: [0.0, 0.0, up], ..Frame::IDENTITY }, jaw_height: 90.0 - up, jaw_width: None }),
+        grips: JawGrip::Plain,
+        model: None,
+        frame: None,
+        replaces: vec!["Fixed".into(), "Moving".into()],
+        grip_inset: None,
+        pair: None,
+    };
+    let def = FixtureDef { jaw_sets: vec![set("Tall", 60.0), set("Step", 70.0)], ..vise() };
+    let mut s = with_part(40.0);
+    run(&mut s, "cam.fixtures.add", json!({"folder": path(&dir), "fixture": def}));
+    let mut two = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}))["fixtures"][0].clone();
+    let one = two.clone();
+    let mut with_two: FixtureDef = serde_json::from_value(two).unwrap();
+    let name = fit(&mut with_two, Some("Tall"), None).unwrap().unwrap();
+    two = json!(with_two);
+    let at = json!({"origin": [250, 0, -100], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]});
+    let uses = |def: &Value, jaws: &str| {
+        json!([
+            {"def": def, "config": {"jaw_set": jaws}, "offset": {"kind": "standard", "number": 54}},
+            {"id": "vise-2", "def": one, "config": {}, "at": at, "offset": {"kind": "standard", "number": 55}},
+        ])
+    };
+    let params = json!({"stock_around": {"side": 2, "top": 1, "bottom": 3}, "workholding": uses(&two, &name), "run_on": ["vise-2"]});
+    let made = run(&mut s, "cam.setup.create", params)["setup"].as_str().unwrap().to_string();
+    let runs = |s: &Session| only_setup(s).runs().len();
+    let on = |u: &FixtureUse| picked(u).map(|p| p.map(|n| n.map(str::to_string)));
+    let expected = Some([Some("Tall".to_string()), None]);
+    let drawn = |s: &Session, id: &str| {
+        let su = only_setup(s);
+        let placed = solidcraft_cam_fixture::place(&su.workholding, &su.stock, None).unwrap();
+        placed.bodies.into_iter().filter(|b| b.fixture == id).map(|b| b.body).collect::<Vec<_>>()
+    };
+    assert!(only_setup(&s).workholding.iter().all(|u| on(u) == expected), "{:?}", only_setup(&s).workholding);
+    assert_eq!((runs(&s), drawn(&s, "vise-2")), (2, drawn(&s, "vise")));
+    assert!(drawn(&s, "vise").contains(&"Tall A".to_string()) && drawn(&s, "vise").contains(&"Moving".to_string()));
+    // The template names the two sides, not the set only the setup has.
+    let save = json!({"folder": path(&dir), "setup": made, "name": "Two jaws"});
+    run(&mut s, "cam.setup.save_template", save);
+    let file = dir.path().join("templates/two-jaws.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let held = &saved["workholding"][0];
+    assert_eq!((&held["jaws"], &held["config"]["jaw_set"]), (&json!({"fixed": "Tall"}), &Value::Null));
+    let from = json!({"folder": path(&dir), "template": "two-jaws"});
+    let mut b = with_part(70.0);
+    assert_eq!(run(&mut b, "cam.setup.from_template", from.clone())["findings"], json!([]));
+    assert!(only_setup(&b).workholding.iter().all(|u| on(u) == expected));
+    // A jaw the library no longer has, picked with another or for both sides: said, and still made.
+    saved["workholding"][0]["jaws"] = json!({"fixed": "Tall", "moving": "Gone"});
+    saved["workholding"][1]["jaws"] = Value::Null;
+    saved["workholding"][1]["config"]["jaw_set"] = json!("Gone");
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let mut c = with_part(70.0);
+    let said = run(&mut c, "cam.setup.from_template", from)["findings"].clone();
+    assert_eq!(said.as_array().unwrap().iter().filter(|f| f.as_str().unwrap().contains("pick them again")).count(), 2, "{said}");
+    assert!(only_setup(&c).workholding.iter().all(|u| on(u).is_none()));
+    // One set on both sides again: no pick of two is left on either.
+    run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": uses(&one, "Step")}));
+    assert!(only_setup(&s).workholding.iter().all(|u| u.def.jaw_sets.len() == 2 && u.config.jaw_set.as_deref() == Some("Step")));
+    assert_eq!(runs(&s), 2);
+}
+
 #[test]
 fn a_template_of_three_vises_with_no_places_stands_the_others_on_the_table_beside_the_holder() {
     use crate::cmd::manufacture_fixture_solids::TABLE_STEP_UNMEASURED;

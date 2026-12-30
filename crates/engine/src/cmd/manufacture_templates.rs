@@ -87,6 +87,10 @@ pub struct TemplateFixture {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
     pub config: FixtureConfig,
+    /// Two different jaws picked for it: `config` then names none, as the pick is made again from
+    /// the library's jaws (`cam_fixture::pair`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaws: Option<TemplateJaws>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Frame>,
     /// The work offset this fixture's parts run in (`FixtureUse::offset`): a VF-2SS template
@@ -101,6 +105,15 @@ pub struct TemplateFixture {
     pub group: Option<FixtureGroup>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// The jaw set each side of a vise is from; `None` for the jaw the fixture's model shows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TemplateJaws {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<String>,
 }
 
 /// A template file. Fields a newer build wrote are kept, on read and on write.
@@ -327,7 +340,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
             }
             o => o,
         };
-        uses.push(FixtureUse {
+        let mut new = FixtureUse {
             id: w.id.clone(),
             def: def.clone(),
             config: w.config.clone(),
@@ -339,7 +352,17 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
             joint: None,
             piece: None,
             jaws: None,
-        });
+        };
+        let jaws_on = match (&w.jaws, &w.config.jaw_set) {
+            (Some(j), _) => fixture::pair::put_on(&mut new, j.fixed.as_deref(), j.moving.as_deref()),
+            (None, Some(name)) => new.def.jaw_sets.iter().any(|j| &j.name == name),
+            (None, None) => true,
+        };
+        if !jaws_on {
+            new.config.jaw_set = None;
+            findings.push(format!("fixture {known_as:?} hasn't got the jaws picked in the template any more: pick them again"));
+        }
+        uses.push(new);
     }
     // A second or third vise with no place of its own (a VF-2SS template's three vises, G54 to
     // G56): the first holds the stock, the next stand on the table beside the one before, as Add
@@ -693,15 +716,19 @@ pub(super) fn template_of(setup: &Setup, id: String, name: String) -> Template {
         workholding: setup
             .workholding
             .iter()
-            .map(|u| TemplateFixture {
-                fixture: u.def.id.clone(),
-                id: u.id.clone(),
-                config: u.config.clone(),
-                at: u.at,
-                offset: u.offset,
-                idle: u.idle,
-                group: u.group.clone(),
-                extra: Map::new(),
+            .map(|u| {
+                let two = u.def.jaw_sets.iter().filter(|j| Some(&j.name) == u.config.jaw_set.as_ref()).find_map(|j| j.pair.as_ref());
+                TemplateFixture {
+                    fixture: u.def.id.clone(),
+                    id: u.id.clone(),
+                    config: FixtureConfig { jaw_set: u.config.jaw_set.clone().filter(|_| two.is_none()), ..u.config.clone() },
+                    jaws: two.map(|p| TemplateJaws { fixed: p.fixed.clone(), moving: p.moving.clone() }),
+                    at: u.at,
+                    offset: u.offset,
+                    idle: u.idle,
+                    group: u.group.clone(),
+                    extra: Map::new(),
+                }
             })
             .collect(),
         run_on: setup.run_on.iter().map(|r| r.use_id.clone()).collect(),

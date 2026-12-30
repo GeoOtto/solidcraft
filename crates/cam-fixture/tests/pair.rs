@@ -3,8 +3,8 @@
 use solidcraft_cam_fixture::pair::{halves, pair, picked, put_on, sides_of, without_picks, words};
 use solidcraft_cam_fixture::{Placement, place};
 use solidcraft_cam_model::{
-    DovetailRule, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawMix, JawSet, ModelRef, PartRole, Seat,
-    SetupFinding, Slide, Stock, StockAxis, Tenon,
+    DovetailRule, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawMix, JawSet, ModelRef, PartRole, Seat, SetupFinding, Slide,
+    Stock, StockAxis, Tenon,
 };
 
 const EPS: f64 = 1e-9;
@@ -174,17 +174,18 @@ fn a_pick_follows_the_library() {
 /// Jaws a person picked stay on dovetail stock, and are said not to be dovetail jaws.
 #[test]
 fn picked_jaws_stay_on_dovetail_stock_in_red() {
-    let tenon = Tenon { along: StockAxis::X, width: 40.0, height: 3.0, angle: 0.2 };
-    let stock = Stock::Box { min: [0.0; 3], max: [100.0, 60.0, 30.0], tenon: Some(tenon) };
-    let said = |fixed, moving| {
+    let said = |height, fixed, moving| {
+        let tenon = Tenon { along: StockAxis::X, width: 40.0, height, angle: 0.2 };
+        let stock = Stock::Box { min: [0.0; 3], max: [100.0, 60.0, 30.0], tenon: Some(tenon) };
         let mut u = vise(false);
         assert!(put_on(&mut u, fixed, moving));
         let p = place(std::slice::from_ref(&u), &stock, None).unwrap();
         assert_eq!(p.fixtures[0].jaw_set, u.config.jaw_set);
         p.findings.iter().filter(|f| matches!(f, SetupFinding::TenonDoesNotFit { .. }) && f.is_red()).count()
     };
-    assert_eq!((said(Some("lip"), Some("lip")), said(Some("lip"), None), said(None, None)), (1, 1, 1));
-    assert_eq!((said(Some("dove"), Some("dove")), said(Some("dove"), None)), (0, 0), "the second says so itself");
+    // Shorter than the lip's 2.5: a taller one stands on the jaws' floor, which is a line of its own.
+    assert_eq!((said(2.0, Some("lip"), Some("lip")), said(2.0, Some("lip"), None), said(2.0, None, None)), (1, 1, 1));
+    assert_eq!((said(3.0, Some("dove"), Some("dove")), said(3.0, Some("dove"), None)), (0, 0), "the second says so itself");
 }
 
 /// For what reads one file at a time: each side by itself, with only what it takes the place of.
@@ -197,9 +198,12 @@ fn a_pick_comes_apart_into_its_sides() {
     assert_eq!(two.side_of("step B", Some(&file("lip.step"))), None);
     let sides = halves(&def, &two);
     let said: Vec<_> = sides.iter().map(|s| (s.name.as_str(), &s.fixed_bodies[..], &s.moving_bodies[..], &s.replaces[..])).collect();
-    assert_eq!(said, [
-        ("lip", &["lip A".to_string()][..], &[][..], &["Fixed".to_string()][..]),
-        ("step", &[][..], &["step B".to_string()][..], &["Moving".to_string()][..])
-    ]);
+    assert_eq!(
+        said,
+        [
+            ("lip", &["lip A".to_string()][..], &[][..], &["Fixed".to_string()][..]),
+            ("step", &[][..], &["step B".to_string()][..], &["Moving".to_string()][..])
+        ]
+    );
     assert_eq!(halves(&def, &def.jaw_sets[0]), [def.jaw_sets[0].clone()]);
 }
