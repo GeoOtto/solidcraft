@@ -357,7 +357,9 @@ fn with_one_toolpath_picked_only_it_is_played_on_the_stock_left_for_it() {
         let tool = shown(&h.app, &h.ctx).unwrap().tool.unwrap();
         let own = player.pose(to - 1e-6).unwrap().pose.tip;
         let off = [tool.tip.x - own.x, tool.tip.y - own.y, tool.tip.z - own.z];
-        assert!(off.iter().all(|d| d.abs() < 1e-9) && player.tool(to - 1e-6).is_some_and(|t| t == tool.outline));
+        // The last toolpath's end is the setup's: it is shown there, a hair further on.
+        assert!(off.iter().all(|d| d.abs() < 1e-3), "{id}: {off:?}");
+        assert!(player.tool(to - 1e-6).is_some_and(|t| t == tool.outline));
         assert!(state(&h.ctx).lock().unwrap().shown_at(&player) < to || to >= player.duration());
         // The bar is that toolpath alone: its middle is the middle of it.
         let strip = spot("cam:playback-slider");
