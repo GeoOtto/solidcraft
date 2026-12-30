@@ -273,6 +273,30 @@ fn the_key_changes_with_the_setup_the_library_and_the_model_file() {
     assert_eq!(key(&bare, Some(dir.path())), key(&bare, None));
 }
 
+/// Another fixture added to the library, or changed there, is nothing to a toolpath held in this
+/// one: only what the library has of its own fixture puts it out of date.
+#[test]
+fn the_key_goes_by_its_own_fixture_in_the_library() {
+    use solidcraft_doc::manufacture::model::{FixtureDef, FixtureLibrary};
+    let dir = folder();
+    let own = vise(&write_vise(dir.path()));
+    let st = setup(stock(), own.clone(), plain());
+    let key = |fixtures: &[&FixtureDef]| {
+        let library = FixtureLibrary { name: "test".into(), fixtures: fixtures.iter().map(|f| (*f).clone()).collect(), default_fixture: None };
+        std::fs::write(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::write(&library).unwrap()).unwrap();
+        fixture_keepout_key(&st, Some(dir.path()), None, &SAME_FRAME)
+    };
+    let mut other = FixtureDef { id: "other".into(), name: "Other".into(), ..own.clone() };
+    let first = key(&[&own]);
+    assert_eq!(key(&[&own, &other]), first, "one added after it");
+    other.min_grip = Some(other.min_grip.unwrap_or(3.0) + 1.0);
+    assert_eq!(key(&[&other, &own]), first, "and changed, before it");
+    assert_eq!(key(&[&FixtureDef { nickname: Some("Big blue".into()), ..own.clone() }]), first);
+    let changed = FixtureDef { min_grip: Some(own.min_grip.unwrap_or(3.0) + 1.0), ..own.clone() };
+    assert_ne!(key(&[&changed, &other]), first);
+    assert_ne!(key(&[&other]), first, "taken out");
+}
+
 /// A fitted jaw set's own file taken away and put back leaves no toolpath current that was made
 /// without it (Verify Vera, 2026-12-23).
 #[test]

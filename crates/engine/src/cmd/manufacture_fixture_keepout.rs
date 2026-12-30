@@ -646,7 +646,7 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
 
 /// A key for everything [`fixture_keepout`] reads apart from the design's bodies: the setup's
 /// workholding, fixture body names and zero (WCS), the stock box the library fixtures are placed
-/// on, the operation's frame, the library file as it is now, and the content of each model file, a
+/// on, the operation's frame, each fixture as it is in the library file now, and the content of each model file, a
 /// fitted jaw set's own included (its size and time when it is a big one, see [`Stamps`]). A design body's change is the caller's (the toolpath
 /// key covers the design). It changes whenever the answer could (and sometimes when it would
 /// not): an edited or removed library entry, a model swapped on disk, a folder set or cleared. A
@@ -678,13 +678,13 @@ pub(crate) fn fixture_keepout_key_from(
     text.extend(format!("{stock_box:?}{wcs_to_frame:?}").as_bytes());
     if let Some((folder, stamps)) = files.filter(|_| !setup.workholding.is_empty()) {
         text.extend(folder.to_string_lossy().as_bytes());
-        text.extend(stamps.library.as_bytes());
         // A fitted jaw set can have a file of its own (Verify Vera, 2026-12-23). Which set is fitted
         // is the placement's to say; when it can't, every set the fixture has counts.
         let own_file = |u: &FixtureUse| u.def.jaw_sets.iter().any(|j| j.model.is_some());
         let placed = setup.workholding.iter().any(own_file).then(|| solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).ok());
         let placed = placed.flatten();
         for u in &setup.workholding {
+            text.extend(stamps.entry(&u.def.id).as_bytes());
             text.extend(stamps.model(&u.def.model.path).as_bytes());
             for m in u.def.jaw_sets.iter().filter_map(|j| j.model.as_ref()) {
                 let fitted = |p: &solidcraft_cam_fixture::Placement| p.bodies.iter().any(|b| b.fixture == u.use_id() && b.model.as_ref() == Some(m));

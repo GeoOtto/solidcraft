@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use solidcraft_doc::manufacture::model::{FixtureUse, ModelRef};
+use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse, ModelRef};
 
 use super::manufacture_fixture_solids::sha256_hex;
 use crate::Session;
@@ -29,6 +29,8 @@ const MODEL_HASH_BYTES: u64 = 8 * 1024 * 1024;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Stamps {
     pub(crate) library: String,
+    /// Each fixture of the library by its id; `None` for a library that can't be read as one.
+    entries: Option<BTreeMap<String, String>>,
     models: BTreeMap<String, String>,
 }
 
@@ -40,10 +42,15 @@ impl Stamps {
         let model = |m: &str| {
             if solidcraft_cam_fixture::model_path_is_valid(m) { stamp(&folder.join(m), MODEL_HASH_BYTES) } else { MISSING.to_string() }
         };
-        Stamps {
-            library: library_stamp(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE)),
-            models: models.into_iter().map(|m| (m.to_string(), model(m))).collect(),
-        }
+        let (library, entries) = library_stamps(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE));
+        Stamps { library, entries, models: models.into_iter().map(|m| (m.to_string(), model(m))).collect() }
+    }
+
+    /// The stamp of fixture `id` in the library, whatever the others are: one added or changed there
+    /// says nothing of a toolpath held in this one (Verify Vera, 2026-12-30). That of the whole file
+    /// when its fixtures can't be told apart.
+    pub(crate) fn entry(&self, id: &str) -> &str {
+        self.entries.as_ref().map_or(&self.library, |of| of.get(id).map_or("not in the library", String::as_str))
     }
 
     /// The stamp of model file `path`; one never read is as none that was.
@@ -77,13 +84,17 @@ fn is_blank(stamp: &str) -> bool {
     [MISSING, UNREADABLE].contains(&stamp)
 }
 
-/// The stamp of the library file at `path`, the same whatever nicknames its fixtures have: a name
-/// moves no metal, and one typed must not make every toolpath held in a library fixture again
-/// (Verify Vera, 2026-12-24).
-fn library_stamp(path: &Path) -> String {
+/// The stamps of the library file at `path` and of each fixture in it, the same whatever nicknames
+/// they have: a name moves no metal, and one typed must not make every toolpath held in a library
+/// fixture again (Verify Vera, 2026-12-24).
+fn library_stamps(path: &Path) -> (String, Option<BTreeMap<String, String>>) {
     let whole = solidcraft_cam_fixture::MAX_FILE_BYTES as u64;
-    let named = std::fs::metadata(path).is_ok_and(|m| m.len() <= whole).then(|| crate::slicer_icon::read_capped(path, whole)).flatten();
-    named.and_then(|b| String::from_utf8(b).ok()).map_or_else(|| stamp(path, whole), |text| sha256_hex(without_nicknames(&text).as_bytes()))
+    let bytes = std::fs::metadata(path).is_ok_and(|m| m.len() <= whole).then(|| crate::slicer_icon::read_capped(path, whole)).flatten();
+    let Some(text) = bytes.and_then(|b| String::from_utf8(b).ok()) else { return (stamp(path, whole), None) };
+    let entry = |f: &FixtureDef| serde_json::to_vec(&FixtureDef { nickname: None, ..f.clone() }).ok().map(|t| (f.id.clone(), sha256_hex(&t)));
+    // Of two under one id the first is the one read.
+    let entries = solidcraft_cam_fixture::read(text.as_bytes()).ok().and_then(|i| i.library.fixtures.iter().rev().map(entry).collect());
+    (sha256_hex(without_nicknames(&text).as_bytes()), entries)
 }
 
 /// The library's text as it would be with no nickname in it. The library is written one key to a
@@ -203,7 +214,7 @@ fn keep(session: u64, folder: &str, revision: u64, began: u64, read: Stamps) -> 
         }
         h.began = began;
         // Models read before and not asked for now stay: an undo brings their fixture back.
-        let mut merged = Stamps { library: read.library, models: h.stamps.models.clone() };
+        let mut merged = Stamps { library: read.library, entries: read.entries, models: h.stamps.models.clone() };
         merged.models.extend(read.models);
         if *h.stamps != merged {
             h.stamps = Arc::new(merged);
