@@ -148,12 +148,15 @@ fn in_doubt(e: &cam_sim::SimEvent, edge: f64) -> bool {
         && (e.within_erosion || (e.depth.is_finite() && e.depth <= edge) || in_by_the_skin(e, edge))
 }
 
-/// Whether a part of the tool is in from the stock's side by no more than the skin the check keeps
-/// along every wall already cut (half of `edge`) and [`SURE_INSIDE`]. What it is really in by is
-/// what is over that skin: a wall that leans in by a hair from one level to the next, less than
-/// .0001 in, had the shank "rub" by the size of the check's cells on a long block.
+/// Whether the flutes or the shank are in from the stock's side by no more than the skin the check
+/// keeps along every wall already cut (half of `edge`) and [`SURE_INSIDE`]. What they are really in
+/// by is what is over that skin: a wall that leans in by a hair from one level to the next, less
+/// than .0001 in, had the shank "rub" by the size of the check's cells on a long block. A holder is
+/// wider than the cut, so it stands in no skin of it: what it is in by is said.
 fn in_by_the_skin(e: &cam_sim::SimEvent, edge: f64) -> bool {
-    e.aside.is_some_and(|a| !a.at_least && a.by <= 0.5 * edge + SURE_INSIDE)
+    use cam_sim::{EventKind as K, ToolPart as P};
+    matches!(e.kind, K::RapidIntoStock { part: P::Flutes | P::Shank } | K::StockCollision { part: P::Flutes | P::Shank })
+        && e.aside.is_some_and(|a| !a.at_least && a.by <= 0.5 * edge + SURE_INSIDE)
 }
 
 /// Whether a stock event is of the machine's spindle.

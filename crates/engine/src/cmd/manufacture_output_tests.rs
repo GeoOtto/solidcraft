@@ -1668,15 +1668,48 @@ fn a_shank_beside_a_wall_that_leans_in_by_a_hair_is_not_said_to_rub_by_a_cell() 
         }
         path_of(&op, "short", moves)
     };
-    for lean in [0.0, 0.0005, 0.002] {
-        let found = stock_of(&s, &su, vec![walls(lean)]);
-        let red: Vec<_> = holding(&found).into_iter().filter(|i| !i.may_touch).map(|i| &i.message).collect();
-        assert!(red.is_empty(), "leaning in by {lean}: {red:?}");
+    // How many moves are said to run beside a wall, in the one "may touch" line and in the note.
+    let beside = |found: &crate::cmd::manufacture_stock_check::StockCheck| {
+        let held = holding(found);
+        assert!(held.len() <= 1 && held.iter().all(|i| i.may_touch), "{:?}", held.iter().map(|i| &i.message).collect::<Vec<_>>());
+        let notes: Vec<&String> = found.notes.iter().filter(|n| n.contains("runs along a wall or floor already cut")).collect();
+        let in_note = notes.iter().filter_map(|n| n.split(": on ").nth(1)?.split(' ').next()?.parse::<usize>().ok()).sum::<usize>();
+        (held.iter().map(|i| 1 + i.also_at.len()).sum::<usize>(), in_note)
+    };
+    let (none, straight) = beside(&stock_of(&s, &su, vec![walls(0.0)]));
+    assert!(none == 0 && straight > 50, "{none} {straight}");
+    for lean in [0.0005, 0.002] {
+        let (may, note) = beside(&stock_of(&s, &su, vec![walls(lean)]));
+        assert!(may > 0 && may + note == straight, "leaning in by {lean}: {may} and {note} of {straight}");
     }
-    // Leaning in by a real amount, the shank rubs, and it is said by how much.
-    let found = stock_of(&s, &su, vec![walls(0.2)]);
+    // Leaning in by .010 in, the shank is that much past the skin: it rubs.
+    let found = stock_of(&s, &su, vec![walls(0.254)]);
     let rubs: Vec<_> = holding(&found).into_iter().filter(|i| i.kind == "holder_hits_stock" && !i.may_touch).collect();
     assert!(rubs.len() > 100, "{} {:?}", rubs.len(), rubs.first());
+}
+
+/// The holder is in no skin of the cut: .010 in into the uncut side of a long block it is red.
+#[test]
+fn a_holder_a_little_into_the_uncut_side_of_a_long_block_is_red() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut held = end_mill();
+    held["id"] = json!("held");
+    held["number"] = json!(2);
+    held["holder"] = json!({"description": "holder", "product_id": null, "segments": [{"height": 60.0, "lower_diameter": 40.0, "upper_diameter": 40.0}]});
+    run(&mut s, "cam.tools.add", json!({"tools": [held]}));
+    let mut su = boxed(&mut s, &setup);
+    su.stock = Stock::Box { min: [0.0, 0.0, -90.0], max: [900.0, 140.0, 0.0], tenon: None };
+    put_setup(&mut s, &su);
+    // Down past the block's long side, the holder (20 mm to its side) .254 mm into it, the tool well
+    // clear.
+    let y = 140.0 + 20.0 - 0.254;
+    for kind in [MoveKind::Linear, MoveKind::Rapid] {
+        let feed = if kind == MoveKind::Rapid { 0.0 } else { 500.0 };
+        let down = path_of(&op, "held", vec![mv(MoveKind::Rapid, [400.0, y, 20.0], 0.0), mv(kind.clone(), [400.0, y, -80.0], feed)]);
+        let found = stock_of(&s, &su, vec![down]);
+        let red: Vec<_> = holding(&found).into_iter().filter(|i| !i.may_touch && i.message.contains("the holder")).collect();
+        assert!(red.len() == 1 && red[0].move_index == Some(1) && red[0].message.contains("the side of stock"), "{kind:?}: {found:?}");
+    }
 }
 
 #[test]
