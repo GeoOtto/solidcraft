@@ -1177,8 +1177,8 @@ fn a_measured_angle_on_a_umc_is_added_to_the_work_offsets_c() {
         &[
             "IF[#521NE#0]#3000=3(OFFSET C STILL TURNED BY LAST RUN)",
             "G65 P9843 X2. D2. A90. B0.5 Q0.4",
+            "IF[ABS[#189-90.]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)",
             "#521=[#189-90.]",
-            "IF[ABS[#521]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)",
             "G10 L2 P1 G91 C#521",
             "G90",
         ],
