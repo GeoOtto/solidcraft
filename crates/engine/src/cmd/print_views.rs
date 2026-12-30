@@ -471,7 +471,9 @@ fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
             .filter(|_| is_section(v))
             .and_then(|(st, rims)| super::print_faces::runs(st, rims, row, corners, &told(view, row.number, &zero)));
         let size = row.size.as_ref().and_then(|z| z.candidates.first());
-        let faces = size.map(|c| super::print_places::faces_meant(s, &round, row, c)).unwrap_or_default();
+        let between = rims.as_ref().filter(|_| row.places.is_empty());
+        let between = between.and_then(|(st, rims)| super::print_faces::length_faces(st, rims, row, corners, &told(view, row.number, &zero)));
+        let faces = between.or_else(|| Some(super::print_places::faces_meant(s, &round, row, size?))).unwrap_or_default();
         let faces = faces.into_iter().map(|(body, index)| PrintFaceListed { body, index }).collect();
         Some(PrintLaidRow { number: row.number, canvas: v.canvas, shown: *shown, corners, on_faces, faces, runs, far_ends })
     };

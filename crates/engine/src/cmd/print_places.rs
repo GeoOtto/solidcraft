@@ -188,7 +188,7 @@ fn axis_of(body: &Body, face: usize) -> Option<([f64; 3], [f64; 3])> {
 
 /// Which face of its body a kept face is on the model as it is now: its name says it once an edit
 /// has numbered the faces anew. None when it is gone.
-fn index_now(st: &solidcraft_doc::ModelState, face: &PrintFace) -> Option<usize> {
+pub(super) fn index_now(st: &solidcraft_doc::ModelState, face: &PrintFace) -> Option<usize> {
     let b = st.body(&face.body)?;
     match &face.name {
         Some(name) => solidcraft_doc::naming::face_names(b).iter().position(|n| n == name),

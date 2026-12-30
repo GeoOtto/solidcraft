@@ -628,6 +628,26 @@ pub(super) fn stands_at(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Opti
     length()
 }
 
+/// The faces a length is between, for lighting it: where the print says it is, the ones there, else
+/// all it was measured on; for an end on a hole the hole's walls. A hole as far from the left end as
+/// from the front is one size, whose faces are of both. None for a size of one thing.
+pub(super) fn length_faces(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], told: &Told) -> Option<Vec<(String, usize)>> {
+    let first = row.size.as_ref()?.candidates.first().filter(|c| is_linear(&c.what))?;
+    let spot = stands_at(st, rims, row, None, corners, told);
+    let here = spot.as_ref().map_or(first, |s| &s.here);
+    let now = |f: &PrintFace| Some((f.body.clone(), super::print_places::index_now(st, f)?));
+    let mut faces: Vec<(String, usize)> = here.faces.iter().filter_map(now).collect();
+    for at in here.at.iter().map(|at| Vec3::from(*at)) {
+        for rim in rims.rims.iter().filter(|r| place::on_line(r.circle.center, at, r.circle.axis)) {
+            let round = axis_of(st, &rim.body, rim.face).is_some_and(|(origin, axis)| place::on_line(origin, at, axis));
+            if round && !faces.iter().any(|(body, face)| *body == rim.body && *face == rim.face) {
+                faces.push((rim.body.clone(), rim.face));
+            }
+        }
+    }
+    Some(faces)
+}
+
 /// The [`Spot`] of one of the places [`could_be`] lists for a row, told by its whole print. None for a
 /// place none of its sizes was measured at, which has no faces to go on.
 pub(super) fn spot_of(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], place: &Stands) -> Option<Spot> {

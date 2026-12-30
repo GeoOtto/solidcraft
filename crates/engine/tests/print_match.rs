@@ -1907,6 +1907,51 @@ fn a_size_is_in_one_place_for_holes_in_line_and_for_faces_picked_by_hand() {
     assert_eq!(s.doc.annotations.plane(on).unwrap().on, stood, "a plane with a dimension on it stays");
 }
 
+/// A hole is as far from the left end as the other is from the right: one size, measured on both
+/// ends. The dim on the print is from the left end to its hole, so it is for those two and for no
+/// other face.
+#[test]
+fn a_holes_place_is_for_the_hole_and_the_face_it_is_measured_from() {
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99997_Rev_C.pdf");
+    let (hole, top) = (300.0 + 15.0 * PT, 450.0 + 40.0 * PT);
+    let lines = format!(
+        "0.5 w 300 {0} m 300 {1} l S {hole} {2} m {hole} {1} l S 300 {3} m {hole} {3} l S ",
+        top + 5.0,
+        top + 30.0,
+        450.0 + 20.0 * PT,
+        top + 22.0
+    );
+    std::fs::write(&print, block_pages_with(1, &lines, &[(311.0, (top + 25.0) as f32, ".591")])).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    let kept = s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(".591")).unwrap().clone();
+    let size = kept.size.as_ref().unwrap().candidates[0].clone();
+    assert_eq!((size.what.as_str(), size.faces.len(), size.at.len()), ("hole_to_face", 2, 2), "{size:?}");
+    let rows = run(&mut s, "print.laid_rows", json!({"plane": plane}));
+    let faces = row(&rows, u64::from(kept.number))["faces"].as_array().unwrap().clone();
+    let st = s.world_state().unwrap();
+    let of = |f: &Value| solidcraft_engine::kernel::face_surface(&st.bodies[0].body, f["index"].as_u64().unwrap() as usize).unwrap();
+    let mut left_end = 0;
+    let mut wall = 0;
+    for f in &faces {
+        match of(f) {
+            solidcraft_engine::kernel::FaceSurface::Plane { point, normal } => {
+                assert!(point.x.abs() < 1e-9 && normal.x < -0.999, "{faces:?}");
+                left_end += 1;
+            }
+            solidcraft_engine::kernel::FaceSurface::Cylinder { origin, .. } => {
+                assert!((origin.x - 15.0).abs() < 1e-9, "{faces:?}");
+                wall += 1;
+            }
+            _ => panic!("{faces:?}"),
+        }
+    }
+    assert!(left_end == 1 && wall >= 1, "{faces:?}");
+}
+
 /// The print's section is laid on a cut through the part where its cutting line is (George,
 /// 2026-12-23): shown, it cuts the part there; hidden or taken off, the part is whole again.
 #[test]
