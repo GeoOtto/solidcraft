@@ -829,3 +829,13 @@ fn a_tool_typed_lines_call_is_listed_and_the_next_tool_change_stops() {
     );
     assert_order(&text, &["(T1 ", "(T3 ", "(MANUAL NC", "T3 T0 M06", "M01", "T1 T0 M06"]);
 }
+
+/// As on the Haas: a program started at a tool never cuts at the feed that ran last.
+#[test]
+fn the_first_cut_of_every_toolpath_has_its_feed_on_the_mazak() {
+    let moves = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let drill = path("Drill", "drill", 3000.0, vec![cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, 0.1, 10.0)]);
+    let paths = [path("Face", "em", 5000.0, moves()), path("Contour", "em", 5000.0, moves()), drill, path("Finish", "em", 5000.0, moves())];
+    let text = run(&mill(), &paths);
+    assert_eq!(starts_with_their_feed(&text), 4, "{text}");
+}
