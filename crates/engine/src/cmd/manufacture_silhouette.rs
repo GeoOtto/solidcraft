@@ -42,6 +42,8 @@ const MEETS: f64 = 1e-9;
 
 /// How long an outline is read for before it is given up: past this, picking the edges is quicker.
 const LONGEST: Duration = Duration::from_secs(60);
+/// The part of the progress bar for the faces that don't turn over.
+const MOST_OF_IT: f64 = 0.8;
 /// What is said of one given up.
 const TOO_LONG: &str = "The outline takes too long on this part. Pick the edges instead.";
 
@@ -101,6 +103,11 @@ struct Until<'a> {
 }
 
 impl Until<'_> {
+    /// `at` of `of` steps done, told as the stretch `from` to `to` of the whole bar.
+    fn far(&self, [from, to]: [f64; 2], at: usize, of: usize) {
+        self.stop.report(from + (to - from) * at as f64 / of.max(1) as f64);
+    }
+
     fn going(&self) -> Result<(), String> {
         if stopped(self.stop) {
             Err(STOPPED.into())
@@ -135,18 +142,23 @@ fn read_seen(st: &ModelState, machined: &[String], around: &BoundaryAround, fram
     let mut all: Vec<Area> = Vec::new();
     let mut reaches: Vec<(&ModelBody, Reach)> = Vec::new();
     let mut fine: BTreeMap<&str, BTreeMap<usize, Vec<Facet>>> = BTreeMap::new();
-    for (b, faces) in on {
+    let bodies = on.len();
+    for (n, (b, faces)) in on.into_iter().enumerate() {
+        // Reading a body's faces takes about as long as joining them.
+        let share = |k: usize| MOST_OF_IT * (2 * n + k) as f64 / (2 * bodies) as f64;
         if b.body.is_mesh() {
             return Err(format!("{} is a mesh, so its outline can't be followed", b.name));
         }
         out.of_faces |= faces.is_some();
         out.bodies.push(b.name.clone());
-        let read = areas(b, faces.as_deref(), frame, &mut out.z, until);
+        let read = areas(b, faces.as_deref(), frame, &mut out.z, (until, [share(0), share(1)]));
         until.going()?;
         let (found, reached, facets) = read.map_err(|e| unread(b, &e))?;
         fine.extend(facets.map(|f| (b.name.as_str(), f)));
         reaches.extend(reached.into_iter().map(|r| (b, r)));
-        for area in found {
+        let areas = found.len();
+        for (i, area) in found.into_iter().enumerate() {
+            until.far([share(1), share(2)], i, areas);
             if let Err(why) = join(&mut all, &area) {
                 reaches.push((b, Reach { sides: sides(&area.points).collect(), face: None, turns: false, why: Some(why) }));
             }
@@ -160,8 +172,10 @@ fn read_seen(st: &ModelState, machined: &[String], around: &BoundaryAround, fram
         let [x, y] = box_of(&r.sides).map(|[a, b]| b - a);
         std::cmp::Reverse((x * y).to_bits())
     });
-    for (b, reach) in turning {
+    let faces = turning.len();
+    for (i, (b, reach)) in turning.into_iter().enumerate() {
         until.going()?;
+        until.far([MOST_OF_IT, 1.0], i, faces);
         // In one of them, so that what its sides go round is too.
         if all.iter().any(|a| covered(std::slice::from_ref(a), &reach.sides, FINE)) {
             continue;
@@ -466,7 +480,7 @@ fn seen_sides(facets: &[Facet]) -> Vec<Side> {
 /// The areas the faces of `b` (all, or `only` these) cover seen along the tool, the largest first, and
 /// `z` widened to their heights, but for the faces that turn over; what every face reaches, for
 /// [`covered`]; and the body's fine facets, where they were read.
-fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2], until: Until<'_>) -> Result<Read, String> {
+fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2], (until, bar): (Until<'_>, [f64; 2])) -> Result<Read, String> {
     let q = BodyQuery::of(&b.body);
     let along = |v: &Vec3| (v.x * frame.z[0] + v.y * frame.z[1] + v.z * frame.z[2]).abs();
     // Each edge with the faces it bounds; one on the same face twice is its seam, not its border.
@@ -508,8 +522,10 @@ fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2],
     let faces: Vec<usize> = only.map_or_else(|| (0..q.face_count()).collect(), <[usize]>::to_vec);
     let (mut found, mut to_ask, mut turned) = (Vec::new(), Vec::new(), Vec::new());
     let (mut by_edge, mut nearly) = (Vec::new(), Vec::new());
-    for f in faces {
+    let count = faces.len();
+    for (i, f) in faces.into_iter().enumerate() {
         until.going()?;
+        until.far(bar, i, count);
         let level = match true_shape::face_surface(&b.body, f) {
             Some(FaceSurface::Plane { normal, .. }) if along(&normal) < 1e-9 => {
                 by_edge.push(f);
@@ -910,6 +926,18 @@ mod tests {
             let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
             near(low, bottom, 1e-9);
         }
+    }
+
+    #[test]
+    fn the_bar_moves_on_while_an_outline_is_read() {
+        let (s, _) = plate();
+        let st = s.world_state().unwrap();
+        let machined: Vec<String> = st.bodies.iter().map(|b| b.name.clone()).collect();
+        let told = std::cell::RefCell::new(Vec::new());
+        let tell = |f: f64| told.borrow_mut().push(f);
+        seen(&st, &machined, &BoundaryAround::Part, &level(), Stop::NEVER.with_progress(&tell)).unwrap();
+        let told = told.into_inner();
+        assert!(told.is_sorted() && told.last().is_some_and(|f| *f > 0.4 && *f <= 1.0), "{told:?}");
     }
 
     #[test]

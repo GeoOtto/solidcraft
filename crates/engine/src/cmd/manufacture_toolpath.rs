@@ -8481,7 +8481,7 @@ fn strategy_toolpath(
                 };
                 let op = on_model.as_ref().unwrap_or(op);
                 let strategy = strategy_of(op).unwrap_or(strategy);
-                let (mut geometry, mut used, picks) = geometry_of(st, setup, &model.bodies, frame, strategy, tool, stop)?;
+                let (mut geometry, mut used, picks) = geometry_of(st, setup, &model.bodies, frame, strategy, tool, inner)?;
                 clock.lap("the picks and the part round them read");
                 // A named thread gives the sizes the operation leaves blank.
                 let (named, named_notes) = super::manufacture_thread_name::sized(op);
