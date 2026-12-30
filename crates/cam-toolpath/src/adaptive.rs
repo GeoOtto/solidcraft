@@ -129,6 +129,9 @@ pub struct Piece {
     /// region, a part of this piece), which the first front grows from in place of the helix's
     /// disk. `centre` is then where it comes down and `helix` is 0. `None`: entered by the helix.
     pub seed: Option<Vec<Region2>>,
+    /// Where in `seed` the whole tool is clear of what stands, when a wide shank or holder makes that
+    /// less of it: the tool comes down fast there, or on a pass it has run, and nowhere else.
+    pub land: Option<Vec<Region2>>,
     /// The other air in this piece, which its fronts did not grow from ([`from_one_side`]): the
     /// tool cuts nothing with its center there.
     pub open: Vec<Region2>,
@@ -437,7 +440,7 @@ fn plan_centres<K: Regions>(
     let planned = |piece: Region2, at: &dyn Fn(f64), air: Option<&[Region2]>| {
         let mut p = piece_plan(kernel, piece, r, ae, ways, style, lanes, stop, at, air)?;
         p.ridge = ridge_left(kernel, &p, r, corner, ae, stop)?;
-        if let Some(at) = nearer_way_down(&p, r) {
+        if let Some(at) = p.seed.as_deref().and_then(|air| nearer_way_down(&p, air, r)) {
             p.centre = at;
         }
         Ok(p)
@@ -733,6 +736,7 @@ fn banded<K: Regions>(
         closed_in: Vec::new(),
         closed_by: 0,
         ridge: None,
+        land: None,
         seed: zp.seed,
         open: Vec::new(),
         blended: true,
@@ -1477,6 +1481,7 @@ fn with_channels<K: Regions>(
         closed_in: p.closed_in,
         closed_by: p.closed_by,
         ridge: None,
+        land: None,
         seed: p.seed,
         open: Vec::new(),
         blended: false,
@@ -2006,6 +2011,7 @@ fn piece_plan_rounding<K: Regions>(
             closed_in: Vec::new(),
             closed_by: 0,
             ridge: None,
+            land: None,
             seed,
             open: Vec::new(),
             blended: true,
@@ -2424,6 +2430,7 @@ fn piece_plan_rounding<K: Regions>(
                 closed_in,
                 closed_by,
                 ridge: None,
+                land: None,
                 seed,
                 open: Vec::new(),
                 blended: false,
@@ -4229,7 +4236,7 @@ fn shares_run(w: &Seg2, ran: &[(Seg2, [f64; 4])]) -> Vec<(f64, f64)> {
 
 /// The smallest piece of air a tool comes down into, as a multiple of the tool radius squared:
 /// a sliver smaller than this is left to the helix.
-const AIR_MIN_AREA: f64 = 0.05;
+pub(crate) const AIR_MIN_AREA: f64 = 0.05;
 
 /// Where the tool comes down into `seed` (air beside the stock, as a tool-centre region): the
 /// deepest point of its largest piece, so the plunge stands as far off everything as the air
@@ -4242,13 +4249,13 @@ fn air_entry(seed: &[Region2], r: f64, stop: Stop) -> Result<Option<Vec2>, Toolp
 /// How deep in the air a tool still comes down, as a share of the deepest there ([`nearer_way_down`]).
 const NEARER_DEPTH: f64 = 0.7;
 
-/// Where in the air the tool of `p` had better come down than at its deepest point: as near the start
+/// Where in `air` the tool of `p` had better come down than at its deepest point: as near the start
 /// of its first pass as leaves it [`NEARER_DEPTH`] as deep. The deepest point of a long strip of air
 /// can be at its far end, and the tool fed back along it at every level (80 mm beside an 80 mm
 /// step, 2026-12-24). `None`: no such place, or `p` is not entered from the air.
-fn nearer_way_down(p: &Piece, r: f64) -> Option<Vec2> {
+fn nearer_way_down(p: &Piece, air: &[Region2], r: f64) -> Option<Vec2> {
     let to = p.fronts.iter().flat_map(|f| &f.chains).chain(&p.ring).find_map(|c| c.segs.first())?.start();
-    let (places, segs, deep) = p.seed.as_deref()?.iter().find_map(|g| {
+    let (places, segs, deep) = air.iter().find_map(|g| {
         let (places, segs) = (crate::place::Places::new(g), boundary_segs(std::slice::from_ref(g)));
         let deep = depth_in(&places, &segs, p.centre);
         (deep > 0.0).then_some((places, segs, deep))
@@ -4260,6 +4267,20 @@ fn nearer_way_down(p: &Piece, r: f64) -> Option<Vec2> {
         (0..if k == 0 { 1 } else { ROUND }).map(move |i| to + Vec2::from_angle(std::f64::consts::TAU * i as f64 / ROUND as f64) * (k as f64 * step))
     };
     (0..rings).flat_map(ring).find(|&q| depth_in(&places, &segs, q) >= NEARER_DEPTH * deep)
+}
+
+/// Has `p`, entered from the air, come down where the whole tool is clear: in `land`.
+fn land_in<K: Regions>(kernel: &K, p: &mut Piece, land: &[Region2], r: f64, stop: Stop) -> Result<(), ToolpathError> {
+    let Some(seed) = p.seed.as_deref() else { return Ok(()) };
+    let clear = crate::remaining::meet(kernel, seed, land)?;
+    if let Some(at) = air_entry(&clear, r, stop)? {
+        p.centre = at;
+        if let Some(nearer) = nearer_way_down(p, &clear, r) {
+            p.centre = nearer;
+        }
+    }
+    p.land = Some(clear);
+    Ok(())
 }
 
 /// The most grid points [`deepest_point`] measures.
@@ -5338,7 +5359,7 @@ fn cut_worked<K: Regions>(
                         // in stock (a front cut short at a blended band's edge starts a stepover off
                         // the floor: .1 in straight down beside a clamp, 2026-12-24).
                         let floor = floor_beside(kernel, before, arcs_in, q, BESIDE_STEPOVERS * ae)?.unwrap_or(q);
-                        path.retract_and_land(floor, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                        let floor = come_down(kernel, &mut path, piece, &ran, (floor, q, z), BESIDE_STEPOVERS * ae, passes, &link_feeds)?;
                         if floor.dist(q) > TOL {
                             let way = [Seg2::Line { a: floor, b: q }];
                             let bites = bite.slowed(&way)?;
@@ -5352,7 +5373,7 @@ fn cut_worked<K: Regions>(
                         // to the pass, and across into it at the cutting feed. Ramped down along the
                         // pass, a round about the part was fed its whole way down outside the stock.
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
-                        path.retract_and_land(floor, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                        let floor = come_down(kernel, &mut path, piece, &ran, (floor, q, z), BESIDE_STEPOVERS * ae, passes, &link_feeds)?;
                         if floor.dist(q) > TOL {
                             let way = [Seg2::Line { a: floor, b: q }];
                             let bites = bite.slowed(&way)?;
@@ -5696,6 +5717,29 @@ pub fn clear_level_kept<K: Regions>(
     air: Option<&[Region2]>,
     kept: &Kept,
 ) -> Result<Cleared, ToolpathError> {
+    clear_level_landing(kernel, area, material, cutter, z, ae, feeds, entry, style, stop, progress, spread, (air, None), kept)
+}
+
+/// [`clear_level_kept`] with, beside the air, where in it the whole tool is clear when a wide shank or
+/// holder makes that less ([`Piece::land`]). Levels that share `kept` and have the same air have the
+/// same of that.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn clear_level_landing<K: Regions>(
+    kernel: &K,
+    area: Area<'_>,
+    material: Option<&[Region2]>,
+    cutter: Cutter,
+    z: f64,
+    ae: f64,
+    feeds: &Feeds,
+    entry: &Entry,
+    style: FrontStyle,
+    stop: Stop,
+    progress: &(dyn Fn(f64) + Sync),
+    spread: Option<Spread<'_>>,
+    (air, land): (Option<&[Region2]>, Option<&[Region2]>),
+    kept: &Kept,
+) -> Result<Cleared, ToolpathError> {
     let r = cutter.radius;
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
@@ -5767,6 +5811,11 @@ pub fn clear_level_kept<K: Regions>(
                 let mut plan = plan_centres(kernel, t.to_vec(), cutter, ae, ways, style, !feeds.both_ways, stop, &planning, spread, air)?;
                 slow_end(began, "clearing: planning the passes");
                 plan.asked_helix = helix;
+                if let Some(land) = land {
+                    for piece in &mut plan.pieces {
+                        land_in(kernel, piece, land, r, stop)?;
+                    }
+                }
                 (plan, if material.is_some() { Vec::new() } else { grow(kernel, t, r, stop)? })
             }
         };
@@ -5901,6 +5950,44 @@ fn pass_beside<K: Regions>(kernel: &K, ran: &[Seg2], within: &[Region2], q: Vec2
         }
     }
     Ok(None)
+}
+
+/// The tool down to `z` at `floor`, beside a pass that starts at `q`, or on a pass it has `ran` near it
+/// (then that place is given back). Fast where the way is known to be clear. With a wide shank or holder
+/// ([`Piece::land`]) that is only where all of it is clear, or where the tool has been at this depth
+/// before: it was no farther then from what still stands. Elsewhere it comes down at the plunge feed.
+#[allow(clippy::too_many_arguments)]
+fn come_down<K: Regions>(
+    kernel: &K,
+    path: &mut Path,
+    piece: &Piece,
+    ran: &[Seg2],
+    (floor, q, z): (Vec2, Vec2, f64),
+    reach: f64,
+    passes: &Passes,
+    links: &Feeds,
+) -> Result<Vec2, ToolpathError> {
+    let (at, fast) = match &piece.land {
+        None => (floor, true),
+        Some(_) if ran.iter().any(|s| s.distance_to(floor) <= TOL) => (floor, true),
+        Some(land) => {
+            let mut clear = false;
+            for region in land {
+                clear = clear || crate::place::place_of(kernel, region, floor)? != RegionPlace::Outside;
+            }
+            match pass_beside(kernel, ran, std::slice::from_ref(&piece.region), q, reach)? {
+                _ if clear => (floor, true),
+                Some(on) => (on, true),
+                None => (floor, false),
+            }
+        }
+    };
+    if fast {
+        path.retract_and_land(at, z, passes.retract_height, passes.clearance_height, links.cutting);
+    } else {
+        path.retract_and_enter(at, z, passes.retract_height, passes.clearance_height);
+    }
+    Ok(at)
 }
 
 pub(crate) fn descend_on_loop(

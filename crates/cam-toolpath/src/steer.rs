@@ -2472,6 +2472,8 @@ pub struct Laid {
     /// How much of the stock (sq mm) is left standing.
     left: f64,
     told: Told,
+    /// The ways down of `cut` at the plunge feed ([`Laid::wide`]).
+    gently: Vec<usize>,
 }
 
 /// One level cleared: the tool's centre stays in `area`, `material` is the stock at `z` (which may
@@ -3025,10 +3027,23 @@ fn cleared<K: Regions>(
         run.points.truncate(1);
         run.points.shrink_to_fit();
     }
-    Ok(Laid { cut, slowed, untyped, findings, uncut, left, told })
+    Ok(Laid { cut, slowed, untyped, findings, uncut, left, told, gently: Vec::new() })
 }
 
 impl Laid {
+    /// With a shank or holder wider than the flutes, clear of what stands only in `air`: a later way down
+    /// is fast there, or within the load `ae` of where the tool has been at this depth, and no other.
+    pub(crate) fn wide(mut self, air: &[Region2], ae: f64) -> Laid {
+        let air: Vec<Places<'_>> = air.iter().map(Places::new).collect();
+        let been = |i: usize, p: Vec2| self.cut.iter().take(i).any(|(_, segs)| segs.iter().any(|s| s.distance_to(p) <= ae));
+        let lands = |(i, (run, _)): (usize, &(Run, Vec<Seg2>))| {
+            let at = *run.points.first().filter(|_| run.link && run.lifted)?;
+            (air.iter().all(|a| a.around(at) == 0) && !been(i, at)).then_some(i)
+        };
+        self.gently = self.cut.iter().enumerate().filter_map(lands).collect();
+        self
+    }
+
     /// The moves at the height `z`, coming down into it as `entry` says.
     pub fn at(&self, z: f64, feeds: &Feeds, entry: &Entry) -> (Cleared, Told) {
         let findings = self.findings.iter().map(|f| Finding { at: [f.at[0], f.at[1], z], kind: f.kind.clone() }).collect();
@@ -3039,10 +3054,12 @@ impl Laid {
     fn moves_at(&self, z: f64, feeds: &Feeds, entry: &Entry, slowed: &[Vec<(f64, f64, f64)>]) -> Vec<Move> {
         let link = feeds.link_feed();
         let mut path = Path::new(*feeds);
-        for ((run, segs), slowed) in self.cut.iter().zip(slowed) {
+        for (i, ((run, segs), slowed)) in self.cut.iter().zip(slowed).enumerate() {
             if run.link {
                 let Some(&from) = run.points.first() else { continue };
-                if run.lifted {
+                if run.lifted && self.gently.contains(&i) {
+                    path.retract_and_enter(from, z, entry.retract_height, entry.clearance_height);
+                } else if run.lifted {
                     path.retract_and_land(from, z, entry.retract_height, entry.clearance_height, link);
                 }
                 path.tagged(MoveRole::Link, |p| p.segs_at_slowed(segs, z, slowed));

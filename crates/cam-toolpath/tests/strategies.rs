@@ -12973,7 +12973,7 @@ fn an_adaptive_on_what_is_left_cuts_little_air_under_a_wide_shank() {
                 tp.moves.windows(2).filter(|w| w[1].to[2] < -4.9 && w[0].to[2] > -4.9).map(|w| v(w[1].to[0], w[1].to[1])).collect();
             let off = |r: &Region2, p: Vec2| r.loops().flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
             for corner in &left {
-                let by = downs.iter().find(|p| left.iter().all(|r| off(corner, **p) <= off(r, **p))).unwrap();
+                let by = downs.iter().find(|p| left.iter().all(|r| off(corner, **p) <= off(r, **p) + 1e-3)).unwrap();
                 assert!(off(corner, *by) >= reach, "{reach}: down {} from what is left", off(corner, *by));
             }
             let deep = |w: &&[Move]| w[0].to[2] < -4.9 && w[1].to[2] < -4.9;
@@ -13082,6 +13082,76 @@ fn an_area_is_cut_round_a_body_of_outlines_that_are_all_but_alike() {
         assert!(tp.moves.iter().any(|m| m.kind != MoveKind::Rapid), "{:?}", tp.findings);
         for m in tp.moves.iter().filter(|m| m.to[2] < -1e-6) {
             assert!(v(m.to[0], m.to[1]).dist(v(31.0, 26.0)) > 8.5 + 5.0 - 0.05, "{:?}", m.to);
+        }
+    }
+}
+
+/// A shank or holder far wider than the flutes comes down clear of what stands, or on a ramp as with no
+/// open place; and later at that depth fast only where it is clear or the tool has been.
+#[test]
+fn a_wide_shank_comes_down_clear_of_every_shape_left() {
+    let bar = |x0: f64, x1: f64| region(rect(x0, 0.0, x1, 60.0), vec![]);
+    let block = |x0: f64, y0: f64| region(rect(x0, y0, x0 + 6.0, y0 + 15.0), vec![]);
+    let corner = poly(&[(0.0, 14.0), (40.0, 14.0), (40.0, 60.0), (34.0, 60.0), (34.0, 20.0), (0.0, 20.0)]);
+    let ring = region(rect(80.0, 5.0, 126.0, 55.0), vec![rect(92.0, 20.0, 114.0, 40.0)]);
+    let cases: Vec<(&str, f64, Vec<Region2>)> = vec![
+        ("two bars", 100.0, vec![bar(60.0, 66.0), bar(84.0, 90.0)]),
+        ("a bar by the wall", 90.0, vec![bar(60.0, 66.0), bar(84.0, 90.0)]),
+        ("bars a tool apart", 100.0, vec![bar(50.0, 56.0), bar(66.0, 72.0)]),
+        ("a corner and a ring", 130.0, vec![region(rect(0.0, 0.0, 6.5, 6.5), vec![]), ring]),
+        ("an L", 60.0, vec![region(corner, vec![])]),
+        ("four blocks", 120.0, vec![block(50.0, 10.0), block(66.0, 10.0), block(50.0, 35.0), block(66.0, 35.0)]),
+    ];
+    for (what, wide, left) in cases {
+        let stock = Before(left.clone(), -5.0, 0.0);
+        let geo = Geometry { regions: vec![region(rect(0.0, 0.0, wide, 60.0), vec![])], top: Some(0.0), ..Default::default() };
+        let off = |p: Vec2| {
+            let from = |r: &Region2| match K.region_place(r, p).unwrap() {
+                RegionPlace::Outside => r.loops().flat_map(|l| l.segs.iter()).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min),
+                _ => 0.0,
+            };
+            left.iter().map(from).fold(f64::INFINITY, f64::min)
+        };
+        for (new_passes, reach) in [(false, 5.5), (false, 12.0), (true, 5.5), (true, 12.0)] {
+            let t = Tool { diameter: 6.0, shaft_diameter: 2.0 * reach, flute_length: 2.0, ..tool() };
+            let passes = Passes { ramp_angle: Some(2f64.to_radians()), ..passes(0.0, -5.0, 5.0, 4.0) };
+            let s = Strategy::Adaptive2d {
+                faces: vec![],
+                passes,
+                optimal_load: 1.0,
+                from_outside: false,
+                heavy_bite: Default::default(),
+                rest: true,
+                new_passes,
+            };
+            let made = generate_with(&K, &setup(), &op(s), &t, &geo, Some(&stock), None, Stop::NEVER).unwrap();
+            let at = |m: &Move| v(m.to[0], m.to[1]);
+            let mut been: Vec<Seg2> = Vec::new();
+            let mut downs = 0;
+            for w in made.moves.windows(2) {
+                let (a, b) = (at(&w[0]), at(&w[1]));
+                let (from, to) = (w[0].to[2], w[1].to[2]);
+                if to < -4.99 && from > -4.99 && a.dist(b) < 1e-6 {
+                    let clear = off(b) >= reach - 1e-6;
+                    assert!(clear || downs > 0, "{what}, new {new_passes}, {reach}: first down {} off at {b:?}", off(b));
+                    let was = been.iter().any(|s| s.distance_to(b) <= 1.0);
+                    // A fast way down stops a little over the floor and goes on at the plunge feed.
+                    let slow = from > -0.01 && w[1].kind != MoveKind::Rapid && w[1].feed <= feeds().plunge + 1e-9;
+                    assert!(clear || was || slow, "{what}, new {new_passes}, {reach}: fast down {} off at {b:?}", off(b));
+                }
+                downs += usize::from(to < -4.99 && from > -4.99);
+                if to < -4.99 && from < -4.99 {
+                    been.push(match &w[1].kind {
+                        MoveKind::Arc { center, ccw, .. } => {
+                            let c = v(center[0], center[1]);
+                            let (radius, start) = (c.dist(a), (a - c).angle());
+                            let sweep = move_length(w[0].to, &w[1]) / radius;
+                            Seg2::Arc { center: c, radius, start, sweep: if *ccw { sweep } else { -sweep } }
+                        }
+                        _ => Seg2::Line { a, b },
+                    });
+                }
+            }
         }
     }
 }

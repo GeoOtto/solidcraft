@@ -166,11 +166,18 @@ pub(crate) fn adaptive_levels<K: Regions>(
         let material = section.as_deref().or(stock.map(|st| st.outline));
         let air = air.as_deref().filter(|a| !a.is_empty());
         let none = |_: f64| {};
-        let level = match steered.as_mut().map(|s| s.level(kernel, &area, material, cutter, z, ae, feeds, &entry, stop, air)).transpose()? {
+        let level = match steered
+            .as_mut()
+            .map(|s| s.level(kernel, &area, material, cutter, z, ae, feeds, &entry, stop, (air, cut_in.is_some())))
+            .transpose()?
+        {
             Some(Some(level)) => Ok(level),
             _ => {
-                let way_in = cut_in.map(|w| meet(kernel, &w, &area)).transpose()?;
-                adaptive::clear_level_air(
+                let way_in = match (cut_in, air) {
+                    (Some(w), Some(open)) => Some(opening(kernel, meet(kernel, &w, &area)?, open, r)?).filter(|w| !w.is_empty()),
+                    _ => None,
+                };
+                adaptive::clear_level_landing(
                     kernel,
                     Area::ToolCentre(&area),
                     material,
@@ -183,8 +190,10 @@ pub(crate) fn adaptive_levels<K: Regions>(
                     stop,
                     &none,
                     adaptive::spreader(),
-                    way_in.as_deref().filter(|w| !w.is_empty()).or(air),
+                    (way_in.as_deref().or(air), way_in.is_some().then_some(air).flatten()),
+                    &adaptive::Kept::default(),
                 )
+                .map(|c| (c.moves, c.findings))
             }
         };
         match level {
@@ -213,8 +222,8 @@ struct Round {
     /// The part of it where the whole tool is clear of all that stands.
     open: Vec<Region2>,
     /// The part where only the flutes are clear of what the level cuts, when a wide shank or holder
-    /// makes that more: widest where it is open, so that is where the tool comes down
-    /// ([`adaptive::clear_level_air`]).
+    /// makes that more. Every piece of it has an open place to come down in
+    /// ([`adaptive::clear_level_landing`]).
     way_in: Option<Vec<Region2>>,
 }
 
@@ -253,9 +262,13 @@ fn open_round<K: Regions>(
         if ways.is_empty() {
             return Ok(None);
         }
-        let round = combine(kernel, &beside, &ways, BoolOp::Union)?;
+        // A strip with no open place in it is no way in: its piece is ramped into as it always was.
+        let round = opening(kernel, combine(kernel, &beside, &ways, BoolOp::Union)?, &open, r)?;
         let cutting = grown(kernel, section, r + TOL_LINK)?;
-        let way_in = combine(kernel, &round, &cutting, BoolOp::Cut)?;
+        let way_in = opening(kernel, combine(kernel, &round, &cutting, BoolOp::Cut)?, &open, r)?;
+        if way_in.is_empty() {
+            return Ok(None);
+        }
         Ok(Some(Round { area: combine(kernel, &touching, &round, BoolOp::Union)?, open, way_in: Some(way_in) }))
     };
     match made() {
@@ -265,11 +278,26 @@ fn open_round<K: Regions>(
     }
 }
 
+/// Those of `pieces` with room in them for the tool, of radius `r`, to come down in `open`.
+fn opening<K: Regions>(kernel: &K, pieces: Vec<Region2>, open: &[Region2], r: f64) -> Result<Vec<Region2>, ToolpathError> {
+    let mut opening = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        let room: f64 = meet(kernel, open, std::slice::from_ref(&piece))?.iter().map(Region2::area).sum();
+        if room > adaptive::AIR_MIN_AREA * r * r {
+            opening.push(piece);
+        }
+    }
+    Ok(opening)
+}
+
 /// How many places a way in to one piece is looked for at ([`ways_in`]).
 const WAYS_TRIED: usize = 6;
 
 /// One straight way from `open` to each of `pieces`, inside `near`: the shortest there is room for, half
 /// the tool wide, with a round place of radius `place` at its open end. A piece with none is left out.
+/// A way may run through another piece's stock: `near` is where the level runs its tool, so that stock
+/// is cut at this depth all the same, a pass at a time from the open side, and the way in is only what
+/// lies clear of it.
 fn ways_in<K: Regions>(
     kernel: &K,
     pieces: &[Region2],
@@ -339,7 +367,8 @@ struct Steered {
 type LaidFor = (Vec<Region2>, Option<Vec<Region2>>, Option<Vec<Region2>>);
 
 impl Steered {
-    /// The level `z`, or `None` where today's passes are to cut it.
+    /// The level `z`, or `None` where today's passes are to cut it. `wide` where a shank or holder makes
+    /// `air` less than the flutes would ([`crate::steer::Laid::wide`]).
     #[allow(clippy::too_many_arguments)]
     fn level<K: Regions>(
         &mut self,
@@ -352,7 +381,7 @@ impl Steered {
         feeds: &Feeds,
         entry: &Entry,
         stop: Stop,
-        air: Option<&[Region2]>,
+        (air, wide): (Option<&[Region2]>, bool),
     ) -> Result<Option<(Vec<Move>, Vec<Finding>)>, ToolpathError> {
         let alike = self.laid.as_ref().is_some_and(|((a, m, b), _)| a == area && m.as_deref() == material && b.as_deref() == air);
         if !alike {
@@ -362,7 +391,8 @@ impl Steered {
                 None => adaptive::grow(kernel, area, cutter.radius, stop)?,
             };
             let stands = material.unwrap_or(&everywhere);
-            let laid = crate::steer::laid(kernel, area, stands, cutter, ae, feeds, entry, stop, air.unwrap_or(&[]), &|_| {});
+            let laid = crate::steer::laid(kernel, area, stands, cutter, ae, feeds, entry, stop, air.unwrap_or(&[]), &|_| {})
+                .map(|l| if wide { l.wide(air.unwrap_or(&[]), ae) } else { l });
             self.laid = match laid {
                 Ok(laid) => Some(((area.to_vec(), material.map(<[Region2]>::to_vec), air.map(<[Region2]>::to_vec)), laid)),
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
