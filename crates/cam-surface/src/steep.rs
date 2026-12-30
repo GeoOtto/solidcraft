@@ -2609,6 +2609,8 @@ impl Roll {
     /// on the far side), it cuts the face. Left out, the last pass on the face stands further than
     /// that from the edge, and a ridge stays along it. A face the tool falls to, as past the foot of
     /// the wall under the edge, is none of that edge's: the passes on it reach the wall themselves.
+    /// Nor is the edge itself a face, touched there with the tool over it by less than tells the two
+    /// apart: the pass over the face is then as near the edge as this one is to it.
     fn finishes_edge(
         &self,
         part: &dyn Surface,
@@ -2626,11 +2628,14 @@ impl Roll {
         if !(l > 0.0 && r > 0.0) || (to[0] * run[0] + to[1] * run[1]).abs() > ALONG_EDGE * l * r {
             return Ok(false);
         }
+        // As far as the touch may stand from where it is.
+        let slack = (2.0 * self.corner * self.touch_tol).sqrt();
         for way in [beside, -beside] {
             let at = [tip[0] + way * to[0] / l, tip[1] + way * to[1] / l];
             let t = part.drop_touching(stack, at[0], at[1], self.touch_tol, stop)?;
             if let Some(z) = t.drop.z
                 && tip[2] - z <= beside
+                && t.at.is_some_and(|p| (p[0] - q[0]).det_hypot(p[1] - q[1]) > slack)
                 && self.meets([at[0], at[1], z], &t).is_some_and(|m| !m.edge)
             {
                 return Ok(true);
