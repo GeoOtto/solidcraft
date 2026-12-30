@@ -127,6 +127,8 @@ struct Preparing {
 
 struct Cutting {
     at: f64,
+    /// The stock on screen, on a finer grid ([`sharpen`]).
+    finer: bool,
     stop: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     worker: crate::starting::Worker<Result<ShownStock, String>>,
@@ -161,6 +163,8 @@ struct State {
     cutting: Option<Cutting>,
     /// The time whose stock could not be made, and why; the stock drawn is then an earlier one's.
     stuck: Option<(f64, String)>,
+    /// The time the stock was last asked for on a finer grid.
+    sharpened: Option<f64>,
     /// When the last stock was asked for.
     asked: f64,
     /// What Simulate found; none until it has looked. Kept when the playback closes.
@@ -527,6 +531,8 @@ fn poll(st: &mut State) {
         if let Some(answer) = answer
             && let Some(c) = st.cutting.take()
             && !c.stop.load(Ordering::Relaxed)
+            // One with too much detail to draw that fine leaves the one on screen.
+            && !(c.finer && answer.is_err())
         {
             stock_in(st, c.at, answer);
         }
@@ -556,6 +562,8 @@ fn tried(st: &State) -> bool {
 /// time and no more often than [`STOCK_EVERY`] while playing.
 fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
     let Some((_, player)) = st.player.clone() else { return };
+    #[cfg(not(target_arch = "wasm32"))]
+    sharpen(ctx, st, &player, now);
     if st.cutting.is_some() || tried(st) {
         return;
     }
@@ -568,7 +576,7 @@ fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
     {
         let f = flag.clone();
         match crate::starting::Worker::spawn("cam-playback-stock", ctx.clone(), move || player.stock(at, &f)) {
-            Ok(worker) => st.cutting = Some(Cutting { at, stop: flag, worker }),
+            Ok(worker) => st.cutting = Some(Cutting { at, finer: false, stop: flag, worker }),
             Err(e) => stock_in(st, at, Err(e.to_string())),
         }
     }
@@ -577,6 +585,40 @@ fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
         let _ = ctx;
         let answer = player.stock(at, &flag);
         stock_in(st, at, answer);
+    }
+}
+
+/// How long a playback stands still before its stock is worked out finer, seconds.
+#[cfg(not(target_arch = "wasm32"))]
+const REST_SECONDS: f64 = 0.5;
+
+/// Works the stock on screen out again on the finer grid it asks for ([`ShownStock::finer`]) once
+/// the playback stands still, and gives that up as soon as it goes on: a finer one takes too long
+/// to come many times a second (George, 2026-12-30: "the level of detail on the in-process stock
+/// here is not fine enough").
+#[cfg(not(target_arch = "wasm32"))]
+fn sharpen(ctx: &egui::Context, st: &mut State, player: &Arc<Player>, now: f64) {
+    let at = st.at;
+    if st.cutting.as_ref().is_some_and(|c| c.finer && (st.playing || c.at != at)) {
+        st.cutting.take().iter().for_each(|c| c.stop.store(true, Ordering::Relaxed));
+        st.sharpened = None;
+    }
+    if st.playing || st.cutting.is_some() || st.preparing.is_some() || st.sharpened == Some(at) {
+        return;
+    }
+    let Some(cell) = st.stock.as_ref().filter(|(t, _)| *t == at).and_then(|(_, s)| s.finer) else { return };
+    if now - st.asked < REST_SECONDS {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(REST_SECONDS));
+        return;
+    }
+    st.sharpened = Some(at);
+    if !cfg!(test) && solidcraft_engine::cmd::manufacture_memory::low() {
+        return;
+    }
+    let (flag, player) = (Arc::new(AtomicBool::new(false)), player.clone());
+    let f = flag.clone();
+    if let Ok(worker) = crate::starting::Worker::spawn("cam-playback-stock", ctx.clone(), move || player.finer_stock(at, cell, &f)) {
+        st.cutting = Some(Cutting { at, finer: true, stop: flag, worker });
     }
 }
 

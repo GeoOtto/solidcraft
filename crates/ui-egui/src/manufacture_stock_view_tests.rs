@@ -22,6 +22,7 @@ fn cube() -> ShownStock {
         struck: Arc::default(),
         edges: Vec::new().into(),
         cell: 0.5,
+        finer: None,
         notes: Vec::new(),
     }
 }
@@ -170,7 +171,7 @@ fn the_setup_forms_stock_is_drawn_in_the_in_process_stocks_color() {
 #[test]
 fn the_last_stock_stays_until_the_picked_toolpaths_own_is_there() {
     let key = |op: &str| (1, 1, op.to_string(), 1);
-    let done = Done { key: key("op-1"), from: StockToolpaths::default(), answer: Ok(Arc::new(cube())) };
+    let done = Done::new(key("op-1"), StockToolpaths::default(), Ok(Arc::new(cube())));
     let mut st = State { done: Some(done), settling: Some((key("op-2"), 0.0)), earlier: Some((key("op-1"), true)), ..State::default() };
     assert!(st.until_ready("op-2").is_some());
     assert!(st.until_ready("op-3").is_none());

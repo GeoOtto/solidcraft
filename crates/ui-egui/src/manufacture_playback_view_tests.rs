@@ -127,6 +127,7 @@ fn a_stock_that_cannot_be_drawn_says_why_and_is_not_asked_for_again() {
         struck: Arc::from([]),
         edges: Arc::from([]),
         cell: 0.5,
+        finer: None,
         notes: Vec::new(),
     };
     stock_in(&mut st, 4.0, Ok(stock));

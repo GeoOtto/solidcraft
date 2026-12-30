@@ -1,6 +1,6 @@
 //! The in-process stock after an operation, for the view to draw (George, 2026-12-05: "I'm not
 //! seeing in process stock"; again 2026-12-07). The setups the stock comes from are cut in order
-//! (cam-sim `process::run`) with the operations' toolpaths, made or taken from the session's,
+//! (cam-sim `process::run_ends`) with the operations' toolpaths, made or taken from the session's,
 //! and the material left after the picked operation becomes a shaded mesh in design coordinates,
 //! with lines at the material's own edges (cam-sim `picture`).
 //!
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_sim::process::{self, InProcessStock, OperationRun, ProcessOptions, SetupRun};
-use solidcraft_cam_sim::{Obstacle, SimError, StockPicture};
+use solidcraft_cam_sim::{DexelStock, Obstacle, SimError, StockPicture};
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath};
 use solidcraft_kernel::Body;
@@ -24,7 +24,36 @@ use super::manufacture_toolpath::{Frame, current_made, current_toolpath_in, is_p
 use crate::Session;
 
 /// The most triangles drawn for a stock; a finer stock is worked out again on a coarser grid.
-pub const MAX_SHOWN_TRIANGLES: usize = 300_000;
+pub const MAX_SHOWN_TRIANGLES: usize = 600_000;
+
+/// About the most columns a stock is drawn finer on: twelve times the grid it is first shown on, so
+/// that holes and the ends of cuts on a big plate come out clean (George, 2026-12-30: "the level of
+/// detail on the in-process stock here is not fine enough").
+const FINE_COLUMNS: f64 = 3.0e6;
+
+/// The finest such a grid gets, mm (about .008 in).
+const FINEST: f64 = 0.2;
+
+/// A grid not this much finer than the one drawn isn't worth working the stock out again.
+const WORTH_IT: f64 = 0.75;
+
+/// The grid `stock`, drawn with `triangles` triangles in all its vises, can be drawn finer on, mm:
+/// `None` when it is about as fine as it gets, or a plain block. Surfaces cut in 3D take triangles
+/// by the square of it, flats and holes fewer, so what is drawn there stays under
+/// [`MAX_SHOWN_TRIANGLES`]. Goes by counts alone, never by the clock: every computer draws the same.
+pub(crate) fn finer_cell(stock: &DexelStock, triangles: usize) -> Option<f64> {
+    const BLOCK: usize = 12;
+    let (nx, ny) = stock.dims();
+    let share = ((nx * ny) as f64 / FINE_COLUMNS).max(triangles as f64 / (0.85 * MAX_SHOWN_TRIANGLES as f64)).sqrt();
+    let cell = (stock.cell() * share).max(FINEST);
+    (triangles > BLOCK && cell < WORTH_IT * stock.cell()).then_some(cell)
+}
+
+/// Runs `work` on half the cores: a finer picture of what is on screen already must not slow the
+/// view down.
+pub(crate) fn in_the_background<R>(work: impl FnOnce() -> R) -> R {
+    solidcraft_cam_par::with_threads(solidcraft_cam_par::threads() / 2, work)
+}
 
 /// The stock after one operation, ready to draw.
 #[derive(Clone, Debug, Default)]
@@ -44,6 +73,9 @@ pub struct ShownStock {
     pub edges: Arc<[[[f64; 3]; 2]]>,
     /// The simulation's grid, mm: walls are within about this of where they are.
     pub cell: f64,
+    /// The finer grid it can be worked out on, mm, once this one is on screen; `None` when it is as
+    /// fine as it is drawn.
+    pub finer: Option<f64>,
     /// What it could not show, in words: an earlier operation with no toolpath, one the
     /// simulation could not follow. The stock then shows more material than there is.
     pub notes: Vec<String>,
@@ -196,6 +228,20 @@ impl StockViewJob {
     /// # Errors
     /// Stopped ([`STOPPED`]), a stock that cannot be made, or one with no material left.
     pub fn run(self, stop: &AtomicBool) -> Result<ShownStock, String> {
+        self.on(None, stop)
+    }
+
+    /// The same stock on the finer grid its first picture asks for ([`ShownStock::finer`]).
+    ///
+    /// # Errors
+    /// As [`StockViewJob::run`], and a stock with too much detail to draw that fine: the first
+    /// picture stays.
+    pub fn run_finer(self, cell: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
+        in_the_background(|| self.on(Some(cell), stop))
+    }
+
+    /// The stock on cam-sim's own grid, coarser if that has too much detail to draw, or on `finer`.
+    fn on(&self, finer: Option<f64>, stop: &AtomicBool) -> Result<ShownStock, String> {
         let cancel = || stop.load(Ordering::Relaxed);
         let s = &self.session;
         let st = s.world_state().map_err(|e| e.to_string())?;
@@ -213,12 +259,12 @@ impl StockViewJob {
         }
         let (runs, bodies) = (gathered.runs(), gathered.bodies());
         let setup = mfg.setups.get(at).ok_or("the setup is not in the program")?;
-        let last = setup.operations.get(upto).map_or("", |o| o.id.as_str());
-        let mut cell = None;
+        let mut cell = finer;
         // A stock too fine to draw is worked out again on a grid twice as coarse, twice at most.
-        for _ in 0..3 {
+        for _ in 0..if finer.is_some() { 1 } else { 3 } {
             let options = ProcessOptions { cell, ..ProcessOptions::default() };
-            let done = process::run(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())?;
+            // The run ends with the operation asked for, so its stock is the last setup's end.
+            let done = process::run_ends(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())?;
             if !done.complete || cancel() {
                 return Err(STOPPED.into());
             }
@@ -226,7 +272,7 @@ impl StockViewJob {
             these.extend(run_notes(mfg, &done));
             // The picked operation itself may have been left out (no toolpath yet): the stock is
             // then the one after the last operation before it that cut, or the uncut stock.
-            let stock = done.after(&setup.id, last).or_else(|| done.after_setup(&setup.id)).ok_or_else(|| {
+            let stock = done.after_setup(&setup.id).ok_or_else(|| {
                 let why = done.not_run.iter().find(|n| n.setup == setup.id).map_or("", |n| n.why.as_str());
                 if why.is_empty() {
                     "this setup's in-process stock could not be worked out".to_string()
@@ -237,7 +283,11 @@ impl StockViewJob {
             let used = stock.dexels.cell();
             // Drawn with the dovetail's undercut; the stock the run worked with is untouched.
             match drawn(gathered.tenon(), stock).picture(MAX_SHOWN_TRIANGLES) {
-                Ok(picture) => return Ok(in_every_vise(s, at, shown(&self.operation, picture, used, these))),
+                Ok(picture) => {
+                    let shown = in_every_vise(s, at, shown(&self.operation, picture, used, these));
+                    let finer = if finer.is_none() { finer_cell(&stock.dexels, shown.triangles.len()) } else { None };
+                    return Ok(ShownStock { finer, ..shown });
+                }
                 Err(SimError::TooMuchWork(_)) => cell = Some(used * 2.0),
                 Err(e) => return Err(e.to_string()),
             }
@@ -300,7 +350,7 @@ fn in_every_vise(s: &Session, si: usize, one: ShownStock) -> ShownStock {
 /// it could not follow (left out, so their cuts are not in the stock), and setups whose stock could
 /// not be made. Nothing a run leaves out may pass without a word (George's go-through rule: the
 /// stock is still shown, and the programmer is told what it lacks).
-pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<String> {
+pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessEnds) -> Vec<String> {
     let op_name = |id: &str| mfg.find_operation(id).map_or(id.to_string(), |(a, b)| mfg.setups[a].operations[b].name.clone());
     let mut out = Vec::new();
     for n in &done.not_run {
@@ -490,6 +540,7 @@ pub(crate) fn shown(operation: &str, p: StockPicture, cell: f64, notes: Vec<Stri
         struck: Arc::default(),
         edges: p.lines.into(),
         cell,
+        finer: None,
         notes,
     }
 }

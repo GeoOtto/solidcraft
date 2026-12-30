@@ -103,7 +103,9 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
                 if made_up {
                     drawn_so.push(tr!("ui.cam.playback_machine_made_up").to_string());
                 }
-                if let Some(mm) = player.drawn_coarser() {
+                // Not once it stands still and is drawn finer.
+                let finer = |mm: f64| st.stock.as_ref().is_some_and(|(_, s)| s.cell < mm);
+                if let Some(mm) = player.drawn_coarser().filter(|mm| !finer(*mm)) {
                     let size = crate::length_input::shown(&app.session.doc, mm);
                     drawn_so.push(tr!("ui.cam.playback_stock_coarse", size = &size).to_string());
                 }

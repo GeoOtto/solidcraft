@@ -4,7 +4,7 @@ use serde_json::json;
 use solidcraft_kernel::FaceSurface;
 
 use super::{STOPPED, begin_stock_view, stock_toolpaths};
-use crate::cmd::manufacture_toolpath::tests::{add_op, face_named, floor_face, front_bottom_edge, passes, plate, probe_tool, run};
+use crate::cmd::manufacture_toolpath::tests::{add_op, face_named, floor_face, front_bottom_edge, hole_face, passes, plate, probe_tool, run};
 
 fn bounds(p: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
     let mut lo = [f64::INFINITY; 3];
@@ -263,17 +263,17 @@ fn a_bad_arc_mid_toolpath_and_a_setup_that_could_not_run_are_named_in_the_notes(
     let su = mfg.setup(&setup).unwrap();
     let tool = mfg.tool(&su.operations[0].tool).unwrap();
     let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
-    let done = process::run(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &bad, tool }] }], &[], &opts, &|| false).unwrap();
+    let done = process::run_ends(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &bad, tool }] }], &[], &opts, &|| false).unwrap();
     let notes = super::run_notes(mfg, &done);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains(&format!("move {} could not be followed and is not cut", k + 1)) && notes[0].contains("arc"), "{notes:?}");
     // The good toolpath leaves nothing to say.
-    let done = process::run(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &made, tool }] }], &[], &opts, &|| false).unwrap();
+    let done = process::run_ends(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &made, tool }] }], &[], &opts, &|| false).unwrap();
     assert!(super::run_notes(mfg, &done).is_empty());
     // A setup whose stock body is not given is named, and the run goes on.
     let mut gone = su.clone();
     gone.stock = Stock::Body { body: "Gone".into(), also: Vec::new(), tenon: None };
-    let done = process::run(&[SetupRun { setup: &gone, operations: vec![] }], &[], &opts, &|| false).unwrap();
+    let done = process::run_ends(&[SetupRun { setup: &gone, operations: vec![] }], &[], &opts, &|| false).unwrap();
     let notes = super::run_notes(mfg, &done);
     assert!(notes.len() == 1 && notes[0].contains("could not be simulated") && notes[0].contains(&su.name), "{notes:?}");
 }
@@ -451,4 +451,59 @@ fn a_probe_or_a_manual_line_out_of_date_leaves_the_stock_up() {
     run(&mut s, "cam.operation.move", json!({"operation": line, "before": probe}));
     let now = stock_toolpaths(&s, &face);
     assert!(!now.missing && now.still_holds(&before) && now.key == before.key);
+}
+
+/// George, 2026-12-30: "the level of detail on the in-process stock here is not fine enough", and
+/// "It's also showing holes weird on big parts". A big plate is shown first on the grid it always
+/// had, then on one three times as fine, its hole within that grid of round; so is a playback
+/// standing still.
+#[test]
+fn a_big_plates_stock_is_drawn_again_much_finer() {
+    use solidcraft_doc::manufacture::model::Stock;
+
+    let (mut s, setup) = plate();
+    let hole = hole_face(&s);
+    let (lo, hi) = ([-400.0, -300.0, 0.0], [500.0, 400.0, 21.0]);
+    let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    mfg.setup_mut(&setup).unwrap().stock = Stock::Box { min: lo, max: hi, tenon: None };
+    let go = AtomicBool::new(false);
+    let block = begin_stock_view(&s, &setup).unwrap().run(&go).unwrap();
+    assert_eq!(block.finer, None, "a plain block has nothing to sharpen");
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "peck", "peck": 2.0}}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    // How far the wall of the 10 mm hole at (45, 20) is drawn from where it is, half way down it.
+    let off = |shown: &super::ShownStock| {
+        let wall = shown.positions.iter().map(|p| (p[0] - 45.0).hypot(p[1] - 20.0)).filter(|r| *r < 50.0);
+        wall.map(|r| (r - 5.0).abs()).fold(0.0, f64::max)
+    };
+    let first = begin_stock_view(&s, &op).unwrap().run(&go).unwrap();
+    let cell = first.finer.expect("a big plate is worth it");
+    assert!(cell < first.cell / 3.0, "{cell} {}", first.cell);
+    let sharp = begin_stock_view(&s, &op).unwrap().run_finer(cell, &go).unwrap();
+    assert!(sharp.finer.is_none() && sharp.cell == cell && sharp.notes == first.notes);
+    assert!(off(&sharp) < cell && off(&sharp) < off(&first) / 2.0, "{} {}", off(&sharp), off(&first));
+
+    let player = crate::cmd::manufacture_playback::begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    let end = player.stock(player.duration(), &go).unwrap();
+    assert_eq!(end.finer, Some(cell), "the grid the still stock gets");
+    let still = player.finer_stock(player.duration(), cell, &go).unwrap();
+    assert!(still.finer.is_none() && still.cell == cell && off(&still) < cell, "{} {}", still.cell, off(&still));
+    // Before it has moved nothing is cut, on the grid read for the end.
+    let start = player.finer_stock(0.0, cell, &go).unwrap();
+    assert_eq!(start.triangles.len(), block.triangles.len());
+    let stopped = player.finer_stock(player.duration(), cell, &AtomicBool::new(true));
+    assert_eq!(stopped.unwrap_err(), STOPPED);
+}
+
+/// Finer only where it is much finer, and never past what is drawn.
+#[test]
+fn a_finer_grid_keeps_to_what_can_be_drawn() {
+    let coarse = solidcraft_cam_sim::DexelStock::boxed([0.0, 0.0, 0.0], [900.0, 700.0, 20.0], 1.6).unwrap();
+    let cell = super::finer_cell(&coarse, 5_000).unwrap();
+    assert!((cell - (900.0_f64 * 700.0 / super::FINE_COLUMNS).sqrt()).abs() < 0.01, "{cell}");
+    let busy = super::finer_cell(&coarse, 200_000).unwrap();
+    assert!(busy > cell && 200_000.0 * (1.6 / busy).powi(2) < super::MAX_SHOWN_TRIANGLES as f64, "{busy}");
+    assert_eq!(super::finer_cell(&coarse, super::MAX_SHOWN_TRIANGLES), None);
+    let small = solidcraft_cam_sim::DexelStock::boxed([0.0, 0.0, 0.0], [60.0, 40.0, 20.0], 0.2).unwrap();
+    assert_eq!(super::finer_cell(&small, 5_000), None);
 }

@@ -9,20 +9,24 @@
 //! the [`Player`] and asking it for a stock are slow, so the window does both on a thread of
 //! its own; the pose and the tool's outline are cheap.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 pub use solidcraft_cam_sim::machine::{MachineAt, PlacedBody};
 use solidcraft_cam_sim::machine::{machine_at, nominal_offset, tool_lengths};
+use solidcraft_cam_sim::playback::PlayedStock;
 use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
-use solidcraft_cam_sim::{Cutter, Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
+use solidcraft_cam_sim::{Cutter, DexelStock, Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
 use solidcraft_doc::manufacture::model::{BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, TableTop, Tool, Toolpath, Vec3};
 use solidcraft_math::Rigid3;
 
 use super::manufacture_play_program::{PlayedText, ProgramLine, ProgramRuns};
 use super::manufacture_runs::{Runs, post_visit};
-use super::manufacture_stock_view::{DrawnTenon, STOPPED, ShownStock, Toolpaths, drawn, gather, joined, moved_stock, shown};
+use super::manufacture_stock_view::{
+    DrawnTenon, MAX_SHOWN_TRIANGLES, STOPPED, ShownStock, Toolpaths, drawn, finer_cell, gather, in_the_background, joined, moved_stock, shown,
+};
 use super::manufacture_toolpath::{Frame, ShownRole, piece_role};
 use crate::Session;
 
@@ -228,6 +232,7 @@ impl PlaybackJob {
             roles,
             program,
             thin: AtomicUsize::new(1),
+            fine: Mutex::default(),
         })
     }
 
@@ -466,6 +471,9 @@ pub struct Player {
     /// How many of the playback's cells one of the drawn stock takes, once a moment had too much
     /// detail: the moments after it are drawn alike.
     thin: AtomicUsize,
+    /// The setup on the finer grid a moment at rest was last drawn on ([`Player::finer_stock`]), its
+    /// grid as asked for.
+    fine: Mutex<Option<(f64, Arc<Playback>)>>,
 }
 
 /// The most cells of the playback one of the drawn stock takes.
@@ -706,8 +714,40 @@ impl Player {
     /// # Errors
     /// Stopped ([`STOPPED`]), or a stock that at this moment has too much detail to draw.
     pub fn stock(&self, t: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
+        self.in_every_vise(t, stop, |operation, t| self.one_stock(operation, t, stop))
+    }
+
+    /// The stock at `t` on the finer grid [`Player::stock`]'s asks for ([`ShownStock::finer`]), for a
+    /// playback standing still: it is cut from its start, without the copies that keep the playing
+    /// quick. Slow, and on half the cores: the coarser one is on screen meanwhile.
+    ///
+    /// # Errors
+    /// As [`Player::stock`]; with too much detail to draw that fine, the coarser one stays.
+    pub fn finer_stock(&self, t: f64, cell: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
+        in_the_background(|| {
+            // One read for about this grid does: a moment's own differs with what is cut by then.
+            let kept = self.fine.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let fine = match kept.filter(|(c, _)| (0.8..=1.25).contains(&(cell / c))) {
+                Some((_, fine)) => fine,
+                None => {
+                    let read = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), self.program.as_deref(), stop)?.0;
+                    let read = Arc::new(read);
+                    *self.fine.lock().unwrap_or_else(PoisonError::into_inner) = Some((cell, read.clone()));
+                    read
+                }
+            };
+            self.in_every_vise(t, stop, |operation, t| {
+                let Some(played) = fine.played_stock(t, &|| stop.load(Ordering::Relaxed)) else { return Err(STOPPED.into()) };
+                let one = self.picture(operation, &played, 1, MAX_SHOWN_TRIANGLES / self.vises()).map_err(|e| e.to_string())?;
+                Ok(ShownStock { finer: None, ..one })
+            })
+        })
+    }
+
+    /// The stock at `t` in every vise the setup is cut in, `cut` for each program's own time.
+    fn in_every_vise(&self, t: f64, stop: &AtomicBool, cut_to: impl Fn(&str, f64) -> Result<ShownStock, String>) -> Result<ShownStock, String> {
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
-        let Some(c) = &self.copies else { return self.one_stock(&operation, t, stop) };
+        let Some(c) = &self.copies else { return cut_to(&operation, t) };
         // Each copy as far as the program has cut it at `t`: the holding vise's stock at that
         // point of its own program, moved into the copy's vise. Copies as far along share one cut.
         let progress = c.progress(t);
@@ -716,7 +756,7 @@ impl Player {
         for (r, run) in c.runs.iter().enumerate() {
             let at = progress.get(r).copied().unwrap_or(0.0);
             if !cut.iter().any(|(p, _)| *p == at) {
-                cut.push((at, self.one_stock(&operation, at, stop)?));
+                cut.push((at, cut_to(&operation, at)?));
             }
             let Some((_, one)) = cut.iter().find(|(p, _)| *p == at) else { continue };
             let moved = moved_stock(one, &c.wcs, &run.wcs);
@@ -733,14 +773,10 @@ impl Player {
         let cancel = || stop.load(Ordering::Relaxed);
         let playback = self.playback();
         let Some(played) = playback.played_stock(t, &cancel) else { return Err(STOPPED.into()) };
-        let stock = played.stock;
-        // Half cut, a stock can have more faces than at its end: it is given twice the room.
-        let drawn = drawn(self.tenon, &stock);
         let mut by = self.thin.load(Ordering::Relaxed);
-        let picture = loop {
-            let made =
-                if by > 1 { drawn.dexels.thinned(by).picture(MAX_PLAYED_TRIANGLES * 2) } else { drawn.dexels.picture(MAX_PLAYED_TRIANGLES * 2) };
-            match made {
+        loop {
+            // Half cut, a stock can have more faces than at its end: it is given twice the room.
+            match self.picture(operation, &played, by, MAX_PLAYED_TRIANGLES * 2) {
                 Err(SimError::TooMuchWork(_)) if by < MOST_THIN => {
                     by *= 3;
                     let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
@@ -748,18 +784,26 @@ impl Player {
                         self.thin.fetch_max(by, Ordering::Relaxed);
                     }
                 }
-                made => break made.map_err(|e| e.to_string())?,
+                made => return made.map_err(|e| e.to_string()),
             }
-        };
-        let struck = played
-            .untouched
-            .map(|u| match by {
-                1 => picture.facing(&stock.dexels, &u),
-                by => picture.facing(&stock.dexels.thinned(by), &u.thinned(by)),
-            })
-            .unwrap_or_default();
+        }
+    }
+
+    /// A played stock drawn from every `by`th column, in at most `most` triangles.
+    fn picture(&self, operation: &str, played: &PlayedStock, by: usize, most: usize) -> Result<ShownStock, SimError> {
+        let thinned = |s: &DexelStock| if by > 1 { Cow::Owned(s.thinned(by)) } else { Cow::Borrowed(s) };
+        let (stock, drawn) = (&played.stock, drawn(self.tenon, &played.stock));
+        let dexels = thinned(&drawn.dexels);
+        let picture = dexels.picture(most)?;
+        let finer = finer_cell(&dexels, picture.triangles.len() * self.vises());
+        let struck = played.untouched.as_ref().map(|u| picture.facing(&thinned(&stock.dexels), &thinned(u))).unwrap_or_default();
         let picture = picture.moved(&drawn.frame);
-        Ok(ShownStock { struck: struck.into(), ..shown(operation, picture, playback.cell() * by as f64, Vec::new()) })
+        Ok(ShownStock { struck: struck.into(), finer, ..shown(operation, picture, dexels.cell(), Vec::new()) })
+    }
+
+    /// How many vises the setup is cut in.
+    fn vises(&self) -> usize {
+        self.copies.as_ref().map_or(1, |c| c.runs.len().max(1))
     }
 }
 

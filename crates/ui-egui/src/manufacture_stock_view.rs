@@ -77,11 +77,23 @@ struct Done {
     key: Key,
     from: StockToolpaths,
     answer: Result<Arc<ShownStock>, String>,
+    /// When it was first on screen; it is worked out finer a moment later ([`sharpen`]).
+    seen: Option<f64>,
+    /// Whether the finer one was tried and didn't come: this one stays.
+    as_fine_as_it_gets: bool,
+}
+
+impl Done {
+    fn new(key: Key, from: StockToolpaths, answer: Result<Arc<ShownStock>, String>) -> Done {
+        Done { key, from, answer, seen: None, as_fine_as_it_gets: false }
+    }
 }
 
 struct Running {
     key: Key,
     from: StockToolpaths,
+    /// The stock on screen, on a finer grid: nobody waits for it, so nothing says it is coming.
+    finer: bool,
     stop: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     worker: crate::starting::Worker<Result<ShownStock, String>>,
@@ -163,6 +175,8 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
     let key: Key = (uid, revision, op, toolpaths.key);
     if st.done.as_ref().is_some_and(|d| d.key == key) {
         st.settling = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        sharpen(app, ctx, &mut st, generating);
         return;
     }
     // While the missing toolpaths are being made, a stock that still holds is enough: the whole
@@ -199,7 +213,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
     let job = match begin_stock_view(&app.session, &key.2) {
         Ok(job) => job,
         Err(e) => {
-            st.done = Some(Done { key, from: toolpaths, answer: Err(e) });
+            st.done = Some(Done::new(key, toolpaths, Err(e)));
             return;
         }
     };
@@ -208,15 +222,52 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
     {
         let f = flag.clone();
         match crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run(&f)) {
-            Ok(worker) => st.running = Some(Running { key, from: toolpaths, stop: flag, worker }),
-            Err(e) => st.done = Some(Done { key, from: toolpaths, answer: Err(e.to_string()) }),
+            Ok(worker) => st.running = Some(Running { key, from: toolpaths, finer: false, stop: flag, worker }),
+            Err(e) => st.done = Some(Done::new(key, toolpaths, Err(e.to_string()))),
         }
     }
     // The browser has no threads: the stock is worked out in place.
     #[cfg(target_arch = "wasm32")]
     {
         let answer = job.run(&flag).map(Arc::new);
-        st.done = Some(Done { key, from: toolpaths, answer });
+        st.done = Some(Done::new(key, toolpaths, answer));
+    }
+}
+
+/// Works the stock on screen out again on the finer grid it asks for ([`ShownStock::finer`]), once it
+/// has stood a moment and nothing else needs the computer: it is there as soon as ever, then its
+/// holes and the ends of its cuts come out clean (George, 2026-12-30).
+#[cfg(not(target_arch = "wasm32"))]
+fn sharpen(app: &SolveApp, ctx: &egui::Context, st: &mut State, generating: bool) {
+    let busy = generating || crate::manufacture_playback_view::active(ctx);
+    if st.running.as_ref().is_some_and(|r| busy || !r.finer) {
+        st.running.take().iter().for_each(stop);
+        // Tried again once there is time for it.
+        if let Some(d) = st.done.as_mut() {
+            (d.seen, d.as_fine_as_it_gets) = (None, false);
+        }
+    }
+    if st.running.is_some() {
+        poll(st);
+        return;
+    }
+    let Some(d) = st.done.as_mut().filter(|d| !busy && !d.as_fine_as_it_gets) else { return };
+    let Some(cell) = d.answer.as_ref().ok().and_then(|s| s.finer) else { return };
+    let now = ctx.input(|i| i.time);
+    let since = now - *d.seen.get_or_insert(now);
+    if since < SETTLE_SECONDS {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(SETTLE_SECONDS - since));
+        return;
+    }
+    d.as_fine_as_it_gets = true;
+    if !cfg!(test) && solidcraft_engine::cmd::manufacture_memory::low() {
+        return;
+    }
+    let Ok(job) = begin_stock_view(&app.session, &d.key.2) else { return };
+    let flag = Arc::new(AtomicBool::new(false));
+    let f = flag.clone();
+    if let Ok(worker) = crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run_finer(cell, &f)) {
+        st.running = Some(Running { key: d.key.clone(), from: d.from.clone(), finer: true, stop: flag, worker });
     }
 }
 
@@ -231,8 +282,8 @@ fn poll(st: &mut State) {
     };
     if let Some(r) = st.running.take() {
         // A stopped run's answer is for a pick that is gone.
-        if !matches!(&answer, Err(e) if e == STOPPED) {
-            st.done = Some(Done { key: r.key, from: r.from, answer });
+        if !matches!(&answer, Err(e) if e == STOPPED || r.finer) {
+            st.done = Some(Done::new(r.key, r.from, answer));
         }
     }
 }
@@ -270,7 +321,7 @@ impl State {
 
     /// Whether the stock after `operation` is being worked out, or about to be.
     fn working_on(&self, operation: &str) -> bool {
-        self.running.as_ref().is_some_and(|r| r.key.2 == operation) || self.settling.as_ref().is_some_and(|(k, _)| k.2 == operation)
+        self.running.as_ref().is_some_and(|r| !r.finer && r.key.2 == operation) || self.settling.as_ref().is_some_and(|(k, _)| k.2 == operation)
     }
 
     /// The stock drawn until the one after `operation` is there: the last one worked out, when only
@@ -489,6 +540,7 @@ fn uncut(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
         struck: Arc::default(),
         edges: edges.into(),
         cell: 0.0,
+        finer: None,
         notes: Vec::new(),
     });
     // While a design just opened is still being read, some of its bodies may not be there yet.
