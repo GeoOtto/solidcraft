@@ -39,6 +39,13 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.toolpath.inspect",
 /// read this near (cam-part's own reach), its box further out.
 const CLEARANCE_LIMIT: f64 = solidcraft_cam_part::EXACT_WITHIN;
 
+/// The most work the command's own measure takes, on the thread that asked: some seconds, after which
+/// it says the move takes too long to check. Counted, never timed ([`PartCheckOptions::most_work`]).
+const WORK_WAITED_FOR: u64 = 200_000;
+
+/// And the measure of a pick, beside the window: a minute or two.
+const WORK_BESIDE: u64 = 3_000_000;
+
 /// The move's own start and end in the toolpath's frame: where the tool was before it and where
 /// it goes (a cycle: from its R plane down to the hole's bottom).
 fn ends(t: &Toolpath, i: usize) -> Option<([f64; 3], [f64; 3])> {
@@ -74,7 +81,7 @@ pub(crate) fn clearance(
     t: &Toolpath,
     i: usize,
 ) -> Clearance {
-    clearance_of(part_bodies(st, bodies)?, frame, op, tool, t, i, &AtomicBool::new(false))
+    clearance_of(part_bodies(st, bodies)?, frame, op, tool, t, i, WORK_WAITED_FOR, &AtomicBool::new(false))
 }
 
 /// An obstacle that stops answering once `stop` is set, so a measure nobody waits for any more
@@ -185,7 +192,17 @@ pub(super) fn let_go_part() {
     }
 }
 
-fn clearance_of(bodies: Vec<Body>, frame: Frame, op: &Operation, tool: &Tool, t: &Toolpath, i: usize, stop: &AtomicBool) -> Clearance {
+#[allow(clippy::too_many_arguments)]
+fn clearance_of(
+    bodies: Vec<Body>,
+    frame: Frame,
+    op: &Operation,
+    tool: &Tool,
+    t: &Toolpath,
+    i: usize,
+    most_work: u64,
+    stop: &AtomicBool,
+) -> Clearance {
     let m = t.moves.get(i).ok_or_else(|| format!("the toolpath has no move {i}"))?;
     if bodies.is_empty() {
         return Ok(None);
@@ -203,6 +220,8 @@ fn clearance_of(bodies: Vec<Body>, frame: Frame, op: &Operation, tool: &Tool, t:
         radial_stock_to_leave: radial,
         axial_stock_to_leave: axial,
         clearance_limit: CLEARANCE_LIMIT,
+        least_alone: true,
+        most_work,
         ..PartCheckOptions::default()
     };
     let part = measured_part(bodies, options.tolerance)?;
@@ -241,8 +260,9 @@ fn clearance_of(bodies: Vec<Body>, frame: Frame, op: &Operation, tool: &Tool, t:
     }
     let c = report.min_clearance.first().copied().flatten().ok_or_else(|| "the check found no position of the tool on this move".to_string())?;
     // Between two poses checked a point of the tool travels at most `pose_step`, so the clearance
-    // there is at most half that below the nearer pose's; on facets it can read low by theirs.
-    let resolution = (options.resolution + options.pose_step / 2.0).max(part.reads_low);
+    // there is at most half that below the nearer pose's; on facets it can read low by theirs. (A
+    // pose shown to come no nearer than another was is shown it to the tolerance both ways.)
+    let resolution = (options.resolution + 2.0 * options.tolerance + options.pose_step / 2.0).max(part.reads_low);
     // check_part grows the flutes by the stock on feed moves only.
     let (radial_stock, axial_stock) = if matches!(m.kind, MoveKind::Rapid) { (0.0, 0.0) } else { (radial, axial) };
     Ok(Some(PartDistance { clearance: c, resolution, at_least: c >= CLEARANCE_LIMIT, radial_stock, axial_stock }))
@@ -263,7 +283,7 @@ pub fn clearance_job(s: &Session, operation: &str, index: usize, stop: Arc<Atomi
     let bodies = part_bodies(&st, &setup.part_bodies);
     let frame = toolpath_frame(&Frame::of_wcs(&setup.wcs).ok()?, &t);
     let t = (*t).clone();
-    Some(move || clearance_of(bodies?, frame, &op, &tool, &t, index, &stop))
+    Some(move || clearance_of(bodies?, frame, &op, &tool, &t, index, WORK_BESIDE, &stop))
 }
 
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {

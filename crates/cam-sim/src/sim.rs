@@ -1077,6 +1077,12 @@ pub struct PartCheckOptions {
     /// the same move on every computer.
     #[serde(default = "most_work")]
     pub most_work: u64,
+    /// Only how near each move comes is asked ([`PartReport::min_clearance`]) and whether it hits:
+    /// after a pose the next ones are searched for something nearer alone. Where a hit is told, and
+    /// how deep, can then be off by the resolution from what a whole check tells (a 3 in face mill
+    /// along the top of a 30 in block: 20 s, as every pose was searched all over).
+    #[serde(default)]
+    pub least_alone: bool,
 }
 
 /// Some minutes of work on any computer: three times the most a toolpath of a shop part is known
@@ -1104,6 +1110,7 @@ impl Default for PartCheckOptions {
             flutes_on_feeds: true,
             whole_tool_on_cuts: false,
             most_work: most_work(),
+            least_alone: false,
         }
     }
 }
@@ -2202,6 +2209,8 @@ pub(crate) struct PartPlan {
     /// The most work one piece takes, and one pose.
     piece_work: u64,
     pose_work: u64,
+    /// [`PartCheckOptions::least_alone`].
+    least_alone: bool,
     flutes_on_feeds: bool,
     /// Per move: whether it removes material as the strategy made it against the part (a cut,
     /// or a move not tagged), so `flutes_on_feeds` off may leave its flutes out. Links, leads,
@@ -2327,7 +2336,9 @@ impl PartPlan {
             axial,
             cap: options.max_events,
             piece_work: options.most_work,
-            pose_work: options.most_work / POSE_SHARE,
+            // (One move asked about by itself can be all one pose.)
+            pose_work: if options.least_alone { options.most_work } else { options.most_work / POSE_SHARE },
+            least_alone: options.least_alone,
             flutes_on_feeds: options.flutes_on_feeds,
             cut_moves,
             shank_in_flutes,
@@ -2699,7 +2710,8 @@ impl PartPlan {
             // (A little more, for the rounding of each pose's own place.)
             let up = half.dot(frame.axis);
             let travel = Travel { along: up.abs() + 1e-6, across: (half - frame.axis * up).len() + 1e-6 };
-            let clear = if part_kind == ToolPart::Flutes && !span.rapid {
+            // (A rapid's flutes are grown only by how near the move has come.)
+            let clear = if part_kind == ToolPart::Flutes && (!span.rapid || grown.0 > 0.0) {
                 self.cleared_whole(obstacle, &frame, travel, grown, allowed, cells)
             } else {
                 self.part_misses_shrunk(obstacle, &frame, travel, part_kind, allowed, cells)
@@ -2872,7 +2884,10 @@ impl PartPlan {
                         // at the tolerance instead of the clearance limit (the big plate's Steep and
                         // Shallow: the shank along deep walls, searched to the limit at every
                         // pose, took 68 of the check's 69 s).
-                        let limit = if *part_kind == ToolPart::Flutes { limit } else { limit.min(tol) };
+                        // Where a move's least clearance is all that is asked, only something nearer
+                        // than it has been is still searched for, and at the part only a hit.
+                        let nearest = found.clearance.get(&pose.move_index).copied().filter(|_| self.least_alone);
+                        let limit = if *part_kind == ToolPart::Flutes { nearest.map_or(limit, |c| limit.min(c.max(tol))) } else { limit.min(tol) };
                         let kind = if grow { EventKind::Gouge } else { EventKind::PartCollision { part: *part_kind } };
                         // Once its move has a hit of this kind, only a deeper one changes what is
                         // told (a floor cut 0.0109 mm too deep under 7000 in of path: each pose's
@@ -2894,10 +2909,15 @@ impl PartPlan {
                         // flutes' box is asked first, as their clearance is `limit` where it is off.
                         let far = close && *part_kind == ToolPart::Flutes && i >= ahead.next && clear();
                         let before = doubt::read_as_clear();
+                        // By how much more the flutes can be grown for a look that clears them then to
+                        // come no nearer than the move has, to the resolution.
+                        let wider = nearest.filter(|_| !shrunk && *part_kind == ToolPart::Flutes).map(|c| c - resolution);
+                        let more = if shrunk { Some(0.0) } else { wider.filter(|&g| g > 0.0) };
                         let along = close
                             && !far
-                            && shrunk
-                            && self.clear_ahead(obstacle, span, n, i, last, ahead, *part_kind, (r, a), &allowed, &mut found.cells);
+                            && more.is_some_and(|g| {
+                                self.clear_ahead(obstacle, span, n, i, last, ahead, *part_kind, (r + g, a + g), &allowed, &mut found.cells)
+                            });
                         if along && doubt::read_as_clear() != before {
                             found.doubted.extend((i..ahead.next).map(|i| (k, i)));
                         }
@@ -2906,7 +2926,9 @@ impl PartPlan {
                         // from a few points on the axis (along a wall at the stock to leave) needs
                         // no search of the tool's surface.
                         let still = Travel::default();
-                        let whole = near && grow && shrunk && self.cleared_whole(obstacle, &frame, still, (r, a), &allowed, &mut found.cells);
+                        let whole = near
+                            && (grow || !shrunk)
+                            && more.is_some_and(|g| self.cleared_whole(obstacle, &frame, still, (r + g, a + g), &allowed, &mut found.cells));
                         // The shank, the holder and a rapid's flutes are not grown, and here only
                         // whether they reach past the tolerance into the part is asked: none of
                         // them does where the part misses them shrunk by the tolerance (the big plate
@@ -2971,7 +2993,9 @@ impl PartPlan {
                         } else {
                             limit
                         };
-                        if *part_kind == ToolPart::Flutes {
+                        // Shown whole to come no nearer, or to be no deeper than the tolerance: not measured.
+                        let shown_only = (along || whole || apart) && nearest.is_some();
+                        if *part_kind == ToolPart::Flutes && !shown_only {
                             let c = found.clearance.entry(pose.move_index).or_insert(d);
                             *c = c.min(d);
                         }

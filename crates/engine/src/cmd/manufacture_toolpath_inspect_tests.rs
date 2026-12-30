@@ -1,7 +1,7 @@
 //! Inspecting picked moves: the pass they belong to and the tool's clearance from the part.
 
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{Move, MoveKind, OperationKind, Strategy};
+use solidcraft_doc::manufacture::model::{Move, MoveKind, OperationKind, Strategy, Toolpath};
 
 use super::super::manufacture_toolpath_edit::tests::{generate, moves_of, passes_of, pocket, run};
 
@@ -108,6 +108,47 @@ fn a_move_into_the_part_reads_how_far_in_it_goes() {
     assert!(gone.contains("Gone"), "{gone}");
     let why = super::clearance(&st, &setup.part_bodies, frame, &with_stock(-6.0, 0.0), tool, &t, 1).unwrap_err();
     assert!(why.contains("radial_stock_to_leave"), "{why}");
+}
+
+/// A face mill along the top of a long block touches it at every spot of the way: measured at each
+/// in full, one move held the window for a minute and more. It answers within the work the command
+/// waits for, and a measure that would take more says so instead of a distance.
+#[test]
+fn a_long_move_along_the_part_is_measured_in_the_work_the_window_waits_for() {
+    let mut s = crate::Session::default();
+    run(&mut s, "solid.box", json!({"length": 760, "width": 150, "height": 90, "corner": [0, 0, 0], "body_name": "Bar"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 14, "height": 90, "base": [60, 75, 0], "operation": "cut", "targets": ["Bar"]}));
+    let mut tool = pocket().0.doc.manufacture.tools[0].clone();
+    (tool.diameter, tool.corner_radius) = (76.0, 0.8);
+    let bodies = || super::part_bodies(&s.world_state().unwrap(), &["Bar".to_string()]).unwrap();
+    let along = |y: f64, z: f64| {
+        let to = |x: f64| Move {
+            role: solidcraft_doc::manufacture::model::MoveRole::Auto,
+            kind: MoveKind::Linear,
+            to: [x, y, z],
+            axis: [0.0, 0.0, 1.0],
+            feed: 500.0,
+        };
+        vec![to(-60.0), to(820.0)]
+    };
+    let (mut p, op) = pocket();
+    generate(&mut p, &op);
+    let mut t = (*super::current_toolpath(&p, &op).unwrap()).clone();
+    let mut operation = p.doc.manufacture.setups[0].operations.iter().find(|o| o.id == op).unwrap().clone();
+    if let OperationKind::ThreeAxis(Strategy::Pocket2d { passes, .. }) = &mut operation.kind {
+        (passes.radial_stock_to_leave, passes.axial_stock_to_leave) = (0.0, 0.0);
+    }
+    let wcs = super::Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let measure =
+        |t: &Toolpath, most: u64| super::clearance_of(bodies(), wcs, &operation, &tool, t, 1, most, &std::sync::atomic::AtomicBool::new(false));
+    for (y, z, near) in [(75.0, 90.0, 0.0), (75.0, 92.0, 2.0), (-40.0, 60.0, 2.0)] {
+        t.moves = along(y, z);
+        let d = measure(&t, super::WORK_WAITED_FOR).unwrap().unwrap();
+        assert!((d.clearance - near).abs() <= d.resolution, "{y} {z}: {}", d.clearance);
+    }
+    t.moves = along(75.0, 90.0);
+    let why = measure(&t, 100).unwrap_err();
+    assert!(why.contains("too long"), "{why}");
 }
 
 #[test]

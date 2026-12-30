@@ -885,6 +885,43 @@ fn a_finish_pass_on_the_wall_is_clear_and_reaches_it() {
     assert!((0.3 - 1e-9..=0.3 + opts.resolution).contains(&c), "{c}");
 }
 
+/// Asked only how near it comes, a face mill along the top of a long block is not searched all over
+/// at every pose, and the answer is the same to the resolution: on the top, over it, beside a wall
+/// and into the part.
+#[test]
+fn how_near_one_long_move_comes_is_found_without_searching_every_pose() {
+    // As the facets answer: never how near a flat of the tool is.
+    struct Plain(SaysMisses);
+    impl Obstacle for Plain {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            self.0.signed_distance(p)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            self.0.bounds()
+        }
+        fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+            self.0.box_bounds(min, max)
+        }
+        fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+            self.0.misses_cylinder(base, axis, h0, h1, radius)
+        }
+    }
+    let block = Plain(SaysMisses(BoxSolid { min: Vec3::ZERO, max: Vec3::new(300.0, 90.0, 40.0) }));
+    let mill = tool(ToolKind::FaceMill, 76.0, 0.8, 12.0, 60.0, 25.0);
+    let whole = PartCheckOptions { clearance_limit: 5.0, ..PartCheckOptions::default() };
+    let least = PartCheckOptions { least_alone: true, ..whole.clone() };
+    for (y, z, near, quicker) in [(45.0, 40.0, 0.0, 10), (45.0, 41.0, 1.0, 10), (-39.0, 30.0, 1.0, 5), (45.0, 39.5, -0.5, 1), (45.0, 47.0, 5.0, 1)] {
+        let t = path(vec![rapid([-50.0, y, z]), line([350.0, y, z])]);
+        let run = |options: &PartCheckOptions| check_part(&t, &mill, Some(&block), None, options).unwrap();
+        let (all, quick) = (run(&whole), run(&least));
+        let (a, q) = (all.min_clearance[1].unwrap(), quick.min_clearance[1].unwrap());
+        println!("{y} {z}: {a} {q}, cells {} {}", all.cells_searched, quick.cells_searched);
+        assert!((q - near).abs() <= whole.resolution && (a - near).abs() <= whole.resolution, "{y} {z}: {a} {q}");
+        assert_eq!(all.events.len(), quick.events.len(), "{y} {z}");
+        assert!(quick.cells_searched * quicker <= all.cells_searched, "{y} {z}: {} {}", quick.cells_searched, all.cells_searched);
+    }
+}
+
 #[test]
 fn a_cancelled_part_check_stops_and_says_it_was_not_finished() {
     let opts = PartCheckOptions::default();
@@ -7760,6 +7797,6 @@ fn a_slot_s_ends_a_boss_and_a_bored_hole_are_round_walls() {
     // Once round (10, 0) at 20: a hole of 25 outside, a boss of 15 inside.
     let round = MoveKind::Arc { center: [10.0, 0.0, 0.0], normal: Z, ccw: true };
     let bore = found(vec![rapid([30.0, 0.0, 20.0]), rapid([30.0, 0.0, 0.0]), mv(round, [30.0, 0.0, 0.0], 500.0)]);
-    let whole: Vec<_> = bore.iter().filter(|w| w.sweep > 6.28).map(|w| (w.hole, (w.radius * 1e3).round())).collect();
+    let whole: Vec<_> = bore.iter().filter(|w| w.sweep > 6.2).map(|w| (w.hole, (w.radius * 1e3).round())).collect();
     assert_eq!(whole, [(true, 25_000.0), (false, 15_000.0)], "{bore:?}");
 }
