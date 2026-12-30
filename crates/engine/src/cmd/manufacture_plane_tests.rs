@@ -554,6 +554,14 @@ fn a_tilted_toolpath_the_machine_cant_reach_is_marked_as_not_checked() {
     let said = marked(&mut s);
     assert!(said.len() == 1 && said[0].0 == tilted && said[0].0 != straight, "{said:?}");
     assert!(said[0].1.contains("Haas VF-2SS has no rotary table, and the tool is tilted"), "{said:?}");
+    // Nor on a table that tilts, but not as far.
+    let mut short = solidcraft_cam_kinematics::umc_750();
+    short.id = "short".into();
+    let b = short.table_axes.iter_mut().find(|a| a.address == 'B').unwrap();
+    (b.limits.min, b.limits.max) = (Some(-0.5), Some(0.5));
+    add_machine(&mut s, &setup, short);
+    let said = marked(&mut s);
+    assert!(said.len() == 1 && said[0].0 == tilted && said[0].1.contains("outside the rotary limits"), "{said:?}");
 }
 
 #[test]
