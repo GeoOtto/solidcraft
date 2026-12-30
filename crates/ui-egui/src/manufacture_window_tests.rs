@@ -2929,6 +2929,66 @@ fn a_command_in_the_list_keeps_the_open_form_and_what_is_typed_in_it() {
     assert!(w.form.is_none() && w.error.is_none(), "{:?}", w.error);
 }
 
+/// A vise picked and then zero put on it make the same setup whatever order the sections are in, and
+/// the vise is over zero until a person moves it.
+#[test]
+fn zero_on_the_vise_is_the_same_in_every_order_of_the_sections() {
+    crate::i18n::install();
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-setup-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    crate::manufacture_workholding::tests::library_with_a_vise(&root);
+    let (mut h, form) = new_setup_open();
+    h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
+    let orders: [&[&str]; 4] = [
+        &[],
+        &["stock", "orientation", "origin", "fixture"],
+        &["fixture", "stock", "orientation", "origin"],
+        &["origin", "fixture", "orientation", "stock"],
+    ];
+    let mut made = Vec::new();
+    for order in orders {
+        h.app.preferences.cam_setup_order = order.iter().map(|part| (*part).to_string()).collect();
+        let (panel, mut f) = (Panel::new(340.0), form.clone());
+        for _ in 0..3 {
+            panel.frame(&mut h.app, &mut f, Vec::new());
+        }
+        let top = |target: &str| crate::scenario::rect_of(target).unwrap_or_else(|| panic!("{target} is shown")).top();
+        let [stock, fixture, zero] = ["cam:stock-shape:box", "cam:fix-add:0", "cam:zero-on:stock"].map(top);
+        if order.is_empty() {
+            assert!(stock < fixture && fixture < zero, "{stock} {fixture} {zero}");
+        }
+        assert!(crate::manufacture_window::zero_fixtures(&f.workholding).is_empty(), "nothing to put zero on yet");
+        panel.press(&mut h.app, &mut f, "cam:fix-add:0");
+        panel.press(&mut h.app, &mut f, "cam:fix-piece:kurt6");
+        assert_eq!(f.workholding.uses.len(), 1, "{order:?}");
+        panel.press(&mut h.app, &mut f, "cam:zero-on:fixture");
+        for _ in 0..3 {
+            panel.frame(&mut h.app, &mut f, Vec::new());
+        }
+        let sent = setup_params(&h.app.session.doc, &f).unwrap();
+        assert!(sent["wcs"].to_string().contains("vise:fixed_jaw"), "{order:?}: {sent}");
+        // The vise taken out again: zero has nothing to sit on, which is said and not guessed.
+        let mut bare = f.clone();
+        panel.press(&mut h.app, &mut bare, &format!("cam:fix-remove:{}", f.workholding.uses[0].use_id()));
+        assert!(bare.workholding.uses.is_empty(), "{order:?}");
+        let refused = setup_params(&h.app.session.doc, &bare).and_then(|p| h.app.run("cam.setup.create", p).map_err(|e| e.to_string()));
+        h.app.run("cam.setup.create", sent.clone()).unwrap();
+        let setup = h.app.session.doc.manufacture.setups.last().unwrap();
+        let mut held = serde_json::to_value(&setup.workholding).unwrap();
+        // Which component of the design it is differs: each setup made here adds its own.
+        held[0].as_object_mut().unwrap().remove("piece");
+        made.push((sent, serde_json::to_value((&setup.wcs, &setup.stock)).unwrap(), held, refused.is_err()));
+        let id = setup.id.clone();
+        h.app.run("cam.setup.delete", json!({ "setup": id })).unwrap();
+    }
+    for (order, one) in orders.iter().zip(&made) {
+        assert_eq!(one, &made[0], "{order:?}");
+    }
+    assert!(made[0].3, "a zero on a vise that is gone isn't saved");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// "Change in Design" on a fixture's card saves what is typed in the setup, then stands on the Design
 /// tabs with that fixture's component shown and the one to work in.
 #[test]

@@ -1,5 +1,5 @@
-//! The order of the setup form's sections (George, 2026-12-29: "Position the Fixture section below
-//! Orientation and Origin selections (allow modifying panel section order in Preferences)").
+//! The order of the setup form's sections: part and stock, which way it faces, what holds it, then
+//! its zero, which can sit on what holds it. Preferences can change it.
 
 use crate::SolveApp;
 use crate::ui_kit;
@@ -14,7 +14,7 @@ pub(crate) enum SetupPart {
 }
 
 /// The order without one of a person's own.
-const USUAL: [SetupPart; 4] = [SetupPart::Stock, SetupPart::Orientation, SetupPart::Origin, SetupPart::Fixture];
+const USUAL: [SetupPart; 4] = [SetupPart::Stock, SetupPart::Orientation, SetupPart::Fixture, SetupPart::Origin];
 
 impl SetupPart {
     /// Its name in the saved preferences.
