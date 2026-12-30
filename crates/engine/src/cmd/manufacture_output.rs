@@ -389,6 +389,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let kind_of = |k: &cam_sim::EventKind| match k {
         cam_sim::EventKind::Gouge => 0u8,
         cam_sim::EventKind::PartCollision { .. } => 1,
+        cam_sim::EventKind::FixtureCollision { part: cam_sim::ToolPart::Spindle } => 3,
         _ => 2,
     };
     let mut said = std::collections::BTreeSet::new();
@@ -456,6 +457,10 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             length_words(loose.off, units)
         );
         if loose.operations.is_empty() { warnings.push(line) } else { unchecked.push(line) }
+    }
+    if let Some(why) = super::manufacture_stock_check::no_spindle(&s.doc.manufacture, setup).filter(|_| !check.spindle_low.is_empty()) {
+        let names: Vec<String> = check.spindle_low.iter().map(|op| name_of(op)).collect();
+        warnings.push(format!("{why}, and a fixture near the tool stands higher than it comes in {}", names.join(", ")));
     }
     if !check.on_exact_faces.is_empty() {
         warnings.push(slow_check_line(&check.on_exact_faces));

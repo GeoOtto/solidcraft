@@ -78,6 +78,9 @@ pub struct PartCheck {
     /// beside a faulty face the kernel's one answer about a point's side is not held against
     /// another. Each named once, whatever the number of operations.
     pub on_exact_faces: Vec<String>,
+    /// Operations on a setup with no spindle to check ([`super::manufacture_stock_check::no_spindle`])
+    /// where a fixture near the tool stands higher than one would come.
+    pub spindle_low: Vec<String>,
 }
 
 /// A part body with a corner or an edge of a looser tolerance than the check's: the kernel takes a
@@ -673,6 +676,15 @@ fn check_inner(
         }
     };
     let runs = Runs::of(s, su, &mut notes);
+    // The machine's spindle, checked against the fixtures over each tool; the stock check does it
+    // against the stock, the part in it, and says so where there is none to read.
+    let machine = su.machine.as_deref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == id));
+    let spindle = match machine.map(super::manufacture_stock_check::spindle_of) {
+        Some(Ok((shape, _))) => Some(Some(shape)),
+        // One that can't be read is said with the stock check's notes; with none to read, only
+        // that a fixture stands in its way.
+        _ => super::manufacture_stock_check::no_spindle(&s.doc.manufacture, su).map(|_| None),
+    };
     let every_fixture: Option<&(dyn Obstacle + Sync)> = fixtures.as_ref().map(|f| f.as_ref() as &(dyn Obstacle + Sync));
     let mut visits: Vec<(String, &Toolpath, &solidcraft_doc::manufacture::model::Tool)> = Vec::new();
     // Each toolpath as the post takes it (cam-post `haas::visits_of`, Verify Vera on #631): one
@@ -884,6 +896,11 @@ fn check_inner(
         if runs.is_several() && !runs.check_copies(op_id, t, tool, &wcs, every_fixture, &options, cancel, &mut out) {
             break;
         }
+        if let Some(spindle) = &spindle
+            && !runs.check_spindle(op_id, t, tool, &wcs, every_fixture, spindle.as_ref(), &options, cancel, &mut out)
+        {
+            break;
+        }
     }
     if !out.cancelled {
         runs.check_links(&visits, &slots, su.run_order, &wcs, every_fixture, base, cancel, &mut out);
@@ -1011,6 +1028,149 @@ impl Runs {
         if self.is_several() { self.runs.get(i).map(|(n, _)| format!("in {n}")) } else { None }
     }
 
+    /// What stands round run `k`, moved by `motion`: `fixtures` and the stock of every other run.
+    /// `in_wcs` takes the toolpath's own frame into the WCS.
+    fn around<'a>(&self, k: usize, motion: &Frame, in_wcs: &Frame, wcs: &Frame, fixtures: Option<&'a (dyn Obstacle + Sync)>) -> Vec<Ask<'a>> {
+        // Run k's toolpath into the design: moved in the WCS by its motion.
+        let to_design = chained(in_wcs, |p| wcs.point_out(motion.point_out(p)));
+        let mut asks: Vec<Ask<'a>> = Vec::new();
+        if let Some(f) = fixtures {
+            asks.push((None, Box::new(Framed { inner: f, frame: to_design }), to_design));
+        }
+        if let Some((lo, hi)) = self.stock {
+            for (j, (other, m)) in self.runs.iter().enumerate() {
+                if j == k {
+                    continue;
+                }
+                // Run k's toolpath into the holding vise's stock box, by way of run j's copy.
+                let into_box = chained(in_wcs, |p| m.point_in(motion.point_out(p)));
+                let solid = solidcraft_cam_sim::BoxSolid { min: v(lo), max: v(hi) };
+                asks.push((Some(format!("the stock in {other}")), Box::new(OwnedFramed { inner: solid, frame: into_box }), to_design));
+            }
+        }
+        asks
+    }
+
+    /// Checks the machine's `spindle` over `tool` in every run against the `fixtures` and the other
+    /// runs' stock, where the tool itself meets nothing. With no spindle to check, only whether a
+    /// fixture near the tool stands higher than one would come ([`PartCheck::spindle_low`]). False
+    /// when `cancel` stopped it.
+    #[allow(clippy::too_many_arguments)]
+    fn check_spindle(
+        &self,
+        op_id: &str,
+        t: &Toolpath,
+        tool: &solidcraft_doc::manufacture::model::Tool,
+        wcs: &Frame,
+        fixtures: Option<&(dyn Obstacle + Sync)>,
+        spindle: Option<&solidcraft_cam_sim::SpindleShape>,
+        options: &PartCheckOptions,
+        cancel: &dyn Fn() -> bool,
+        out: &mut PartCheck,
+    ) -> bool {
+        use super::manufacture_stock_check::{no_holder, with_spindle};
+        let began = web_time::Instant::now();
+        let options = PartCheckOptions { radial_stock_to_leave: 0.0, axial_stock_to_leave: 0.0, whole_tool_on_cuts: false, ..options.clone() };
+        let own = toolpath_frame(wcs, t);
+        let in_wcs = chained(&own, |p| wcs.point_in(p));
+        let t = &*in_its_plane(t);
+        let one = [(String::new(), IDENTITY)];
+        let several = self.is_several();
+        for (k, (name, motion)) in if several { &self.runs[..] } else { &one[..] }.iter().enumerate() {
+            let run = several.then(|| format!("in {name}"));
+            let asks = self.around(k, motion, &in_wcs, wcs, fixtures);
+            // A move the tool itself hits something on is already said.
+            let of_tool =
+                |h: &&PartHit| h.operation == op_id && h.run == run && (h.met.is_some() || matches!(h.kind, EventKind::FixtureCollision { .. }));
+            let said: std::collections::BTreeSet<usize> = out.hits.iter().filter(of_tool).map(|h| h.move_index).collect();
+            // What the tool under `rings` runs into, and why some of it wasn't looked at. `None`
+            // when it was stopped.
+            let under = |rings: &[solidcraft_cam_sim::SpindleRing]| -> Option<(Vec<PartHit>, Vec<String>)> {
+                let over = with_spindle(tool, rings);
+                let (mut found, mut failed) = (Vec::new(), Vec::new());
+                for (met, obstacle, to_design) in &asks {
+                    // Most fixtures stand lower than the spindle ever comes: nothing to ask then.
+                    if !solidcraft_cam_sim::spindle_comes_down_to(obstacle.bounds(), t, tool, rings, &options).unwrap_or(true) {
+                        continue;
+                    }
+                    match check_part_on_cores(t, &over, None, Some(obstacle.as_ref()), &options, cancel) {
+                        Ok(r) if r.cancelled => return None,
+                        Ok(r) => {
+                            let part = solidcraft_cam_sim::ToolPart::Spindle;
+                            let hits =
+                                r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. }) && !said.contains(&e.move_index));
+                            found.extend(hits.map(|e| PartHit {
+                                operation: op_id.to_string(),
+                                move_index: e.move_index,
+                                kind: if met.is_some() { EventKind::PartCollision { part } } else { EventKind::FixtureCollision { part } },
+                                depth: e.depth,
+                                went_in: e.went_in,
+                                corners: None,
+                                at: v(to_design.point_out(e.at)),
+                                run: run.clone(),
+                                met: met.clone(),
+                            }));
+                            failed.extend(r.truncated.then(|| "too many hits to look at them all".to_string()));
+                            failed.extend(r.unsure.map(|u| unsure_words(&u, self.units)));
+                        }
+                        Err(e) => failed.push(e.to_string()),
+                    }
+                }
+                Some((found, failed))
+            };
+            let stopped = |out: &mut PartCheck| {
+                out.partly.push((op_id.to_string(), "the part check was stopped partway through this operation".into()));
+                out.cancelled = true;
+                false
+            };
+            let Some(shape) = spindle else {
+                if no_holder(tool) {
+                    return true;
+                }
+                match under(&[NEAR_THE_TOOL]) {
+                    None => return stopped(out),
+                    Some((found, _)) if found.is_empty() => continue,
+                    Some(_) => {
+                        out.spindle_low.push(op_id.to_string());
+                        return true;
+                    }
+                }
+            };
+            // Clear as wide as the head's corners it is clear however the head is turned; else what
+            // the round inside it meets is a hit, and what only a corner may is not known.
+            let Some((mut found, mut failed)) = under(&shape.around()) else { return stopped(out) };
+            if no_holder(tool) {
+                // Without one the spindle was taken to start at the tool's stick-out, lower than it
+                // can be: clear there it is clear, and else how low it comes isn't known.
+                if !found.is_empty() {
+                    failed.push("its tool has no holder, so how low the spindle comes is not known".into());
+                    found.clear();
+                }
+            } else if !found.is_empty() && !shape.boxes.is_empty() {
+                let Some((sure, more)) = under(&shape.round()) else { return stopped(out) };
+                let maybe: std::collections::BTreeSet<usize> =
+                    found.iter().map(|f| f.move_index).filter(|m| sure.iter().all(|s| s.move_index != *m)).collect();
+                if let Some(first) = maybe.first() {
+                    failed.push(format!(
+                        "a corner of its square head may reach one on {} move{}, from move {}",
+                        maybe.len(),
+                        if maybe.len() == 1 { "" } else { "s" },
+                        first + 1
+                    ));
+                }
+                failed.extend(more);
+                found = sure;
+            }
+            for why in failed {
+                let what = format!("the machine's spindle is not checked against the fixtures: {why}");
+                out.partly.push((op_id.to_string(), run.as_ref().map_or_else(|| what.clone(), |r| format!("{r}, {what}"))));
+            }
+            out.hits.extend(found);
+        }
+        log::info!("part check: {op_id}: the machine's spindle against the fixtures, {:.1} s", began.elapsed().as_secs_f64());
+        true
+    }
+
     /// Checks toolpath `t` of operation `op_id` in every run but the first against `fixtures`,
     /// and in every run against the other runs' stock, adding hits and notes to `out`. False
     /// when `cancel` stopped it.
@@ -1043,25 +1203,7 @@ impl Runs {
                 out.cancelled = true;
                 return false;
             }
-            // Run k's toolpath into the design: moved in the WCS by its motion.
-            let to_design = chained(&in_wcs, |p| wcs.point_out(motion.point_out(p)));
-            let mut asks: Vec<(Option<String>, Box<dyn Obstacle + Sync + '_>, Frame)> = Vec::new();
-            if k > 0
-                && let Some(f) = fixtures
-            {
-                asks.push((None, Box::new(Framed { inner: f, frame: to_design }), to_design));
-            }
-            if let Some((lo, hi)) = self.stock {
-                for (j, (other, m)) in self.runs.iter().enumerate() {
-                    if j == k {
-                        continue;
-                    }
-                    // Run k's toolpath into the holding vise's stock box, by way of run j's copy.
-                    let into_box = chained(&in_wcs, |p| m.point_in(motion.point_out(p)));
-                    let solid = solidcraft_cam_sim::BoxSolid { min: v(lo), max: v(hi) };
-                    asks.push((Some(format!("the stock in {other}")), Box::new(OwnedFramed { inner: solid, frame: into_box }), to_design));
-                }
-            }
+            let asks = self.around(k, motion, &in_wcs, wcs, fixtures.filter(|_| k > 0));
             if !ask_all(op_id, t, tool, &options, &asks, &format!("in {name}"), self.units, cancel, out) {
                 return false;
             }
@@ -1069,6 +1211,14 @@ impl Runs {
         true
     }
 }
+
+/// How near the tool a fixture standing higher than the spindle's face is said to be in the way of a
+/// spindle nobody has given the size of: 6 in out, about as far as the front of a Haas's head.
+const NEAR_THE_TOOL: solidcraft_cam_sim::SpindleRing = solidcraft_cam_sim::SpindleRing { from: 0.0, to: 500.0, radius: 152.4 };
+
+/// What is met, in shop words or `None` for a fixture; the obstacle seen from the toolpath; the
+/// toolpath's frame into the design.
+type Ask<'a> = (Option<String>, Box<dyn Obstacle + Sync + 'a>, Frame);
 
 /// One check of toolpath `t` against each of `asks` (what is met, in shop words or `None` for a
 /// fixture; the obstacle seen from the toolpath; the toolpath's frame into the design), adding
@@ -1079,7 +1229,7 @@ fn ask_all(
     t: &Toolpath,
     tool: &solidcraft_doc::manufacture::model::Tool,
     options: &PartCheckOptions,
-    asks: &[(Option<String>, Box<dyn Obstacle + Sync + '_>, Frame)],
+    asks: &[Ask<'_>],
     run: &str,
     units: solidcraft_cam_sheet::SheetUnits,
     cancel: &dyn Fn() -> bool,
@@ -1207,7 +1357,7 @@ impl Runs {
                 ..(*next).clone()
             };
             // The link is written in the WCS.
-            let mut asks: Vec<(Option<String>, Box<dyn Obstacle + Sync + '_>, Frame)> = Vec::new();
+            let mut asks: Vec<Ask<'_>> = Vec::new();
             if let Some(f) = fixtures {
                 asks.push((None, Box::new(Framed { inner: f, frame: *wcs }), *wcs));
             }

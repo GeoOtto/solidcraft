@@ -3013,21 +3013,21 @@ fn the_machines_spindle_in_the_stock_is_red_and_no_machine_says_it_is_not_checke
     put_setup(&mut s, &su);
     let found = stock_of(&s, &su, vec![down.clone()]);
     assert!(found.notes.iter().any(|n| n.contains("is a guess")) && holding(&found)[0].message.contains("is a guess"), "{found:?}");
-    // With a fixture it says that the spindle isn't checked against it, and of a spindle drawn in a
-    // file, which is not read, that it is checked against nothing.
+    // The part check asks the fixtures; of a spindle drawn in a file, which is not read, it says that
+    // it isn't checked against them.
     su.fixture_bodies = vec!["Clamp".into()];
     put_setup(&mut s, &su);
     let of_fixtures = |s: &Session| -> Vec<String> {
         let found = stock_of(s, &su, vec![down.clone()]);
-        found.notes.into_iter().filter(|n| n.contains("fixtures")).collect()
+        assert!(!found.notes.iter().any(|n| n.contains("fixtures")), "{found:?}");
+        found.unchecked.into_iter().filter(|n| n.contains("fixtures")).collect()
     };
-    let said = of_fixtures(&s);
-    assert!(matches!(&said[..], [n] if n.ends_with("spindle is checked against the stock, not against the fixtures")), "{said:?}");
+    assert!(of_fixtures(&s).is_empty());
     for b in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].models {
         b.shape = solidcraft_doc::manufacture::model::BodyShape::File { path: "head.step".into(), sha256: None, component: None };
     }
     let said = of_fixtures(&s);
-    assert!(matches!(&said[..], [n] if n.ends_with("not read yet, so it is checked against neither the stock nor the fixtures")), "{said:?}");
+    assert!(matches!(&said[..], [n] if n.ends_with("not read yet, so it is not checked against the fixtures")), "{said:?}");
     // A machine whose spindle has no shape: a plain note where it matters, and nothing where it doesn't.
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].models.clear();
     let found = stock_of(&s, &su, vec![down]);

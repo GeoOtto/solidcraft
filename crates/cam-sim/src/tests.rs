@@ -6386,6 +6386,14 @@ fn a_spindle_beside_a_tool_in_from_the_side_is_only_low_where_it_comes_past_the_
         );
         let hit = r.unwrap().events.iter().any(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Spindle }));
         assert!(low || !hit);
+        // Against a fixture there: a hair out of it is still asked, 2 mm out is not.
+        let to = |b| crate::spindle_comes_down_to(b, &t, &cutting, &shape.rings, &PartCheckOptions::default()).unwrap();
+        assert!(to(block) || !hit);
+        assert_eq!(to((block.0, block.1 - Vec3::X * 2.0)), low);
+        // One with no end across the tool (a half space), or toward it, is asked wherever it is.
+        let end = f64::INFINITY;
+        assert!(to((Vec3::new(-50.0, -end, -20.0), Vec3::new(-50.0, end, 0.0))));
+        assert!(to((block.0, Vec3::new(end, 20.0, 0.0))));
         (low, hit)
     };
     assert_eq!((into(length - 1.0), into(length + 2.0)), ((false, false), (true, true)));
