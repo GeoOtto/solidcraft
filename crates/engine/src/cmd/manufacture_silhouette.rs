@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::time::Duration;
 
 use solidcraft_cam_surface::region::{area2, check_region, inside};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Stop};
@@ -15,10 +16,11 @@ use solidcraft_kernel::query::Query as BodyQuery;
 use solidcraft_kernel::{FaceSurface, Solidcore};
 use solidcraft_kernel_api::{BoolOp, Loop2, Region2, Seg2, Vec2, Vec3};
 use solidcraft_math::prelude::*;
+use web_time::Instant;
 
 use super::manufacture_boundary::{areas_of, edge_seen};
 use super::manufacture_rebuild::as_lines;
-use super::manufacture_toolpath::{Frame, RefKind, STOPPED, locate, stopped};
+use super::manufacture_toolpath::{Frame, RefKind, STOPPED, kernel_until, locate, stopped};
 use super::manufacture_true_shape as true_shape;
 
 /// How far the lines a curved outline is read as may stand off it, mm; twice that for one read off facets.
@@ -37,6 +39,11 @@ const OFF: f64 = 4.0 * FINE;
 
 /// How near the ends of an outline's lines have to be to count as one place, mm.
 const MEETS: f64 = 1e-9;
+
+/// How long an outline is read for before it is given up: past this, picking the edges is quicker.
+const LONGEST: Duration = Duration::from_secs(60);
+/// What is said of one given up.
+const TOO_LONG: &str = "The outline takes too long on this part. Pick the edges instead.";
 
 /// The fewest sides of facets in a row read as one line or arc: a part's own corners are left alone.
 const LEAST_SIDES: usize = 6;
@@ -57,8 +64,46 @@ pub(super) struct Seen {
 /// The outline of what `around` names, `machined` being the toolpath's own bodies.
 ///
 /// # Errors
-/// What can't be read, or [`STOPPED`] once `stop` is set.
+/// What can't be read, [`TOO_LONG`] when it isn't read in [`LONGEST`], or [`STOPPED`] once `stop` is set.
 pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround, frame: &Frame, stop: Stop<'_>) -> Result<Seen, String> {
+    seen_within(st, machined, around, frame, stop, LONGEST)
+}
+
+/// [`seen`], given up after `longest`.
+fn seen_within(
+    st: &ModelState,
+    machined: &[String],
+    around: &BoundaryAround,
+    frame: &Frame,
+    stop: Stop<'_>,
+    longest: Duration,
+) -> Result<Seen, String> {
+    let until = Until { stop, end: Instant::now() + longest };
+    let read = kernel_until(stop, Some(until.end), || read_seen(st, machined, around, frame, until));
+    // What the kernel gave once stopped may be cut short.
+    until.going().and(read)
+}
+
+/// When to leave off: asked to stop, or out of time.
+#[derive(Clone, Copy)]
+struct Until<'a> {
+    stop: Stop<'a>,
+    end: Instant,
+}
+
+impl Until<'_> {
+    fn going(&self) -> Result<(), String> {
+        if stopped(self.stop) {
+            Err(STOPPED.into())
+        } else if Instant::now() >= self.end {
+            Err(TOO_LONG.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn read_seen(st: &ModelState, machined: &[String], around: &BoundaryAround, frame: &Frame, until: Until<'_>) -> Result<Seen, String> {
     let mut on: Vec<(&ModelBody, Option<Vec<usize>>)> = Vec::new();
     match around {
         BoundaryAround::Part | BoundaryAround::Bodies { .. } => {
@@ -87,8 +132,8 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
         }
         out.of_faces |= faces.is_some();
         out.bodies.push(b.name.clone());
-        let read = areas(b, faces.as_deref(), frame, &mut out.z, stop);
-        going(stop)?;
+        let read = areas(b, faces.as_deref(), frame, &mut out.z, until);
+        until.going()?;
         let (found, reached, facets) = read.map_err(|e| format!("the outline of {} can't be read: {e}", b.name))?;
         fine.extend(facets.map(|f| (b.name.as_str(), f)));
         reaches.extend(reached.into_iter().map(|r| (b, r)));
@@ -96,7 +141,7 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
             if let Err(why) = join(&mut all, &area) {
                 reaches.push((b, Reach { sides: sides(&area.points).collect(), face: None, turns: false, why: Some(why) }));
             }
-            going(stop)?;
+            until.going()?;
         }
     }
     // The faces that turn over, the widest first: most lie well inside what the rest already cover, and
@@ -107,7 +152,7 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
         std::cmp::Reverse((x * y).to_bits())
     });
     for (b, reach) in turning {
-        going(stop)?;
+        until.going()?;
         // In one of them, so that what its sides go round is too.
         if all.iter().any(|a| covered(std::slice::from_ref(a), &reach.sides, FINE)) {
             continue;
@@ -136,7 +181,7 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
     // facets, the ones that hardly lean too, and asked for again once all of those are joined on.
     let mut out_of_it = Vec::new();
     for (b, mut reach) in reaches {
-        going(stop)?;
+        until.going()?;
         if covered(&all, &reach.sides, OFF) {
             continue;
         }
@@ -159,7 +204,7 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
         out_of_it.push((b, reach));
     }
     for (b, reach) in out_of_it {
-        going(stop)?;
+        until.going()?;
         if !covered(&all, &reach.sides, OFF) {
             let why = reach.why.unwrap_or_else(|| "a face of it stands out past the rest".into());
             return Err(format!("the outline of {} can't be read: {why}", b.name));
@@ -167,10 +212,6 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
     }
     out.regions = all.into_iter().map(|a| Region2 { outer: on_curves(a.outer), holes: Vec::new() }).collect();
     Ok(out)
-}
-
-fn going(stop: Stop<'_>) -> Result<(), String> {
-    if stopped(stop) { Err(STOPPED.into()) } else { Ok(()) }
 }
 
 /// The inside of a loop, any hole in it covered over, with the lines the loop is read as.
@@ -389,7 +430,7 @@ fn seen_sides(facets: &[Facet]) -> Vec<Side> {
 /// The areas the faces of `b` (all, or `only` these) cover seen along the tool, the largest first, and
 /// `z` widened to their heights, but for the faces that turn over; what every face reaches, for
 /// [`covered`]; and the body's fine facets, where they were read.
-fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2], stop: Stop<'_>) -> Result<Read, String> {
+fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2], until: Until<'_>) -> Result<Read, String> {
     let q = BodyQuery::of(&b.body);
     let along = |v: &Vec3| (v.x * frame.z[0] + v.y * frame.z[1] + v.z * frame.z[2]).abs();
     // Each edge with the faces it bounds; one on the same face twice is its seam, not its border.
@@ -432,7 +473,7 @@ fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2],
     let (mut found, mut to_ask, mut turned) = (Vec::new(), Vec::new(), Vec::new());
     let (mut by_edge, mut nearly) = (Vec::new(), Vec::new());
     for f in faces {
-        going(stop)?;
+        until.going()?;
         let level = match true_shape::face_surface(&b.body, f) {
             Some(FaceSurface::Plane { normal, .. }) if along(&normal) < 1e-9 => {
                 by_edge.push(f);
@@ -458,7 +499,7 @@ fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2],
     if !to_ask.is_empty() {
         let leans = facets(b, frame, LEAN)?;
         for f in to_ask {
-            going(stop)?;
+            until.going()?;
             let mut each = leans.get(&f).into_iter().flatten().map(lean);
             let (up, down) = (each.clone().any(|n| n > SEEN), each.clone().any(|n| n < -SEEN));
             if !up && !down {
@@ -830,5 +871,16 @@ mod tests {
             let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
             near(low, bottom, 1e-9);
         }
+    }
+
+    #[test]
+    fn an_outline_that_takes_too_long_is_given_up_and_a_stop_ends_it() {
+        let (s, _) = plate();
+        let st = s.world_state().unwrap();
+        let (machined, stopped) = (st.bodies.iter().map(|b| b.name.clone()).collect::<Vec<_>>(), std::sync::atomic::AtomicBool::new(true));
+        let read = |stop, longest| seen_within(&st, &machined, &BoundaryAround::Part, &level(), stop, longest).map(|o| o.regions.len());
+        assert_eq!(read(Stop::NEVER, LONGEST), Ok(1));
+        assert_eq!(read(Stop::NEVER, Duration::ZERO), Err(TOO_LONG.to_string()));
+        assert_eq!(read(Stop::on(&stopped), Duration::ZERO), Err(STOPPED.to_string()));
     }
 }

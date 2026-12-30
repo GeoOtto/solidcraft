@@ -3513,6 +3513,11 @@ const CURVED_READS: u32 = 8;
 /// cutter's corner is (`corner`, its radius) and at a sideways cylinder's widest. Never more than
 /// the body, so no good cut is lost.
 fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::result::Result<Standing, String> {
+    standing_between(frame, b, level, f64::INFINITY, corner)
+}
+
+/// [`standing_over`] `level`, read no higher than `most`.
+fn standing_between(frame: &Frame, b: &ModelBody, level: f64, most: f64, corner: f64) -> std::result::Result<Standing, String> {
     let all = b.edge_points();
     let boxes = b.body.face_boxes().ok_or_else(|| format!("body {:?}: the kernel could not box its faces", b.name))?;
     let edges = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p))));
@@ -3558,6 +3563,10 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
     }
     let top = edges.map_or(level, |(_, hi)| hi);
     let top = sloped.iter().map(|(_, hi)| *hi).fold(top, f64::max);
+    if most < top {
+        levels.push(most);
+    }
+    let top = top.min(most);
     levels.retain(|z| z.is_finite() && *z > level + THIN_SLAB && *z <= top);
     levels.push(level);
     levels.sort_by(f64::total_cmp);
@@ -4118,8 +4127,8 @@ fn geometry_of(
                 // Beside them the part may reach out lower down: cut where the bottom is under that, and said.
                 let bottom = solidcraft_cam_toolpath::lowest_cut(passes);
                 for b in seen.bodies.iter().filter(|_| bottom < seen.z[0] - THIN_SLAB).filter_map(|name| st.body(name)) {
-                    match standing_over(frame, b, bottom, tool.round_end()) {
-                        Ok((sections, _)) => g.under_picks.extend(sections.into_iter().filter(|s| s.bottom < seen.z[0] - THIN_SLAB)),
+                    match standing_between(frame, b, bottom, seen.z[0], tool.round_end()) {
+                        Ok((sections, _)) => g.under_picks.extend(sections),
                         Err(e) => {
                             let name = &b.name;
                             let why = format!("{name} could not be read under the picked faces ({e}): check in Simulate that none of it is cut");
@@ -7718,7 +7727,16 @@ const KERNEL_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
 /// flag is always set before the kernel hears).
 #[cfg(not(target_arch = "wasm32"))]
 fn kernel_hears<R>(stop: Stop<'_>, f: impl FnOnce() -> R) -> R {
-    let Some(flag) = stop.flag() else { return f() };
+    kernel_until(stop, None, f)
+}
+
+/// [`kernel_hears`], the kernel stopping at `end` too: the caller looks at the clock afterwards as well.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn kernel_until<R>(stop: Stop<'_>, end: Option<web_time::Instant>, f: impl FnOnce() -> R) -> R {
+    let flag = stop.flag();
+    if flag.is_none() && end.is_none() {
+        return f();
+    }
     let kernel = solidcraft_kernel::Stop::new();
     let ended = AtomicBool::new(false);
     /// Lets the watching thread go whichever way `f` ends, a panic included.
@@ -7734,7 +7752,7 @@ fn kernel_hears<R>(stop: Stop<'_>, f: impl FnOnce() -> R) -> R {
     std::thread::scope(|scope| {
         let watch = std::thread::Builder::new().name("cam-stop".into()).spawn_scoped(scope, || {
             while !ended.load(Ordering::Acquire) {
-                if flag.load(Ordering::Relaxed) {
+                if flag.is_some_and(|f| f.load(Ordering::Relaxed)) || end.is_some_and(|end| web_time::Instant::now() >= end) {
                     kernel.stop();
                     return;
                 }
@@ -7749,6 +7767,11 @@ fn kernel_hears<R>(stop: Stop<'_>, f: impl FnOnce() -> R) -> R {
 /// The browser has no second thread to watch with: only the strategies' own looks stop it.
 #[cfg(target_arch = "wasm32")]
 fn kernel_hears<R>(_: Stop<'_>, f: impl FnOnce() -> R) -> R {
+    f()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn kernel_until<R>(_: Stop<'_>, _: Option<web_time::Instant>, f: impl FnOnce() -> R) -> R {
     f()
 }
 
