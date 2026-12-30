@@ -5,7 +5,7 @@
 use cad_geom::det::DetMath;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, Move, MoveKind, Tool, ToolKind};
+use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, Move, MoveKind, MoveRole, Tool, ToolKind};
 use solidcraft_cam_surface::band::EdgeBand;
 use solidcraft_cam_surface::steep::{SteepShallow, steep_shallow};
 use solidcraft_cam_surface::verify::verify;
@@ -84,6 +84,7 @@ fn settings() -> SteepShallow {
         plunge_feed: 300.0,
         smoothing: None,
         edge_band: None,
+        wall_left: 0.0,
         low_links: false,
     }
 }
@@ -1430,11 +1431,9 @@ fn every_pass_runs_the_whole_wall_over_a_ledge_of_any_width() {
     }
 }
 
-/// Low links join the shallow part's passes only: the steep contours, the way between them and the
-/// way up from the last of them come out move for move as without.
+/// Low links change the ways between passes and nothing else: every cut and finding stays.
 #[test]
-fn low_links_leave_the_steep_contours_as_they_were() {
-    use solidcraft_cam_model::MoveRole;
+fn low_links_change_only_the_ways_between_passes() {
     let part = Part3d::read(&[ok(solidcraft_kernel::sphere(Vec3::ZERO, 20.0)).record()], &Frame::IDENTITY).unwrap();
     let stack = ball(6.0);
     let region = square(26.0);
@@ -1443,12 +1442,6 @@ fn low_links_leave_the_steep_contours_as_they_were() {
         let high = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
         let low = steep_shallow(&part, &stack, &region, &SteepShallow { low_links: true, ..set }, Stop::NEVER).unwrap();
         verify(&part, &stack, Some(&region), &low.moves, None, fine(), Stop::NEVER).unwrap();
-        // The steep part ends at the first marker after its own.
-        let marks: Vec<usize> = (0..high.moves.len()).filter(|&i| matches!(high.moves[i].kind, MoveKind::Section { .. })).collect();
-        let steep = marks.get(1).copied().expect("a steep and a shallow part");
-        assert!(steep > 20, "{marks:?}");
-        // With the marker, the lift, the way across and the way down after it.
-        assert_eq!(low.moves[..steep + 4], high.moves[..steep + 4]);
         assert!(high.moves.iter().all(|m| m.role != MoveRole::Link));
         let hops = low.moves.iter().filter(|m| m.role == MoveRole::Link).count();
         assert!(hops > 5, "{hops} moves of low hops");
@@ -1457,3 +1450,564 @@ fn low_links_leave_the_steep_contours_as_they_were() {
         assert_eq!(cuts(&low.moves), cuts(&high.moves));
     }
 }
+
+/// A holder that keeps the contours off a picked wall is named though every one of them is dropped
+/// for not touching it: the walls of a slot 25 deep under a holder 12 above the tip that goes in
+/// with 1 mm to spare a side and stands wider than the flutes. The slot's own floor picked says
+/// nothing of the walls.
+#[test]
+fn a_holder_that_keeps_every_contour_off_the_picked_walls_is_named() {
+    use solidcraft_cam_surface::picked::Picked;
+    use solidcraft_kernel::ops::BoolOp;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -30.0), Vec3::new(40.0, 40.0, 0.0)));
+    let slot = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -13.0, -25.0), Vec3::new(30.0, 13.0, 5.0)));
+    let body = ok(solidcraft_kernel::ops::boolean(&block, &slot, BoolOp::Cut)).expect("a slot");
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    // The part as facets, as the app reads it.
+    let faceted = facets_of(&body, 0.001);
+    let mut t = tool(ToolKind::BallEndMill, 6.0, 3.0);
+    t.flute_length = 8.0;
+    t.shoulder_length = 10.0;
+    t.body_length = 12.0;
+    t.holder = Some(solidcraft_cam_model::Holder {
+        description: String::new(),
+        product_id: None,
+        segments: vec![solidcraft_cam_model::HolderSegment { height: 40.0, lower_diameter: 24.0, upper_diameter: 24.0 }],
+    });
+    let stack = Stack::of(&t, 0.0).unwrap();
+    // Only heights where the holder is down inside the slot.
+    let s = SteepShallow { stepdown: 2.0, top: -14.0, floor: -20.0, link_z: 10.0, ..settings() };
+    let region = vec![vec![[-34.0, -17.0], [34.0, -17.0], [34.0, 17.0], [-34.0, 17.0]]];
+    let run = |keep: &dyn Fn(&[f64; 3], &[f64; 3]) -> bool| {
+        let mut some = whole.clone();
+        some.patches.retain(|p| keep(&p.bounds.min, &p.bounds.max));
+        assert!(!some.patches.is_empty());
+        steep_shallow(&Picked { whole: &faceted, picked: &some }, &stack, &region, &s, Stop::NEVER).unwrap()
+    };
+    let says = |got: &solidcraft_cam_surface::parallel::Planned| got.findings.iter().any(|f| matches!(f.kind, FindingKind::HolderLimited { .. }));
+    let walls = run(&|lo, hi| (hi[1] - lo[1]).abs() < 1e-6 && lo[1].abs() < 14.0);
+    assert!(!walls.moves.iter().any(|m| m.kind == MoveKind::Linear && m.to[2] < -13.0), "the holder keeps every contour off: {:?}", walls.moves);
+    assert!(says(&walls), "{:?}", walls.findings);
+    let floor = run(&|lo, hi| (lo[2] + 25.0).abs() < 1e-6 && (hi[2] + 25.0).abs() < 1e-6);
+    assert!(!says(&floor), "{:?}", floor.findings);
+}
+
+/// Up a fillet much bigger than the stepover, the level contours take over at the steep slope:
+/// no row of short parallel pieces past it, each with a lift of its own.
+#[test]
+fn no_short_parallel_pieces_climb_a_big_fillet_past_the_steep_slope() {
+    use solidcraft_kernel::BoolOp;
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let wall = ok(solidcraft_kernel::box_solid(Vec3::new(10.0, -30.0, -1.0), Vec3::new(30.0, 30.0, 20.0)));
+    let both = ok(solidcraft_kernel::ops::boolean(&plate, &wall, BoolOp::Union)).unwrap();
+    let filleted = ok(solidcraft_kernel::fillet_radii(&both, &[(Vec3::new(10.0, 0.0, 0.0), 12.7)]));
+    let part = Part3d::read(&[filleted.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.35);
+    let region = vec![vec![[-15.0, -5.0], [9.0, -5.0], [9.0, 5.0], [-15.0, 5.0]]];
+    let set = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: 0.508,
+        stepover: 0.508,
+        top: 20.0,
+        shallow_angle: 0.0,
+        edge_band: Some(EdgeBand { width: 0.15 * 6.35, tool_diameter: 6.35 }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    // The tip's slope is the slope where the ball touches: 30 degrees is reached at the tip height
+    // (12.7 - 3.175)(1 - cos 30) over the plate.
+    let steep_from = (12.7 - 3.175) * (1.0 - 30f64.to_radians().det_cos());
+    let climbing = parallel_moves(&plan.moves).into_iter().filter(|(a, b)| a[2].min(b[2]) > steep_from + 0.2).count();
+    assert_eq!(climbing, 0, "parallel moves on the steep part of the fillet");
+}
+
+/// A low pad and a higher flat side by side, cut both ways: each is finished before the other, not
+/// a row of each by turns with the whole step climbed and come back down between them, and the
+/// links are never shown as cutting.
+#[test]
+fn two_flats_at_two_heights_are_finished_one_after_the_other() {
+    use solidcraft_kernel::BoolOp;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -10.0, -5.0), Vec3::new(20.0, 10.0, 12.0)));
+    let above_pad = ok(solidcraft_kernel::box_solid(Vec3::new(-21.0, -11.0, 0.0), Vec3::new(0.0, 11.0, 13.0)));
+    let body = ok(solidcraft_kernel::ops::boolean(&block, &above_pad, BoolOp::Cut)).unwrap();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = vec![vec![[-9.0, -3.0], [6.0, -3.0], [6.0, 3.0], [-9.0, 3.0]]];
+    let set = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: 2.0,
+        stepover: 1.0,
+        top: 12.0,
+        link_z: 16.0,
+        shallow_angle: 0.0,
+        direction: CutDirection::Both,
+        edge_band: Some(EdgeBand { width: 0.9, tool_diameter: 6.0 }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    // The height of each stretch of flat cut, in order: how often it changes.
+    let flat: Vec<bool> = parallel_moves(&plan.moves)
+        .into_iter()
+        .filter(|(a, b)| (a[2] - b[2]).abs() < 1e-6 && (b[0] - a[0]).abs() > 0.5 && (a[2] < 0.1 || (a[2] - 12.0).abs() < 0.1))
+        .map(|(a, _)| a[2] > 6.0)
+        .collect();
+    assert!(flat.iter().any(|&high| high) && flat.iter().any(|&high| !high), "both flats are cut");
+    assert_eq!(flat.windows(2).filter(|w| w[0] != w[1]).count(), 1, "jumps between the two flats");
+    // Every crossing in the air above the pad is a rapid or a link.
+    let mut at = [f64::NAN; 3];
+    for m in plan.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+        let across = (m.to[0] - at[0]).det_hypot(m.to[1] - at[1]) > 1.0;
+        if across && m.kind == MoveKind::Linear && at[2].min(m.to[2]) > 12.5 {
+            assert_eq!(m.role, MoveRole::Link, "{at:?} to {:?} shows as cutting", m.to);
+        }
+        at = m.to;
+    }
+}
+
+/// On a small inside fillet at the foot of a wall no strip is left bare where the loops of the
+/// shallow side hand over to the steep contours, and cut both ways the loops come back along it
+/// without lifting.
+#[test]
+fn no_strip_is_left_on_a_small_fillet_between_the_loops_and_the_first_contour() {
+    use solidcraft_kernel::BoolOp;
+    let (fillet, r, stepover) = (5.0, 3.175, 0.254);
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -20.0, -5.0), Vec3::new(20.0, 20.0, 0.0)));
+    let wall = ok(solidcraft_kernel::box_solid(Vec3::new(10.0, -20.0, -1.0), Vec3::new(20.0, 20.0, 10.0)));
+    let both = ok(solidcraft_kernel::ops::boolean(&plate, &wall, BoolOp::Union)).unwrap();
+    let filleted = ok(solidcraft_kernel::fillet_radii(&both, &[(Vec3::new(10.0, 0.0, 0.0), fillet)]));
+    let stack = ball(2.0 * r);
+    let region = vec![vec![[-3.0, -2.5], [6.8, -2.5], [6.8, 2.5], [-3.0, 2.5]]];
+    // A step down beside the plate moves the contours' heights, so the first of them stands
+    // nearer to the 30 degree edge or farther from it.
+    for step in [2.0, 2.08, 2.17] {
+        let beside = ok(solidcraft_kernel::box_solid(Vec3::new(-21.0, -21.0, -step), Vec3::new(1.0, 21.0, 1.0)));
+        let body = ok(solidcraft_kernel::ops::boolean(&filleted, &beside, BoolOp::Cut)).unwrap();
+        let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+        let set = SteepShallow {
+            slope: 30f64.to_radians(),
+            stepdown: stepover,
+            stepover,
+            top: 1.8,
+            floor: -4.0,
+            link_z: 14.0,
+            direction: CutDirection::Both,
+            edge_band: Some(EdgeBand { width: 0.15 * 2.0 * r, tool_diameter: 2.0 * r }),
+            ..settings()
+        };
+        let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+        verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+        assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+        // Where the passes cross the fillet, as angles round it.
+        for y in [-2.1, 0.03, 1.7] {
+            let mut angles = Vec::new();
+            for w in plan.moves.windows(2) {
+                let (a, b) = (w[0].to, w[1].to);
+                if w[1].kind == MoveKind::Rapid || matches!(w[1].kind, MoveKind::Section { .. }) || w[1].role == MoveRole::Link || (a[1] - y) * (b[1] - y) > 0.0 {
+                    continue;
+                }
+                let t = if a[1] == b[1] { 0.0 } else { (y - a[1]) / (b[1] - a[1]) };
+                let (x, z) = (a[0] + t * (b[0] - a[0]), a[2] + t * (b[2] - a[2]));
+                if x > 5.0 {
+                    angles.push(((x - 5.0) / (fillet - r)).det_atan2(1.0 - z / (fillet - r)));
+                }
+            }
+            angles.sort_by(f64::total_cmp);
+            let from = angles.partition_point(|a| *a < 10f64.to_radians());
+            let widest = angles[from..].windows(2).map(|w| (w[1] - w[0]) * (fillet - r)).fold(0.0, f64::max);
+            assert!(widest < 1.5 * stepover, "{widest} apart at y {y}, step {step}: {:?}", angles.iter().map(|a| a.to_degrees().round()).collect::<Vec<_>>());
+        }
+    }
+}
+
+/// The loops at the foot of a block go round its outside corner in one pass, though the tool rolls
+/// over the edge where the two fillets meet.
+#[test]
+fn loops_go_round_an_outside_corner_where_two_fillets_meet() {
+    use solidcraft_kernel::BoolOp;
+    let (fillet, r, stepover) = (5.0, 3.175, 0.508);
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -20.0, -5.0), Vec3::new(20.0, 20.0, 0.0)));
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -1.0), Vec3::new(20.0, 20.0, 10.0)));
+    let both = ok(solidcraft_kernel::ops::boolean(&plate, &block, BoolOp::Union)).unwrap();
+    let body = ok(solidcraft_kernel::fillet_radii(&both, &[(Vec3::new(0.0, 10.0, 0.0), fillet), (Vec3::new(10.0, 0.0, 0.0), fillet)]));
+    let part = facets_of(&body, 0.002);
+    let stack = ball(2.0 * r);
+    let set = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: stepover,
+        stepover,
+        top: 9.0,
+        floor: -4.0,
+        link_z: 14.0,
+        direction: CutDirection::Both,
+        edge_band: Some(EdgeBand { width: 0.15 * 2.0 * r, tool_diameter: 2.0 * r }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &stack, &square(12.0), &set, Stop::NEVER).unwrap();
+    let loops: Vec<&Move> = plan
+        .moves
+        .iter()
+        .skip_while(|m| !matches!(&m.kind, MoveKind::Section { name, .. } if name == "Blend passes"))
+        .skip(1)
+        .take_while(|m| !matches!(m.kind, MoveKind::Section { .. }))
+        .collect();
+    // Where a loop crosses the line out from the corner, and lifts beside it.
+    let near = |p: [f64; 3]| p[0] < 0.0 && p[1] < 0.0;
+    let (mut round, mut lifts) = (0, 0);
+    for w in loops.windows(2) {
+        let (a, b) = (w[0].to, w[1].to);
+        let cut = w[1].kind != MoveKind::Rapid && w[1].role != MoveRole::Link;
+        if cut && near(a) && near(b) && (a[0] - a[1]) * (b[0] - b[1]) <= 0.0 && a[0] - a[1] != b[0] - b[1] {
+            round += 1;
+        }
+        lifts += usize::from(near(a) && b[2] > a[2] + 1.0);
+    }
+    assert!(round >= 2 && lifts == 0, "{round} loops go round the corner, {lifts} lifts beside it");
+    // Each bends one way round the corner, with no wave in it where the ball rolls over the edge.
+    let (mut round_it, mut back) = (0.0f64, 0.0f64);
+    for w in loops.windows(3) {
+        let [a, b, c] = [w[0].to, w[1].to, w[2].to];
+        let cut = w[1..].iter().all(|m| m.kind != MoveKind::Rapid && m.role != MoveRole::Link);
+        let ([ux, uy], [vx, vy]) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        if !cut || !near(b) || ux.det_hypot(uy) < 1e-6 || vx.det_hypot(vy) < 1e-6 {
+            continue;
+        }
+        // The same way round for every loop, whichever way it is cut.
+        let way = (b[0] * vy - b[1] * vx).signum();
+        let turn = way * (ux * vy - uy * vx).det_atan2(ux * vx + uy * vy).to_degrees();
+        if turn > 0.0 { round_it += turn } else { back -= turn }
+    }
+    assert!(round_it > 80.0 * 5.0 && back < 15.0, "the loops bend {round_it} degrees round the corner and {back} back");
+    // Nothing is left standing by it: no more over the part round the
+    // corner than along the two fillets.
+    use solidcraft_cam_surface::search::Surface as _;
+    let cut: Vec<[f64; 3]> = plan
+        .moves
+        .windows(2)
+        .filter(|w| w[1].kind == MoveKind::Linear && !matches!(w[0].kind, MoveKind::Section { .. }))
+        .flat_map(|w| {
+            let (a, b) = (w[0].to, w[1].to);
+            let n = ((b[0] - a[0]).det_hypot(b[1] - a[1]) / 0.1).ceil().max(1.0) as usize;
+            (0..=n).map(move |k| [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * k as f64 / n as f64))
+        })
+        .collect();
+    let point = ball(0.02);
+    let standing = |x: f64, y: f64| {
+        let part_z = part.drop(&point, x, y, 1e-3, Stop::NEVER).unwrap().z.unwrap();
+        let over = |p: &[f64; 3]| {
+            let d2 = (p[0] - x) * (p[0] - x) + (p[1] - y) * (p[1] - y);
+            (d2 < r * r).then(|| p[2] + r - (r * r - d2).sqrt())
+        };
+        cut.iter().filter_map(over).fold(f64::INFINITY, f64::min) - part_z
+    };
+    let most = |x: [f64; 2], y: [f64; 2]| {
+        let at = |s: [f64; 2], k: usize| s[0] + (s[1] - s[0]) * k as f64 / 24.0;
+        (0..=24).flat_map(|i| (0..=24).map(move |j| (i, j))).map(|(i, j)| standing(at(x, i), at(y, j))).fold(0.0, f64::max)
+    };
+    let (corner, along) = (most([-4.0, -0.1], [-4.0, -0.1]), most([-4.0, -0.1], [4.0, 8.0]).max(most([4.0, 8.0], [-4.0, -0.1])));
+    assert!(corner <= along + set.tolerance, "{corner} stands round the corner, {along} along the fillets");
+}
+
+/// With the contours smoothed into arcs, the shallow side sees them where they run, not on the
+/// straight line between an arc's ends: the loops past the steep edge are those of the same part
+/// cut without smoothing.
+#[test]
+fn smoothed_contours_are_seen_as_arcs_where_the_shallow_side_looks_for_a_strip() {
+    let part = facets_of(&cavity_body(), 0.002);
+    let region = vec![vec![[-17.0, -11.0], [17.0, -11.0], [17.0, 11.0], [-17.0, 11.0]]];
+    let blend = |smoothing: Option<f64>| {
+        let set = SteepShallow {
+            slope: 30f64.to_radians(),
+            stepdown: 0.508,
+            stepover: 0.508,
+            top: -1.0,
+            floor: -30.0,
+            link_z: 5.0,
+            direction: CutDirection::Both,
+            edge_band: Some(EdgeBand { width: 0.95, tool_diameter: 6.35 }),
+            smoothing,
+            ..settings()
+        };
+        let plan = steep_shallow(&part, &ball(6.35), &region, &set, Stop::NEVER).unwrap();
+        let arcs = plan.moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).count();
+        let mut at = [0.0; 3];
+        let (mut inside, mut long) = (false, 0.0);
+        for m in &plan.moves {
+            if let MoveKind::Section { name, .. } = &m.kind {
+                inside = name == "Blend passes";
+                continue;
+            }
+            if inside && m.kind != MoveKind::Rapid && m.role != MoveRole::Link {
+                long += (m.to[0] - at[0]).det_hypot(m.to[1] - at[1]);
+            }
+            at = m.to;
+        }
+        (long, arcs)
+    };
+    let (plain, smooth) = (blend(None), blend(Some(0.5 * TOL)));
+    assert!(plain.0 > 50.0 && smooth.1 > 20, "loops {} mm long, {} arcs", plain.0, smooth.1);
+    assert!((smooth.0 - plain.0).abs() < 0.03 * plain.0, "loops {} mm long, smoothed {}", plain.0, smooth.0);
+}
+
+/// Both ways, the tool stays down between passes, or hops just over a gap, instead of going up to
+/// the link height every time.
+#[test]
+fn passes_link_low_instead_of_at_the_link_height() {
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = square(20.0);
+    let ups = |direction: CutDirection, link_z: f64| {
+        let set = SteepShallow { stepdown: 4.0, stepover: 2.0, direction, link_z, low_links: true, ..settings() };
+        let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+        verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+        plan.moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] >= set.link_z - 1e-9).count()
+    };
+    // Both ways stays down or hops low over the boss. One way goes back the length of the part for
+    // its next pass: low too where that is quicker (a link height far up, as out of a deep
+    // pocket); else it goes up, the low way being a feed and not a rapid.
+    let both = ups(CutDirection::Both, 30.0);
+    let one = ups(CutDirection::Climb, 400.0);
+    assert!(one <= 8 && both <= 8, "to the link height: both ways {both} times, one way {one}");
+}
+
+/// Contours down several holes finish one hole before the next, staying down from one height to
+/// the next, not jumping between them at every height.
+#[test]
+fn contours_down_several_holes_finish_one_before_the_next() {
+    use solidcraft_kernel::BoolOp;
+    let mut body = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -20.0, -15.0), Vec3::new(30.0, 20.0, 0.0)));
+    let holes = [-18.0, 0.0, 18.0];
+    for x in holes {
+        let hole = ok(solidcraft_kernel::cylinder(Vec3::new(x, 0.0, -10.0), Vec3::new(0.0, 0.0, 1.0), 6.0, 20.0));
+        body = ok(solidcraft_kernel::ops::boolean(&body, &hole, BoolOp::Cut)).expect("a hole");
+    }
+    let part = facets_of(&body, 0.001);
+    let stack = ball(6.0);
+    // Short of the block's own sides, which are walls to contour as well.
+    let region = square(22.0);
+    let set = SteepShallow { stepdown: 1.5, floor: -10.0, ..settings() };
+    let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    // The hole each cutting move well down is in, each run of one hole once.
+    let mut order: Vec<usize> = Vec::new();
+    let mut last = 0;
+    for (i, m) in plan.moves.iter().enumerate() {
+        // On a wall: over the holes' floors, which the shallow passes cut after them.
+        if !matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) || !(-7.0..-2.0).contains(&m.to[2]) {
+            continue;
+        }
+        last = i;
+        let k = holes.iter().position(|x| (m.to[0] - x).det_hypot(m.to[1]) < 6.0).expect("in a hole");
+        if order.last() != Some(&k) {
+            order.push(k);
+        }
+    }
+    assert_eq!(order.len(), 3, "the holes are cut in the order {order:?}");
+    let ups = plan.moves[..last].iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] >= set.link_z - 1e-9).count();
+    assert!(ups <= 2 * holes.len() + 2, "{ups} rapids at the link height for {} holes", holes.len());
+}
+
+/// A pass along a wall that doesn't close goes on all the way: it stepped back a hair and on again near
+/// both its ends.
+#[test]
+fn an_open_contour_never_steps_back_along_the_wall() {
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
+    let region = vec![vec![[-20.0, 2.0], [20.0, 2.0], [20.0, 20.0], [-20.0, 20.0]]];
+    let set = SteepShallow { stepdown: 2.0, stepover: 2.0, direction: CutDirection::Climb, ..settings() };
+    let made = steep_shallow(&part, &ball(6.0), &region, &set, Stop::NEVER).unwrap();
+    let (mut on, mut back) = (0, Vec::new());
+    for w in made.moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Linear)) {
+        let (a, b) = (w[0].to, w[1].to);
+        if [a, b].iter().all(|p| p[2] > 3.5 && p[2] < 12.0 && (p[0].det_hypot(p[1]) - 13.0).abs() < 0.1) {
+            // Climbing round a boss it goes clockwise.
+            let turn = a[0] * b[1] - a[1] * b[0];
+            on += usize::from(turn < 0.0);
+            back.extend((turn > 1e-6).then_some((a, b)));
+        }
+    }
+    assert!(on > 50 && back.is_empty(), "{on} on, back at {back:?}");
+}
+
+/// The top height bounds every pass, not only the contours: with the top under a sphere's cap,
+/// no feed move across (a contour, a parallel or a Blend pass) stands above it, the parallel
+/// passes are cut on it, and the cap's passes below it are still cut.
+#[test]
+fn no_pass_of_steep_and_shallow_stands_above_the_top_height() {
+    let (s, r) = (20.0, 3.0);
+    let part = Part3d::read(&[ok(solidcraft_kernel::sphere(Vec3::ZERO, s)).record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(2.0 * r);
+    let region = square(26.0);
+    // The steep part ends where the tip-height slope passes 45° (about 13.3); the cap above it is
+    // shallow, and the top at 16 cuts it.
+    let top = 16.0;
+    for band in [None, Some(EdgeBand { width: 0.3 * 2.0 * r, tool_diameter: 2.0 * r })] {
+        let set = SteepShallow { top, edge_band: band, ..settings() };
+        let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+        let mut at: Option<[f64; 3]> = None;
+        let (mut cap, mut on_top) = (0, 0);
+        for m in &plan.moves {
+            if let Some(p) = at
+                && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })
+                && (m.to[0] - p[0]).det_hypot(m.to[1] - p[1]) > 1e-9
+            {
+                assert!(m.to[2] <= top + TOL + 1e-9 && p[2] <= top + TOL + 1e-9, "a feed move {p:?} -> {:?} stands above the top {top}", m.to);
+                if m.to[2] > 13.5 {
+                    cap += 1;
+                }
+                if (m.to[2] - top).abs() < TOL {
+                    on_top += 1;
+                }
+            }
+            at = Some(m.to);
+        }
+        assert!(cap > 20, "only {cap} moves on the cap under the top (band {band:?})");
+        // Without a Blend band the parallel passes run on across the top and are cut on it.
+        assert!(band.is_some() || on_top > 0, "no pass ends on the top");
+        // Above the top the passes stop on purpose: the coverage check names no gap there.
+        for f in &plan.findings {
+            assert!(!(matches!(f.kind, FindingKind::Unreached) && f.at[2] > top + TOL), "a gap named above the top: {f:?} (band {band:?})");
+        }
+        verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    }
+}
+
+/// A wall along Y whose outline seen along it goes down through `side` (x out, z), top first, the
+/// part on its -X side.
+fn long_wall(side: &[[f64; 2]]) -> solidcraft_cam_surface::facets::Facets {
+    let (y0, y1) = (-60.0, 60.0);
+    let back = [side.first().map_or(-40.0, |p| p[0]) - 40.0, side[0][1]];
+    let line: Vec<[f64; 2]> = std::iter::once(back).chain(side.iter().copied()).collect();
+    let faces = line.windows(2).flat_map(|w| {
+        let [a, b] = [w[0], w[1]];
+        let (p, q, r, s) = ([a[0], y0, a[1]], [a[0], y1, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]]);
+        [([p, r, q], 0usize), ([q, r, s], 0)]
+    });
+    solidcraft_cam_surface::facets::Facets::new(faces, 0.125 * TOL).unwrap()
+}
+
+/// How far down each contour's pass runs along [`long_wall`] within Y -30..30, by its height.
+fn passes_along(made: &[Move]) -> std::collections::BTreeMap<i64, f64> {
+    let mut by = std::collections::BTreeMap::new();
+    for (a, b) in level_moves(made) {
+        *by.entry((a[2] * 1e3).round() as i64).or_insert(0.0) += (b[1] - a[1]).abs();
+    }
+    by
+}
+
+/// The passes along [`long_wall`] of the wall `side`, by their height, the same on any core count.
+fn passes_of(side: &[[f64; 2]], kind: ToolKind, corner: f64, [down, floor, tolerance]: [f64; 3]) -> std::collections::BTreeMap<i64, f64> {
+    let part = long_wall(side);
+    let half = vec![vec![[-30.0, -30.0], [40.0, -30.0], [40.0, 30.0], [-30.0, 30.0]]];
+    let stack = Stack::of(&tool(kind, 10.0, corner), 0.0).unwrap();
+    let s = SteepShallow { top: side[0][1], floor, stepdown: down, slope: 30f64.to_radians(), tolerance, ..settings() };
+    let run = |cores| solidcraft_cam_par::with_threads(cores, || steep_shallow(&part, &stack, &half, &s, Stop::NEVER)).unwrap();
+    let made = run(1);
+    for cores in [2, 3, 8] {
+        assert_eq!(run(cores).moves, made.moves, "{cores} cores");
+    }
+    println!("{kind:?} corner {corner} down {down} on {side:?}: {:?} {:?}", passes_along(&made.moves), made.findings);
+    passes_along(&made.moves)
+}
+
+/// A contour is judged by what the tool meets beside it, not by a
+/// step far under it, on walls that lean, stand lower than the corner or have open air below.
+#[test]
+fn contours_on_leaning_and_low_walls_over_a_step_or_open_air_are_kept() {
+    let walls: [(&str, Vec<[f64; 2]>); 5] = [
+        ("45 degrees over a step", vec![[0.0, 20.0], [8.0, 12.0], [8.0, 6.0], [30.0, 6.0]]),
+        ("60 degrees over a step", vec![[0.0, 20.0], [5.0, 11.34], [5.0, 6.0], [30.0, 6.0]]),
+        ("60 degrees over open air", vec![[0.0, 20.0], [5.0, 11.34]]),
+        ("low, 60 degrees, over a step", vec![[0.0, 13.0], [2.0, 9.536], [2.0, 6.0], [30.0, 6.0]]),
+        ("upright over open air", vec![[0.0, 20.0], [0.0, 8.0]]),
+    ];
+    for (kind, corner) in [(ToolKind::BallEndMill, 5.0), (ToolKind::BullNoseEndMill, 2.0)] {
+        for (name, side) in &walls {
+            let floor = side.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min) + 0.01;
+            let by = passes_of(side, kind, corner, [0.7, floor, TOL]);
+            // Where the tool's corner meets the wall's own face, over the tip.
+            let (dx, dz) = (side[1][0] - side[0][0], side[0][1] - side[1][1]);
+            let up = corner * (1.0 - dx / dx.det_hypot(dz));
+            for k in 1..=((side[0][1] - floor) / 0.7) as i32 {
+                let z = side[0][1] - 0.7 * f64::from(k);
+                if z + up < side[0][1] - 0.1 && z + up > side[1][1] + 0.1 {
+                    let l = by.iter().filter(|(q, _)| (**q as f64 * 1e-3 - z).abs() < 0.36).map(|(_, l)| *l).fold(0.0, f64::max);
+                    assert!(l > 58.0, "{name}, corner {corner}: {l} at Z {z}, of 60: {by:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The tool falls a good way beside a wall that is nearly upright, here onto the edge of a narrow
+/// step under it: the wall it cuts still tells.
+#[test]
+fn contours_on_a_nearly_upright_wall_over_a_narrow_step_are_kept() {
+    let side = [[0.0, 14.0], [1.058, 8.0], [1.65, 8.0], [1.65, 0.0]];
+    for (kind, corner) in [(ToolKind::BallEndMill, 5.0), (ToolKind::BullNoseEndMill, 2.0)] {
+        let by = passes_of(&side, kind, corner, [0.1, 6.0, 0.05]);
+        // Where the corner meets the wall 80 degrees steep, over the tip.
+        let up = corner * (1.0 - 80f64.to_radians().det_cos());
+        let on: Vec<i64> = by.iter().filter(|(_, l)| **l > 58.0).map(|(z, _)| *z).filter(|z| *z > 8_050 && (*z as f64) < 1e3 * (13.9 - up)).collect();
+        assert!(on.len() >= 15 && on.windows(2).all(|w| w[1] - w[0] < 110), "corner {corner}: {on:?} of {by:?}");
+    }
+}
+
+/// A contour that only rolls over the edge between two steep faces was
+/// left out alone between two that cut, a step twice as high, with nothing said. A top rim and an
+/// edge rolled over for several levels in a row are still left.
+#[test]
+fn a_contour_over_an_edge_between_two_that_cut_is_kept_and_a_top_rim_is_not() {
+    let side = [[0.0, 20.0], [5.774, 10.0], [6.649, 0.0]];
+    for (kind, corner) in [(ToolKind::BallEndMill, 5.0), (ToolKind::BullNoseEndMill, 2.0)] {
+        // The tips with which the tool only rolls: over the top rim, and over the edge.
+        let rim = 20.0 - 0.5 * corner;
+        let edge = [10.0 - corner * (1.0 - 85f64.to_radians().det_cos()), 10.0 - 0.5 * corner];
+        for down in [2.4, 1.7, 0.8, 0.2] {
+            let by = passes_of(&side, kind, corner, [down, 0.5, TOL]);
+            let at: Vec<f64> = by.iter().filter(|(z, l)| **z < 19_900 && **l > 58.0).map(|(z, _)| *z as f64 * 1e-3).collect();
+            assert!(at.iter().all(|z| *z < rim + 0.1), "a pass on the top rim, corner {corner}, down {down}: {at:?}");
+            let gap = at.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+            // One level or two in the edge's 2.1 or .8 mm with the taller steps, more with the last.
+            if down > 0.7 {
+                assert!(gap < down + 0.01, "a step {gap} high, corner {corner}, down {down}: {at:?}");
+            } else {
+                assert!(!at.iter().any(|z| *z > edge[0] + 0.3 && *z < edge[1] - 0.3), "passes stacked on an edge, corner {corner}: {at:?}");
+            }
+        }
+    }
+}
+
+/// A top rim beside another wall: with a small slope typed, that wall's passes above and below
+/// read as the rim's own, and the pass that only rolls over it came back.
+#[test]
+fn a_top_rim_beside_another_wall_stays_left_out_with_a_small_slope_typed() {
+    // The other wall set back behind the rim, and across a way as wide as two tools.
+    let behind = [[0.0, 30.0], [0.0, 20.0], [8.0, 20.0], [8.0, 0.0]];
+    let across = [[0.0, 20.0], [0.0, 5.0], [20.0, 5.0], [20.0, 30.0]];
+    for (name, side, top) in [("behind", &behind, 30.0), ("across", &across, 30.0)] {
+        for down in [1.7, 2.4] {
+            let part = long_wall(side);
+            let half = vec![vec![[-30.0, -30.0], [40.0, -30.0], [40.0, 30.0], [-30.0, 30.0]]];
+            let stack = Stack::of(&tool(ToolKind::BullNoseEndMill, 10.0, 2.0), 0.0).unwrap();
+            let floor = side.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min) + 0.5;
+            let s = SteepShallow { top, floor, stepdown: down, slope: 5f64.to_radians(), tolerance: TOL, ..settings() };
+            let made = steep_shallow(&part, &stack, &half, &s, Stop::NEVER).unwrap();
+            // Rolling over the rim the tip runs 2 to 0 under it, up to a radius out from it.
+            let rim = if name == "behind" { 8.0 } else { 0.0 };
+            let on = |p: &[f64; 3]| p[2] > 18.2 && p[2] < 19.8 && p[0] > rim + 2.9 && p[0] < rim + 4.99;
+            let rolls: Vec<_> = level_moves(&made.moves).into_iter().filter(|(a, b)| on(a) && on(b)).collect();
+            assert!(rolls.is_empty(), "{name}, down {down}: {rolls:?}");
+            let said =
+                made.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("left out here")));
+            assert!(!said, "{name}, down {down}: {:?}", made.findings);
+        }
+    }
+}
+

@@ -1774,18 +1774,20 @@ fn adaptive_roughing_on_a_picked_pocket_floor_clears_the_pocket() {
     assert!((14.0..=14.0 + 2.0 * 0.1 + 1e-6).contains(&lowest), "the floor at 14 is cleared, got {lowest}");
 }
 
-/// Parallel on the boss picked: every cut touches the boss, whichever boundary was saved, and the
-/// whole part is cut without the pick. Steep and Shallow can't yet, and says so.
+/// Parallel, and Steep and Shallow, on the boss picked: every cut touches the boss, whichever
+/// boundary was saved, and the whole part is cut without the pick.
 #[test]
-fn parallel_cuts_only_the_picked_boss() {
+fn a_finish_cuts_only_the_picked_boss() {
     let (mut s, setup) = boss();
     let faces = boss_faces(&s);
-    let mut furthest = |faces: &[String], boundary: &str| {
+    let mut furthest = |strategy: &str, faces: &[String], boundary: &str| {
         let mut op = steep_shallow();
-        op["strategy"] = json!("parallel3d");
-        op["angle"] = json!(0.0);
-        for only in ["slope", "overlap", "shallow_angle", "cusp", "edge_band"] {
-            op.as_object_mut().unwrap().remove(only);
+        op["strategy"] = json!(strategy);
+        if strategy == "parallel3d" {
+            op["angle"] = json!(0.0);
+            for only in ["slope", "overlap", "shallow_angle", "cusp", "edge_band"] {
+                op.as_object_mut().unwrap().remove(only);
+            }
         }
         op["faces"] = json!(faces);
         op["boundary"] = json!({"boundary": boundary});
@@ -1795,14 +1797,12 @@ fn parallel_cuts_only_the_picked_boss() {
         assert!(cuts.len() > 10, "{:?}", t.findings);
         cuts.into_iter().fold(f64::NEG_INFINITY, f64::max)
     };
-    for boundary in ["stock", "part"] {
-        let (alone, whole) = (furthest(&faces, boundary), furthest(&[], boundary));
-        assert!(alone < 5.0 + 0.5 && whole > alone + 1.0, "{boundary}: {alone} on the pick, {whole} without");
+    for strategy in ["parallel3d", "steep_shallow3d"] {
+        for boundary in ["stock", "part"] {
+            let (alone, whole) = (furthest(strategy, &faces, boundary), furthest(strategy, &[], boundary));
+            assert!(alone < 5.0 + 0.5 && whole > alone + 1.0, "{strategy}, {boundary}: {alone} on the pick, {whole} without");
+        }
     }
-    let mut op = steep_shallow();
-    op["faces"] = json!(faces);
-    let op = add_op(&mut s, &setup, op);
-    assert!(made(&s, &op).unwrap_err().contains("not built yet for Steep and Shallow"));
 }
 
 /// A finish whose heights miss what it cuts gives no moves, and says why in red.
