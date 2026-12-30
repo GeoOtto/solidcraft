@@ -526,6 +526,36 @@ fn the_tool_axis_points_out_of_the_material_on_faces_made_by_cuts_and_chamfers()
     assert!((rotary_of(&r, "B") - k.acos().to_degrees()).abs() < 1e-3, "{r}");
 }
 
+/// A tilted toolpath on a machine with no rotary table is never left clear: Simulate names it as
+/// not checked, beside a straight one that is, and on a UMC it says nothing of the sort.
+#[test]
+fn a_tilted_toolpath_the_machine_cant_reach_is_marked_as_not_checked() {
+    use super::super::manufacture_toolpath::tests::{add_op, passes};
+    let (mut s, setup) = umc_plate();
+    let side_hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 2.5).abs() < 1e-9));
+    let side = flat_face_at(&s, [1.0, 0.0, 0.0], [60.0, 30.0, 5.0]);
+    let p = run(&mut s, "cam.work_plane", json!({"setup": setup, "face": side}));
+    let drill = json!({"strategy": "drill", "holes": [side_hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let kind = |x: Value, z: Value| json!({"kind": "positional", "origin": p["origin"], "x_axis": x, "z_axis": z, "strategy": drill});
+    let tilted = add_op(&mut s, &setup, kind(p["x_axis"].clone(), p["z_axis"].clone()));
+    let straight = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(0.5, 0.0)}));
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let marked = |s: &mut Session| -> Vec<(String, String)> {
+        let r = run(s, "cam.simulate", json!({"setup": setup}));
+        let all = r["unchecked_operations"].as_array().cloned().unwrap_or_default();
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let on_it: Vec<_> = all.iter().map(|u| (text(&u["operation"]), text(&u["why"]))).filter(|(_, w)| w.contains("on the machine")).collect();
+        // Said in the setup's own list and in red too, or the bar would still read as clear.
+        assert!(on_it.iter().all(|(_, w)| r["unchecked"].to_string().contains(w) && r["alerts"].to_string().contains(w)), "{r}");
+        on_it
+    };
+    assert!(marked(&mut s).is_empty());
+    add_machine(&mut s, &setup, super::super::manufacture_output::tests::vf2());
+    let said = marked(&mut s);
+    assert!(said.len() == 1 && said[0].0 == tilted && said[0].0 != straight, "{said:?}");
+    assert!(said[0].1.contains("Haas VF-2SS has no rotary table, and the tool is tilted"), "{said:?}");
+}
+
 #[test]
 fn a_setup_tilted_from_faces_generates_and_posts_through_dwo_on_the_umc() {
     use super::super::manufacture_toolpath::tests::{add_op, passes};
