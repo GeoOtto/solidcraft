@@ -759,6 +759,10 @@ impl Player {
         let mut out: Option<ShownStock> = None;
         let mut cut: Vec<(f64, ShownStock)> = Vec::new();
         for (r, run) in c.runs.iter().enumerate() {
+            // Moving and joining the copies is work of its own: a Stop is heard before each one.
+            if stop.load(Ordering::Relaxed) {
+                return Err(STOPPED.into());
+            }
             let at = progress.get(r).copied().unwrap_or(0.0);
             if !cut.iter().any(|(p, _)| *p == at) {
                 cut.push((at, cut_to(&operation, at)?));
