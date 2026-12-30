@@ -168,7 +168,8 @@ pub(crate) enum Adds {
 }
 
 /// The row that makes the next setup or toolpath, last in its list and always there: its picture
-/// with a plus on it, and `name`, each where the rows over it have theirs.
+/// with a plus on it, and `name`, each where the rows over it have theirs. A dashed line round it
+/// and dim words tell it from a setup or toolpath that is there; pointed at, the words brighten.
 pub(crate) fn add(ui: &mut egui::Ui, key: &str, adds: Adds, name: &str) -> Response {
     let t = Tokens::get();
     let side = ui_kit::row_height();
@@ -181,9 +182,15 @@ pub(crate) fn add(ui: &mut egui::Ui, key: &str, adds: Adds, name: &str) -> Respo
     }
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
     let response = ui.interact(rect, ui.scope_id().with(key), Sense::click());
-    if response.hovered() || response.has_focus() {
-        rows::fill(ui, rect, t.hover, false);
+    let pointed = response.hovered() || response.has_focus();
+    let left = if adds == Adds::Setup { rect.left() + t.space_4 } else { rect.left() + before - t.space_6 };
+    let edge = Rect::from_min_max(pos2(left, rect.top() + t.space_2), pos2(rect.right() - t.space_4, rect.bottom() - t.space_2));
+    if pointed {
+        rows::fill(ui, edge, t.hover, false);
     }
+    let ink = if pointed { t.form_ink } else { t.form_dim };
+    let round = [edge.left_top(), edge.right_top(), edge.right_bottom(), edge.left_bottom(), edge.left_top()];
+    ui.painter().extend(egui::Shape::dashed_line(&round, egui::Stroke::new(1.0, ink.gamma_multiply(0.6)), t.space_4, t.space_4));
     let at = Rect::from_min_size(pos2(rect.left() + before, rect.center().y - picture / 2.0), vec2(picture, picture));
     crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
     let spot = side * 0.24;
@@ -193,9 +200,9 @@ pub(crate) fn add(ui: &mut egui::Ui, key: &str, adds: Adds, name: &str) -> Respo
     ui.painter().hline(egui::Rangef::point(plus.x).expand(spot * 0.6), plus.y, arm);
     ui.painter().vline(plus.x, egui::Rangef::point(plus.y).expand(spot * 0.6), arm);
     let start = at.right() + after;
-    let words = rows::words(ui, name, FontId::proportional(t.font_label), t.form_ink, rect.right() - t.space_4 - start);
+    let words = rows::words(ui, name, FontId::proportional(t.font_label), ink, edge.right() - t.space_4 - start);
     let cut_short = words.elided;
-    ui.painter().galley(pos2(start, rect.center().y - words.size().y / 2.0), words, t.form_ink);
+    ui.painter().galley(pos2(start, rect.center().y - words.size().y / 2.0), words, ink);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     crate::scenario::publish_target(key, rect);
     if cut_short { response.on_hover_text(name) } else { response }
