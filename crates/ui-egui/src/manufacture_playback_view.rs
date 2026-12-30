@@ -170,6 +170,8 @@ struct State {
     /// The one toolpath played (Simulate with one picked, or on its row): the bar runs from its
     /// start to its end, on the stock the ones before it leave. `None` plays the whole setup.
     only: Option<String>,
+    /// With one toolpath played, how many problems the setup's others have, and whether any is red.
+    others: Option<(usize, bool)>,
     /// Whether the machine is left out of the drawing (the bar's view button). Kept when the
     /// playback closes.
     hide_machine: bool,
@@ -200,6 +202,14 @@ impl State {
     fn operation<'a>(&self, player: &'a Player) -> Option<&'a PlayerOp> {
         let one = self.only.as_ref().and_then(|id| player.operations().iter().find(|o| o.id == *id));
         one.or_else(|| player.operation(self.at))
+    }
+
+    /// The time the tool, its place and its program line are asked for at: a hair before the end of
+    /// the one toolpath played, where `player` already answers for the next one.
+    fn shown_at(&self, player: &Player) -> f64 {
+        const HAIR: f64 = 1e-6;
+        let (from, to) = self.span(player);
+        if self.only.is_some() && self.at >= to && to < player.duration() { (to - HAIR).max(from) } else { self.at }
     }
 }
 
@@ -267,7 +277,14 @@ fn close(st: &mut State) {
     if let Some(p) = st.preparing.take() {
         p.stop.store(true, Ordering::Relaxed);
     }
-    *st = State { speed: st.speed, marks: st.marks.take(), hide_machine: st.hide_machine, hide_program: st.hide_program, picked: st.picked, ..State::default() };
+    *st = State {
+        speed: st.speed,
+        marks: st.marks.take(),
+        hide_machine: st.hide_machine,
+        hide_program: st.hide_program,
+        picked: st.picked,
+        ..State::default()
+    };
 }
 
 /// Hands the playback what Simulate found in `setup`, and why any of it was `left` unchecked,
@@ -290,18 +307,30 @@ fn marks_for<'a>(st: &'a mut State, setup: &str, revision: (u64, u64)) -> Option
     st.marks.as_ref().filter(|m| m.setup == setup)
 }
 
+/// Of a setup's marks, those shown while only toolpath `only` is played (its own and what is said of
+/// the whole setup), and how many problems the other toolpaths have and whether any is red.
+fn marks_of(list: &[PlayMark], only: Option<&str>) -> (Vec<PlayMark>, Option<(usize, bool)>) {
+    let Some(id) = only else { return (list.to_vec(), None) };
+    let (own, others): (Vec<_>, Vec<_>) = list.iter().cloned().partition(|m| m.operation == id || m.operation.is_empty());
+    let count = others.iter().filter(|m| !m.again).count();
+    (own, Some((count, others.iter().any(|m| m.red))))
+}
+
 /// What the playback says Simulate found, and whether each line is red. `on_bar`: any of `marks` has a
-/// moment on the bar.
-fn found_lines(marks: &[PlayMark], left: &[String], on_bar: bool) -> Vec<(String, bool)> {
+/// moment on the bar. `others`: with one toolpath played, what the rest of the setup has ([`marks_of`]).
+fn found_lines(marks: &[PlayMark], left: &[String], on_bar: bool, others: Option<(usize, bool)>) -> Vec<(String, bool)> {
     // Counted as the toolpath's row and its list count them: a problem met at many moves is one.
     let count = marks.iter().filter(|m| !m.again).count().to_string();
     let found = match (marks, left) {
+        ([], []) if others.is_some() => Some((tr!("ui.cam.playback_found_none_one").to_string(), false)),
         ([], []) => Some((tr!("ui.cam.playback_found_none").to_string(), false)),
         ([], _) => None,
+        _ if on_bar && others.is_some() => Some((tr!("ui.cam.playback_found_one", count = &count).to_string(), marks.iter().any(|m| m.red))),
         _ if on_bar => Some((tr!("ui.cam.playback_found", count = &count).to_string(), marks.iter().any(|m| m.red))),
         _ => Some((tr!("ui.cam.warnings.problems", count = &count).to_string(), marks.iter().any(|m| m.red))),
     };
-    found.into_iter().chain(left.iter().map(|why| (tr!("ui.cam.check_left", why = why).to_string(), true))).collect()
+    let others = others.filter(|(n, _)| *n > 0).map(|(n, red)| (tr!("ui.cam.playback_found_others", count = &n.to_string()).to_string(), red));
+    found.into_iter().chain(others).chain(left.iter().map(|why| (tr!("ui.cam.check_left", why = why).to_string(), true))).collect()
 }
 
 /// The operation the open playback is cutting, lit in the panel's list.
@@ -318,7 +347,7 @@ pub(crate) fn played_line(ctx: &egui::Context) -> Option<usize> {
     let shared = state(ctx);
     let st = shared.lock().ok()?;
     let (_, player) = st.player.as_ref()?;
-    Some(player.line(st.at)?.line)
+    Some(player.line(st.shown_at(player))?.line)
 }
 
 /// Whether the switch stands on G-code, for tests.
@@ -655,7 +684,7 @@ fn place_machine(st: &mut State) {
         return;
     }
     let previous = st.machine.as_ref().map(|(_, m)| m.joints.clone());
-    match player.machine(st.at, previous.as_deref()) {
+    match player.machine(st.shown_at(&player), previous.as_deref()) {
         None => {
             st.machine = None;
             st.machine_refused = None;
@@ -880,14 +909,19 @@ fn shown(app: &SolveApp, ctx: &egui::Context) -> Option<scene::Shown> {
         let st = shared.lock().ok().filter(|st| st.on)?;
         let (_, player) = st.player.clone()?;
         let machine = if st.hide_machine { None } else { st.machine.as_ref().map(|(_, m)| m.clone()) };
-        (st.stock.as_ref().map(|(_, s)| s.clone()), player, st.at, machine, SPEEDS.get(st.speed).copied().unwrap_or(1.0))
+        let at = st.shown_at(&player);
+        (st.stock.as_ref().map(|(_, s)| s.clone()), player, at, machine, SPEEDS.get(st.speed).copied().unwrap_or(1.0))
     };
     let outline = player.tool(at);
     let tail = match (&outline, player.operation(at)) {
         (Some(outline), Some(op)) if Lines::of(app) == Lines::Tail && crate::manufacture_toolpath_view::op_shown(ctx, &op.id) => {
             let [least, most] = tail_length(outline);
             let colour = crate::manufacture_toolpath_view::colours_now(app);
-            let line = |p: TailPiece| scene::Line { colour: colour(p.role, p.feed), dashed: p.rapid, points: p.points.into_iter().map(Into::into).collect() };
+            let line = |p: TailPiece| scene::Line {
+                colour: colour(p.role, p.feed),
+                dashed: p.rapid,
+                points: p.points.into_iter().map(Into::into).collect(),
+            };
             player.tail(at, TAIL_WATCHED * speed, least, most).into_iter().map(line).collect()
         }
         _ => Vec::new(),

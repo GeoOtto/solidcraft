@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam.playback_found_none_one": "No gouges or collisions in this toolpath.",
+    "ui.cam.playback_found_one": "Problems Simulate found in this toolpath: {count}. Red marks on the bar show where; click one to go there.",
+    "ui.cam.playback_found_others": "Problems in this setup's other toolpaths: {count}.",
+    "ui.cam.playback_nothing_of_it": "The picked toolpath has nothing to play, so the whole setup plays."
+  },
+  "ar": {
+    "ui.cam.playback_found_none_one": "لا حفر زائد ولا اصطدامات في هذا المسار.",
+    "ui.cam.playback_found_one": "المشكلات التي وجدتها المحاكاة في هذا المسار: {count}. تبيّن العلامات الحمراء على الشريط مواضعها؛ انقر إحداها للانتقال إليها.",
+    "ui.cam.playback_found_others": "المشكلات في المسارات الأخرى لهذا الإعداد: {count}.",
+    "ui.cam.playback_nothing_of_it": "لا شيء لتشغيله في المسار المختار، لذلك يُشغَّل الإعداد كله."
+  },
+  "de": {
+    "ui.cam.playback_found_none_one": "Keine Verletzungen oder Kollisionen in dieser Bahn.",
+    "ui.cam.playback_found_one": "Von der Simulation in dieser Bahn gefundene Probleme: {count}. Rote Marken auf der Leiste zeigen, wo; Klick springt hin.",
+    "ui.cam.playback_found_others": "Probleme in den anderen Bahnen dieser Aufspannung: {count}.",
+    "ui.cam.playback_nothing_of_it": "Die gewählte Bahn hat nichts abzuspielen, daher läuft die ganze Aufspannung."
+  },
+  "he": {
+    "ui.cam.playback_found_none_one": "אין חיתוך יתר או התנגשויות במסלול הזה.",
+    "ui.cam.playback_found_one": "בעיות שההדמיה מצאה במסלול הזה: {count}. סימנים אדומים על הסרגל מראים היכן; לחצו על אחד כדי לעבור אליו.",
+    "ui.cam.playback_found_others": "בעיות במסלולים האחרים של ההכנה הזו: {count}.",
+    "ui.cam.playback_nothing_of_it": "במסלול שנבחר אין מה להציג, ולכן מוצגת ההכנה כולה."
+  },
+  "ja": {
+    "ui.cam.playback_found_none_one": "このツールパスに削り過ぎや衝突はありません。",
+    "ui.cam.playback_found_one": "このツールパスでシミュレーションが見つけた問題: {count}。バーの赤い印が場所を示します。クリックするとそこへ移動します。",
+    "ui.cam.playback_found_others": "このセットアップの他のツールパスの問題: {count}。",
+    "ui.cam.playback_nothing_of_it": "選んだツールパスには再生するものがないため、セットアップ全体を再生します。"
+  },
+  "ko": {
+    "ui.cam.playback_found_none_one": "이 툴패스에는 과절삭이나 충돌이 없습니다.",
+    "ui.cam.playback_found_one": "시뮬레이션이 이 툴패스에서 찾은 문제: {count}. 막대의 빨간 표시가 위치를 보여 줍니다. 클릭하면 그곳으로 이동합니다.",
+    "ui.cam.playback_found_others": "이 셋업의 다른 툴패스에 있는 문제: {count}.",
+    "ui.cam.playback_nothing_of_it": "선택한 툴패스에는 재생할 것이 없어 셋업 전체를 재생합니다."
+  },
+  "vi": {
+    "ui.cam.playback_found_none_one": "Không có cắt lẹm hay va chạm trong đường chạy dao này.",
+    "ui.cam.playback_found_one": "Số vấn đề mô phỏng tìm thấy trong đường chạy dao này: {count}. Dấu đỏ trên thanh cho biết vị trí; nhấp để đến đó.",
+    "ui.cam.playback_found_others": "Số vấn đề trong các đường chạy dao khác của lần gá này: {count}.",
+    "ui.cam.playback_nothing_of_it": "Đường chạy dao đã chọn không có gì để phát nên cả lần gá được phát."
+  },
+  "zh": {
+    "ui.cam.playback_found_none_one": "此刀路没有过切或碰撞。",
+    "ui.cam.playback_found_one": "模拟在此刀路中发现的问题：{count}。进度条上的红色标记显示位置，点击即可跳转。",
+    "ui.cam.playback_found_others": "此装夹其他刀路中的问题：{count}。",
+    "ui.cam.playback_nothing_of_it": "所选刀路没有可播放的内容，因此播放整个装夹。"
+  }
+}

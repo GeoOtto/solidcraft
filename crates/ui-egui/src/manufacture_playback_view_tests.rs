@@ -95,15 +95,15 @@ fn simulates_marks_lie_at_their_moments_and_unplayed_moves_have_no_place() {
 fn the_playback_never_says_no_problems_when_there_is_one_or_when_some_was_not_checked() {
     let none = tr!("ui.cam.playback_found_none").to_string();
     let mark = |move_index, again, red| PlayMark { operation: "op1".into(), move_index, again, red, text: "m".into() };
-    assert_eq!(found_lines(&[], &[], false), vec![(none.clone(), false)]);
-    let entry = found_lines(&[mark(None, false, false)], &[], false);
+    assert_eq!(found_lines(&[], &[], false, None), vec![(none.clone(), false)]);
+    let entry = found_lines(&[mark(None, false, false)], &[], false, None);
     assert_eq!(entry, vec![(tr!("ui.cam.warnings.problems", count = "1").to_string(), false)]);
     // One problem at three moves is one, as in the toolpath's row.
     let at_moves = [mark(Some(1), false, true), mark(Some(5), true, true), mark(Some(9), true, true)];
-    assert_eq!(found_lines(&at_moves, &[], true), vec![(tr!("ui.cam.playback_found", count = "1").to_string(), true)]);
-    let left = found_lines(&[], &["stopped".to_string()], false);
+    assert_eq!(found_lines(&at_moves, &[], true, None), vec![(tr!("ui.cam.playback_found", count = "1").to_string(), true)]);
+    let left = found_lines(&[], &["stopped".to_string()], false, None);
     assert_eq!(left, vec![(tr!("ui.cam.check_left", why = "stopped").to_string(), true)]);
-    assert_eq!(found_lines(&at_moves, &["stopped".to_string()], true).len(), 2);
+    assert_eq!(found_lines(&at_moves, &["stopped".to_string()], true, None).len(), 2);
 }
 
 fn listed(st: &mut State, setup: &str, revision: (u64, u64)) -> Option<Vec<PlayMark>> {
@@ -352,6 +352,12 @@ fn with_one_toolpath_picked_only_it_is_played_on_the_stock_left_for_it() {
         assert_eq!(at(&h), from);
         click(&mut h, "cam:playback-last");
         assert_eq!((at(&h), cutting(&h.ctx)), (to, Some(id.clone())));
+        // At its end the tool is its own, where its last move leaves it, not the next toolpath's.
+        let player = state(&h.ctx).lock().unwrap().player.clone().unwrap().1;
+        let tool = shown(&h.app, &h.ctx).unwrap().tool.unwrap();
+        let own = player.pose(to - 1e-6).unwrap().pose.tip;
+        assert!((tool.tip - Vec3::new(own.x, own.y, own.z)).length() < 1e-9 && player.tool(to - 1e-6).is_some_and(|t| t == tool.outline));
+        assert!(state(&h.ctx).lock().unwrap().shown_at(&player) < to || to >= player.duration());
         // The bar is that toolpath alone: its middle is the middle of it.
         let strip = spot("cam:playback-slider");
         h.step(&serde_json::json!({"click": [strip.x, strip.y]})).unwrap();
@@ -364,6 +370,22 @@ fn with_one_toolpath_picked_only_it_is_played_on_the_stock_left_for_it() {
         assert_eq!(at(&h), to);
         exit(&h.ctx);
     }
+}
+
+/// With one toolpath played its own problems are listed, and what is said of the whole setup; the
+/// others are counted, so it never reads as if the setup had none.
+#[test]
+fn one_toolpaths_problems_are_listed_and_the_others_counted() {
+    let mark = |op: &str, again, red| PlayMark { operation: op.into(), move_index: Some(1), again, red, text: "m".into() };
+    let all = [mark("op1", false, false), mark("op2", false, true), mark("op2", true, true), mark("op3", false, false), mark("", false, false)];
+    assert_eq!(marks_of(&all, None), (all.to_vec(), None));
+    let (own, others) = marks_of(&all, Some("op1"));
+    assert_eq!((own.iter().map(|m| m.operation.as_str()).collect::<Vec<_>>(), others), (vec!["op1", ""], Some((2, true))));
+    let (own, others) = marks_of(&all[1..4], Some("op1"));
+    let said = found_lines(&own, &[], false, others);
+    let none = tr!("ui.cam.playback_found_none_one").to_string();
+    assert_eq!(said, [(none.clone(), false), (tr!("ui.cam.playback_found_others", count = "2").to_string(), true)]);
+    assert_eq!(found_lines(&[], &[], false, Some((0, false))), [(none, false)]);
 }
 
 /// Opens on the G-code when a Haas is picked, else the toolpaths. The lines of the program

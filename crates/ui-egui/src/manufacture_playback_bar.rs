@@ -92,8 +92,8 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
             } else if let Some((key, player)) = st.player.clone() {
                 let revision = crate::manufacture_actions::revision(app, &key.2);
                 let only = st.only.clone().filter(|id| player.operations().iter().any(|o| o.id == *id));
-                let of_it = |m: &&PlayMark| only.as_ref().is_none_or(|id| m.operation == *id);
-                let found = marks_for(&mut st, &key.2, revision).map(|m| (m.list.iter().filter(of_it).cloned().collect::<Vec<_>>(), m.left.clone()));
+                let found = marks_for(&mut st, &key.2, revision).map(|m| (marks_of(&m.list, only.as_deref()), m.left.clone()));
+                st.others = found.as_ref().and_then(|((_, others), _)| *others);
                 let icon = st.operation(&player).map(|o| o.id.clone()).and_then(|id| icon_of(app, &id));
                 let made_up =
                     st.machine.is_some() && !st.hide_machine && app.session.doc.manufacture.setup(&key.2).is_some_and(|s| s.offset_place.is_none());
@@ -111,7 +111,7 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
                     ui_kit::text(ui, &tr!("ui.cam.stock_working"), ui_kit::Text::Note("cam_playback_stock_first"));
                 }
                 in_the_open(ui, &st, &player);
-                let found = found.as_ref().map(|(list, left)| (list.as_slice(), left.as_slice()));
+                let found = found.as_ref().map(|((list, _), left)| (list.as_slice(), left.as_slice()));
                 other = controls(ui, &mut st, &player, &mut app.preferences.cam_play_lines, icon.unwrap_or("cam"), found, &drawn_so);
             } else {
                 // Until it plays, the time since Simulate was pressed counts up, so a long first read
@@ -158,6 +158,9 @@ fn in_the_open(ui: &mut egui::Ui, st: &State, player: &Player) {
         } else {
             red(ui, "cam_playback_machine_cant", &tr!("ui.cam.playback_machine_cant", why = why));
         }
+    }
+    if st.only.as_ref().is_some_and(|id| player.operations().iter().all(|o| o.id != *id)) {
+        ui_kit::text(ui, tr!("ui.cam.playback_nothing_of_it"), ui_kit::Text::Note("cam_playback_nothing_of_it"));
     }
     if !player.skipped().is_empty() {
         let names = player.skipped().iter().map(|k| format!("'{}'", k.name)).collect::<Vec<_>>().join(", ");
@@ -222,8 +225,13 @@ fn head(ui: &mut egui::Ui, st: &State, player: &Player, icon: &str, found: Found
     // was not looked at. All of it is one button.
     let end = right;
     let (red, yellow, unchecked) = summed(found);
+    let others = tr!("ui.cam.playback_found_others", count = &st.others.map_or(0, |(n, _)| n).to_string()).to_string();
     let words = match (red + yellow, unchecked) {
         (_, true) => Some((tr!("ui.cam.playback_unchecked"), t.warning)),
+        // Nothing in the one toolpath played says nothing of the others.
+        (0, false) if st.others.is_some_and(|(n, _)| n > 0) => {
+            Some((others.as_str(), if st.others.is_some_and(|(_, red)| red) { t.error } else { t.warning }))
+        }
         (0, false) => Some((tr!("ui.cam.playback_clear"), t.form_dim)),
         _ => None,
     };
@@ -246,7 +254,7 @@ fn head(ui: &mut egui::Ui, st: &State, player: &Player, icon: &str, found: Found
     crate::scenario::publish_target("cam:playback-found", spot);
     let said = match found {
         None => tr!("ui.cam.playback_not_checked").to_string(),
-        Some((marks, left)) => found_lines(marks, left, false).into_iter().map(|(line, _)| line).collect::<Vec<_>>().join("\n"),
+        Some((marks, left)) => found_lines(marks, left, false, st.others).into_iter().map(|(line, _)| line).collect::<Vec<_>>().join("\n"),
     };
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
     let button = button.on_hover_text(said);
@@ -295,7 +303,7 @@ fn list(ui: &mut egui::Ui, st: &mut State, player: &Player, found_by_it: Found<'
 }
 
 fn found_rows(ui: &mut egui::Ui, st: &mut State, (from, to): (f64, f64), marks: &[PlayMark], left: &[String], times: &[Option<f64>]) {
-    for (k, (line, red)) in found_lines(marks, left, times.iter().any(Option::is_some)).into_iter().enumerate() {
+    for (k, (line, red)) in found_lines(marks, left, times.iter().any(Option::is_some), st.others).into_iter().enumerate() {
         let key = format!("cam_playback_found_{k}");
         let quiet = marks.is_empty() && !red;
         ui_kit::text(ui, &line, if quiet { ui_kit::Text::Note(&key) } else { ui_kit::Text::Report(&key, red) });
@@ -538,7 +546,7 @@ pub(super) fn why_not_from_program<'a>(notes: &'a [String], name: &str) -> Optio
 fn program_lines(app: &SolveApp, ctx: &egui::Context, st: &mut State, free: Rect) {
     let Some((_, player)) = st.player.clone().filter(|_| !st.hide_program && st.failed.is_none()) else { return };
     let Some(first) = player.programs().first() else { return };
-    let run = player.line(st.at).and_then(|l| Some((player.programs().get(l.program)?, l.line)));
+    let run = player.line(st.shown_at(&player)).and_then(|l| Some((player.programs().get(l.program)?, l.line)));
     let t = Tokens::get();
     // Under the axis view where that stands in the same corner.
     let axes = app.viewport.layout.as_ref().map(|l| l.axis_view).filter(|a| a.is_positive() && a.center().x > free.center().x);
