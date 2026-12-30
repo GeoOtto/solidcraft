@@ -71,15 +71,24 @@ fn box_of<'a>(f: &'a mut OperationForm, field: &str) -> Option<&'a mut String> {
 /// What every box holds, as Save sends it: the engine keeps those that are math and make their
 /// number. Math typed while the design was in another unit goes as it was saved until its box
 /// is changed.
-pub(crate) fn typed(doc: &Document, f: &OperationForm) -> Vec<FieldFormula> {
+pub(crate) fn typed(doc: &Document, f: &mut OperationForm) -> Vec<FieldFormula> {
+    held(doc, f, &|_| true)
+}
+
+/// [`typed`], of the boxes whose math passes `wanted`.
+fn held(doc: &Document, f: &mut OperationForm, wanted: &dyn Fn(&str) -> bool) -> Vec<FieldFormula> {
     let unit = length_input::unit(doc);
-    let mut form = f.clone();
-    let of = |(field, _): &(&'static str, formula::FieldKind)| {
-        let text = box_of(&mut form, field)?.clone();
-        let saved = f.math_in_other_units.iter().find(|(m, shown)| m.field == *field && *shown == text);
-        Some(saved.map_or_else(|| FieldFormula { field: (*field).to_string(), text, unit: unit.to_string() }, |(m, _)| m.clone()))
-    };
-    formula::FIELDS.iter().filter_map(of).collect()
+    let mut out = Vec::new();
+    for (field, _) in formula::FIELDS {
+        let other = f.math_in_other_units.iter().any(|(m, _)| m.field == *field);
+        let Some(text) = box_of(f, field).filter(|text| other || wanted(text)).map(|text| text.clone()) else { continue };
+        let saved = f.math_in_other_units.iter().find(|(m, shown)| m.field == *field && *shown == text).map(|(m, _)| m);
+        let math = saved.cloned().unwrap_or_else(|| FieldFormula { field: (*field).to_string(), text, unit: unit.to_string() });
+        if wanted(&math.text) {
+            out.push(math);
+        }
+    }
+    out
 }
 
 /// What the math in the form's boxes comes to now, by the box's text. Text that is math for a
@@ -106,8 +115,8 @@ fn values(doc: &Document, f: &OperationForm, math: Vec<FieldFormula>) -> crate::
 }
 
 /// The math in the form's boxes.
-fn math_in(doc: &Document, f: &OperationForm) -> Vec<FieldFormula> {
-    typed(doc, f).into_iter().filter(|m| is_math(&m.text)).collect()
+fn math_in(doc: &Document, f: &mut OperationForm) -> Vec<FieldFormula> {
+    held(doc, f, &is_math)
 }
 
 /// What the form's math was last worked out for: the design, the tool and the math.
@@ -116,7 +125,7 @@ struct ReadFor((u64, u64), String, Vec<FieldFormula>);
 
 /// [`values`] of the open form: worked out again only when the math, the tool or the design has
 /// changed, since it can read every parameter of the design.
-pub(crate) fn shown_values(app: &SolveApp, ctx: &egui::Context, f: &OperationForm) -> crate::ui_kit::MathValues {
+pub(crate) fn shown_values(app: &SolveApp, ctx: &egui::Context, f: &mut OperationForm) -> crate::ui_kit::MathValues {
     let doc = &app.session.doc;
     let math = math_in(doc, f);
     if math.is_empty() {
@@ -143,14 +152,20 @@ fn shown(doc: &Document, kind: FieldKind, v: f64) -> String {
 /// Puts the math `op` was saved with in the boxes of `f`, which hold its numbers.
 pub(crate) fn show(doc: &Document, f: &mut OperationForm, op: &Operation) {
     let unit = length_input::unit(doc);
+    let own = |n: &str| doc.has_parameter(n);
     for m in &op.formulas {
+        // A name of the design that is gone and that a box would read as the tool's: the box keeps
+        // the number, and the line over the form says what happened.
+        if tool_words::always_the_tools(&m.text, &own) != m.text {
+            continue;
+        }
         let Some(text) = box_of(f, &m.field) else { continue };
         if m.unit != unit {
             let shown = text.clone();
             f.math_in_other_units.push((m.clone(), shown));
             continue;
         }
-        *text = tool_words::as_offered(&m.text, &|n| doc.param(n).is_some());
+        *text = tool_words::as_offered(&m.text, &own);
         if let Some(height) = height(&m.field) {
             f.heights_from.offset_is_set(height);
         }

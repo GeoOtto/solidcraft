@@ -1231,7 +1231,7 @@ pub(crate) fn tool_suggestions(doc: &Document, tool: &Tool) -> Vec<crate::params
         .map(|(word, size)| crate::params_dialog::ToolSuggestion {
             word,
             shown: crate::params_dialog::Suggestion {
-                text: if doc.param(word.name).is_some() { word.long } else { word.name }.to_string(),
+                text: if doc.has_parameter(word.name) { word.long } else { word.name }.to_string(),
                 kind: "tool".to_string(),
                 detail: match size {
                     Size::Length(mm) => format!("{} {unit}", short(mm / scale)),
@@ -4288,7 +4288,7 @@ impl OperationForm {
         if self.kept_kind.is_none()
             && let Some(o) = p.as_object_mut()
         {
-            o.insert("formulas".into(), json!(crate::manufacture_formula_boxes::typed(doc, self)));
+            o.insert("formulas".into(), json!(crate::manufacture_formula_boxes::typed(doc, &mut self.clone())));
         }
         let name = self.name.trim();
         if !name.is_empty()

@@ -89,7 +89,7 @@ fn a_changed_tool_or_another_one_moves_the_number_in_one_undo_step() {
     assert_eq!((bottom(&s, &id), op(&s, &id).tool.as_str()), (-1.48, "a"));
 }
 
-/// A parameter edited, renamed, switched by the design's configuration, deleted and put back.
+/// A parameter edited, renamed, and switched by the design's configuration.
 #[test]
 fn the_number_follows_a_parameter_every_way_it_changes() {
     let (mut s, id) = session();
@@ -113,6 +113,55 @@ fn the_number_follows_a_parameter_every_way_it_changes() {
     run(&mut s, "timeline.roll_to", json!({"position": 1}));
     run(&mut s, "parameters.change", json!({"name": "depth", "expression": "0.3 in"}));
     assert_eq!(bottom(&s, &id), -0.3);
+}
+
+/// A parameter named like the tool's size: while a toolpath's math uses it, it can't be deleted, and
+/// math whose parameter is gone all the same never turns to the tool's size.
+#[test]
+fn math_never_turns_from_a_parameter_to_the_tools_size() {
+    let (mut s, id) = session();
+    run(&mut s, "parameters.add", json!({"name": "flute", "expression": "3 in"}));
+    let math = json!([{"field": "bottom", "text": "-flute"}]);
+    run(&mut s, "cam.operation.update", json!({"operation": id, "kind": pocket(-3.0 * INCH, 2.0), "formulas": math}));
+    assert_eq!((bottom(&s, &id), text(&s, &id)), (-3.0, vec!["-flute".to_string()]));
+    let name = op(&s, &id).name.clone();
+    let users = run(&mut s, "parameters.users", json!({"name": "flute"}))["users"].clone();
+    assert_eq!(users, json!([{"type": "toolpath", "operation": id, "name": name, "field": "bottom"}]));
+    let refused = s.execute("parameters.delete", &json!({"name": "flute"})).unwrap_err().to_string();
+    assert!(refused.contains(&format!("toolpath {name} (bottom)")), "{refused}");
+    // Gone without that check, as in a file written elsewhere: the number stays through every
+    // later change, and it is said.
+    let mut doc = (*s.doc).clone();
+    doc.params.retain(|p| p.name != "flute");
+    s.doc = std::sync::Arc::new(doc);
+    run(&mut s, "parameters.add", json!({"name": "other", "expression": "1 in"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("a", 2.0 * INCH)]}));
+    assert_eq!((bottom(&s, &id), text(&s, &id)), (-3.0, vec!["-flute".to_string()]));
+    let said = faults(&s.doc, op(&s, &id));
+    assert!(matches!(&said[..], [(_, _, FormulaFault::NotWorkedOut(why))] if why.contains("`flute`")), "{said:?}");
+    // Typed now, the same word is the tool's.
+    let typed = eval_typed(&s.doc, s.doc.manufacture.tool("a"), "in", "-flute", ValueKind::Length).unwrap();
+    assert!((typed + 2.0 * INCH).abs() < 1e-9);
+    // Once no math uses it, a parameter can be deleted.
+    run(&mut s, "cam.operation.update", json!({"operation": id, "kind": pocket(-1.0 * INCH, 2.0)}));
+    run(&mut s, "parameters.delete", json!({"name": "other"}));
+}
+
+/// The name of a sketch's dimension or of a feature's input is the design's own like a parameter's.
+#[test]
+fn a_features_input_named_like_the_tools_size_is_the_designs() {
+    let (mut s, id) = session();
+    let mut doc = (*s.doc).clone();
+    let f = &mut doc.features[0];
+    let at = f.kind.inputs().iter().position(|(_, e, _)| e.contains("40")).expect("the box's length");
+    f.param_names.resize(f.kind.inputs().len(), String::new());
+    f.param_names[at] = "flute".into();
+    s.doc = std::sync::Arc::new(doc);
+    let tool = s.doc.manufacture.tool("a");
+    assert_eq!(eval_typed(&s.doc, tool, "in", "flute", ValueKind::Length).ok(), Some(40.0));
+    let math = vec![FieldFormula { field: "bottom".into(), text: "-flute".into(), unit: "in".into() }];
+    assert_eq!(kept(&s.doc, math)[0].text, "-flute");
+    assert_eq!(bottom(&s, &id), -0.98, "what was saved as the tool's stays the tool's");
 }
 
 #[test]

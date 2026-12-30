@@ -878,7 +878,7 @@ pub struct ParamGroupAssigned {
 }
 
 /// List what uses a parameter: other parameters, feature inputs, sketch dimensions,
-/// configurations, joints, rules and canvases, and the features it drives. Changes nothing.
+/// configurations, joints, rules, canvases and toolpaths, and the features it drives. Changes nothing.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ParamUsersParams {
@@ -921,6 +921,8 @@ pub enum ParameterUser {
     /// A part number built from an expression (its `part_number_expression`): a component's, or
     /// the design's own (component 0).
     PartNumber { component: u64, name: String },
+    /// A toolpath's number kept with its math (`field` is which one, e.g. `bottom`).
+    Toolpath { operation: String, name: String, field: String },
 }
 
 impl From<ParamUser> for ParameterUser {
@@ -937,6 +939,7 @@ impl From<ParamUser> for ParameterUser {
             ParamUser::Mirror { occurrence, name, input } => ParameterUser::Mirror { occurrence, name, input },
             ParamUser::Occurrence { occurrence, name, input } => ParameterUser::Occurrence { occurrence, name, input },
             ParamUser::PartNumber { component, name } => ParameterUser::PartNumber { component, name },
+            ParamUser::Toolpath { operation, name, field } => ParameterUser::Toolpath { operation, name, field },
         }
     }
 }

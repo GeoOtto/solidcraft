@@ -63,7 +63,8 @@ fn math_typed_in_a_box_is_there_again_and_follows_the_tool() {
     form.tool = "short".into();
     form.bottom = "-.05".into();
     form.stepdown = "flute length / 100".into();
-    assert_eq!(values(&app.session.doc, &form, math_in(&app.session.doc, &form)).get("flute length / 100").map(String::as_str), Some("0.01 in"));
+    let math = math_in(&app.session.doc, &mut form);
+    assert_eq!(values(&app.session.doc, &form, math).get("flute length / 100").map(String::as_str), Some("0.01 in"));
     let id = save(&mut app, &form);
     assert!((stepdown_in(&app, &id) - 0.01).abs() < 1e-6);
     assert_eq!(op(&app, &id).formulas.len(), 1, "{:?}", op(&app, &id).formulas);
@@ -134,6 +135,30 @@ fn math_that_no_longer_works_out_is_said_and_keeps_the_number() {
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains(tr!("ui.cam_op_stepdown")) && lines[0].contains("0.01 in"), "{lines:?}");
     assert_eq!(crate::manufacture_toolpath_view::warning_lines(&app, &id).first().map(|l| (l.text.clone(), l.red)), Some((lines[0].clone(), true)));
+}
+
+/// Saved with the design's own `flute`, which is gone: a box would read the word as the tool's, so it
+/// shows the number, and saving the form moves nothing.
+#[test]
+fn math_of_a_name_the_design_lost_opens_as_its_number() {
+    let (mut app, setup) = job();
+    app.run("parameters.add", json!({"name": "flute", "expression": "0.03 in"})).unwrap();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, S::Face);
+    form.tool = "short".into();
+    form.bottom = "-.05".into();
+    form.stepdown = "flute".into();
+    let id = save(&mut app, &form);
+    assert_eq!(op(&app, &id).formulas[0].text, "flute");
+    let mut doc = (*app.session.doc).clone();
+    doc.params.retain(|p| p.name != "flute");
+    app.session.doc = Arc::new(doc);
+    assert_eq!(wrong_lines(&app.session.doc, &op(&app, &id)).len(), 1);
+    let p = program(&mut app);
+    let form = OperationForm::edit(&app.session.doc, &p, &id).unwrap();
+    assert_eq!(form.eval(&app.session.doc, &form.stepdown, Kind::Length).ok().map(|v| (v / 25.4 * 1e6).round()), Some(30000.0), "{}", form.stepdown);
+    save(&mut app, &form);
+    assert!((stepdown_in(&app, &id) - 0.03).abs() < 1e-6);
 }
 
 /// The box of a saved number is the one that shows it, for every type of toolpath.

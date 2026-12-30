@@ -41,15 +41,18 @@ impl<'a> Params<'a> {
 /// of its own parameters is that parameter. A size the tool doesn't have is refused, never read as 0;
 /// a corner radius of 0 is a square end.
 pub fn eval_typed(doc: &Document, tool: Option<&Tool>, unit: &str, text: &str, kind: ValueKind) -> Result<f64> {
-    eval_with(&Params::of(doc), tool, unit, text, kind)
+    let own = |n: &str| doc.has_parameter(n);
+    eval_with(&Params::of(doc), tool, &|n| !own(n), unit, &tool_words::one_word(text, &own), kind)
 }
 
-fn eval_with(params: &Params<'_>, tool: Option<&Tool>, unit: &str, text: &str, kind: ValueKind) -> Result<f64> {
+/// `text` worked out; `short` says whether a short name (`flute`) is the tool's size. The long
+/// spelling always is.
+fn eval_with(params: &Params<'_>, tool: Option<&Tool>, short: &dyn Fn(&str) -> bool, unit: &str, text: &str, kind: ValueKind) -> Result<f64> {
     let defaults = expr::Defaults::for_unit(unit, expr::unit_info(unit).map_or(1.0, |(_, scale)| scale));
     let value = expr::eval_with_defaults(
-        &tool_words::one_word(text, &|n| params.doc.param(n).is_some()),
+        text,
         &|n| {
-            let word = tool_words::find(n).filter(|(_, always)| *always || params.doc.param(n).is_none());
+            let word = tool_words::find(n).filter(|(_, always)| *always || short(n));
             if let (Some((word, _)), Some(tool)) = (word, tool) {
                 return match word.size(tool) {
                     Some(Size::Length(mm)) => Ok(Value::length(mm)),
@@ -66,13 +69,15 @@ fn eval_with(params: &Params<'_>, tool: Option<&Tool>, unit: &str, text: &str, k
     if value.is_finite() { Ok(value) } else { Err(DocError::Expr("the result isn't a number".into())) }
 }
 
+/// Math as it is kept. A short name in it was the design's own when it was saved ([`kept`]), so one
+/// the design no longer has is unknown, never the tool's.
 fn worked_out(params: &Params<'_>, tool: Option<&Tool>, f: &FieldFormula) -> Result<f64> {
     let kind = match mfg::model::formula::kind_of(&f.field) {
         Some(FieldKind::Length) => ValueKind::Length,
         Some(FieldKind::Angle) => ValueKind::Angle,
         None => return Err(DocError::Expr(format!("no field {:?}", f.field))),
     };
-    eval_with(params, tool, &f.unit, &f.text, kind)
+    eval_with(params, tool, &|_| false, &f.unit, &f.text, kind)
 }
 
 /// Whether `text` is math and not a plain number: only math is kept.
@@ -84,7 +89,7 @@ pub fn is_math(text: &str) -> bool {
 /// `given` as a toolpath keeps it: plain numbers left out, and the tool's sizes in the spelling
 /// that is always the tool's, so a design parameter named `flute` later changes nothing.
 pub(super) fn kept(doc: &Document, given: Vec<FieldFormula>) -> Vec<FieldFormula> {
-    let own = |name: &str| doc.param(name).is_some();
+    let own = |name: &str| doc.has_parameter(name);
     given.into_iter().filter(|f| is_math(&f.text)).map(|f| FieldFormula { text: tool_words::always_the_tools(f.text.trim(), &own), ..f }).collect()
 }
 
@@ -143,7 +148,7 @@ pub(super) fn lines<'a>(doc: &Document, ops: impl Iterator<Item = &'a Operation>
 
 /// Whether `text` names a parameter that was renamed, or deleted, between `before` and `now`.
 fn renamed(before: &Document, now: &Document, text: &str) -> bool {
-    expr::references(text).iter().any(|n| before.param(n).is_some() && now.param(n).is_none())
+    expr::references(text).iter().any(|n| before.has_parameter(n) && !now.has_parameter(n))
 }
 
 /// `op` after a change to the design from `before`, `None` when it stays as it is.

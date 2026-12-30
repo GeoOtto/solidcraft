@@ -470,7 +470,7 @@ impl Document {
 
     /// Whether `n` names an actual parameter row (stored user/model parameter, text parameter,
     /// named feature input or driven dimension), excluding namespace folders.
-    pub(crate) fn has_parameter(&self, n: &str) -> bool {
+    pub fn has_parameter(&self, n: &str) -> bool {
         self.param(n).is_some()
             || self.text_param(n).is_some()
             || self.features.iter().any(|f| f.param_names.iter().any(|x| x == n))
@@ -1925,6 +1925,8 @@ pub enum ParamUser {
     Mirror { occurrence: u64, name: String, input: String },
     /// An occurrence moved by an expression (`input` names the axis, e.g. `translate y`).
     Occurrence { occurrence: u64, name: String, input: String },
+    /// A toolpath's number kept with its math (`field` is which one, e.g. `bottom`).
+    Toolpath { operation: String, name: String, field: String },
 }
 
 impl ParamUser {
@@ -1939,6 +1941,7 @@ impl ParamUser {
             },
             ParamUser::Joint { name, input, .. } => format!("joint {name} ({input})"),
             ParamUser::Quantity { name, .. } => format!("component {name} (quantity)"),
+            ParamUser::Toolpath { name, field, .. } => format!("toolpath {name} ({})", field.replace('_', " ")),
             ParamUser::PartNumber { component: 0, .. } => "the design's part number".into(),
             ParamUser::PartNumber { name, .. } => format!("component {name} (part number)"),
             ParamUser::Rule { kind, name, field } => format!("{kind} rule {name} ({field})"),
@@ -2459,6 +2462,11 @@ impl Document {
                     out.push(ParamUser::Mirror { occurrence: m.occurrence, name, input: label.into() });
                 }
             });
+        }
+        for op in self.manufacture.setups.iter().flat_map(|s| &s.operations) {
+            for f in op.formulas.iter().filter(|f| uses(&f.text)) {
+                out.push(ParamUser::Toolpath { operation: op.id.clone(), name: op.name.clone(), field: f.field.clone() });
+            }
         }
         out
     }
