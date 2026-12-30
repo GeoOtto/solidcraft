@@ -2755,10 +2755,20 @@ impl Roll {
         let step = 2.0 * self.slack();
         let mut most: Option<(f64, [f64; 2])> = None;
         for by in [[step, 0.0], [0.0, step]] {
-            let Some(p) = part.drop_touching(stack, tip[0] + by[0], tip[1] + by[1], self.touch_tol, stop)?.at else { continue };
-            let to = [p[0] - q[0], p[1] - q[1]];
-            let l = to[0].det_hypot(to[1]);
-            if l > 0.0 && most.is_none_or(|(m, _)| l > m) {
+            // By a corner one way goes over to the other edge, far off: the way that stays on this one counts.
+            let mut least: Option<(f64, [f64; 2])> = None;
+            for by in [by, [-by[0], -by[1]]] {
+                let Some(p) = part.drop_touching(stack, tip[0] + by[0], tip[1] + by[1], self.touch_tol, stop)?.at else { continue };
+                let to = [p[0] - q[0], p[1] - q[1]];
+                let l = to[0].det_hypot(to[1]);
+                if least.is_none_or(|(m, _)| l < m) {
+                    least = Some((l, to));
+                }
+            }
+            if let Some((l, to)) = least
+                && l > 0.0
+                && most.is_none_or(|(m, _)| l > m)
+            {
                 most = Some((l, [to[0] / l, to[1] / l]));
             }
         }
@@ -3179,6 +3189,26 @@ mod tests {
         }
         let rim = [[4.343, 10.0, 13.5], [4.343, 0.0, 13.5]];
         assert!(roll.rolls_on(&part, &stack, &rim, 1, Stop::NEVER).unwrap(), "the top rim");
+    }
+
+    /// Near a pocket's corner the edge the tool touches is told from the other one beside it.
+    #[test]
+    fn the_edge_touched_by_a_pockets_corner_runs_its_own_way() {
+        // Level at Z 0 but for a pocket from X 0 and Y 0 on.
+        let flat = |a: [f64; 2], b: [f64; 2]| {
+            let (p, q, r, s) = ([a[0], a[1], 0.0], [b[0], a[1], 0.0], [b[0], b[1], 0.0], [a[0], b[1], 0.0]);
+            [([p, q, r], 0usize), ([p, r, s], 0)]
+        };
+        let faces = flat([-40.0, -40.0], [40.0, 0.0]).into_iter().chain(flat([-40.0, 0.0], [0.0, 40.0]));
+        let part = crate::facets::Facets::new(faces, 1e-3).unwrap();
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 3.0, slope: 0.0, radius: 3.0, part: Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: vec![] };
+        let roll = Roll::of(&stack, 0.05).unwrap();
+        for (x, y, runs) in [(2.188, 2.0, [1.0, 0.0]), (2.0, 2.188, [0.0, 1.0]), (2.8, 2.0, [1.0, 0.0]), (9.0, 2.0, [1.0, 0.0])] {
+            let t = part.drop_touching(&stack, x, y, roll.touch_tol, Stop::NEVER).unwrap();
+            let e = roll.edge_run(&part, &stack, [x, y, t.drop.z.unwrap()], t.at.unwrap(), Stop::NEVER).unwrap().unwrap();
+            assert!((e[0] * runs[0] + e[1] * runs[1]).abs() > 0.99, "at {x} {y}: {e:?}");
+        }
     }
 
     /// Just past a sharp edge the ground is cut from the face beside it; out on the open face it is not.
