@@ -886,15 +886,12 @@ fn marked_box(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Op
         place.taken.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     if mark.button {
-        // Where it is drawn, or it would start past the box and make the form wider.
-        let pressed = ui
-            .scope_builder(egui::UiBuilder::new().id_salt(("row_mark", label)).max_rect(end), |ui| {
-                if let Some(place) = &beside_label {
-                    ui.set_clip_rect(place.clip);
-                }
-                super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()
-            })
-            .inner;
+        // Drawn over the row's own room and not counted: the form is as wide with it as without.
+        let mut over = ui.new_child(egui::UiBuilder::new().id_salt(("row_mark", label)).max_rect(end));
+        if let Some(place) = &beside_label {
+            over.set_clip_rect(place.clip);
+        }
+        let pressed = super::icon_button_at(&mut over, end, mark.icon, mark.tip).clicked();
         return (accepted, pressed);
     }
     let response = ui.interact(end, ui.make_persistent_id(("row_mark_note", label)), egui::Sense::hover());
