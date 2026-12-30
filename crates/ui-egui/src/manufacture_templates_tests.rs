@@ -291,6 +291,7 @@ fn a_templates_fixed_stock_is_placed_by_this_part() {
 #[test]
 fn folders_that_cannot_be_reached_are_said_in_one_line_in_shop_words() {
     let root = folder("away");
+    crate::i18n::install();
     let away = crate::manufacture_shop_folder::away();
     let gone = |name: &str| root.join(name).to_string_lossy().into_owned();
     // The tools and materials in one folder, the fixtures and templates in it too or in another.
@@ -312,7 +313,10 @@ fn folders_that_cannot_be_reached_are_said_in_one_line_in_shop_words() {
         folders.dedup();
         assert_eq!(crate::manufacture_shop_folder::out_of_reach(&f), folders);
         assert_eq!([&f.material.note, &f.template.notes.first().cloned(), &f.workholding.library_note], [&Some(away.clone()); 3]);
-        assert_eq!(h.widgets(&away).len(), 1, "said once");
+        // A line of text is there as itself and as its run of letters.
+        let mut said = h.widgets(&away);
+        said.dedup();
+        assert_eq!(said.len(), 1, "said once: {said:?}");
     }
     // With the library there nothing is said.
     let mut h = harness(&root);
