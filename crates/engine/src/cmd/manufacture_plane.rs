@@ -879,6 +879,41 @@ fn feet(edges: &[(&ModelBody, usize)], f: &Frame) -> Option<f64> {
     foot
 }
 
+/// How far out from a wall's foot, mm, a floor beside it is looked for.
+const BESIDE_FOOT: f64 = 0.02;
+
+/// The highest of `edges` that is the foot of a wall: a flat floor looks up the tool axis beside it,
+/// on the wall's air side, where the tool goes. Its height; `None` where no edge is one. The rim of
+/// a step has its flat on the metal's side, and the part's lower outside edges have none looking up.
+pub fn highest_foot(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, edges: &[String]) -> Option<f64> {
+    let su = s.doc.manufacture.setup(setup)?;
+    let f = frame_of(su, plane)?;
+    let mut asked: std::collections::HashMap<&str, BodyQuery<'_>> = std::collections::HashMap::new();
+    let mut foot = |reference: &String| {
+        let (b, e) = locate(st, &su.part_bodies, reference, RefKind::Edge).ok()?;
+        let q = asked.entry(b.name.as_str()).or_insert_with(|| BodyQuery::of(&b.body));
+        let faces = q.edge_faces(e);
+        let up = |face: usize| match true_shape::face_surface(&b.body, face) {
+            Some(FaceSurface::Plane { normal, .. }) => f.dir_in(arr(normal.vec()))[2] > 1.0 - LEVEL,
+            _ => false,
+        };
+        let floor = faces.iter().copied().find(|face| up(*face))?;
+        let [t0, t1] = q.edge_interval(e)?;
+        let (p, _) = q.edge_at(e, 0.5 * (t0 + t1))?;
+        let beside = |face: &usize| {
+            let n = q.face_uv(*face, p, 1e-3).and_then(|uv| q.face_normal(*face, uv))?;
+            let level = f.dir_in(arr(n))[2];
+            // Out from the wall along the floor.
+            let out = unit(sub(arr(n), scale(f.z, level)), TINY)?;
+            let [x, y, z] = add(arr(p), scale(out, BESIDE_FOOT));
+            Some(q.face_contains(floor, Vec3::new(x, y, z), 0.1 * BESIDE_FOOT))
+        };
+        let is_foot = faces.iter().filter(|face| **face != floor).filter_map(beside).any(|on| on);
+        is_foot.then(|| f.point_in(arr(p))[2])
+    };
+    edges.iter().filter_map(&mut foot).reduce(f64::max)
+}
+
 /// Whether `pts` lie on one straight line that isn't up the tool axis.
 fn climbs_straight(pts: &[[f64; 3]]) -> bool {
     let (Some(first), Some(last)) = (pts.first(), pts.last()) else { return false };

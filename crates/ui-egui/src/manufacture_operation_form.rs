@@ -687,7 +687,9 @@ pub struct OperationForm {
     pub(crate) under_metal: PartRead<Vec<bool>>,
     /// Where the walls that hang from a contour's picked edges or faces end (`walls_foot`), mm.
     pub(crate) walls_foot: Option<f64>,
-    /// What it was read for.
+    /// The highest floor a wall of a contour's picked edges stands on (`highest_foot`), mm.
+    pub(crate) higher_floor: Option<f64>,
+    /// What both were read for.
     walls_read: Option<ReadKey>,
     pub break_through: String,
     /// How far the tool stays off the setup's fixtures beside them (George, 2026-12-24: "where can i
@@ -1389,6 +1391,7 @@ impl OperationForm {
             open_under: PartRead::default(),
             under_metal: PartRead::default(),
             walls_foot: None,
+            higher_floor: None,
             walls_read: None,
             break_through: len(0.0),
             fixture_clearance: len(FixtureAvoid::DEFAULT.radial),
@@ -2735,6 +2738,15 @@ impl OperationForm {
         let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
         let flat = self.strategy == StrategyChoice::Contour && !self.nothing_picked() && (at(&self.top)? - at(&self.bottom)?).abs() < 1e-6;
         flat.then(|| tr!("ui.cam_op_no_depth"))
+    }
+
+    /// What a contour's bottom does to a higher floor beside one of the picked edges: a chain along
+    /// the foot of a wall goes down to its lowest edge, and where the floor steps up it cuts into it.
+    pub(crate) fn cuts_into_floor(&self, doc: &Document) -> Option<String> {
+        let floor = self.higher_floor.filter(|_| self.strategy == StrategyChoice::Contour)?;
+        let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
+        let deep = floor - at(&self.bottom)? - at(&self.axial_stock).unwrap_or(0.0);
+        (deep > 1e-3).then(|| tr!("ui.cam_op_cuts_higher_floor", depth = &length_input::shown(doc, deep)).to_string())
     }
 
     /// `stepdown` (mm) held to what `tool` can cut in this type of toolpath: its flutes, and in 3D
@@ -7261,12 +7273,13 @@ pub(crate) fn tip_radius(p: &Manufacture, form: &OperationForm) -> Option<f64> {
     p.tool(&form.tool).map(|t| solidcraft_cam_library::cusp::round_end(t, 0.0).unwrap_or(0.0))
 }
 
-/// Read how low the walls under a contour's picked edges or faces go, once for the picks, the plane
-/// and the design: a long outline has hundreds of edges, and its other rows measure the picks again.
+/// Read how low the walls under a contour's picked edges or faces go, and the highest floor one of
+/// the edges' walls stands on, once for the picks, the plane and the design: a long outline has
+/// hundreds of edges, and its other rows measure the picks again.
 fn read_walls_foot(app: &SolveApp, form: &mut OperationForm) {
     let faces = crate::manufacture_contour_outline::picked_faces(form);
     if form.strategy != StrategyChoice::Contour || (form.geometry.is_empty() && faces.is_empty()) {
-        (form.walls_foot, form.walls_read) = (None, None);
+        (form.walls_foot, form.higher_floor, form.walls_read) = (None, None, None);
         return;
     }
     let by = json!({"setup": form.setup, "plane": form.plane(), "edges": form.geometry, "faces": faces});
@@ -7274,12 +7287,12 @@ fn read_walls_foot(app: &SolveApp, form: &mut OperationForm) {
     if form.walls_read.as_ref() == Some(&key) {
         return;
     }
-    let foot = |st: Arc<_>| {
-        use solidcraft_engine::cmd::manufacture_plane::{faces_foot, walls_foot};
-        let (s, setup, plane) = (&app.session, &form.setup, form.plane());
-        if faces.is_empty() { walls_foot(&st, s, setup, plane, &form.geometry) } else { faces_foot(&st, s, setup, plane, faces) }
-    };
-    form.walls_foot = app.session.world_state().ok().and_then(foot);
+    use solidcraft_engine::cmd::manufacture_plane::{faces_foot, highest_foot, walls_foot};
+    let st = app.session.world_state().ok();
+    let (st, s, setup, plane) = (st.as_deref(), &app.session, &form.setup, form.plane());
+    let foot = |st| if faces.is_empty() { walls_foot(st, s, setup, plane, &form.geometry) } else { faces_foot(st, s, setup, plane, faces) };
+    let (walls_foot, higher_floor) = (st.and_then(foot), st.and_then(|st| highest_foot(st, s, setup, plane, &form.geometry)));
+    (form.walls_foot, form.higher_floor) = (walls_foot, higher_floor);
     form.walls_read = Some(key);
 }
 
@@ -7292,6 +7305,7 @@ pub(crate) fn opened_again(app: &mut SolveApp, form: &mut OperationForm) {
     if !app.session.selection.is_empty() {
         let _ = app.run("select.set", json!({"items": []}));
     }
+    read_walls_foot(app, form);
     if (form.strategy.geometry() == Geometry::Holes || form.strategy == StrategyChoice::Chamfer) && !form.geometry.is_empty() {
         measure_with(app, form, false);
     }

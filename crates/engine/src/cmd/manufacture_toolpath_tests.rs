@@ -9919,3 +9919,36 @@ fn a_chain_up_and_down_the_steps_of_a_wall_is_one_contour_at_the_bottom() {
     let (_, said) = made(&mut s, &steps[1..2]);
     assert!(said.to_string().contains("stands upright"), "{said}");
 }
+
+/// Edges along the foot of a wall whose floor steps up from 10 to 15 at x 30: cut at the lower
+/// foot the chain runs through the higher floor, which the part check says; at the higher it is clear.
+#[test]
+fn a_chain_along_a_walls_foot_below_the_higher_floor_says_so() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 60, "height": 30, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 30, "width": 40, "height": 20, "corner": [0, 0, 10], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 30, "width": 40, "height": 15, "corner": [30, 0, 15], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 2.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    let foot = |z: f64| edge_where(&s, |p| (p.y - 40.0).abs() < 1e-6 && (p.z - z).abs() < 1e-6);
+    let step = edge_where(&s, |p| (p.y - 40.0).abs() < 1e-6 && (p.x - 30.0).abs() < 1e-6 && p.z < 15.1);
+    let edges = [foot(10.0), step, foot(15.0)];
+    let highest = |edges: &[String]| {
+        let st = s.world_state().unwrap();
+        super::super::manufacture_plane::highest_foot(&st, &s, &setup, None, edges)
+    };
+    let zero = highest(&edges[..1]).expect("the lower floor");
+    assert!((highest(&edges).unwrap() - zero - 5.0).abs() < 1e-9);
+    // The rims over the same wall and at the front of the floors, and the part's lower edges, are no foot.
+    let rim = |y: f64, z: f64| edge_where(&s, |p| (p.y - y).abs() < 1e-6 && (p.z - z).abs() < 1e-6);
+    assert_eq!(highest(&[rim(40.0, 30.0), rim(0.0, 15.0), rim(0.0, 10.0), rim(0.0, 0.0), rim(60.0, 0.0)]), None);
+    for (bottom, gouges) in [(10.0, true), (15.0, false)] {
+        let op = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(30.0, bottom), "side": "outside", "open_chain": true});
+        let op = add_op(&mut s, &setup, op);
+        let issues = run(&mut s, "cam.simulate", json!({"setup": setup}))["issues"].clone();
+        let gouge = |i: &serde_json::Value| i["kind"] == "gouge" && i["operation"] == json!(op) && i["at"][0].as_f64().unwrap() > 30.0;
+        assert_eq!(issues.as_array().unwrap().iter().any(gouge), gouges, "bottom {bottom}: {issues}");
+        run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    }
+}

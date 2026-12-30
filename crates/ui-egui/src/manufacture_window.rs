@@ -1281,6 +1281,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     if let Some(Form::Operation(f)) = &mut w.form {
         let mut lines = w.live.lines(&app.session.doc);
         lines.extend(f.no_depth(&app.session.doc).map(|words| crate::manufacture_warnings::Line::words(words, false)));
+        lines.extend(f.cuts_into_floor(&app.session.doc).map(|words| crate::manufacture_warnings::Line::words(&words, true)));
         checks = w.live.checks(ui.ctx(), &lines, crate::length_input::unit(&app.session.doc));
         // Opened and unchanged while a Generate makes it: that one's progress.
         if checks.as_ref().is_none_or(|c| c.then != Then::Stop && c.tone != ui_kit::StatusTone::Error)

@@ -1,26 +1,34 @@
 {
   "en": {
+    "ui.cam_op_cuts_higher_floor": "This bottom cuts {depth} into a higher floor of the chain",
     "ui.cam_op_upright_needs_level": "Upright edge picked. Pick the level edges it joins too."
   },
   "ar": {
+    "ui.cam_op_cuts_higher_floor": "هذا القاع يقطع {depth} داخل أرضية أعلى على السلسلة",
     "ui.cam_op_upright_needs_level": "تم اختيار حافة قائمة. اختر أيضًا الحواف المستوية التي تصل بينها."
   },
   "de": {
+    "ui.cam_op_cuts_higher_floor": "Diese Unterkante schneidet {depth} tief in einen höheren Boden der Kette",
     "ui.cam_op_upright_needs_level": "Senkrechte Kante gewählt. Wählen Sie auch die waagerechten Kanten, die sie verbindet."
   },
   "he": {
+    "ui.cam_op_cuts_higher_floor": "התחתית הזו חותכת {depth} לתוך רצפה גבוהה יותר של השרשרת",
     "ui.cam_op_upright_needs_level": "נבחר קצה אנכי. בחר גם את הקצוות האופקיים שהוא מחבר."
   },
   "ja": {
+    "ui.cam_op_cuts_higher_floor": "この下端では、チェーンの高い方の床に {depth} 切り込みます",
     "ui.cam_op_upright_needs_level": "垂直なエッジを選びました。つながる水平なエッジも選んでください。"
   },
   "ko": {
+    "ui.cam_op_cuts_higher_floor": "이 하단은 체인의 더 높은 바닥을 {depth} 파고듭니다",
     "ui.cam_op_upright_needs_level": "수직 모서리를 선택했습니다. 이어지는 수평 모서리도 선택하세요."
   },
   "vi": {
+    "ui.cam_op_cuts_higher_floor": "Đáy này cắt sâu {depth} vào sàn cao hơn của chuỗi",
     "ui.cam_op_upright_needs_level": "Đã chọn cạnh đứng. Hãy chọn cả các cạnh ngang mà nó nối."
   },
   "zh": {
+    "ui.cam_op_cuts_higher_floor": "此底部会切入链中较高的底面 {depth}",
     "ui.cam_op_upright_needs_level": "已选择竖直边。请同时选择它所连接的水平边。"
   }
 }

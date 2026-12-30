@@ -1886,6 +1886,7 @@ fn an_open_chain_goes_down_over_a_step_as_one_pick() {
     let i = st.body("Part").unwrap().body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&low)).unwrap();
     let [low, _] = solidcraft_engine::cmd::manufacture_plane::edge_height(&st, &app.session, &setup, None, "Part", i).unwrap();
     assert_eq!(form.bottom, crate::length_input::shown(&app.session.doc, low));
+    assert_eq!(form.cuts_into_floor(&app.session.doc), None, "round the outside there is no floor");
     // The low edge is in it already: a click there takes the whole chain out.
     click_edge(&mut app, at(None, Some(10.0)));
     live_pick(&mut app, &mut form, false);
@@ -1905,6 +1906,39 @@ fn an_open_chain_goes_down_over_a_step_as_one_pick() {
     }
     refresh_shown(&app, &mut form);
     assert_eq!((form.shown.rows.len(), form.shown.rows[0].kind), (1, RowKind::Chain));
+}
+
+/// A wall whose floor steps up from z 10 to 15 at x 30, chained along its foot: Bottom is the lowest
+/// point, and the form says that it cuts into the higher floor until that is typed.
+#[test]
+fn a_chain_along_a_walls_foot_says_that_its_bottom_cuts_the_higher_floor() {
+    let mut app = SolveApp::new(Session::default(), Services::default());
+    run(&mut app, "solid.box", json!({"length": 60, "width": 60, "height": 30, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut app, "solid.box", json!({"length": 30, "width": 40, "height": 20, "corner": [0, 0, 10], "operation": "cut", "targets": ["Part"]}));
+    run(&mut app, "solid.box", json!({"length": 30, "width": 40, "height": 15, "corner": [30, 0, 15], "operation": "cut", "targets": ["Part"]}));
+    let setup = run(&mut app, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    (form.contour_open_chain, form.open_chain_set) = (true, true);
+    let foot = |q: &Vec3| (q.y - 40.0).abs() < 1e-9;
+    let edges: [&dyn Fn(&Vec3) -> bool; 3] =
+        [&|q| foot(q) && (q.z - 10.0).abs() < 1e-9, &|q| foot(q) && (q.x - 30.0).abs() < 1e-9 && q.z < 15.1, &|q| {
+            foot(q) && (q.z - 15.0).abs() < 1e-9
+        }];
+    for on in edges {
+        click_edge(&mut app, on);
+        live_pick(&mut app, &mut form, true);
+    }
+    assert_eq!(form.geometry.len(), 3, "{:?} {:?}", form.geometry, form.note);
+    let doc = &app.session.doc;
+    assert_eq!(form.bottom, crate::length_input::shown(doc, 10.0));
+    let said = |mm: f64| Some(tr!("ui.cam_op_cuts_higher_floor", depth = &crate::length_input::shown(doc, mm)).to_string());
+    assert_eq!(form.cuts_into_floor(doc), said(5.0));
+    form.axial_stock = "2 mm".into();
+    assert_eq!(form.cuts_into_floor(doc), said(3.0));
+    form.axial_stock = "0 mm".into();
+    form.bottom = "15 mm".into();
+    assert_eq!(form.cuts_into_floor(doc), None);
 }
 
 #[test]
