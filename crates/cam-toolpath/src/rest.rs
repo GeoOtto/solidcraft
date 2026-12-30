@@ -486,6 +486,8 @@ pub(crate) fn pocket_levels<K: Regions>(
     let mut findings = Vec::new();
     let mut z_above = passes.top.max(top);
     let mut from = passes.top;
+    // The rings are the same at every depth that clears the same area.
+    let mut last: Option<(Vec<Region2>, pocket::Plan)> = None;
     for (i, &z) in levels.iter().enumerate() {
         stop.check()?;
         let area = match remaining {
@@ -500,10 +502,21 @@ pub(crate) fn pocket_levels<K: Regions>(
         if area.is_empty() {
             continue;
         }
-        let grown = offset_regions_until(kernel, &area, d, stop)?;
         let level = Passes { top: from, bottom: z, stepdown: (from - z).max(crate::geom2::TOL), ..passes.clone() };
-        match pocket::pocket(kernel, &grown, cutter, &level, feeds, stop) {
-            Ok(level) => {
+        let plan = match last.take().filter(|(of, _)| *of == area) {
+            Some((_, plan)) => Ok(plan),
+            None => {
+                let grown = offset_regions_until(kernel, &area, d, stop)?;
+                pocket::Plan::of(kernel, &grown, cutter, &level, false, stop)
+            }
+        };
+        let cut = plan.and_then(|plan| {
+            let cut = pocket::cut_plan(kernel, &plan, cutter, &level, feeds, None, stop);
+            last = Some((area.clone(), plan));
+            cut
+        });
+        match cut {
+            Ok((level, _)) => {
                 push_level(&mut moves, level, i, levels.len());
                 from = z;
             }

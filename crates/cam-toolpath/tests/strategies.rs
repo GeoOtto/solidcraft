@@ -13693,3 +13693,140 @@ fn a_foot_drawn_with_its_own_radius_and_a_low_ledge_by_an_open_floor_leave_no_st
         }
     }
 }
+
+/// Vises along both sides of a plate `w` by `h`, each a base, two jaws, a ledge outside each jaw and bolts
+/// of their own heights on it.
+fn stepped_vises(w: f64, h: f64) -> Boxes {
+    let mut boxes = Vec::new();
+    for (i, name) in ["vise 1", "vise 2", "vise 3"].into_iter().enumerate() {
+        let x = (i as f64 + 0.5) * w / 3.0;
+        let mut add = |x0: f64, y0: f64, x1: f64, y1: f64, top: f64| boxes.push((name, [x + x0, y0, -150.0], [x + x1, y1, top]));
+        add(-70.0, -90.0, 70.0, h + 90.0, -80.0);
+        for (jaw, ledge, bolt) in [([-24.0, -0.5], [-44.0, -24.0], -40.0), ([h + 0.5, h + 24.0], [h + 24.0, h + 44.0], h + 30.0)] {
+            add(-70.0, jaw[0], 70.0, jaw[1], -13.0);
+            add(-70.0, ledge[0], 70.0, ledge[1], -26.0);
+            for k in 0..4 {
+                let k = f64::from(k);
+                add(-60.0 + 35.0 * k, bolt, -45.0 + 35.0 * k, bolt + 8.0, -20.0 - 0.5 * k);
+            }
+        }
+    }
+    Boxes(boxes, vec![])
+}
+
+/// A step across a plate, open on three sides, its wall drawn in short sides: the plate held in vises.
+fn waving_step(sides: usize) -> (Setup, Geometry, f64, f64) {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    let (w, h) = (640.0, 260.0);
+    let mut setup = setup();
+    setup.stock = Stock::Box { min: [-2.0, -2.0, -60.0], max: [w + 2.0, h + 2.0, 0.0], tenon: None };
+    let wall: Vec<Vec2> = (0..=sides).map(|i| w * i as f64 / sides as f64).map(|x| v(x, 130.0 + 20.0 * (x / 70.0).det_sin())).collect();
+    let mut floor = vec![v(0.0, 0.0), v(w, 0.0)];
+    floor.extend(wall.iter().rev());
+    let mut high = wall;
+    high.extend([v(w, h), v(0.0, h)]);
+    let part = |r: Loop2, bottom, top| Obstacle { kind: ObstacleKind::Part, name: "Plate".into(), regions: vec![region(r, vec![])], bottom, top };
+    let obstacles = vec![part(rect(0.0, 0.0, w, h), -60.0, -24.0), part(Loop2::polygon(&high), -24.0, 0.0)];
+    let floors = vec![solidcraft_cam_toolpath::FloorSides::Open];
+    (setup, Geometry { regions: vec![region(Loop2::polygon(&floor), vec![])], floors, obstacles, ..Default::default() }, w, h)
+}
+
+/// A pocket beside a wall of many short sides, and a contour, in vises of many steps: a depth that meets
+/// what the one before met asks the kernel nothing more (one ring took seconds, asked for again at every
+/// depth). The tool keeps off every vise.
+#[test]
+fn a_big_open_pocket_and_a_contour_in_vises_are_worked_out_once_for_all_depths() {
+    let (setup, step, w, h) = waving_step(200);
+    let vises = stepped_vises(w, h);
+    let mill = Tool { diameter: 12.0, shaft_diameter: 12.0, flute_length: 30.0, shoulder_length: 30.0, body_length: 50.0, ..tool() };
+    let whole = Geometry { regions: vec![region(rect(0.0, 0.0, w, h), vec![])], ..Default::default() };
+    let pocket = |p| Strategy::Pocket2d { faces: vec![], passes: p, rest: false };
+    let asked = |s: Strategy, geo: &Geometry| {
+        let kernel = Refusing { asked: Default::default(), after: usize::MAX, of: 0 };
+        let made = generate_with(&kernel, &setup, &op(s), &mill, geo, None, Some(&vises), Stop::NEVER).unwrap();
+        let cuts: Vec<&Move> = made.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+        assert!(cuts.iter().any(|m| (m.to[2] + 24.0).abs() < 1e-9), "{:?}", made.findings);
+        let keep = 6.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE - 0.01;
+        for m in cuts {
+            for (name, low, high) in vises.0.iter().filter(|b| b.2[2] > m.to[2]) {
+                assert!(outside_box(m.to, *low, *high) >= keep, "{name} is met at {:?}", m.to);
+            }
+        }
+        kernel.asked.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    for (what, few, many, geo) in [
+        ("pocket", pocket(passes(0.0, -24.0, 8.0, 5.0)), pocket(passes(0.0, -24.0, 1.0, 5.0)), &step),
+        ("contour", contour_outside(passes(0.0, -24.0, 8.0, 5.0)), contour_outside(passes(0.0, -24.0, 1.0, 5.0)), &whole),
+    ] {
+        let (few, many) = (asked(few, geo), asked(many, geo));
+        assert!(few < 100 && many < 100, "{what}: the kernel is asked {few} times for 3 depths, {many} for 24");
+    }
+}
+
+/// A stepover over half the tool clears an open step beside a wall of many short sides: whether the wide
+/// rings leave floor was asked of the kernel, which refused, and nothing was cut.
+#[test]
+fn a_wide_stepover_beside_a_wall_of_many_sides_is_cut() {
+    let (setup, step, _, _) = waving_step(200);
+    let p = passes(0.0, -24.0, 24.0, 7.0);
+    let made = generate(&K, &setup, &op(Strategy::Pocket2d { faces: vec![], passes: p, rest: false }), &tool(), &step).unwrap();
+    assert!(made.findings.is_empty(), "{:?}", made.findings);
+    assert!(made.moves.iter().filter(|m| (m.to[2] + 24.0).abs() < 1e-9).count() > 1000);
+}
+
+/// What is kept off for a vise of many steps is what is kept off for each step by itself, joined: none
+/// left out for lying in another reaches past it.
+#[test]
+fn a_vise_of_many_steps_is_kept_off_as_all_its_steps_are() {
+    use solidcraft_cam_toolpath::fixtures::KeepOut;
+    let segment = |height, d| solidcraft_cam_model::HolderSegment { height, lower_diameter: d, upper_diameter: d };
+    let segments = vec![segment(6.0, 24.0), segment(20.0, 44.0), segment(10.0, 30.0)];
+    let holder = Some(solidcraft_cam_model::Holder { description: String::new(), product_id: None, segments });
+    let mill = Tool { holder, ..tool() };
+    let vises = stepped_vises(640.0, 260.0);
+    let apart = Boxes(vises.0.iter().enumerate().map(|(i, b)| (&*Box::leak(format!("step {i}").into_boxed_str()), b.1, b.2)).collect(), vec![]);
+    let p = passes(0.0, -40.0, 5.0, 4.0);
+    let joined = |sets: Vec<(String, Vec<Region2>)>| {
+        sets.into_iter()
+            .fold(Vec::new(), |all, (_, k)| solidcraft_cam_toolpath::remaining::combine(&K, &all, &k, solidcraft_kernel_api::BoolOp::Union).unwrap())
+    };
+    for z in [-1.0, -12.0, -19.0, -21.0, -30.0, -40.0] {
+        let of = |f: &Boxes| joined(KeepOut::new(f, &mill, &p).together_at(&K, z).unwrap());
+        let (got, whole) = (of(&vises), of(&apart));
+        assert_eq!(got.is_empty(), whole.is_empty(), "at {z}");
+        for (a, b, what) in [(&got, &whole, "too much"), (&whole, &got, "too little")] {
+            let over = if a.is_empty() { Vec::new() } else { K.region_boolean(a, b, solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap() };
+            assert!(area(&over) < 1e-3, "at {z}: {} mm2 {what}", area(&over));
+        }
+    }
+}
+
+/// The floor that rings farther apart than the tool's radius leave is the floor less a band of that
+/// radius round every ring.
+#[test]
+fn the_floor_wide_rings_leave_is_what_no_ring_reaches() {
+    use solidcraft_cam_toolpath::offset::boundary_band;
+    use solidcraft_kernel_api::BoolOp;
+    let cutter = Cutter { radius: 3.0, centre_cutting: None, corner: 0.0 };
+    let floors = [
+        region(rect(0.0, 0.0, 100.0, 60.0), vec![circle(v(62.0, 28.0), 10.0)]),
+        region(Loop2::polygon(&[v(0.0, 0.0), v(70.0, 0.0), v(40.0, 45.0), v(12.0, 50.0)]), vec![]),
+        region(rect(0.0, 0.0, 41.3, 23.7), vec![]),
+    ];
+    let mut found = 0;
+    for floor in &floors {
+        for step in [3.4, 4.4, 5.3] {
+            // The rings as asked for, whether or not they leave floor.
+            let at = |k: i32| offset_regions(&K, std::slice::from_ref(floor), -(3.0 + step * f64::from(k))).unwrap();
+            let rings: Vec<(f64, Vec<Region2>)> = (0..40).map(|k| (3.0 + step * f64::from(k), at(k))).take_while(|r| !r.1.is_empty()).collect();
+            let got = pocket::leftover(&K, &rings, cutter.radius, Stop::NEVER).unwrap();
+            let mut left = offset_regions(&K, &rings[0].1, 3.0).unwrap();
+            for (_, ring) in &rings {
+                left = K.region_boolean(&left, &boundary_band(&K, ring, 3.0, Stop::NEVER).unwrap(), BoolOp::Cut, 1e-6).unwrap();
+            }
+            assert!((got - area(&left)).abs() < 1e-3, "{step}: {got}, not {}", area(&left));
+            found += usize::from(got > 0.1);
+        }
+    }
+    assert!(found > 3, "{found} leave floor");
+}

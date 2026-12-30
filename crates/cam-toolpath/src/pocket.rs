@@ -13,7 +13,7 @@ use crate::build::{Path, v3};
 use crate::comp::{self, Comp, CompLog};
 use crate::contour::CentreLoops;
 use crate::geom2::{TOL, check_regions, line_hits_seg, nearest_start, restart_loop, split_full_circles};
-use crate::offset::{boundary_band, offset_regions_until};
+use crate::offset::offset_regions_until;
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
 use crate::{blend, link};
 
@@ -60,17 +60,53 @@ pub fn pocket_with<K: Regions>(
     comp: Option<&Comp>,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    check_passes(passes)?;
-    check_regions(regions)?;
-    if regions.is_empty() {
-        return Err(ToolpathError::NoGeometry);
+    let plan = Plan::of(kernel, regions, cutter, passes, blend && comp.is_none(), stop)?;
+    cut_plan(kernel, &plan, cutter, passes, feeds, comp, stop)
+}
+
+/// The rings of a pocket, in the order they are cut at every depth.
+pub(crate) struct Plan {
+    rings: Rings,
+    parts: Vec<(bool, Vec<blend::Pass>)>,
+}
+
+impl Plan {
+    /// The rings of `regions`; `blend` as [`pocket_with`].
+    pub(crate) fn of<K: Regions>(
+        kernel: &K,
+        regions: &[Region2],
+        cutter: Cutter,
+        passes: &Passes,
+        blend: bool,
+        stop: Stop,
+    ) -> Result<Plan, ToolpathError> {
+        check_passes(passes)?;
+        check_regions(regions)?;
+        if regions.is_empty() {
+            return Err(ToolpathError::NoGeometry);
+        }
+        let rings = rings(kernel, regions, cutter, passes, stop)?;
+        let order = cutting_order(kernel, &rings.rings)?;
+        let parts = part_passes(&rings, order, cutter.radius, blend, stop)?;
+        Ok(Plan { rings, parts })
     }
-    let plan = rings(kernel, regions, cutter, passes, stop)?;
+}
+
+/// `plan` cut at every depth of `passes` ([`pocket_with`]).
+pub(crate) fn cut_plan<K: Regions>(
+    kernel: &K,
+    plan: &Plan,
+    cutter: Cutter,
+    passes: &Passes,
+    feeds: &Feeds,
+    comp: Option<&Comp>,
+    stop: Stop,
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    check_passes(passes)?;
+    let Plan { rings: plan, parts } = plan;
     let Some(allowed) = plan.rings.first().map(|r| r.1.clone()) else {
         return Err(ToolpathError::ToolDoesNotFit);
     };
-    let order = cutting_order(kernel, &plan.rings)?;
-    let parts = part_passes(&plan, order, cutter.radius, blend && comp.is_none(), stop)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
     let mut log = CompLog::default();
@@ -88,7 +124,7 @@ pub fn pocket_with<K: Regions>(
             _ => String::new(),
         };
         path.section(&format!("depth {}{note}", i + 1), i + 1 == levels.len());
-        for (blended, part) in &parts {
+        for (blended, part) in parts {
             // Rings: the innermost first, out to the wall. Blended: one pass in from the islands
             // first, out to the wall, then the islands' own loops last as a light pass (Bench Ben
             // and Vera on the plan: neither the wall's nor an island's finish pass slots).
@@ -273,7 +309,14 @@ pub fn rings<K: Regions>(kernel: &K, regions: &[Region2], cutter: Cutter, passes
         return Err(ToolpathError::Parameter { name: "radial stock to leave", value: passes.radial_stock_to_leave });
     }
     let rings = rings_at(kernel, regions, cutter, passes.radial_stock_to_leave, s, stop)?;
-    if s <= cutter.radius || leftover(kernel, &rings, cutter.radius, stop)? <= LEFTOVER_AREA {
+    let asked = (s > cutter.radius).then(|| leftover(kernel, &rings, cutter.radius, stop));
+    let left = match asked {
+        None => 0.0,
+        // Not known: the closer rings leave nothing anywhere.
+        Some(Err(ToolpathError::Kernel(_))) => f64::INFINITY,
+        Some(left) => left?,
+    };
+    if left <= LEFTOVER_AREA {
         return Ok(Rings { rings, stepover_used: s });
     }
     let rings = rings_at(kernel, regions, cutter, passes.radial_stock_to_leave, cutter.radius, stop)?;
@@ -310,17 +353,23 @@ fn rings_at<K: Regions>(
 
 /// The area of the floor the tool can reach (the wall ring's region grown by `r`) that no ring
 /// passes within `r` of.
+///
+/// Each ring lies inside the one before it, so what a ring leaves is the floor farther in than `r`
+/// from it that the next one, grown by `r`, doesn't reach; past the last, all of it.
 pub fn leftover<K: Regions>(kernel: &K, rings: &[(f64, Vec<Region2>)], r: f64, stop: Stop) -> Result<f64, ToolpathError> {
-    let Some(wall) = rings.first() else { return Ok(0.0) };
-    let reach = offset_regions_until(kernel, &wall.1, r, stop)?;
-    let mut covered = Vec::new();
-    for (_, ring) in rings {
-        let band = boundary_band(kernel, ring, r, stop)?;
+    let mut left = 0.0;
+    for (k, (_, ring)) in rings.iter().enumerate() {
         stop.check()?;
-        covered = if covered.is_empty() { band } else { crate::remaining::combine(kernel, &covered, &band, BoolOp::Union)? };
+        let mut within = offset_regions_until(kernel, ring, -r, stop)?;
+        if let Some((_, next)) = rings.get(k + 1)
+            && !within.is_empty()
+        {
+            let reached = offset_regions_until(kernel, next, r, stop)?;
+            within = crate::remaining::combine(kernel, &within, &reached, BoolOp::Cut)?;
+        }
+        left += within.iter().map(|r| r.area()).sum::<f64>();
     }
-    let left = crate::remaining::combine(kernel, &reach, &covered, BoolOp::Cut)?;
-    Ok(left.iter().map(|r| r.area()).sum())
+    Ok(left)
 }
 
 /// The loops to cut, part by part, each with its ring's index: each part of the wall ring's

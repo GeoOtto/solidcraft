@@ -24,6 +24,10 @@ use crate::{Stop, ToolpathError};
 /// Gap (mm) the kernel closes between a loop's segment ends.
 pub const BOOLEAN_TOLERANCE: f64 = 1e-6;
 
+/// An outline of more sides than this is grown with looser joints before the booleans are asked: they
+/// take seconds on one, and mostly refuse it.
+const MANY_SIDES: usize = 100;
+
 /// `regions` offset by `distance`: grown when positive, shrunk when negative, unchanged at 0.
 /// Lines and arcs only ([`ToolpathError::FreeForm`] otherwise). A shrink can split a region
 /// into several, or leave none.
@@ -77,10 +81,13 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
     let loosened =
         || loosely(outline).or_else(|| crate::weld::without(regions, 0.9 * crate::weld::WIDEST_GAP).and_then(|r| quick(&r).or_else(|| loosely(&r))));
     // One whose corners all met is the booleans' as ever (a pinch is theirs to split), and is
-    // loosened only when they refuse it. One that had to be closed they mostly refuse, slowly.
+    // loosened only when they refuse it. One that had to be closed they mostly refuse, slowly; one of
+    // many sides too, after seconds, and a pocket beside a free-form wall asks at every ring.
     let noisy = closed.is_some();
-    if noisy && let Some(q) = loosened() {
-        return Ok(q);
+    let many = outline.iter().flat_map(|r| r.loops()).map(|l| l.segs.len()).sum::<usize>() > MANY_SIDES;
+    let early = if noisy || many { loosened() } else { None };
+    if early.as_ref().is_some_and(|q| noisy || is_offset(q, outline, distance)) {
+        return Ok(early.unwrap_or_default());
     }
     stop.check()?;
     let answered = offset_by_booleans(kernel, outline, distance, stop)
@@ -88,7 +95,7 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
     match answered {
         Err(refused @ ToolpathError::Kernel(_)) if !noisy => {
             stop.check()?;
-            let found = loosened();
+            let found = if many { early } else { loosened() };
             stop.check()?;
             found.ok_or(refused)
         }

@@ -1117,7 +1117,16 @@ fn made<K: Regions>(
         Strategy::Contour2d { side: Side::Inside | Side::Outside, .. } | Strategy::Chamfer2d { .. } => &geometry.own_part,
         _ => &[],
     };
-    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, real, own, stock, stop, not_kept: Default::default() };
+    let surroundings = fixtures::Surroundings {
+        fixtures: workholding,
+        parts: other_parts,
+        real,
+        own,
+        stock,
+        stop,
+        not_kept: Default::default(),
+        grown: Default::default(),
+    };
     let alone = workholding.is_none() && other_parts.is_empty() && real.is_empty() && own.is_empty();
     let fixtures: Option<&dyn fixtures::Fixtures> = if alone { None } else { Some(&surroundings) };
     // Whether the tool may come down at rapid over a place outside the metal: by the setup's own
