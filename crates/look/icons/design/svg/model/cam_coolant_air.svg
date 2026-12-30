@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Air</title>
+  <path d="M5 22L38 22C50 22 50 7 39 7C34 7 32 11 33 14" fill="none" stroke="#236ead" stroke-width="5.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5 34L50 34C62 34 62 50 50 50C45 50 43 46 44 43" fill="none" stroke="#236ead" stroke-width="5.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5 46L30 46C39 46 39 58 30 58C26 58 25 56 25 54" fill="none" stroke="#236ead" stroke-width="5.6" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

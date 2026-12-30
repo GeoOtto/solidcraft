@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Coolant through the tool</title>
+  <path d="M18 5L46 5L46 32L18 32Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 5L32 32" fill="none" stroke="#236ead" stroke-width="5.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 38C34.275 42.88 38.5 47.42 38.5 52.3A6.5 6.5 0 1 1 25.5 52.3C25.5 47.42 29.73 42.88 32 38Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M14 40C16.275 44.88 20.5 49.42 20.5 54.3A6.5 6.5 0 1 1 7.5 54.3C7.5 49.42 11.72 44.88 14 40Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M50 40C52.275 44.88 56.5 49.42 56.5 54.3A6.5 6.5 0 1 1 43.5 54.3C43.5 49.42 47.73 44.88 50 40Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

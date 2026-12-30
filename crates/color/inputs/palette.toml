@@ -184,6 +184,7 @@ dark  = "#85554a"
 surface = [
   "boundary", "blend_surface", "face_offset_curve", "midsurface", "offset_surface", "patch", "reverse_normal",
   "ruled", "stitch", "thicken", "unstitch", "untrim",
+  "cam_height_top", "cam_holes_same", "cam_stop_edge", "cam_tab",
 ]
 sketch = [
   "airfoil", "arc3", "arc_center", "arc_slot", "arc_slot_center", "arc_tangent",
@@ -197,6 +198,7 @@ sketch = [
   "sketch_fillet", "sketch_mirror", "slot", "slot_center", "slot_overall",
   "snap", "spline", "spline_cv", "spun", "svg",
   "trim",
+  "cam_finish_turn", "cam_height_retract", "cam_hole_size", "cam_step_up",
 ]
 constraint = [
   "auto_constrain", "c_coincident", "c_collinear", "c_concentric", "c_equal",

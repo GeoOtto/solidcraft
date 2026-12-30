@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Step up</title>
+  <path d="M5 58L5 48L21 48L21 36L37 36L37 24L59 24L59 58Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M9 32L21 20" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M31 10L27.46 26.26L14.74 13.54Z" fill="#236ead"/>
+</svg>
