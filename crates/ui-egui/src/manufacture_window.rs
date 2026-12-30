@@ -2551,30 +2551,27 @@ fn program_view(
     run: &mut Option<(&'static str, Value)>,
 ) {
     let setups = program["setups"].as_array().cloned().unwrap_or_default();
-    // What is said under a row starts under its name.
-    let under = crate::manufacture_tree_row::indent() + ui_kit::row_height();
     if setups.is_empty() {
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
     }
     let warned = setup_warnings(app, ui.ctx());
-    let mut asked = None;
+    let mut out = Rows::default();
     // With a form open there is one to finish first.
     if setups.is_empty() && w.form.is_none() {
         let new = ui_kit::icon_label_button(ui, tr!("ui.cam.create_setup"), "cam_setup", true, false);
         crate::scenario::publish_target("cam:create-setup", new.rect);
         if new.clicked() {
-            asked = Some(RowAction::NewSetup);
+            out.asked = Some(RowAction::NewSetup);
         }
     }
     let cutting = crate::manufacture_playback_view::cutting(ui.ctx());
-    // A drag that picks started on one of this frame's rows, and the operations' rows it can cross.
-    let mut sweep_from = false;
-    let mut rows: Vec<(String, egui::Rect)> = Vec::new();
-    // Every row's place for a drop: (rect, setup, slot above it, slot below it).
-    let mut drops: Vec<DropRow> = Vec::new();
     // One version of each op: the one whose tab is on.
     let listed = crate::manufacture_versions::listed(&app.session.doc.manufacture, w);
-    let order: Vec<&str> = listed.iter().filter_map(|i| setups.get(*i)).flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
+    let order: Vec<&str> = listed
+        .iter()
+        .filter_map(|i| setups.get(*i))
+        .flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()))
+        .collect();
     // Picks of operations that are gone (deleted, undone) are let go.
     w.also.retain(|o| order.contains(&o.as_str()));
     if matches!(&w.pick, Some(Pick::Operation(o)) if !order.contains(&o.as_str())) {
@@ -2587,331 +2584,45 @@ fn program_view(
     }
     let made = crate::manufacture_toolpath_view::Made::of(app);
     let wrong_math = crate::manufacture_formula_boxes::wrong(app, ui.ctx());
-    let wrong_in = |op: &str| wrong_math.get(op).map_or(0, Vec::len);
-    let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     let nc_rows = solidcraft_engine::cmd::manufacture_nc_program::program_rows(&app.session);
     let mut prev: Option<usize> = None;
+    let tree = Tree {
+        program,
+        setups: &setups,
+        made: &made,
+        wrong_math: &wrong_math,
+        warned: &warned,
+        nc_rows: &nc_rows,
+        order: &order,
+        cutting: cutting.as_deref(),
+    };
     for &si in &listed {
         let Some(s) = setups.get(si) else { continue };
-        let id = text(&s["id"]).to_string();
-        let versions = app.session.doc.manufacture.setup(&id).is_some_and(|x| crate::manufacture_versions::has_others(&app.session.doc.manufacture, x));
-        let picked = w.pick == Some(Pick::Setup(id.clone()));
-        let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
-        let was = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
-        let mut eye = was;
-        let live: Vec<&str> =
-            s["operations"].as_array().into_iter().flatten().filter(|o| o["suppressed"] != true).filter_map(|o| o["id"].as_str()).collect();
-        let cut_time = made.cut_time(&live);
-        let lines = warned.get(si).map_or(&[][..], Vec::as_slice);
-        // What is wrong on its toolpaths counts too, or a folded setup would hide it.
-        let problems: Vec<_> = live.iter().filter_map(|o| Marks::of(app, &made, o, false).and_math(wrong_in(o)).problems()).collect();
-        let too_long = live.iter().filter(|o| made.too_long(o)).count();
-        let on_toolpaths = OnToolpaths { count: problems.iter().map(|(n, _)| n).sum(), now: problems.iter().any(|(_, now)| *now), too_long };
-        let mark = match on_toolpaths.count + lines.iter().filter(|l| l.red).count() {
-            0 if too_long > 0 => Marks::width(ui, too_long),
-            0 if lines.is_empty() => 0.0,
-            0 => ui_kit::row_height() * 0.9,
-            red => Marks::width(ui, red),
-        };
-        let (name, detail) = setup_words(program, s);
-        // With a tab for each machine the band has no need to name one.
-        let detail = if versions { offset_text(&s["wcs"]["offset"]) } else { detail };
-        let open = !w.folded.contains(&id);
-        let icon = Some("cam_setup");
-        let time_room = cut_time_room(ui, cut_time.as_ref());
-        let out_of_date = crate::manufacture_out_of_date::of_setup(app, &nc_rows, &id);
-        let out_room = if out_of_date.is_empty() { 0.0 } else { crate::manufacture_out_of_date::room() };
-        let end = mark + time_room + out_room + ui_kit::row_height();
-        // A machine's name there is no room for is left out, not cut: it is on hover.
-        let fits = rows::band_width(ui, &name, &detail, icon) + end <= ui.available_width();
-        let beside = if fits { detail.clone() } else { offset_text(&s["wcs"]["offset"]) };
-        let band = rows::Band {
-            key: &id,
-            title: &name,
-            detail: &beside,
-            open: Some(open),
-            fold_help: tr!("ui.cam.fold_setup"),
-            picked: picked && w.nc.is_none(),
-            end,
-            warns: false,
-            tight: false,
-        };
-        let drawn = rows::band_with(ui, &band, icon);
-        let row = drawn.row;
-        draw_cut_time(ui, row.rect, mark, &id, cut_time.as_ref());
-        solidcraft_ui_registry::publish_handle(&format!("cam:{id}"), row.rect.center());
-        solidcraft_ui_registry::publish_handle(&format!("cam:{id}:beside"), egui::pos2(row.rect.left() + 1.0, row.rect.center().y));
-        // The eye shows on the setup the pointer is on, and stays while its toolpaths are hidden.
-        let side = ui_kit::row_height();
-        let eye_at = egui::Rect::from_center_size(
-            egui::pos2(row.rect.right() - mark - time_room - out_room - side / 2.0, row.rect.center().y),
-            egui::vec2(side, side),
-        );
-        if !out_of_date.is_empty() {
-            let at = egui::pos2(row.rect.right() - mark - time_room - out_room / 2.0, row.rect.center().y);
-            crate::manufacture_out_of_date::mark(ui.painter(), at, side * 0.48, solidcraft_theme::Tokens::get().warning);
-            solidcraft_ui_registry::publish_handle(&format!("cam:{id}:out-of-date"), at);
-        }
-        solidcraft_ui_registry::publish_handle(&format!("cam:{id}:eye"), eye_at.center());
-        if !eye || ui.rect_contains_pointer(row.rect) {
-            crate::manufacture_tree_row::eye(ui, eye_at, &id, &mut eye);
-        }
-        // Hovering a row says what its cut time counts and how long its toolpaths took to generate
-        // (a setup: all of its).
-        let count = tr!("ui.cam.setup_line", name = &name, offset = &detail, count = &ops.len().to_string()).to_string();
-        let mut said = made.generated_in(&ops).map_or(count.clone(), |time| format!("{count}\n{time}"));
-        for p in &out_of_date {
-            let name = p.name.as_deref().unwrap_or(&name);
-            said.push_str(&format!("\n{name}: {}", tr!("ui.cam.nc.changed")));
-            crate::manufacture_out_of_date::words(p).iter().for_each(|w| said.push_str(&format!("\n{w}")));
-        }
-        let row = hover_times(row, cut_time.as_ref(), Some(said));
-        if eye != was {
-            crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
-        }
-        setup_mark(app, ui, &row, lines, on_toolpaths, &id);
-        // The arrow folds its toolpaths away and back.
-        if drawn.folded {
-            if open {
-                w.folded.push(id.clone());
-            } else {
-                w.folded.retain(|f| *f != id);
-            }
-        }
-        if row.clicked() || row.secondary_clicked() {
-            w.pick = Some(Pick::Setup(id.clone()));
-            w.nc = None;
-            w.also.clear();
-        }
-        // A setup is not dragged anywhere, so a drag from its row picks operations.
-        if row.drag_started_by(egui::PointerButton::Primary) {
-            sweep_from = true;
-        }
-        if row.double_clicked() {
-            asked = Some(RowAction::EditSetup(id.clone()));
-        }
-        if let Some(a) = row_menu(&row, || {
-            let machines = machine_choices(app);
-            setup_menu(&id, &app.session.doc.manufacture, machines)
-        }) {
-            asked = Some(a);
-        }
-        // A zero that followed an earlier setup's says so under the setup, until it is saved.
-        for f in s["findings"].as_array().into_iter().flatten().filter(|f| f["kind"] == "zero_followed") {
-            let by = crate::length_input::shown(&app.session.doc, f["by"].as_f64().unwrap_or_default());
-            let words = tr!("ui.cam.zero_followed", from = f["from"].as_str().unwrap_or_default(), by = &by);
-            ui.horizontal(|ui| {
-                ui.add_space(under);
-                ui_kit::text(ui, &words, ui_kit::Text::Note(&format!("cam_zero_followed_{id}")));
-            });
-        }
+        let id = text(&s["id"]);
         // Above a setup's row is the end of the setup before it; below it, this setup's start.
         let above = match prev.replace(si) {
-            Some(prev) => (prev, setups.get(prev).map_or(0, op_count)),
+            Some(prev) => (prev, tree.op_count(prev)),
             None => (si, 0),
         };
+        let m = &app.session.doc.manufacture;
+        let versions = m.setup(id).is_some_and(|x| crate::manufacture_versions::has_others(m, x));
+        let row = setup_row(app, ui, &tree, si, versions, w, &mut out);
         if versions {
-            crate::manufacture_versions::tabs(app, ui, &id, w, |x| {
-                let live: Vec<&str> = x.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.as_str()).collect();
-                made.cut_time(&live).map(|time| time.short)
-            });
+            crate::manufacture_versions::tabs(app, ui, id, w, |x| tree.short_time(x));
         }
-        if !open {
+        if w.folded.iter().any(|f| f == id) {
             // A folded setup takes a drop at its end.
-            drops.push((row.rect, above, (si, op_count(s))));
+            out.drops.push((row, above, (si, tree.op_count(si))));
             continue;
         }
-        drops.push((row.rect, above, (si, 0)));
-        // Which of two machines' versions its stock is from.
-        let m = &app.session.doc.manufacture;
-        let whole = |x: &solidcraft_engine::doc::manufacture::model::Setup| {
-            x.operations.iter().any(|o| !o.suppressed) && x.operations.iter().filter(|o| !o.suppressed).all(|o| made.has(&o.id))
-        };
-        if let Some((from, differs)) = m.setup(&id).and_then(|x| crate::manufacture_versions::stock_words(m, x, whole)) {
-            ui.horizontal(|ui| {
-                ui.add_space(under);
-                ui_kit::text(ui, &from, ui_kit::Text::Note(&format!("cam_stock_from_{id}")));
-            });
-            if let Some(words) = differs {
-                ui.horizontal(|ui| {
-                    ui.add_space(under);
-                    ui_kit::text(ui, &words, ui_kit::Text::Note(&format!("cam_stock_differs_{id}"))).on_hover_text(tr!("ui.cam.versions_other_stock.about"));
-                });
-            }
+        out.drops.push((row, above, (si, 0)));
+        stock_lines(app, ui, &tree, id);
+        for oi in 0..tree.op_count(si) {
+            toolpath_row(app, ui, &tree, (si, oi), w, &mut out);
         }
-        for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
-            let oid = text(&op["id"]).to_string();
-            let (mut label, tool) = operation_words(program, op);
-            // Its H or D stands apart from its T number: said here, with no tool list in the panel.
-            let wrong = tool_of(program, op).and_then(crate::manufacture_tool_offsets::words);
-            let math = wrong_math.get(&oid);
-            let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
-            let suppressed = op["suppressed"] == true;
-            let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
-            let mut eye = was;
-            // While Generate makes it, how far along and for how long goes in front of its name: a
-            // line of its own under the row moved the Simulate and Post buttons as a generate ran.
-            let state = crate::manufacture_making::row(app, &oid);
-            if let Some(Some(done)) = state {
-                let at = format!("{}%", crate::manufacture_generate::percent(done));
-                let seconds = crate::manufacture_making::seconds(app, &oid);
-                label = format!("{} {label}", crate::manufacture_generate::with_seconds(ui.ctx(), &at, seconds));
-            }
-            let note = text(&op["note"]);
-            let marks = Marks::of(app, &made, &oid, suppressed).and_math(if suppressed { 0 } else { wrong_in(&oid) });
-            // Gone while it is made again: the time of moves on their way out is no use.
-            let cut_time = if suppressed || state.is_some() { None } else { made.cut_time(&[oid.as_str()]) };
-            let mark = marks.room(ui).max(crate::manufacture_tree_row::MARKS);
-            let (row, name) = crate::manufacture_tree_row::toolpath(
-                ui,
-                &crate::manufacture_tree_row::Row {
-                    key: &oid,
-                    icon: operation_icon(op),
-                    name: &label,
-                    tool: &tool,
-                    tool_wrong: wrong.is_some(),
-                    kind: kind_words(op),
-                    time: cut_time.as_ref().map_or("", |time| time.short.as_str()),
-                    note: !note.is_empty(),
-                    picked,
-                    cutting: cutting.as_deref() == Some(oid.as_str()),
-                    dim: suppressed,
-                    marks: mark,
-                    two_lines: app.preferences.cam_two_lines,
-                },
-                &mut eye,
-            );
-            if let Some(list) = marks.show(ui, row.rect, &oid) {
-                use crate::manufacture_warnings::Of;
-                w.pick = Some(Pick::Operation(oid.clone()));
-                let of = if list == RowList::Found { Of::Output(id.clone()) } else { Of::Operation(oid.clone()) };
-                crate::manufacture_warnings::open(app, ui.ctx(), of);
-            }
-            if cut_time.is_some() {
-                crate::scenario::publish_target(&format!("cam:cut-time:{oid}"), row.rect);
-            }
-            let row = hover_times(row, cut_time.as_ref(), made.generated_in(&[oid.as_str()]).filter(|_| state.is_none()));
-            let row = if let Some(wrong) = &wrong { row.on_hover_text(wrong) } else { row };
-            let row = if let Some(math) = math { row.on_hover_text(math.join("\n")) } else { row };
-            let row = if note.is_empty() { row } else { row.on_hover_text(note) };
-            let row = match state {
-                Some(Some(done)) => {
-                    row.on_hover_text(tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string())
-                }
-                Some(None) => row.on_hover_text(waiting_text(app, program, &oid)),
-                None => row,
-            };
-            // One of several picked: its eye and its menu are for all of them.
-            let together = picked_operations(w);
-            let several = together.len() > 1 && together.contains(&oid);
-            if eye != was {
-                let ops: Vec<&str> = if several { together.iter().map(String::as_str).collect() } else { vec![oid.as_str()] };
-                crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
-            }
-            drops.push((row.rect, (si, oi), (si, oi + 1)));
-            rows.push((oid.clone(), row.rect));
-            if row.clicked() || (row.secondary_clicked() && !several) {
-                // A right-click on a row that is not picked acts on it alone, and shows that by
-                // picking it.
-                let how = match ui.input(|i| (i.modifiers.command, i.modifiers.shift)) {
-                    _ if row.secondary_clicked() => PickHow::One,
-                    (_, true) => PickHow::Range,
-                    (true, false) => PickHow::Toggle,
-                    _ => PickHow::One,
-                };
-                pick_operation(w, &oid, how, &order);
-            }
-            let on_name = |p: Option<egui::Pos2>| p.is_some_and(|p| name.contains(p));
-            if w.drag.is_none() && w.sweep.is_none() && row.hovered() && on_name(ui.input(|i| i.pointer.hover_pos())) {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-            }
-            // A drag that starts on the name moves the operation; beside it, or with Ctrl or Shift
-            // held, it picks every operation it crosses.
-            let started = row.drag_started_by(egui::PointerButton::Primary);
-            let picks = started && (ui.input(|i| i.modifiers.command || i.modifiers.shift) || !on_name(ui.input(|i| i.pointer.press_origin())));
-            if picks {
-                sweep_from = true;
-            } else if started {
-                let picked = picked_operations(w);
-                let mut moving = if picked.contains(&oid) { picked } else { vec![oid.clone()] };
-                moving.sort_by_key(|id| order.iter().position(|o| o == id));
-                w.drag = Some(moving);
-            }
-            if row.double_clicked() {
-                asked = Some(RowAction::EditOperation(oid.clone()));
-            }
-            if several {
-                let first = ops.iter().find(|o| together.iter().any(|t| t == *o)).copied().unwrap_or(&oid);
-                match row_menu(&row, || {
-                    let mut menu = several_menu(&together, &id, first, suppressed, was);
-                    let only = RowAction::PostPart { setup: id.clone(), part: crate::manufacture_post_rest::Part::Only(together.clone()) };
-                    // After Generate and Simulate.
-                    menu.insert(2, (crate::manufacture_post_rest::only_item(app, ui.ctx(), &id, &together), SeveralAction::Row(only)));
-                    menu
-                }) {
-                    Some(SeveralAction::Row(a)) => asked = Some(a),
-                    Some(SeveralAction::Eyes(shown)) => {
-                        let ops: Vec<&str> = together.iter().map(String::as_str).collect();
-                        crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, shown);
-                    }
-                    Some(SeveralAction::Change) => {
-                        w.open_form(Form::Change(Box::new(crate::manufacture_change_several::ChangeForm::new(together.clone()))));
-                    }
-                    None => {}
-                }
-            } else if let Some(a) = row_menu(&row, || {
-                let mut menu = operation_menu(&oid, &id, suppressed, &ops);
-                // After Edit, Generate and Simulate.
-                menu.splice(3..3, compare_item(app, &oid));
-                let one = std::slice::from_ref(&oid);
-                let only = RowAction::PostPart { setup: id.clone(), part: crate::manufacture_post_rest::Part::Only(one.to_vec()) };
-                menu.insert(3, (crate::manufacture_post_rest::only_item(app, ui.ctx(), &id, one), only));
-                menu
-            }) {
-                asked = Some(a);
-            }
-            // Why there is no toolpath is said under its row, also while it is made again.
-            let none = crate::manufacture_toolpath_view::no_toolpath(app, ui.ctx(), &made, &oid).filter(|_| !suppressed);
-            if crate::manufacture_making::stopped(app, &oid) && !made.has(&oid) && !suppressed {
-                ui.horizontal(|ui| {
-                    ui.add_space(under);
-                    ui_kit::text(ui, tr!("ui.cam.generate_stopped_row"), ui_kit::Text::Note(&format!("cam_stopped_{oid}")));
-                });
-            } else if let Some(why) = none {
-                ui.horizontal(|ui| {
-                    ui.add_space(under);
-                    if crate::manufacture_toolpath_view::no_toolpath_line(app, ui, &oid, &why) {
-                        w.pick = Some(Pick::Operation(oid.clone()));
-                    }
-                });
-            } else if let Some(waits) = waits_for(s, op) {
-                let (words, about) = match waits {
-                    WaitsFor::Compare => (tr!("ui.cam.waits_for_compare"), tr!("ui.cam.waits_for_compare.about")),
-                    WaitsFor::You => (tr!("ui.cam.waits_for_you"), tr!("ui.cam.waits_for_you.about")),
-                };
-                ui.horizontal(|ui| {
-                    ui.add_space(under);
-                    ui_kit::text(ui, words, ui_kit::Text::Note(&format!("cam_waits_{oid}"))).on_hover_text(about);
-                });
-            }
-        }
-        if ops.is_empty() && w.form.is_none() {
-            ui.horizontal(|ui| {
-                ui.add_space(under);
-                let new = ui_kit::icon_label_button(ui, tr!("ui.cam.create_toolpath"), "cam_tool_flat_end_mill", true, false);
-                crate::scenario::publish_target(&format!("cam:create-toolpath:{id}"), new.rect);
-                if new.clicked() {
-                    asked = Some(RowAction::NewOperation(id.clone()));
-                }
-            });
-        }
-        let programs = crate::manufacture_nc_program::show_rows(app, ui, &nc_rows, &id, w.nc.as_deref());
-        if programs.picked.is_some() {
-            (w.pick, w.nc) = (Some(Pick::Setup(id.clone())), programs.picked);
-            w.also.clear();
-        }
-        asked = programs.action.or(asked);
+        setup_end(app, ui, &tree, si, w, &mut out);
     }
+    let Rows { asked, mut sweep_from, ops: rows, drops } = out;
     // The space under the last row, where a drag up over the rows can start.
     if !rows.is_empty() {
         let (under, space) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ui_kit::row_height()), egui::Sense::drag());
@@ -2971,6 +2682,381 @@ fn program_view(
         crate::manufacture_toolpath_view::colour_key(app, ui);
     }
     crate::manufacture_print_rows::panel_section(app, ui);
+}
+
+/// What every row of the tree is drawn from.
+struct Tree<'a> {
+    program: &'a Value,
+    setups: &'a [Value],
+    made: &'a crate::manufacture_toolpath_view::Made,
+    wrong_math: &'a std::collections::HashMap<String, Vec<String>>,
+    warned: &'a [Vec<crate::manufacture_warnings::Line>],
+    nc_rows: &'a [solidcraft_engine::cmd::manufacture_nc_program::ProgramRow],
+    /// Every operation of the versions whose tab is on, in the program's order.
+    order: &'a [&'a str],
+    /// The operation the simulation cuts now.
+    cutting: Option<&'a str>,
+}
+
+impl Tree<'_> {
+    fn wrong_in(&self, op: &str) -> usize {
+        self.wrong_math.get(op).map_or(0, Vec::len)
+    }
+
+    fn op_count(&self, setup: usize) -> usize {
+        self.setups.get(setup).and_then(|s| s["operations"].as_array()).map_or(0, Vec::len)
+    }
+
+    /// The cut time of a setup's toolpaths, as its tab says it.
+    fn short_time(&self, x: &solidcraft_engine::doc::manufacture::model::Setup) -> Option<String> {
+        let live: Vec<&str> = x.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.as_str()).collect();
+        self.made.cut_time(&live).map(|time| time.short)
+    }
+}
+
+/// What this frame's rows ask for, and where they are.
+#[derive(Default)]
+struct Rows {
+    asked: Option<RowAction>,
+    /// A drag that picks started on one of them.
+    sweep_from: bool,
+    /// The operations' rows such a drag can cross.
+    ops: Vec<(String, egui::Rect)>,
+    /// Every row's place for a drop.
+    drops: Vec<DropRow>,
+}
+
+/// The row of setup `si`, over its op's tabs when there are `versions` of it; where it is.
+fn setup_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, versions: bool, w: &mut ManufactureWindow, out: &mut Rows) -> egui::Rect {
+    let Some(s) = tree.setups.get(si) else { return egui::Rect::NOTHING };
+    let id = text(&s["id"]).to_string();
+    let picked = w.pick == Some(Pick::Setup(id.clone()));
+    let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
+    let was = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
+    let mut eye = was;
+    let live: Vec<&str> =
+        s["operations"].as_array().into_iter().flatten().filter(|o| o["suppressed"] != true).filter_map(|o| o["id"].as_str()).collect();
+    let cut_time = tree.made.cut_time(&live);
+    let lines = tree.warned.get(si).map_or(&[][..], Vec::as_slice);
+    // What is wrong on its toolpaths counts too, or a folded setup would hide it.
+    let problems: Vec<_> = live.iter().filter_map(|o| Marks::of(app, tree.made, o, false).and_math(tree.wrong_in(o)).problems()).collect();
+    let too_long = live.iter().filter(|o| tree.made.too_long(o)).count();
+    let on_toolpaths = OnToolpaths { count: problems.iter().map(|(n, _)| n).sum(), now: problems.iter().any(|(_, now)| *now), too_long };
+    let mark = match on_toolpaths.count + lines.iter().filter(|l| l.red).count() {
+        0 if too_long > 0 => Marks::width(ui, too_long),
+        0 if lines.is_empty() => 0.0,
+        0 => ui_kit::row_height() * 0.9,
+        red => Marks::width(ui, red),
+    };
+    let (name, detail) = setup_words(tree.program, s);
+    // With a tab for each machine the band has no need to name one.
+    let detail = if versions { offset_text(&s["wcs"]["offset"]) } else { detail };
+    let open = !w.folded.contains(&id);
+    let icon = Some("cam_setup");
+    let time_room = cut_time_room(ui, cut_time.as_ref());
+    let out_of_date = crate::manufacture_out_of_date::of_setup(app, tree.nc_rows, &id);
+    let out_room = if out_of_date.is_empty() { 0.0 } else { crate::manufacture_out_of_date::room() };
+    let end = mark + time_room + out_room + ui_kit::row_height();
+    // A machine's name there is no room for is left out, not cut: it is on hover.
+    let fits = rows::band_width(ui, &name, &detail, icon) + end <= ui.available_width();
+    let beside = if fits { detail.clone() } else { offset_text(&s["wcs"]["offset"]) };
+    let band = rows::Band {
+        key: &id,
+        title: &name,
+        detail: &beside,
+        open: Some(open),
+        fold_help: tr!("ui.cam.fold_setup"),
+        picked: picked && w.nc.is_none(),
+        end,
+        warns: false,
+        tight: false,
+    };
+    let drawn = rows::band_with(ui, &band, icon);
+    let row = drawn.row;
+    draw_cut_time(ui, row.rect, mark, &id, cut_time.as_ref());
+    solidcraft_ui_registry::publish_handle(&format!("cam:{id}"), row.rect.center());
+    solidcraft_ui_registry::publish_handle(&format!("cam:{id}:beside"), egui::pos2(row.rect.left() + 1.0, row.rect.center().y));
+    // The eye shows on the setup the pointer is on, and stays while its toolpaths are hidden.
+    let side = ui_kit::row_height();
+    let eye_at = egui::Rect::from_center_size(
+        egui::pos2(row.rect.right() - mark - time_room - out_room - side / 2.0, row.rect.center().y),
+        egui::vec2(side, side),
+    );
+    if !out_of_date.is_empty() {
+        let at = egui::pos2(row.rect.right() - mark - time_room - out_room / 2.0, row.rect.center().y);
+        crate::manufacture_out_of_date::mark(ui.painter(), at, side * 0.48, solidcraft_theme::Tokens::get().warning);
+        solidcraft_ui_registry::publish_handle(&format!("cam:{id}:out-of-date"), at);
+    }
+    solidcraft_ui_registry::publish_handle(&format!("cam:{id}:eye"), eye_at.center());
+    if !eye || ui.rect_contains_pointer(row.rect) {
+        crate::manufacture_tree_row::eye(ui, eye_at, &id, &mut eye);
+    }
+    // Hovering a row says what its cut time counts and how long its toolpaths took to generate
+    // (a setup: all of its).
+    let count = tr!("ui.cam.setup_line", name = &name, offset = &detail, count = &ops.len().to_string()).to_string();
+    let mut said = tree.made.generated_in(&ops).map_or(count.clone(), |time| format!("{count}\n{time}"));
+    for p in &out_of_date {
+        let name = p.name.as_deref().unwrap_or(&name);
+        said.push_str(&format!("\n{name}: {}", tr!("ui.cam.nc.changed")));
+        crate::manufacture_out_of_date::words(p).iter().for_each(|w| said.push_str(&format!("\n{w}")));
+    }
+    let row = hover_times(row, cut_time.as_ref(), Some(said));
+    if eye != was {
+        crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
+    }
+    setup_mark(app, ui, &row, lines, on_toolpaths, &id);
+    // The arrow folds its toolpaths away and back.
+    if drawn.folded {
+        if open {
+            w.folded.push(id.clone());
+        } else {
+            w.folded.retain(|f| *f != id);
+        }
+    }
+    if row.clicked() || row.secondary_clicked() {
+        w.pick = Some(Pick::Setup(id.clone()));
+        w.nc = None;
+        w.also.clear();
+    }
+    // A setup is not dragged anywhere, so a drag from its row picks operations.
+    if row.drag_started_by(egui::PointerButton::Primary) {
+        out.sweep_from = true;
+    }
+    if row.double_clicked() {
+        out.asked = Some(RowAction::EditSetup(id.clone()));
+    }
+    if let Some(a) = row_menu(&row, || {
+        let machines = machine_choices(app);
+        setup_menu(&id, &app.session.doc.manufacture, machines)
+    }) {
+        out.asked = Some(a);
+    }
+    let under = under_a_name();
+    // A zero that followed an earlier setup's says so under the setup, until it is saved.
+    for f in s["findings"].as_array().into_iter().flatten().filter(|f| f["kind"] == "zero_followed") {
+        let by = crate::length_input::shown(&app.session.doc, f["by"].as_f64().unwrap_or_default());
+        let words = tr!("ui.cam.zero_followed", from = f["from"].as_str().unwrap_or_default(), by = &by);
+        ui.horizontal(|ui| {
+            ui.add_space(under);
+            ui_kit::text(ui, &words, ui_kit::Text::Note(&format!("cam_zero_followed_{id}")));
+        });
+    }
+    row.rect
+}
+
+/// The lines under a setup's row that say which version of the op before it its stock is from.
+fn stock_lines(app: &SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, id: &str) {
+    let under = under_a_name();
+    // Which of two machines' versions its stock is from.
+    let m = &app.session.doc.manufacture;
+    let whole = |x: &solidcraft_engine::doc::manufacture::model::Setup| {
+        x.operations.iter().any(|o| !o.suppressed) && x.operations.iter().filter(|o| !o.suppressed).all(|o| tree.made.has(&o.id))
+    };
+    if let Some((from, differs)) = m.setup(id).and_then(|x| crate::manufacture_versions::stock_words(m, x, whole)) {
+        ui.horizontal(|ui| {
+            ui.add_space(under);
+            ui_kit::text(ui, &from, ui_kit::Text::Note(&format!("cam_stock_from_{id}")));
+        });
+        if let Some(words) = differs {
+            ui.horizontal(|ui| {
+                ui.add_space(under);
+                ui_kit::text(ui, &words, ui_kit::Text::Note(&format!("cam_stock_differs_{id}")))
+                    .on_hover_text(tr!("ui.cam.versions_other_stock.about"));
+            });
+        }
+    }
+}
+
+/// The row of operation `oi` of setup `si`, and what is said under it.
+fn toolpath_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, (si, oi): (usize, usize), w: &mut ManufactureWindow, out: &mut Rows) {
+    let Some(s) = tree.setups.get(si) else { return };
+    let id = text(&s["id"]).to_string();
+    let Some(op) = s["operations"].get(oi) else { return };
+    let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
+    let under = under_a_name();
+    let oid = text(&op["id"]).to_string();
+    let (mut label, tool) = operation_words(tree.program, op);
+    // Its H or D stands apart from its T number: said here, with no tool list in the panel.
+    let wrong = tool_of(tree.program, op).and_then(crate::manufacture_tool_offsets::words);
+    let math = tree.wrong_math.get(&oid);
+    let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
+    let suppressed = op["suppressed"] == true;
+    let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
+    let mut eye = was;
+    // While Generate makes it, how far along and for how long goes in front of its name: a
+    // line of its own under the row moved the Simulate and Post buttons as a generate ran.
+    let state = crate::manufacture_making::row(app, &oid);
+    if let Some(Some(done)) = state {
+        let at = format!("{}%", crate::manufacture_generate::percent(done));
+        let seconds = crate::manufacture_making::seconds(app, &oid);
+        label = format!("{} {label}", crate::manufacture_generate::with_seconds(ui.ctx(), &at, seconds));
+    }
+    let note = text(&op["note"]);
+    let marks = Marks::of(app, tree.made, &oid, suppressed).and_math(if suppressed { 0 } else { tree.wrong_in(&oid) });
+    // Gone while it is made again: the time of moves on their way out is no use.
+    let cut_time = if suppressed || state.is_some() { None } else { tree.made.cut_time(&[oid.as_str()]) };
+    let mark = marks.room(ui).max(crate::manufacture_tree_row::MARKS);
+    let (row, name) = crate::manufacture_tree_row::toolpath(
+        ui,
+        &crate::manufacture_tree_row::Row {
+            key: &oid,
+            icon: operation_icon(op),
+            name: &label,
+            tool: &tool,
+            tool_wrong: wrong.is_some(),
+            kind: kind_words(op),
+            time: cut_time.as_ref().map_or("", |time| time.short.as_str()),
+            note: !note.is_empty(),
+            picked,
+            cutting: tree.cutting == Some(oid.as_str()),
+            dim: suppressed,
+            marks: mark,
+            two_lines: app.preferences.cam_two_lines,
+        },
+        &mut eye,
+    );
+    if let Some(list) = marks.show(ui, row.rect, &oid) {
+        use crate::manufacture_warnings::Of;
+        w.pick = Some(Pick::Operation(oid.clone()));
+        let of = if list == RowList::Found { Of::Output(id.clone()) } else { Of::Operation(oid.clone()) };
+        crate::manufacture_warnings::open(app, ui.ctx(), of);
+    }
+    if cut_time.is_some() {
+        crate::scenario::publish_target(&format!("cam:cut-time:{oid}"), row.rect);
+    }
+    let row = hover_times(row, cut_time.as_ref(), tree.made.generated_in(&[oid.as_str()]).filter(|_| state.is_none()));
+    let row = if let Some(wrong) = &wrong { row.on_hover_text(wrong) } else { row };
+    let row = if let Some(math) = math { row.on_hover_text(math.join("\n")) } else { row };
+    let row = if note.is_empty() { row } else { row.on_hover_text(note) };
+    let row = match state {
+        Some(Some(done)) => row.on_hover_text(tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string()),
+        Some(None) => row.on_hover_text(waiting_text(app, tree.program, &oid)),
+        None => row,
+    };
+    // One of several picked: its eye and its menu are for all of them.
+    let together = picked_operations(w);
+    let several = together.len() > 1 && together.contains(&oid);
+    if eye != was {
+        let ops: Vec<&str> = if several { together.iter().map(String::as_str).collect() } else { vec![oid.as_str()] };
+        crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
+    }
+    out.drops.push((row.rect, (si, oi), (si, oi + 1)));
+    out.ops.push((oid.clone(), row.rect));
+    if row.clicked() || (row.secondary_clicked() && !several) {
+        // A right-click on a row that is not picked acts on it alone, and shows that by
+        // picking it.
+        let how = match ui.input(|i| (i.modifiers.command, i.modifiers.shift)) {
+            _ if row.secondary_clicked() => PickHow::One,
+            (_, true) => PickHow::Range,
+            (true, false) => PickHow::Toggle,
+            _ => PickHow::One,
+        };
+        pick_operation(w, &oid, how, tree.order);
+    }
+    let on_name = |p: Option<egui::Pos2>| p.is_some_and(|p| name.contains(p));
+    if w.drag.is_none() && w.sweep.is_none() && row.hovered() && on_name(ui.input(|i| i.pointer.hover_pos())) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    // A drag that starts on the name moves the operation; beside it, or with Ctrl or Shift
+    // held, it picks every operation it crosses.
+    let started = row.drag_started_by(egui::PointerButton::Primary);
+    let picks = started && (ui.input(|i| i.modifiers.command || i.modifiers.shift) || !on_name(ui.input(|i| i.pointer.press_origin())));
+    if picks {
+        out.sweep_from = true;
+    } else if started {
+        let picked = picked_operations(w);
+        let mut moving = if picked.contains(&oid) { picked } else { vec![oid.clone()] };
+        moving.sort_by_key(|id| tree.order.iter().position(|o| o == id));
+        w.drag = Some(moving);
+    }
+    if row.double_clicked() {
+        out.asked = Some(RowAction::EditOperation(oid.clone()));
+    }
+    if several {
+        let first = ops.iter().find(|o| together.iter().any(|t| t == *o)).copied().unwrap_or(&oid);
+        match row_menu(&row, || {
+            let mut menu = several_menu(&together, &id, first, suppressed, was);
+            let only = RowAction::PostPart { setup: id.clone(), part: crate::manufacture_post_rest::Part::Only(together.clone()) };
+            // After Generate and Simulate.
+            menu.insert(2, (crate::manufacture_post_rest::only_item(app, ui.ctx(), &id, &together), SeveralAction::Row(only)));
+            menu
+        }) {
+            Some(SeveralAction::Row(a)) => out.asked = Some(a),
+            Some(SeveralAction::Eyes(shown)) => {
+                let ops: Vec<&str> = together.iter().map(String::as_str).collect();
+                crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, shown);
+            }
+            Some(SeveralAction::Change) => {
+                w.open_form(Form::Change(Box::new(crate::manufacture_change_several::ChangeForm::new(together.clone()))));
+            }
+            None => {}
+        }
+    } else if let Some(a) = row_menu(&row, || {
+        let mut menu = operation_menu(&oid, &id, suppressed, &ops);
+        // After Edit, Generate and Simulate.
+        menu.splice(3..3, compare_item(app, &oid));
+        let one = std::slice::from_ref(&oid);
+        let only = RowAction::PostPart { setup: id.clone(), part: crate::manufacture_post_rest::Part::Only(one.to_vec()) };
+        menu.insert(3, (crate::manufacture_post_rest::only_item(app, ui.ctx(), &id, one), only));
+        menu
+    }) {
+        out.asked = Some(a);
+    }
+    // Why there is no toolpath is said under its row, also while it is made again.
+    let none = crate::manufacture_toolpath_view::no_toolpath(app, ui.ctx(), tree.made, &oid).filter(|_| !suppressed);
+    if crate::manufacture_making::stopped(app, &oid) && !tree.made.has(&oid) && !suppressed {
+        ui.horizontal(|ui| {
+            ui.add_space(under);
+            ui_kit::text(ui, tr!("ui.cam.generate_stopped_row"), ui_kit::Text::Note(&format!("cam_stopped_{oid}")));
+        });
+    } else if let Some(why) = none {
+        ui.horizontal(|ui| {
+            ui.add_space(under);
+            if crate::manufacture_toolpath_view::no_toolpath_line(app, ui, &oid, &why) {
+                w.pick = Some(Pick::Operation(oid.clone()));
+            }
+        });
+    } else if let Some(waits) = waits_for(s, op) {
+        let (words, about) = match waits {
+            WaitsFor::Compare => (tr!("ui.cam.waits_for_compare"), tr!("ui.cam.waits_for_compare.about")),
+            WaitsFor::You => (tr!("ui.cam.waits_for_you"), tr!("ui.cam.waits_for_you.about")),
+        };
+        ui.horizontal(|ui| {
+            ui.add_space(under);
+            ui_kit::text(ui, words, ui_kit::Text::Note(&format!("cam_waits_{oid}"))).on_hover_text(about);
+        });
+    }
+}
+
+/// What stands after a setup's toolpaths: its programs, or the button for its first toolpath.
+fn setup_end(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, w: &mut ManufactureWindow, out: &mut Rows) {
+    let Some(s) = tree.setups.get(si) else { return };
+    let id = text(&s["id"]).to_string();
+    let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
+    let under = under_a_name();
+    if ops.is_empty() && w.form.is_none() {
+        ui.horizontal(|ui| {
+            ui.add_space(under);
+            let new = ui_kit::icon_label_button(ui, tr!("ui.cam.create_toolpath"), "cam_tool_flat_end_mill", true, false);
+            crate::scenario::publish_target(&format!("cam:create-toolpath:{id}"), new.rect);
+            if new.clicked() {
+                out.asked = Some(RowAction::NewOperation(id.clone()));
+            }
+        });
+    }
+    let programs = crate::manufacture_nc_program::show_rows(app, ui, tree.nc_rows, &id, w.nc.as_deref());
+    if programs.picked.is_some() {
+        (w.pick, w.nc) = (Some(Pick::Setup(id.clone())), programs.picked);
+        w.also.clear();
+    }
+    if programs.action.is_some() {
+        out.asked = programs.action;
+    }
+}
+
+/// How far what is said under a row starts from the tree's side: under its name.
+fn under_a_name() -> f32 {
+    crate::manufacture_tree_row::indent() + ui_kit::row_height()
 }
 
 /// How a click on an operation picks.
