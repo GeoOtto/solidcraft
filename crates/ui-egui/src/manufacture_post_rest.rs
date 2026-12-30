@@ -14,7 +14,7 @@ use solidcraft_engine::doc::manufacture_program::NcProgram;
 
 use crate::manufacture_nc_program::{ProgramForm, find, first_asked};
 use crate::ui_kit::Item;
-use crate::{SolveApp, tr};
+use crate::{SolveApp, manufacture_post_where as post_where, tr};
 
 /// Which toolpaths of a setup are posted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,9 +57,12 @@ pub(crate) fn new_toolpaths(app: &SolveApp, setup: &str) -> Vec<String> {
     cutting(app, setup).filter(|o| !its(app, setup).any(|p| p.takes(&o.id))).map(|o| o.id.clone()).collect()
 }
 
-/// The folder picked for one of `setup`'s programs.
+/// The folder picked for one of `setup`'s programs; with no job's folder, also the one Save As
+/// put its first program in.
 fn typed_folder(app: &SolveApp, setup: &str) -> Option<String> {
-    its(app, setup).find_map(|p| p.folder.clone())
+    let picked = its(app, setup).find_map(|p| p.folder.clone());
+    let saved = || its(app, setup).find_map(post_where::posted_folder).map(|d| d.to_string_lossy().into_owned());
+    picked.or_else(|| app.session.cam_job.sheet_folder.is_none().then(saved).flatten())
 }
 
 /// The folder `setup`'s tries go to; with none they have no name.
@@ -69,7 +72,7 @@ fn folder(app: &SolveApp, setup: &str) -> Option<String> {
 
 /// Whether a part of `setup` can be posted as a try: they are named by what is in the folder.
 pub(crate) fn can_have_tries(app: &SolveApp, setup: &str) -> bool {
-    app.session.cam_job.sheet_folder.is_some() || its(app, setup).any(|p| p.folder.is_some())
+    app.session.cam_job.sheet_folder.is_some() || typed_folder(app, setup).is_some()
 }
 
 /// What Post does for `setup` now. One saved and not posted yet goes first.

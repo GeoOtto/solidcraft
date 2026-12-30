@@ -1397,11 +1397,13 @@ fn services(cc: &eframe::CreationContext<'_>, native_window: Option<&winit::wind
             // A name with a folder (a design opened from ProShop: the part's CAM_Data folder)
             // opens the dialog in that folder.
             let named = std::path::Path::new(name);
+            // One that isn't there (a drive that is away) is left out of the name.
+            let bare = named.file_name().filter(|_| named.is_absolute()).map_or(name.into(), |file| file.to_string_lossy());
             let dialog = match (named.parent().filter(|d| !d.as_os_str().is_empty() && d.is_dir()), named.file_name()) {
                 (Some(folder), Some(file)) => {
                     save_folder.start(kind, parent.clone()).set_directory(folder).set_file_name(file.to_string_lossy())
                 }
-                _ => save_folder.start(kind, parent.clone()).set_file_name(name),
+                _ => save_folder.start(kind, parent.clone()).set_file_name(bare),
             };
             let dialog = if design {
                 io::formats::design_save_filters(name).into_iter().fold(dialog, |dialog, (label, ext)| dialog.add_filter(label, &[ext]))

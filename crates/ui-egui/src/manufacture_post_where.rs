@@ -341,12 +341,14 @@ pub(crate) fn save_as(app: &SolveApp, program: &NcProgram, ext: &str) -> String 
 /// that one went.
 pub(crate) fn folder_known(app: &SolveApp, program: &NcProgram) -> Option<PathBuf> {
     let mut of_setup = app.session.doc.manufacture.nc_programs.iter().filter(|p| p.setup == program.setup);
-    let posted = |p: &NcProgram| {
-        let last = p.last_post.as_ref()?;
-        let file = last.files.first().filter(|f| !last.at_machine.contains(f))?;
-        Path::new(file).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf)
-    };
-    posted(program).or_else(|| of_setup.find_map(|p| p.folder.as_ref().map(PathBuf::from).or_else(|| posted(p))))
+    posted_folder(program).or_else(|| of_setup.find_map(|p| p.folder.as_ref().map(PathBuf::from).or_else(|| posted_folder(p))))
+}
+
+/// The folder `program` was last posted in; a machine's own is none of the part's.
+pub(crate) fn posted_folder(program: &NcProgram) -> Option<PathBuf> {
+    let last = program.last_post.as_ref()?;
+    let file = last.files.first().filter(|f| !last.at_machine.contains(f))?;
+    Path::new(file).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf)
 }
 
 /// What to ask before `program` is written to `path`, picked in Save As: a program this job posted
