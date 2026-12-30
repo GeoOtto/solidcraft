@@ -3,48 +3,48 @@
     "ui.cam_op_past_part": "Past the part",
     "ui.cam_op_stop_at_part": "Stop at the part's lower edge",
     "ui.cam_op_tip_past_part": "How far the tip goes past the part's own lower edge. Zero cuts only the part. A ball needs its radius here to finish a wall all the way down.",
-    "ui.cam_op_tip_stop_at_part": "Beside the part, the tool goes no lower than the part's own lower edge at each place, plus the distance under this. It never goes below Bottom. Off, it goes down to Bottom all round."
+    "ui.cam_op_tip_stop_at_part": "Beside the part, the tool goes no lower than the part's own lower edge at each place, plus the distance under this. It never goes below Bottom. Off, it goes down to Bottom all round. In 3D Adaptive, where the part ends higher on one side, only stock near the lower part is cut below that side's edge."
   },
   "ar": {
     "ui.cam_op_past_part": "تجاوز القطعة",
     "ui.cam_op_stop_at_part": "التوقف عند الحافة السفلية للقطعة",
     "ui.cam_op_tip_past_part": "المسافة التي يتجاوز بها رأس الأداة الحافة السفلية للقطعة نفسها. الصفر يقطع القطعة فقط. تحتاج الأداة الكروية إلى نصف قطرها هنا لإنهاء الجدار حتى أسفله.",
-    "ui.cam_op_tip_stop_at_part": "بجانب القطعة لا تنزل الأداة عن الحافة السفلية للقطعة نفسها في كل موضع، مضافًا إليها المسافة أدناه. ولا تنزل أبدًا تحت القاع. عند الإيقاف تنزل إلى القاع في كل الجهات."
+    "ui.cam_op_tip_stop_at_part": "بجانب القطعة لا تنزل الأداة عن الحافة السفلية للقطعة نفسها في كل موضع، مضافًا إليها المسافة أدناه. ولا تنزل أبدًا تحت القاع. عند الإيقاف تنزل إلى القاع في كل الجهات. في تفريغ تكيفي ثلاثي الأبعاد، حيث تنتهي القطعة أعلى في أحد الجوانب، لا يُقطع تحت حافة ذلك الجانب إلا الخام القريب من الجزء الأدنى."
   },
   "de": {
     "ui.cam_op_past_part": "Über das Teil hinaus",
     "ui.cam_op_stop_at_part": "An der Unterkante des Teils anhalten",
     "ui.cam_op_tip_past_part": "Wie weit die Spitze über die Unterkante des Teils hinausgeht. Null fräst nur das Teil. Ein Kugelfräser braucht hier seinen Radius, um eine Wand ganz bis unten zu schlichten.",
-    "ui.cam_op_tip_stop_at_part": "Neben dem Teil geht das Werkzeug an jeder Stelle nicht tiefer als die Unterkante des Teils selbst, plus den Abstand darunter. Es geht nie tiefer als Unten. Aus: Es geht ringsum bis Unten."
+    "ui.cam_op_tip_stop_at_part": "Neben dem Teil geht das Werkzeug an jeder Stelle nicht tiefer als die Unterkante des Teils selbst, plus den Abstand darunter. Es geht nie tiefer als Unten. Aus: Es geht ringsum bis Unten. Bei 3D-adaptiv wird, wo das Teil auf einer Seite höher endet, unter der Kante dieser Seite nur Rohmaterial nahe am tieferen Teil abgetragen."
   },
   "he": {
     "ui.cam_op_past_part": "מעבר לחלק",
     "ui.cam_op_stop_at_part": "עצירה בקצה התחתון של החלק",
     "ui.cam_op_tip_past_part": "כמה קצה הכלי עובר את הקצה התחתון של החלק עצמו. אפס חותך רק את החלק. כלי כדורי צריך כאן את הרדיוס שלו כדי לגמור דופן עד למטה.",
-    "ui.cam_op_tip_stop_at_part": "לצד החלק הכלי לא יורד מתחת לקצה התחתון של החלק עצמו בכל מקום, בתוספת המרחק שמתחת. הוא אף פעם לא יורד מתחת לתחתית. כשזה כבוי הוא יורד עד התחתית מכל הצדדים."
+    "ui.cam_op_tip_stop_at_part": "לצד החלק הכלי לא יורד מתחת לקצה התחתון של החלק עצמו בכל מקום, בתוספת המרחק שמתחת. הוא אף פעם לא יורד מתחת לתחתית. כשזה כבוי הוא יורד עד התחתית מכל הצדדים. באדפטיבי תלת-ממדי, כשהחלק נגמר גבוה יותר בצד אחד, מתחת לקצה של אותו צד נחתך רק חומר גלם שקרוב לחלק הנמוך."
   },
   "ja": {
     "ui.cam_op_past_part": "部品を越える量",
     "ui.cam_op_stop_at_part": "部品の下端で止める",
     "ui.cam_op_tip_past_part": "工具先端が部品自体の下端を越える量です。ゼロは部品だけを削ります。ボールエンドミルで壁を一番下まで仕上げるには、ここに半径が必要です。",
-    "ui.cam_op_tip_stop_at_part": "部品の横では、工具はその場所の部品自体の下端に下の距離を足した所より深く入りません。下端の高さより下には決して行きません。オフにすると全周で下端の高さまで下ります。"
+    "ui.cam_op_tip_stop_at_part": "部品の横では、工具はその場所の部品自体の下端に下の距離を足した所より深く入りません。下端の高さより下には決して行きません。オフにすると全周で下端の高さまで下ります。 3D アダプティブ では、部品の片側が高い所で終わる場合、その側の端より下は低い部分の近くの素材だけを削ります。"
   },
   "ko": {
     "ui.cam_op_past_part": "부품을 지나는 거리",
     "ui.cam_op_stop_at_part": "부품 아래 모서리에서 멈추기",
     "ui.cam_op_tip_past_part": "공구 끝이 부품의 아래 모서리를 지나는 거리입니다. 0이면 부품만 깎습니다. 볼 엔드밀로 벽을 끝까지 다듬으려면 여기에 반지름이 필요합니다.",
-    "ui.cam_op_tip_stop_at_part": "부품 옆에서 공구는 각 위치의 부품 아래 모서리에 아래 거리를 더한 것보다 깊이 내려가지 않습니다. 바닥 높이 아래로는 절대 내려가지 않습니다. 끄면 사방에서 바닥 높이까지 내려갑니다."
+    "ui.cam_op_tip_stop_at_part": "부품 옆에서 공구는 각 위치의 부품 아래 모서리에 아래 거리를 더한 것보다 깊이 내려가지 않습니다. 바닥 높이 아래로는 절대 내려가지 않습니다. 끄면 사방에서 바닥 높이까지 내려갑니다. 3D 어댑티브에서는 부품의 한쪽이 더 높은 곳에서 끝나면 그쪽 모서리 아래에서는 낮은 부분 가까이의 소재만 깎습니다."
   },
   "vi": {
     "ui.cam_op_past_part": "Vượt qua chi tiết",
     "ui.cam_op_stop_at_part": "Dừng ở mép dưới của chi tiết",
     "ui.cam_op_tip_past_part": "Mũi dao vượt qua mép dưới của chính chi tiết bao xa. Bằng không thì chỉ cắt chi tiết. Dao cầu cần bán kính của nó ở đây để gia công tinh vách tới tận dưới.",
-    "ui.cam_op_tip_stop_at_part": "Bên cạnh chi tiết, dao không xuống thấp hơn mép dưới của chính chi tiết tại mỗi chỗ, cộng với khoảng cách bên dưới. Dao không bao giờ xuống dưới Đáy. Khi tắt, dao xuống tới Đáy ở mọi phía."
+    "ui.cam_op_tip_stop_at_part": "Bên cạnh chi tiết, dao không xuống thấp hơn mép dưới của chính chi tiết tại mỗi chỗ, cộng với khoảng cách bên dưới. Dao không bao giờ xuống dưới Đáy. Khi tắt, dao xuống tới Đáy ở mọi phía. Trong Thích ứng 3D, khi chi tiết kết thúc cao hơn ở một phía, dưới mép phía đó chỉ cắt phôi gần phần thấp hơn."
   },
   "zh": {
     "ui.cam_op_past_part": "超出零件",
     "ui.cam_op_stop_at_part": "停在零件下边缘",
     "ui.cam_op_tip_past_part": "刀尖超出零件自身下边缘的距离。零表示只切削零件。球刀要把侧壁一直精加工到底，这里需要填它的半径。",
-    "ui.cam_op_tip_stop_at_part": "在零件旁边，刀具在每个位置都不会低于零件自身的下边缘加上下面的距离，也绝不会低于底部高度。关闭时，四周都会下到底部高度。"
+    "ui.cam_op_tip_stop_at_part": "在零件旁边，刀具在每个位置都不会低于零件自身的下边缘加上下面的距离，也绝不会低于底部高度。关闭时，四周都会下到底部高度。在三维自适应中，若零件一侧结束得较高，则在该侧边缘以下只切削靠近较低部分的毛坯。"
   }
 }

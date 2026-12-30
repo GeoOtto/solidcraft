@@ -5621,8 +5621,9 @@ pub struct Kept {
     pub(crate) reaches: Held<[Vec<Region2>; 2], Vec<Region2>>,
     /// The area joined to the air beside it, and that air, by what they were worked out from.
     pub(crate) airs: Held<[Vec<Region2>; 5], Option<(Vec<Region2>, Vec<Region2>)>>,
-    /// Where the tool goes at a height when it is held to the part's own lower edge, by the height.
-    pub(crate) beside_part: Held<u64, Vec<Region2>>,
+    /// Where the tool goes at a height when it is held to the part's own lower edge, by the height:
+    /// `None` where all of the part comes that low.
+    pub(crate) beside_part: Held<u64, Option<Vec<Region2>>>,
 }
 
 /// What a level's passes come from: its area, the stock and the air beside it.

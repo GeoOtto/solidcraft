@@ -341,6 +341,11 @@ pub(crate) fn steered_note(why: &ToolpathError) -> &'static str {
 /// The plain line where more than that stands, the most on any level.
 pub const SLIVER_LEFT_NOTE: &str = "Up to {} of stock is left at height {}, past what was asked: the tool has no room to get in there";
 
+/// Said where a cut held to the part's lower edge goes round the part that comes low only, and stock
+/// wider than that stands beside it. The highest it was left at.
+pub const FARTHER_OUT_NOTE: &str =
+    "From height {} down, only stock near the lower part is cut, since the part ends higher on another side. Wider stock stays standing";
+
 /// Said where a level comes in through stock past the boundary ([`Job::lanes`]). The width it clears.
 pub const LANE_NOTE: &str = "Cuts a lane {} wide past the boundary, to come in from the stock's edge";
 
@@ -694,13 +699,13 @@ fn full_width_share(text: &str) -> Option<u32> {
     text.strip_prefix(crate::steer::FULL_WIDTH_NOTE)?.strip_suffix('%')?.parse().ok()
 }
 
-/// [`SLIVER_LEFT_NOTE`], [`COARSE_NOTE`], [`WALL_SKIN_NOTE`], [`STEERED_LEVELS_NOTE`] and
-/// [`STEERED_FAULT_NOTE`] once, for the most on any level, and [`UNDER_FIXTURE_NOTE`] once for each
+/// [`SLIVER_LEFT_NOTE`], [`COARSE_NOTE`], [`WALL_SKIN_NOTE`], [`STEERED_LEVELS_NOTE`],
+/// [`FARTHER_OUT_NOTE`] and [`STEERED_FAULT_NOTE`] once, for the most on any level, and [`UNDER_FIXTURE_NOTE`] once for each
 /// fixture, over all the levels it is in the way of.
 fn said_once(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     for f in found {
-        let the_most = |t: &str| [LANE_NOTE, SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, STEERED_LEVELS_NOTE, STEERED_FAULT_NOTE].contains(&t);
+        let the_most = |t: &str| [LANE_NOTE, FARTHER_OUT_NOTE, SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, STEERED_LEVELS_NOTE, STEERED_FAULT_NOTE].contains(&t);
         let one_line = |t: &str| the_most(t) || t.ends_with(UNDER_FIXTURE_NOTE);
         let FindingKind::Note { text, lengths } = &f.kind else {
             out.push(f);
@@ -2203,15 +2208,31 @@ impl<K: Regions + Sync> Job<'_, K> {
 
     /// Where the tool's center may go at `z` when the cut is held to the part's own lower edge at each
     /// place ([`Surface::past_part`]): over the part that comes that low, and a tool width (with the
-    /// stock on its walls) round it. `None`: anywhere.
-    fn beside_part(&self, z: f64, stop: solidcraft_cam_surface::Stop<'_>) -> Result<Option<std::sync::Arc<Vec<Region2>>>, Rough3dError> {
-        let Some(past) = self.part.past_part() else { return Ok(None) };
+    /// stock on its walls) round it. `None`: anywhere, as where all of the part comes that low.
+    fn beside_part(&self, z: f64, stop: solidcraft_cam_surface::Stop<'_>) -> Result<std::sync::Arc<Option<Vec<Region2>>>, Rough3dError> {
+        let Some(past) = self.part.past_part() else { return Ok(std::sync::Arc::new(None)) };
         let key = z.to_bits();
-        let work = || -> Result<Vec<Region2>, Rough3dError> {
-            let loops = past.outline_at(z + self.s.tolerance, 2.0 * self.cutter.radius, stop)?;
-            Ok(crate::remaining::nested_loops(&loops))
+        let work = || -> Result<Option<Vec<Region2>>, Rough3dError> {
+            let low = z + self.s.tolerance;
+            if past.all_as_low(low, self.cutter.radius, stop)? {
+                return Ok(None);
+            }
+            Ok(Some(crate::remaining::nested_loops(&past.outline_at(low, 2.0 * self.cutter.radius, stop)?)))
         };
-        Ok(Some(self.kept.beside_part.get(|k| *k == key, || key, work)?))
+        self.kept.beside_part.get(|k| *k == key, || key, work)
+    }
+
+    /// A place where the tool could take stock in `bounds` at a level and doesn't, held `beside` the
+    /// part: `here` is where its center may stand. `None`: nowhere more than a scrap.
+    fn stands_farther_out(&self, here: &[Region2], bounds: &[Region2], beside: &[Region2], material: Option<&[Region2]>) -> Result<Option<solidcraft_math::Vec2>, ToolpathError> {
+        let reached = crate::remaining::grown(self.kernel, beside, self.cutter.radius)?;
+        let mut left = crate::remaining::meet(self.kernel, here, bounds)?;
+        if let Some(m) = material {
+            left = crate::remaining::meet(self.kernel, &left, m)?;
+        }
+        let left = crate::remaining::combine(self.kernel, &left, &reached, BoolOp::Cut)?;
+        let most = (area_of(&left) > HELD_LEAST).then(|| left.iter().max_by(|a, b| a.outer.signed_area().total_cmp(&b.outer.signed_area()))).flatten();
+        Ok(most.and_then(|r| r.outer.segs.first()).map(Seg2::start))
     }
 
     /// The outline of where the tool, widened by `slack` and the margin, may stand at `z` over
@@ -2383,8 +2404,9 @@ impl<K: Regions + Sync> Job<'_, K> {
         // that far too, so the level's outline covers it.
         let (at_lo, at_hi) = self.looked_at(bounds);
         // No lower than the part comes at each place, or as far past it as asked.
-        let held = match self.beside_part(z, surface_stop)? {
-            Some(beside) => Some(crate::remaining::meet(kernel, bounds, &beside)?),
+        let ring = self.beside_part(z, surface_stop)?;
+        let held = match ring.as_ref() {
+            Some(ring) => Some(crate::remaining::meet(kernel, bounds, ring)?),
             None => None,
         };
         if held.as_ref().is_some_and(Vec::is_empty) {
@@ -2392,6 +2414,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             out.quiet = Some(Quiet::PastPart);
             return Ok(out);
         }
+        let asked = bounds;
         let bounds = held.as_deref().unwrap_or(bounds);
         let cell = waterline::cell_for(at_lo, at_hi, cell);
         if cell > COARSE_CELL * s.tolerance {
@@ -2433,6 +2456,17 @@ impl<K: Regions + Sync> Job<'_, K> {
             };
             left_at = Some(first);
             let here = regions_of(&level.loops, slack, STEPS * cell);
+            if k == 0
+                && let Some(ring) = ring.as_ref()
+            {
+                match self.stands_farther_out(&here, asked, ring, material.as_deref()) {
+                    Ok(Some(p)) => out.findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(FARTHER_OUT_NOTE, &[z]) }),
+                    Ok(None) => {}
+                    Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
+                    // Not known: said, since it may stand.
+                    Err(_) => out.findings.push(Finding { at: [first[0], first[1], z], kind: FindingKind::note(FARTHER_OUT_NOTE, &[z]) }),
+                }
+            }
             let Ok(area) = crate::remaining::meet(kernel, &here, bounds) else { continue };
             // What the levels above left: where the holder would meet it, and the lumps they could not reach.
             // Asked only where there is something to cut.

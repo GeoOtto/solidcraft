@@ -420,6 +420,12 @@ fn make_3d(
     };
     let part: &dyn Surface = match &facets {
         Ok((mixed, bare, named, Added { ridden, covered: (covered, widest), feet })) => {
+            if let Strategy::Adaptive3d { corner_to_leave: Some(r), .. } = strategy
+                && *r < tool.round_end() - tolerance
+            {
+                measured
+                    .push(("A {} corner radius is smaller than the tool's own, so the tool's {} is left".to_string(), vec![*r, tool.round_end()]));
+            }
             if let Some(r) = foot
                 && feet.is_empty()
             {

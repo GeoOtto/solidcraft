@@ -11,7 +11,7 @@ use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LANE_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN,
+    BOTTOM_LEFT_NOTE, COARSE_NOTE, FARTHER_OUT_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LANE_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN,
     MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE, SPINDLE_STOCK_LEFT,
     STEERED_LEVELS_NOTE, STEERED_OFF_NOTE, Spread, UNDER_FIXTURE_NOTE, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
 };
@@ -4755,5 +4755,56 @@ fn a_lane_is_no_deeper_than_a_step() {
                 assert!(ramps > 0 && lanes.is_empty(), "{lanes:?}, {ramps} ramps");
             }
         }
+    }
+}
+
+/// Held to the part's own lower edge, stock wider than a tool beside the part is cut as without it
+/// down to where the part ends on its highest side. Under that only stock near the lower part is
+/// cut, and one line says that wider stock stays.
+#[test]
+fn wide_stock_beside_a_part_held_to_its_lower_edge_is_cut_or_told_of() {
+    use solidcraft_cam_surface::{past::PastPart, picked::TouchedWithin};
+    let block = |lo: [f64; 3], hi: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2])));
+    let level = [block([-10.0, -10.0, 0.0], [10.0, 10.0, 12.0])];
+    let higher = [block([-10.0, -10.0, 0.0], [0.0, 10.0, 12.0]), block([0.0, -10.0, 5.0], [10.0, 10.0, 12.0])];
+    let (tool, half) = (flat_tool(6.0), 40.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let stock = BoxStock { half, top: 16.0 };
+    for (bodies, up_to, told) in [(&level[..], 0.0, false), (&higher[..], 5.0, true)] {
+        let facets = facets_of(&bodies.iter().collect::<Vec<_>>(), 0.0125);
+        let made = |past: Option<PastPart<'_>>, foot: Vec<f64>| {
+            let part = TouchedWithin { whole: &facets, region: None, slopes: None, past };
+            let s = Rough3d { top: 16.0, bottom: -4.0, foot, ..settings() };
+            let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+            rough_outside(&K, &part, &stack, Cutter::of(&tool).unwrap(), &[square(half + 3.5)], &s, &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap()
+        };
+        let past = PastPart { part: &facets, past: 0.0, off: 0.0 };
+        // Both with the same levels, the part's own ends among them.
+        let (all, held) = (made(None, past.stops()), made(Some(past), past.stops()));
+        let farthest = |moves: &[solidcraft_cam_model::Move]| {
+            let mut far: std::collections::BTreeMap<i64, f64> = std::collections::BTreeMap::new();
+            for (a, b) in level_cuts(moves) {
+                let out = far.entry((b[2] * 100.0).round() as i64).or_insert(0.0);
+                *out = [a, b].iter().fold(*out, |m, p| m.max(p[0].abs()).max(p[1].abs()));
+            }
+            far
+        };
+        let (all, near) = (farthest(&all.moves), farthest(&held.moves));
+        let at = (up_to * 100.0_f64).round() as i64;
+        assert!(near.contains_key(&at) && all.range(..0).next().is_some(), "{all:?} {near:?}");
+        for (z, far) in all.range(at..) {
+            assert!(near.get(z).is_some_and(|n| (n - far).abs() < 0.5), "at {z}: {:?} against {far}", near.get(z));
+        }
+        assert!(near.range(..0).next().is_none(), "under the part: {near:?}");
+        let lines: Vec<f64> = held
+            .findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, lengths } if text == FARTHER_OUT_NOTE => lengths.first().copied(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), usize::from(told), "{:?}", held.findings);
+        assert!(lines.iter().all(|z| *z < up_to && *z >= 0.0), "{lines:?}");
     }
 }

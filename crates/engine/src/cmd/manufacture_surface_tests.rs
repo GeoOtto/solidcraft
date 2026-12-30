@@ -2831,7 +2831,7 @@ fn a_cut_held_to_the_part_stops_at_its_lower_edge_on_each_side() {
             let rough = strategy == "adaptive3d";
             let mut kind = if rough { adaptive(json!([])) } else { steep_shallow() };
             kind["strategy"] = json!(strategy);
-            kind["boundary"] = json!({"kind": "part"});
+            kind["boundary"] = json!({"boundary": "part"});
             (kind["passes"]["bottom"], kind["passes"]["stepdown"]) = (json!(-4.0), json!(if rough { 5.0 } else { 1.0 }));
             if let Some(past) = past {
                 kind["past_part"] = json!(past);

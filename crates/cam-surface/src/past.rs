@@ -31,6 +31,27 @@ impl PastPart<'_> {
         crate::silhouette::outline(&low, grow + self.off.max(0.0), stop)
     }
 
+    /// Whether all of the part comes as low as `z` (or no more than `past` higher) as far as a tool of
+    /// `radius` beside it can tell: a cut that deep goes past none of it. A chamfer under the part's
+    /// edge, or a pocket in its underside, is no side of it that ends higher.
+    pub fn all_as_low(&self, z: f64, radius: f64, stop: Stop) -> Result<bool, SurfaceError> {
+        let low = self.outline_at(z, radius, stop)?;
+        let whole = crate::silhouette::outline(self.part, 0.0, stop)?;
+        // Its holes are filled, so what goes round the outline goes round all inside it. Looked at
+        // every half radius along it, where the low part's outline can't have come and gone.
+        let step = (0.5 * radius).max(LEVEL);
+        Ok(whole.iter().all(|lp| {
+            lp.iter().zip(lp.iter().cycle().skip(1)).all(|(a, b)| {
+                let n = ((b[0] - a[0]).det_hypot(b[1] - a[1]) / step).ceil().max(1.0);
+                (0..n as usize).all(|k| {
+                    let f = k as f64 / n;
+                    let at = [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])];
+                    low.iter().any(|lp| crate::outline::inside(lp, at))
+                })
+            })
+        }))
+    }
+
     /// The heights the part's level undersides ask the passes to stop at: where a cut held to the part
     /// ends beside them.
     #[must_use]
