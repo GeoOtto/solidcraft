@@ -438,8 +438,8 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
     let own: std::collections::HashSet<u64> =
         s.doc.manufacture.setups.iter().zip(&carried).filter(|(_, c)| **c).flat_map(|(x, _)| pieces(x)).collect();
     for o in s.doc_mut().occurrences.iter_mut().filter(|o| o.parent == 0 && own.contains(&o.component)) {
-        for k in 0..3 {
-            o.transform[3][k] += t[k];
+        for (k, by) in t.iter().enumerate() {
+            o.transform[3][k] += by;
         }
     }
     serde_json::to_value(PrintZeroMoved {

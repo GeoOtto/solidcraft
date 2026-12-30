@@ -42,6 +42,8 @@ impl ManufactureWindow {
 pub struct SetupForm {
     /// The setup being edited; a new one when `None`.
     pub editing: Option<String>,
+    /// The vises a pressed Save waits for, being read beside the window.
+    pub(crate) vises_read: Option<crate::manufacture_vises_read::Reading>,
     /// Whether the shop's speeds and feeds can be read on Save.
     pub(crate) shop_reach: crate::manufacture_shop_feeds::Reach,
     pub name: String,
@@ -372,7 +374,6 @@ pub(crate) fn new_operation_form(
     program: &Value,
     strategy: Option<crate::manufacture_operation_form::StrategyChoice>,
 ) -> Result<crate::manufacture_operation_form::OperationForm, String> {
-    let setups = program["setups"].as_array().cloned().unwrap_or_default();
     let pick = app.manufacture.as_ref().and_then(|w| w.pick.clone());
     let target = match &pick {
         Some(Pick::Setup(id)) => Some(id.clone()),
@@ -793,6 +794,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
     let material = crate::manufacture_material::next_fields(&app.session.doc, &place.part, last);
     SetupForm {
         editing: None,
+        vises_read: None,
         shop_reach: Default::default(),
         left_read: crate::manufacture_operation_form::PartRead::default(),
         name: String::new(),
@@ -939,6 +941,7 @@ pub(crate) fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> Set
     let (bodies, setups) = stock_choices(app, program, Some(text(&s["id"])));
     SetupForm {
         editing: Some(text(&s["id"]).to_string()),
+        vises_read: None,
         shop_reach: Default::default(),
         left_read: crate::manufacture_operation_form::PartRead::default(),
         name: text(&s["name"]).to_string(),
@@ -3869,7 +3872,17 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
             Err(e) => *error = Some(e),
         }
     }
-    form_buttons(ui, call, run, error)
+    let mut vises = f.vises_read.clone();
+    crate::manufacture_vises_read::line(ui, vises.as_ref());
+    let closed = form_buttons(ui, call, run, error);
+    if crate::manufacture_vises_read::hold(app, ui.ctx(), &mut vises, f.editing.as_deref(), run) && run.is_none() {
+        match call() {
+            Ok(save) => *run = Some(save),
+            Err(e) => *error = Some(e),
+        }
+    }
+    f.vises_read = vises;
+    closed
 }
 
 /// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].

@@ -11,7 +11,7 @@
 //! stands for the library's bodies it was, moved as they are ([`Changed`]).
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::json;
@@ -129,10 +129,73 @@ fn text_of(s: &Session, folder: &Path, model: &ModelRef) -> Option<Arc<str>> {
         FeatureKind::Import { step, .. } if !step.is_empty() && hash_of(step) == model.sha256 => Some(step.clone()),
         _ => None,
     });
-    mine.or_else(|| {
-        let bytes = crate::slicer_icon::read_capped(&folder.join(&model.path), MAX_MODEL_TEXT)?;
-        (super::manufacture_fixture_solids::sha256_hex(&bytes) == model.sha256).then(|| Arc::from(String::from_utf8_lossy(&bytes)))
-    })
+    let ahead = || {
+        let mut read = READ_AHEAD.lock().ok()?;
+        let at = read.iter().position(|(h, _)| *h == model.sha256)?;
+        Some(read.swap_remove(at).1)
+    };
+    mine.or_else(ahead).or_else(|| file_text(folder, model))
+}
+
+/// The text of `model`'s file in the library, held to its hash.
+fn file_text(folder: &Path, model: &ModelRef) -> Option<Arc<str>> {
+    let bytes = crate::slicer_icon::read_capped(&folder.join(&model.path), MAX_MODEL_TEXT)?;
+    (super::manufacture_fixture_solids::sha256_hex(&bytes) == model.sha256).then(|| Arc::from(String::from_utf8_lossy(&bytes)))
+}
+
+/// Texts read for the save that comes next, with their hashes ([`ToBringIn::run`]).
+static READ_AHEAD: Mutex<Vec<(String, Arc<str>)>> = Mutex::new(Vec::new());
+
+/// The library files a setup's save is about to bring into the design, to be read on any thread
+/// before it: the first real vise takes seconds to read, and the save runs on the window's.
+pub struct ToBringIn {
+    folder: PathBuf,
+    models: Vec<ModelRef>,
+    /// The texts the design holds: their hashes are worked out here too.
+    held: Vec<Arc<str>>,
+}
+
+/// What a save of `setup` (`None`: a new one) with the fixtures `uses` brings in; `None` when it is nothing.
+pub fn to_bring_in(s: &Session, setup: Option<&str>, uses: &[FixtureUse]) -> Option<ToBringIn> {
+    let folder = PathBuf::from(s.cam_fixture_folder.as_ref()?);
+    let has = setup.and_then(|id| s.doc.manufacture.setup(id)).map_or(&[][..], |x| &x.workholding);
+    let as_it_is = |u: &FixtureUse| has.iter().any(|w| w.use_id() == u.use_id() && w.def == u.def && w.config.jaw_set == u.config.jaw_set);
+    let mut models: Vec<ModelRef> = Vec::new();
+    for u in uses.iter().filter(|u| !super::manufacture_fixture_piece::is_kept(&u.def) && !as_it_is(u)) {
+        // Of the jaws, those that are fitted; one picked by itself may be any of them.
+        let fitted = |name: &str| u.config.jaw_set.as_deref().is_none_or(|n| n == name);
+        let jaws = u.def.jaw_sets.iter().filter(|j| fitted(&j.name)).filter_map(|j| j.model.as_ref());
+        for m in std::iter::once(&u.def.model).chain(jaws) {
+            if !models.contains(m) {
+                models.push(m.clone());
+            }
+        }
+    }
+    let texts = s.doc.features.iter().filter_map(|f| match &f.kind {
+        FeatureKind::Import { step, .. } if !step.is_empty() => Some(step.clone()),
+        _ => None,
+    });
+    (!models.is_empty()).then(|| ToBringIn { folder, models, held: texts.collect() })
+}
+
+impl ToBringIn {
+    /// Reads them. One that can't be read is left for the save, which says so.
+    pub fn run(self) {
+        let held: HashSet<String> = self.held.iter().map(hash_of).collect();
+        let mut texts = Vec::new();
+        for m in &self.models {
+            if read_model_for_picture(&self.folder, m).is_some()
+                && !held.contains(&m.sha256)
+                && let Some(text) = file_text(&self.folder, m)
+            {
+                texts.push((m.sha256.clone(), text));
+            }
+        }
+        // Those of a save that was given up go.
+        if let Ok(mut ahead) = READ_AHEAD.lock() {
+            *ahead = texts;
+        }
+    }
 }
 
 /// One group to bring in: what its component is called, where it stands, and in which component.

@@ -2935,7 +2935,7 @@ fn change_in_design_saves_the_setup_and_opens_the_fixtures_component() {
     }
     h.app.manufacture = Some(w);
     let ctx = egui::Context::default();
-    let mut frame = |app: &mut SolveApp, events: Vec<egui::Event>| {
+    let frame = |app: &mut SolveApp, events: Vec<egui::Event>| {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2400.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| form_content_in_unit(app, ui));
         out.textures_delta.clear();
@@ -2983,7 +2983,7 @@ fn a_stock_changed_in_design_is_locked_in_the_form_until_its_button_puts_it_back
     assert!(matches!(&w.form, Some(Form::Setup(f)) if f.stock.changed));
     h.app.manufacture = Some(w);
     let ctx = egui::Context::default();
-    let mut frame = |app: &mut SolveApp, events: Vec<egui::Event>| {
+    let frame = |app: &mut SolveApp, events: Vec<egui::Event>| {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2400.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| form_content_in_unit(app, ui));
         out.textures_delta.clear();

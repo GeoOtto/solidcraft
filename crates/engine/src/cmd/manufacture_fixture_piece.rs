@@ -55,7 +55,7 @@ struct Kept {
 static PIECES: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
 /// Whether `def` is kept as a component of the design: made here, and in one rigid piece.
-fn is_kept(def: &FixtureDef) -> bool {
+pub(super) fn is_kept(def: &FixtureDef) -> bool {
     def.source.starts_with(super::manufacture_new_plate::MADE_HERE) && def.parts.iter().all(|p| p.role == PartRole::Base) && def.jaw_sets.is_empty()
 }
 

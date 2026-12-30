@@ -638,3 +638,31 @@ fn a_fixture_that_is_the_part_of_another_setup_is_news_once_it_moves() {
     };
     assert_eq!((moved_is_news("Part"), moved_is_news("Body")), (false, true));
 }
+
+/// What a save brings in, read before it, is taken from there.
+#[test]
+fn a_save_takes_what_was_read_before_it() {
+    let (dir, mut s, mut def) = job();
+    // A text of its own, which no other test takes.
+    let file = dir.path().join(&def.model.path);
+    let mut text = std::fs::read(&file).unwrap();
+    text.extend(b"\n/* read ahead */\n");
+    std::fs::write(&file, &text).unwrap();
+    def.model.sha256 = super::super::manufacture_fixture_solids::sha256_hex(&text);
+    let v = held("v", &def, open(70.0));
+    to_bring_in(&s, None, std::slice::from_ref(&v)).unwrap().run();
+    let ahead = || READ_AHEAD.lock().unwrap().iter().any(|(sha, _)| *sha == def.model.sha256);
+    assert!(ahead());
+    let setup = create(&mut s, std::slice::from_ref(&v));
+    assert!(!ahead());
+    assert_eq!(piece(&s, &setup).names, ["Body"]);
+    // It is there now: moved or opened, it brings in nothing more. A second vise does.
+    let moved = held("v", &def, open(60.0));
+    assert!(to_bring_in(&s, Some(&setup), std::slice::from_ref(&moved)).is_none());
+    assert!(to_bring_in(&s, Some(&setup), &[moved, held("w", &def, open(60.0))]).is_some());
+    // A file that can't be read is left for the save, which says so.
+    def.model.sha256 = "0".into();
+    to_bring_in(&s, None, &[held("x", &def, open(60.0))]).unwrap().run();
+    s.cam_fixture_folder = None;
+    assert!(to_bring_in(&s, None, &[v]).is_none());
+}

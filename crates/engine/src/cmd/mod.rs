@@ -337,7 +337,7 @@ mod manufacture_filing;
 pub mod manufacture_finish_after;
 pub mod manufacture_fixture_edit;
 pub mod manufacture_fixture_files;
-mod manufacture_fixture_from_file;
+pub mod manufacture_fixture_from_file;
 pub mod manufacture_fixture_keepout;
 pub mod manufacture_fixture_left_out;
 pub mod manufacture_fixture_pictures;

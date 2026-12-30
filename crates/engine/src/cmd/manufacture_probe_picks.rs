@@ -887,7 +887,7 @@ fn upright(body: &Body, frame: &Frame, (x, y): (f64, f64), ends: (f64, f64)) -> 
         faces.push(from + far);
         from += far + ON;
     }
-    faces.chunks_exact(2).map(|s| (s[0].max(ends.0), s[1].min(ends.1))).filter(|(lo, hi)| hi > lo).collect()
+    faces.as_chunks::<2>().0.iter().map(|s| (s[0].max(ends.0), s[1].min(ends.1))).filter(|(lo, hi)| hi > lo).collect()
 }
 
 /// What the toolpaths before a probing took off a wall it touches.

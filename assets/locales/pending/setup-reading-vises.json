@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam.setup_reading_vises": "Reading the vise. Save finishes by itself."
+  },
+  "ar": {
+    "ui.cam.setup_reading_vises": "تجري قراءة الملزمة. يكتمل الحفظ من تلقاء نفسه."
+  },
+  "de": {
+    "ui.cam.setup_reading_vises": "Der Schraubstock wird gelesen. Das Speichern wird von selbst fertig."
+  },
+  "he": {
+    "ui.cam.setup_reading_vises": "המלחציים נקראים. השמירה תסתיים מעצמה."
+  },
+  "ja": {
+    "ui.cam.setup_reading_vises": "バイスを読み込んでいます。保存は自動で完了します。"
+  },
+  "ko": {
+    "ui.cam.setup_reading_vises": "바이스를 읽는 중입니다. 저장은 저절로 끝납니다."
+  },
+  "vi": {
+    "ui.cam.setup_reading_vises": "Đang đọc ê tô. Việc lưu sẽ tự hoàn tất."
+  },
+  "zh": {
+    "ui.cam.setup_reading_vises": "正在读取虎钳。保存会自动完成。"
+  }
+}
