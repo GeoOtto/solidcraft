@@ -31,8 +31,8 @@ use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::{Geometry, Loop2, Region2, Vec2};
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{
-    Finding, FindingKind, FixtureUse, Operation, OperationKind, Probe, ProbeAxis, ProbeKind, SawCut, Setup, Stock, Strategy, Tool, Vec3 as Point,
-    Wcs, ZeroGeometry, ZeroPick,
+    Finding, FindingKind, FixtureUse, Operation, OperationKind, PieceRead, Probe, ProbeAxis, ProbeKind, SawCut, Setup, Stock, Strategy, Tool,
+    Vec3 as Point, Wcs, ZeroGeometry, ZeroPick,
 };
 use solidcraft_doc::naming::face_names;
 use solidcraft_doc::{ModelBody, ModelState};
@@ -646,6 +646,9 @@ impl<'a> Standing<'a> {
                 let solid = match (bodies.next(), bodies.next()) {
                     (Some(s), None) => &s.solid,
                     (Some(_), Some(_)) => return Err(same_name(called, body)),
+                    (None, _) if matches!(u.piece.as_ref().and_then(|p| p.read.as_ref()), Some(PieceRead::Read { edited: true, .. })) => {
+                        return Err(format!("fixture {called:?} was changed in the design: pick that face on it again"));
+                    }
                     (None, _) => return Err(format!("fixture {called:?} has no body {body:?} in this setup now")),
                 };
                 let b = self.placed(body, solid)?;

@@ -9,11 +9,12 @@ use solidcraft_cam_fixture::zero_places;
 use solidcraft_cam_fixture::{StockBox, place};
 use solidcraft_doc::ModelBody;
 use solidcraft_doc::manufacture::model::zero;
-use solidcraft_doc::manufacture::model::{FixtureUse, Setup, ZeroGeometry, ZeroPick, ZeroRule};
+use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse, Setup, ZeroGeometry, ZeroPick, ZeroRule};
 use solidcraft_doc::naming::face_names;
 
 use super::manufacture::from_wcs;
 use super::manufacture_fixture_edit::flat_face;
+use super::manufacture_fixture_piece::by_library_names;
 use super::manufacture_fixture_solids::read_model_for_picture;
 use super::manufacture_joint_point::first_on_fixture;
 use crate::Session;
@@ -125,6 +126,8 @@ pub fn on_fixture(
     origin: [f64; 3],
     direction: [f64; 3],
 ) -> Result<Option<ZeroClick>, String> {
+    let readable = |_: &FixtureUse, def: &FixtureDef| read_model_for_picture(folder, &def.model).is_some();
+    let setup = &*by_library_names(setup, &readable);
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
     let Some(first) = first_on_fixture(setup, &placed, folder, origin, direction)? else { return Ok(None) };
     let Some(u) = setup.workholding.get(first.at) else { return Ok(None) };

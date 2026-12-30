@@ -8,7 +8,7 @@ use cad_geom::det::DetMath;
 use solidcraft_cam_fixture::place::Placement;
 use solidcraft_cam_fixture::zero_places::{self, VisePlace};
 use solidcraft_doc::manufacture::model::zero::{self, BoxOf, BoxSide, SetupAxis, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
-use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureUse, PartRole, Setup, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureDef, FixtureUse, PartRole, Setup, Stock, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel::api::eval::CurveEval as _;
@@ -97,6 +97,11 @@ pub(crate) fn design_rules(s: &Session, setup: Option<(&Setup, Models)>, picks: 
 /// Each of `picks`, all on library fixtures of `setup`, from the fixture's exact model as it stands
 /// in the setup now (George, 2026-12-29: zero on any part of a fixture).
 fn on_library_fixtures(s: &Session, (setup, models): (&Setup, Models), picks: Vec<ZeroPick>) -> Vec<(ZeroPick, Result<ZeroRule, String>)> {
+    let picked = |u: &FixtureUse, def: &FixtureDef| {
+        let named = |name: &String| def.parts.iter().any(|p| p.bodies.contains(name));
+        picks.iter().any(|p| matches!(p, ZeroPick::Fixture { fixture, body, .. } if fixture == u.use_id() && named(body)))
+    };
+    let setup = &*super::manufacture_fixture_piece::by_library_names(setup, &picked);
     let bodies = match super::manufacture_probe_picks::begin_probe_look(s, setup, true) {
         Ok(look) => look.bodies_of(&picks, models == Models::InMemory),
         Err(why) => picks.iter().map(|_| Err(why.clone())).collect(),

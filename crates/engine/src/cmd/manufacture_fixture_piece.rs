@@ -312,6 +312,27 @@ pub(crate) fn as_in_library(u: &FixtureUse) -> Option<std::borrow::Cow<'_, Fixtu
     }
 }
 
+/// `setup` with its unchanged components, of those that `wants`, as the library has them. A face
+/// picked on one is kept by the library's names: they are the same before the first Save makes it a
+/// component, whose body can get another name in the design, and on another job.
+pub(crate) fn by_library_names<'a>(setup: &'a Setup, wants: &dyn Fn(&FixtureUse, &FixtureDef) -> bool) -> std::borrow::Cow<'a, Setup> {
+    let library = |u: &FixtureUse| {
+        let def = u.piece.as_ref().and_then(|_| as_in_library(u)).filter(|def| wants(u, def))?;
+        Some(FixtureUse { def: def.into_owned(), piece: None, ..u.clone() })
+    };
+    let uses: Vec<Option<FixtureUse>> = setup.workholding.iter().map(library).collect();
+    if uses.iter().all(Option::is_none) {
+        return std::borrow::Cow::Borrowed(setup);
+    }
+    let mut out = setup.clone();
+    for (u, library) in out.workholding.iter_mut().zip(uses) {
+        if let Some(library) = library {
+            *u = library;
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// `uses` as text, for a key of anything worked out from them. A use that is a component of the
 /// design reads as the library's until a person changes it, so making the component, or cutting its
 /// jaws again to the same part, puts no toolpath out of date; a change to it does. A nickname is

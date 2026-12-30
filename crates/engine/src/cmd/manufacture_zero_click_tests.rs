@@ -24,7 +24,7 @@ fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_flat_face_itself() {
     let p = json!({
         "stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]},
         "wcs": {"origin": [500, 0, 0], "x_axis": [0, 1, 0], "z_axis": [0, 0, 1]},
-        "workholding": [{"def": def, "config": {}}],
+        "workholding": [{"def": &def, "config": {}}],
     });
     let preview = super::super::manufacture_pick::preview(&s, &p).unwrap();
     let (setup, stock_box) = &**preview.made.as_ref().unwrap();
@@ -76,6 +76,14 @@ fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_flat_face_itself() {
     use super::super::manufacture_fixture_solids::{models_beside_changed, models_waiting};
     use super::super::manufacture_zero::{ZeroCheck, check_setup, check_setup_in_window, read_in_window};
     let setup = s.doc.manufacture.setup(made["setup"].as_str().unwrap()).unwrap().clone();
+    // Save made the plate a component of the design, whose body has a name of its own there: the zero
+    // holds all the same, and the same click gives the same pick.
+    let now = super::super::manufacture_stock_joint::follow(&s, &setup).into_owned();
+    assert!(now.workholding[0].def.parts[0].bodies != def.parts[0].bodies, "{:?}", now.workholding[0].def.parts);
+    assert_eq!(check_setup(&s, &setup), ZeroCheck::Holds);
+    let ray = [[500.0, 25.0, -45.0], [400.0, 25.0, -45.0]].map(design);
+    let again = on_fixture(&now, None, &[], dir.path(), ray[0], std::array::from_fn(|k| ray[1][k] - ray[0][k])).unwrap().unwrap();
+    assert_eq!(again.pick, side.pick);
     s.cam_fixture_files_beside = true;
     assert_eq!(check_setup_in_window(&s, &setup), Some(ZeroCheck::Holds), "its model is in memory");
     s.cam_fixture_folder = Some(dir.path().join("away").to_string_lossy().into_owned());
@@ -91,6 +99,13 @@ fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_flat_face_itself() {
     s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
     assert_eq!(check_setup_in_window(&s, &setup), Some(ZeroCheck::Holds));
     assert_eq!(click([400.0, 25.0, 100.0], [400.0, 25.0, 0.0]), None);
+    // Changed in the design it is a piece of its own, and the pick is asked for again.
+    let component = setup.workholding[0].piece.as_ref().unwrap().component;
+    s.execute("component.activate", &json!({"component": component})).unwrap();
+    s.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10, "corner": [0, 0, -500], "operation": "new"})).unwrap();
+    s.execute("component.activate", &json!({"component": 0})).unwrap();
+    let now = check_setup(&s, &setup);
+    assert!(matches!(&now, ZeroCheck::Unresolved(why) if why.contains("changed in the design")), "{now:?}");
 }
 
 #[test]
