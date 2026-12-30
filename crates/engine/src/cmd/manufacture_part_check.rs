@@ -109,6 +109,7 @@ const LOOSE_ENOUGH_TO_HOLD: f64 = 0.0508;
 /// part deeper than the strategy's own tolerance, so Simulate and Post do not check them again on
 /// feed moves. 2.5D and drilling are always checked: their heights and depths are typed or
 /// picked, and a wrong one cuts into the part.
+/// So is a toolpath made from bodies in place of the part: it never looked at the part itself.
 pub(crate) fn made_against_the_part(op: &Operation) -> bool {
     let st = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => st,
@@ -125,7 +126,8 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
             | Strategy::Contour3d { .. }
             | Strategy::SteepShallow3d { .. }
     );
-    three_d && !op.edits.iter().any(|e| e.on)
+    let part_left_out = op.model.as_ref().is_some_and(|m| m.in_place);
+    three_d && !part_left_out && !op.edits.iter().any(|e| e.on)
 }
 
 /// Whether `op`'s strategy proves every move it hands on with the whole tool (flutes, shank where
