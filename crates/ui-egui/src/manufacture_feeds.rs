@@ -150,7 +150,7 @@ pub fn sync(doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, tool: FeedTo
 /// A box whose name ends in its unit: in a narrow panel the box gives way to the name, so the unit
 /// is still read.
 fn named_with_unit(ui: &mut egui::Ui, name: &str, text: &mut String) {
-    ui_kit::boxes_row(ui, name, &[""], |ui, _| {
+    ui_kit::whole_label_row(ui, name, |ui| {
         ui_kit::text_row(ui, name, text, "");
     });
 }

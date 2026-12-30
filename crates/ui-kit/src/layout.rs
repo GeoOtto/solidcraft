@@ -227,7 +227,7 @@ pub fn pair_row(ui: &mut Ui, halves: &[Half<'_>; 2], mut add: impl FnMut(&mut Ui
 /// label, so a value of six characters keeps its unit; a longer one takes its room. A box's mark
 /// ([`marked_expr_row`]) is beside the label, so a box stays as wide while it is typed in. In a panel
 /// too narrow for that, the mark takes the place of the label's picture and the text starts nearer to
-/// the box's edges. A box whose unit is in the label (`""` here) gives way to the label the same way.
+/// the box's edges.
 /// Tokens: `row, space_2/4/6/24, font_small, font_label, form_inset, form_icon_size, form_dim`.
 pub fn boxes_row(ui: &mut Ui, text: &str, units: &[&str], mut add: impl FnMut(&mut Ui, usize)) {
     boxes_with_marks(ui, text, units, 1, &mut add);
@@ -237,6 +237,12 @@ pub fn boxes_row(ui: &mut Ui, text: &str, units: &[&str], mut add: impl FnMut(&m
 /// beside the label, in the order of their boxes. For a short label. Tokens: `boxes_row`.
 pub fn two_mark_boxes_row(ui: &mut Ui, text: &str, units: &[&str; 2], mut add: impl FnMut(&mut Ui, usize)) {
     boxes_with_marks(ui, text, units, 2, &mut add);
+}
+
+/// A row whose label ends in its unit ("Feed per tooth (IPT)") and whose box never has a mark: in a
+/// narrow panel the box gives way to the label, so the unit is still read. Tokens: `boxes_row`.
+pub fn whole_label_row(ui: &mut Ui, text: &str, mut add: impl FnMut(&mut Ui)) {
+    boxes_with_marks(ui, text, &[""], 0, &mut |ui, _| add(ui));
 }
 
 fn boxes_with_marks(ui: &mut Ui, text: &str, units: &[&str], marks: usize, add: &mut dyn FnMut(&mut Ui, usize)) {
@@ -251,9 +257,9 @@ fn boxes_with_marks(ui: &mut Ui, text: &str, units: &[&str], marks: usize, add: 
     let (side, icon, row_width) = (label_icon_room(), label_icon(ui, text), dimension(ui.available_width()));
     let beside = side * marks as f32;
     let label = super::metrics::label_width(ui, text) + icon.map_or(0.0, |_| label_icon_room()) + t.space_4;
-    let tight = half_row(ui) || (units.len() > 1 || unit == 0.0) && label + beside + super::metrics::label_gap(ui, row_width) + control > row_width;
+    let tight = half_row(ui) || (units.len() > 1 || marks == 0) && label + beside + super::metrics::label_gap(ui, row_width) + control > row_width;
     let (control, beside_label) = match tight {
-        true => (all(2.0 * t.space_4 + value + t.space_2 + unit + 1.0), if icon.is_some() { beside - side } else { beside }),
+        true => (all(2.0 * t.space_4 + value + t.space_2 + unit + 1.0), if icon.is_some() { (beside - side).max(0.0) } else { beside }),
         false => (control, beside),
     };
     let boxes = Boxes { units, side, marks, clip: ui.clip_rect(), tight, icon: icon.filter(|_| tight) };
