@@ -639,6 +639,9 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     let at = |x: f32, y: f32| drop_slot(&beside, egui::pos2(x, y)).map(|(s, k, _)| (s, k));
     assert_eq!([at(20.0, 35.0), at(70.0, 35.0), at(70.0, 55.0)], [Some((0, 1)), Some((1, 1)), Some((1, 2))]);
     assert_eq!([at(-9.0, 35.0), at(120.0, 55.0)], [Some((0, 1)), Some((1, 2))], "past the sides");
+    let short = [beside[0], (half(49.99, 20.0), (1, 0), (1, 1))];
+    let end = drop_slot(&short, egui::pos2(100.0, 35.0)).map(|(s, k, _)| (s, k));
+    assert_eq!(end, Some((1, 1)), "the last column's side is a hair short of the list's");
     let mut w = ManufactureWindow {
         document: String::new(),
         pick: None,
@@ -3303,6 +3306,15 @@ fn a_wide_panel_has_an_ops_machines_beside_each_other() {
     assert_eq!(picked(&h.app), Some(Pick::Operation(copied.clone())));
     press(&mut h.app, WIDE, &format!("cam:version:{first}"));
     assert_eq!(picked(&h.app), Some(Pick::Setup(first.clone())));
+    // The band over them has the menu of the machine picked last.
+    let band = at(&mut h.app, WIDE, &format!("cam:op:{first}"));
+    for pressed in [true, false] {
+        let event = egui::Event::PointerButton { pos: band, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut h.app, WIDE, vec![egui::Event::PointerMoved(band), event]);
+    }
+    press(&mut h.app, WIDE, "menu:cam:edit");
+    let form = h.app.manufacture.as_mut().unwrap().form.take();
+    assert!(matches!(&form, Some(Form::Setup(f)) if f.editing.as_deref() == Some(first.as_str())), "{}", form.is_some());
     // The line over them opens the list of what differs.
     press(&mut h.app, WIDE, &format!("cam:versions-differ:{second}"));
     assert!(matches!(h.app.manufacture.as_mut().unwrap().form.take(), Some(Form::BringOver(_))));
@@ -3322,7 +3334,7 @@ fn a_wide_panel_has_an_ops_machines_beside_each_other() {
     // Folded they are one row with the tabs, and open again beside each other.
     press(&mut h.app, WIDE, &format!("cam:version:{second}"));
     press(&mut h.app, WIDE, &format!("cam:fold:op:{second}"));
-    assert_eq!(h.app.manufacture.as_ref().unwrap().folded, [second.clone()]);
+    assert_eq!(h.app.manufacture.as_ref().unwrap().folded, std::slice::from_ref(&second));
     press(&mut h.app, WIDE, &format!("cam:fold:{second}"));
     let [one, two] = [&own, &copied].map(|o| at(&mut h.app, WIDE, &format!("cam:{o}")));
     assert!((one.y - two.y).abs() < 0.5, "{one} {two}");

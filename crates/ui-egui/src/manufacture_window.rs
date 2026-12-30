@@ -2081,7 +2081,8 @@ pub(crate) fn drop_slot(rows: &[DropRow], at: egui::Pos2) -> Option<(usize, usiz
 /// Whether `row` is in the column that `x` is in; past either side of the `whole` list, the column there.
 fn in_column(row: egui::Rect, whole: egui::Rangef, x: f32) -> bool {
     let x = x.clamp(whole.min, whole.max.max(whole.min));
-    row.left() <= x && (x < row.right() || row.right() >= whole.max)
+    // Columns' sides are added up, so the last one's can end a hair short.
+    row.left() <= x && (x < row.right() || row.right() >= whole.max - 0.5)
 }
 
 /// What a row's menu or double-click asks for.
@@ -3120,10 +3121,20 @@ fn side_by_side(
     if drawn.folded {
         w.folded.push(id.clone());
     }
-    if drawn.row.clicked() {
-        w.pick = Some(Pick::Setup(id));
+    if drawn.row.clicked() || drawn.row.secondary_clicked() {
+        w.pick = Some(Pick::Setup(id.clone()));
         w.nc = None;
         w.also.clear();
+    }
+    if drawn.row.double_clicked() {
+        out.asked = Some(RowAction::EditSetup(id.clone()));
+    }
+    // The menu of the machine clicked in last: right-clicked, its column lights up.
+    if let Some(a) = row_menu(&drawn.row, || {
+        let machines = machine_choices(app);
+        setup_menu(&id, &app.session.doc.manufacture, machines)
+    }) {
+        out.asked = Some(a);
     }
     out.sweep_from |= drawn.row.drag_started_by(egui::PointerButton::Primary);
     drawn.row.on_hover_text(tr!("ui.cam.versions_side_by_side.about"));
