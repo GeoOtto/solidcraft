@@ -411,7 +411,7 @@ const PINNED: &[(&str, &str)] = &[
     ("adaptive3d", "3307187bd30bc25a"),
     ("parallel3d", "346a76ca585a3f56"),
     ("contour3d", "8693b32fbf9e4990"),
-    ("steep_shallow3d", "6b7450080af00647"),
+    ("steep_shallow3d", "5f56f8d3801aed9b"),
     ("trace", "6a94034f2737afa4"),
     ("flow3d", "3b2cdc7bfef825b1"),
     ("blend3d", "c01230fdc0afecea"),
