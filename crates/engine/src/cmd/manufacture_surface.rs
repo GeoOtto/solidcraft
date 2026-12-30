@@ -356,7 +356,8 @@ pub(crate) fn generate_3d_with(
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
             }
             if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels_cut(&s)) {
-                found.extend(rough3d::shank_on_foot(tool, &zs).map(|kind| Finding { at: first.to, kind }));
+                let said = rough3d::deeper_than_flutes(tool, &s).or_else(|| rough3d::shank_on_foot(tool, &zs));
+                found.extend(said.map(|kind| Finding { at: first.to, kind }));
             }
             found.extend(rough3d::floor_ridges(&got.moves, &s, cutter.radius, tool.round_end()));
             (got.moves, found)
@@ -491,6 +492,8 @@ pub(crate) fn generate_3d_with(
             };
             let got = steep::steep_shallow(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             let mut findings = got.findings;
+            // By how far apart the contours came out, never more than the stepdown.
+            findings.extend(got.stepped.and_then(|(apart, at)| rough3d::past_flutes(tool, apart).map(|kind| Finding { at, kind })));
             // A scallop height the tool can't space by exactly (a flat end mill, or a ridge as
             // tall as the round end) is named at the first cut.
             if warn && let Some(m) = got.moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid)) {

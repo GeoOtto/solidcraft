@@ -545,6 +545,21 @@ pub fn shank_on_foot(tool: &solidcraft_cam_model::Tool, levels: &[f64]) -> Optio
     (step > most + SHANK_ON_FOOT_LEAST).then(|| FindingKind::note(SHANK_ON_FOOT_NOTE, &[step - most, most]))
 }
 
+/// Red where one step down is deeper than `tool`'s flutes are long, whatever its shape
+/// ([`past_flutes`]). By the steps asked for: a level lifted off a flat leaves the next one a little
+/// deeper than that, by no more than the lift.
+pub fn deeper_than_flutes(tool: &solidcraft_cam_model::Tool, s: &Rough3d) -> Option<FindingKind> {
+    let zs = levels(s.top, s.bottom, s.stepdown).ok()?;
+    past_flutes(tool, std::iter::once(s.top).chain(zs.iter().copied()).zip(&zs).map(|(over, z)| over - z).fold(0.0, f64::max))
+}
+
+/// Red where passes `cut` (mm) deep are deeper than `tool`'s flutes are long: the stock over them is
+/// left for the shank. `None` where the flutes reach, or the tool has no flute length on record.
+pub fn past_flutes(tool: &solidcraft_cam_model::Tool, cut: f64) -> Option<FindingKind> {
+    let flutes = Some(tool.flute_length).filter(|f| f.is_finite() && *f > 0.0)?;
+    (cut > flutes + crate::FLUTE_SLACK + 1e-6).then_some(FindingKind::DeeperThanFlutes { cut, flutes })
+}
+
 /// How far the shank and holder stay off stock still standing, mm (.02 in).
 pub const HOLDER_CLEARANCE: f64 = 0.508;
 
