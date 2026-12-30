@@ -1992,7 +1992,7 @@ fn a_tall_band_in_a_tilted_view_shows_a_cut_wall_no_thicker_than_its_skin() {
 fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     // A cylinder body of radius 20, 30 tall, as the stock of a setup whose WCS is the design's.
     let bar = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 20.0, z_min: 0.0, z_max: 30.0 };
-    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "bar".into(), also: Vec::new() });
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "bar".into(), also: Vec::new(), tenon: None });
     let tool = flat(10.0);
     let (a, b) = (slot("a", 0.0, 25.0), slot("b", 0.0, 20.0));
     let runs = [SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }] }];
@@ -2027,7 +2027,7 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     assert!(one_done > 0);
     // A stock of several bodies is found by all their names, never by the first alone.
     let mut several = s.clone();
-    several.stock = SetupStockKind::Body { body: "bar".into(), also: vec!["tab".into()] };
+    several.stock = SetupStockKind::Body { body: "bar".into(), also: vec!["tab".into()], tenon: None };
     let runs_several = [SetupRun { setup: &several, operations: vec![] }];
     let p = process::run(&runs_several, &[("bar", &bar)], &opts, &|| false).unwrap();
     assert!(p.start("op1").is_none(), "{:?}", p.not_run);
@@ -4760,7 +4760,7 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
     let opts = ProcessOptions { cell: Some(cell), model: StockModel::Conservative, ..ProcessOptions::default() };
     let bar = SetupStockKind::Cylinder { center: [0.0, 0.0, 0.0], radius: 10.0, z_min: 0.0, z_max: 15.0 };
     let tube = SetupStockKind::Tube { center: [0.0, 0.0, 0.0], outer_radius: 10.0, inner_radius: 6.0, z_min: 0.0, z_max: 15.0 };
-    let body = SetupStockKind::Body { body: "b".into(), also: Vec::new() };
+    let body = SetupStockKind::Body { body: "b".into(), also: Vec::new(), tenon: None };
     let solid = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 15.0 };
     let mut rng = Lcg(3);
     for (stock, hole) in [(bar, 0.0), (tube, 6.0), (body, 0.0)] {
@@ -4806,7 +4806,7 @@ fn a_body_stock_reads_the_same_on_any_cores_and_stops_when_asked() {
         }
     }
     let solid = Counted(CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 15.0 }, AtomicUsize::new(0));
-    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() });
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new(), tenon: None });
     let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
     let opts = ProcessOptions { cell: Some(0.2), ..ProcessOptions::default() };
     let ran = |threads: usize, cancel: &dyn Fn() -> bool| {
@@ -4843,7 +4843,7 @@ fn the_conservative_skin_is_tighter_straight_down_than_tilted() {
 /// run, then OP20 (flipped, sawn at x 70) cuts two slots of its own.
 fn three_setups() -> (Vec<Setup>, Vec<Toolpath>) {
     let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
-    let lost = setup("lost", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "nothing".into(), also: Vec::new() });
+    let lost = setup("lost", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "nothing".into(), also: Vec::new(), tenon: None });
     let cut = solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: "band saw".into() };
     let flip = setup(
         "op2",
@@ -7011,7 +7011,7 @@ fn a_solid_is_measured_against_the_whole_stock_it_was_made_of() {
 /// A plate 60 × 40 × 28 as a body, and a 10 mm end mill with 20 mm flutes and a shank as wide.
 fn plate_body() -> (Setup, BoxSolid, Tool) {
     let solid = BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(60.0, 40.0, 28.0) };
-    (setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() }), solid, flat(10.0))
+    (setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new(), tenon: None }), solid, flat(10.0))
 }
 
 /// Along the plate's far side to the wall `y`, at each `(z, y)` in turn, back outside between.
@@ -7214,7 +7214,7 @@ fn a_castings_own_pocket_is_uncut_stock_though_the_setup_before_faced_it() {
     let pocket = Prism::new(&Region2 { outer: rect(45.0, 5.0, 55.0, 35.0), holes: vec![] }, -20.0, -5.0).unwrap();
     let solid = Less { solid: &block, cut: &pocket };
     let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
-    let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() });
+    let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new(), tenon: None });
     let mut moves = vec![rapid([-20.0, 0.0, 20.0])];
     for k in 0..6 {
         let y = 8.0 * f64::from(k);
@@ -7243,7 +7243,7 @@ fn a_castings_own_pocket_is_uncut_stock_though_the_same_setup_faced_it() {
     let block = Prism::new(&Region2 { outer: rect(0.0, 0.0, 100.0, 40.0), holes: vec![] }, -10.0, 0.0).unwrap();
     let pocket = Prism::new(&Region2 { outer: rect(45.0, 5.0, 55.0, 35.0), holes: vec![] }, -8.0, -2.0).unwrap();
     let cast = Less { solid: &block, cut: &pocket };
-    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() });
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new(), tenon: None });
     let mut moves = vec![rapid([-20.0, 0.0, 20.0])];
     for k in 0..6 {
         let y = 8.0 * f64::from(k);
