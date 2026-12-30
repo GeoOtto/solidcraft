@@ -6,7 +6,8 @@
 use std::sync::mpsc;
 
 use solidcraft_engine::cmd::manufacture_fixture_files::{
-    FixtureRead, FixtureReadDone, begin_read, begin_read_again, fixture_file_gone, fixture_files_changed, fixture_folder_away, take_read,
+    FixtureRead, FixtureReadDone, begin_read, begin_read_again, fixture_file_gone, fixture_files_changed, fixture_folder_away, models_missing,
+    take_read,
 };
 
 use solidcraft_engine::cmd::manufacture_fixture_solids::models_waiting;
@@ -23,6 +24,8 @@ pub(crate) struct FixtureFiles {
     /// The read going on of the models the window waits for, and when it started (egui's clock, s).
     models: Option<mpsc::Receiver<()>>,
     models_from: Option<f64>,
+    /// While one of those is missing: when to look for it again (egui's clock, s).
+    missing_again: Option<f64>,
 }
 
 /// How often a folder that can't be reached is looked for, s.
@@ -81,7 +84,10 @@ impl FixtureFiles {
             return;
         }
         self.models_from = None;
-        let Some(waiting) = models_waiting() else { return };
+        let missing = models_missing(&app.session);
+        let look = is_due(&mut self.missing_again, missing.is_some(), ctx);
+        let Some(waiting) = models_waiting().or(missing.filter(|_| look)) else { return };
+        let again = waiting.clone();
         let (tx, rx) = mpsc::channel();
         let wake = ctx.clone();
         let started = crate::worker::spawn("fixture models", move || {
@@ -89,27 +95,35 @@ impl FixtureFiles {
             let _ = tx.send(());
             wake.request_repaint();
         });
-        if started.is_ok() {
-            (self.models, self.models_from) = (Some(rx), Some(now));
+        self.models_from = Some(now);
+        match started {
+            Ok(()) => self.models = Some(rx),
+            Err(_) => again.put_back(),
         }
     }
 
     /// The read that looks for a folder out of reach again, every [`LOOK_AGAIN_S`]: it coming back
     /// changes nothing in the design.
     fn due_again(&mut self, app: &SolveApp, ctx: &egui::Context) -> Option<FixtureRead> {
-        if !fixture_folder_away(&app.session) {
-            self.look_again = None;
-            return None;
-        }
-        let now = ctx.input(|i| i.time);
-        let at = *self.look_again.get_or_insert(now + LOOK_AGAIN_S);
-        if now < at {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
-            return None;
-        }
-        self.look_again = None;
-        begin_read_again(&app.session)
+        let look = is_due(&mut self.look_again, fixture_folder_away(&app.session), ctx);
+        look.then(|| begin_read_again(&app.session)).flatten()
     }
+}
+
+/// Whether what is `away` is to be looked for now: every [`LOOK_AGAIN_S`], next `at` that time.
+fn is_due(at: &mut Option<f64>, away: bool, ctx: &egui::Context) -> bool {
+    if !away {
+        *at = None;
+        return false;
+    }
+    let now = ctx.input(|i| i.time);
+    let when = *at.get_or_insert(now + LOOK_AGAIN_S);
+    if now < when {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(when - now));
+        return false;
+    }
+    *at = None;
+    true
 }
 
 /// The line that says why live updates make nothing: the fixture folder can't be reached, or one of

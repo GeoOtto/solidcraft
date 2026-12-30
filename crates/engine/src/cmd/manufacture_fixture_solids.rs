@@ -117,8 +117,8 @@ pub(crate) fn read_ahead(folder: &Path, models: &[ModelRef]) {
 /// [`models_waiting`] hands them out to be read beside the window.
 static WAITING: Mutex<Vec<(PathBuf, ModelRef)>> = Mutex::new(Vec::new());
 
-/// Why a model read beside the window can't be used, by its file and hash, until it can.
-static REFUSED: Mutex<Vec<(PathBuf, String, Miss)>> = Mutex::new(Vec::new());
+/// Why a model read beside the window can't be used, by its library folder, until it can.
+static REFUSED: Mutex<Vec<(PathBuf, ModelRef, Miss)>> = Mutex::new(Vec::new());
 
 /// How often a read beside the window gave another answer than before.
 static READ_BESIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -126,13 +126,32 @@ static READ_BESIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 /// What a fixture's model that is still to be read beside the window is refused with.
 pub(crate) const NOT_READ: &str = "is still being read";
 
+/// What one larger than all the models kept in memory is refused with there.
+const TOO_BIG: &str = "is too big to look at while you work; Generate and Post read it";
+
 /// The models still to be read for the window, to be read on any thread.
+#[derive(Clone)]
 pub struct ModelsWaiting(Vec<(PathBuf, ModelRef)>);
 
 /// The models the window waits for, once: `None` when it waits for none.
 pub fn models_waiting() -> Option<ModelsWaiting> {
     let waiting = std::mem::take(&mut *WAITING.lock().ok()?);
     (!waiting.is_empty()).then_some(ModelsWaiting(waiting))
+}
+
+/// The models of `folder` at one of `paths` that were missing when last read beside the window, to
+/// be looked for again: the folder coming back changes nothing in the design.
+pub(crate) fn models_missing(folder: &Path, paths: &std::collections::BTreeSet<&str>) -> Option<ModelsWaiting> {
+    let refused = REFUSED.lock().ok()?;
+    let missing = refused.iter().filter(|(f, m, why)| f == folder && matches!(why, Miss::Missing(_)) && paths.contains(m.path.as_str()));
+    let missing: Vec<_> = missing.map(|(f, m, _)| (f.clone(), m.clone())).collect();
+    (!missing.is_empty()).then_some(ModelsWaiting(missing))
+}
+
+/// Why `model` of `folder` was refused when last read beside the window.
+fn refused_before(folder: &Path, model: &ModelRef) -> Option<Miss> {
+    let refused = REFUSED.lock().ok()?;
+    refused.iter().find(|(f, m, _)| f == folder && m.path == model.path && m.sha256 == model.sha256).map(|r| r.2.clone())
 }
 
 /// Another number whenever what the window can say of a fixture's model may have changed: one it
@@ -142,18 +161,32 @@ pub fn models_beside_changed() -> u64 {
 }
 
 impl ModelsWaiting {
+    /// Waits again: no thread could be started to read them.
+    pub fn put_back(self) {
+        let Ok(mut waiting) = WAITING.lock() else { return };
+        for one in self.0 {
+            if !waiting.contains(&one) {
+                waiting.push(one);
+            }
+        }
+    }
+
     /// Reads each into memory, or keeps why it can't be used.
     pub fn run(self) {
         for (folder, model) in self.0 {
             let file = folder.join(&model.path);
             let read = read_model(&folder, &model, true).err();
+            let kept = || kept_model(&file, &model.sha256).is_some();
+            let too_big = || file_stamp(&file).is_some_and(|(size, _)| size > MODELS_KEPT_BYTES as u64);
+            let read = read.or_else(|| (!kept() && too_big()).then(|| Miss::Other(TOO_BIG.into())));
             let Ok(mut refused) = REFUSED.lock() else { return };
-            let before = refused.iter().position(|(f, h, _)| *f == file && *h == model.sha256).map(|i| refused.remove(i).2);
+            let here = |r: &(PathBuf, ModelRef, Miss)| r.0 == folder && r.1.path == model.path && r.1.sha256 == model.sha256;
+            let before = refused.iter().position(here).map(|i| refused.remove(i).2);
             let same = read.is_some() && read == before;
-            // One too big to be kept is not in memory after all: the window goes on waiting.
-            let news = !same && (read.is_some() || kept_model(&file, &model.sha256).is_some());
+            // One that made way for others since is not in memory after all: the window goes on waiting.
+            let news = !same && (read.is_some() || kept());
             if let Some(why) = read {
-                refused.push((file, model.sha256, why));
+                refused.push((folder, model, why));
                 let over = refused.len().saturating_sub(MOST_REFUSED);
                 refused.drain(..over);
             }
@@ -179,12 +212,13 @@ fn model_in_memory(folder: &Path, model: &ModelRef) -> Result<Arc<solidcraft_ker
     if let Some(import) = kept_model(&file, &model.sha256) {
         return Ok(import);
     }
-    if let Ok(mut waiting) = WAITING.lock()
+    let refused = refused_before(folder, model);
+    if refused != Some(Miss::Other(TOO_BIG.into()))
+        && let Ok(mut waiting) = WAITING.lock()
         && !waiting.iter().any(|(f, m)| f == folder && m == model)
     {
         waiting.push((folder.to_path_buf(), model.clone()));
     }
-    let refused = REFUSED.lock().ok().and_then(|r| r.iter().find(|(f, h, _)| *f == file && *h == model.sha256).map(|r| r.2.clone()));
     Err(refused.unwrap_or_else(|| Miss::Other(NOT_READ.into())))
 }
 

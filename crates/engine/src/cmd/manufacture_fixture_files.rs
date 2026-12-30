@@ -336,6 +336,13 @@ pub fn begin_read_again(s: &Session) -> Option<FixtureRead> {
     Some(read_of(s, folder, models))
 }
 
+/// The models of the fixtures of `s` that were missing when last read for the window, to be looked
+/// for again on any thread. `None` when none was.
+pub fn models_missing(s: &Session) -> Option<super::manufacture_fixture_solids::ModelsWaiting> {
+    let (folder, paths) = wanted(s)?;
+    super::manufacture_fixture_solids::models_missing(Path::new(folder), &paths)
+}
+
 /// The files the library fixtures of `s` are read from (not their jaws', which are small), each once.
 fn own_models(s: &Session) -> Vec<ModelRef> {
     let mut own: Vec<ModelRef> = Vec::new();

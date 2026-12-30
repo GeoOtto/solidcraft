@@ -649,10 +649,12 @@ pub fn show_clearance(ui: &mut egui::Ui, doc: &Document, f: &mut WorkholdingFiel
     }
     // The short word leaves the two boxes room for their units in a narrow panel.
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_clearance_tip"), |ui| {
-        ui_kit::boxes_row(ui, tr!("ui.cam.fix_clear_row"), &[tr!("ui.cam_op_unit_wall"), tr!("ui.cam_op_unit_floor")], |ui, i| {
-            if let Some(text) = f.clearance.get_mut(i) {
-                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_clearance"), text);
-            }
+        ui_kit::with_own_unit(ui, length_input::unit(doc), |ui| {
+            ui_kit::boxes_row(ui, tr!("ui.cam.fix_clear_row"), &[tr!("ui.cam_op_unit_wall"), tr!("ui.cam_op_unit_floor")], |ui, i| {
+                if let Some(text) = f.clearance.get_mut(i) {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_clearance"), text);
+                }
+            });
         });
     });
 }

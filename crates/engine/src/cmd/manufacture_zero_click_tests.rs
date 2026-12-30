@@ -96,6 +96,16 @@ fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_flat_face_itself() {
     models_waiting().unwrap().run();
     let told = models_beside_changed();
     assert!(told > before && lost(check_setup_in_window(&s, &setup)));
+    // The folder comes back with nothing changed in the design: what was missing is looked for.
+    let missing = || super::super::manufacture_fixture_files::models_missing(&s);
+    missing().unwrap().run();
+    assert!(missing().is_some() && lost(check_setup_in_window(&s, &setup)), "still gone");
+    let (away, model) = (dir.path().join("away"), &setup.workholding[0].def.model.path);
+    std::fs::create_dir_all(away.join(model).parent().unwrap()).unwrap();
+    std::fs::copy(dir.path().join(model), away.join(model)).unwrap();
+    missing().unwrap().run();
+    assert!(missing().is_none() && models_beside_changed() > told);
+    assert_eq!(check_setup_in_window(&s, &setup), Some(ZeroCheck::Holds));
     s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
     assert_eq!(check_setup_in_window(&s, &setup), Some(ZeroCheck::Holds));
     assert_eq!(click([400.0, 25.0, 100.0], [400.0, 25.0, 0.0]), None);
