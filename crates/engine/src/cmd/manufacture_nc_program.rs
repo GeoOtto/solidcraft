@@ -508,9 +508,12 @@ fn row(s: &Session, p: &NcProgram, now: &Made<'_>, found: Option<&posted_from::F
     row.folder = row.folder.or_else(|| {
         let op = super::manufacture_output::op_number(setup, &s.cam_job);
         // Drawn often, and the folder can be on a slow network drive: a program that was posted
-        // says itself which folder is there, and one that wasn't is looked for once by its form.
-        let there = |folder: &Path| if p.id.is_empty() { folder.is_dir() } else { posted_folder(p) == Some(folder) };
-        super::manufacture_output::op_folder(&s.cam_job, op, &setup.name, there).map(|f| f.to_string_lossy().into_owned())
+        // says itself which folder is there (its own, or the op's its machine's is in), and one that
+        // wasn't is looked for once by its form.
+        let there = |folder: &Path| {
+            if p.id.is_empty() { folder.is_dir() } else { posted_folder(p).is_some_and(|x| x == folder || x.parent() == Some(folder)) }
+        };
+        super::manufacture_output::setup_folder(&s.doc.manufacture, &s.cam_job, op, setup, there).map(|f| f.to_string_lossy().into_owned())
     });
     row
 }

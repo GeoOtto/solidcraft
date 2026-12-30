@@ -1514,6 +1514,25 @@ pub(super) fn op_folder(job: &JobContext, op: Option<u32>, setup_name: &str, the
     Some(if new != other && !there(&new) && there(&other) { other } else { new })
 }
 
+/// The folder a copy of an op for another machine has inside the op's own, named after that machine:
+/// `7501-201_OP50\VM-3` (George, 2026-12-27: "In a folder for its machine"). `None` for the op's
+/// first version, whose programs are in the op's folder itself, and for a copy with no machine.
+pub(super) fn version_folder(m: &Manufacture, setup: &Setup) -> Option<String> {
+    let id = setup.machine.as_deref().filter(|_| setup.copy_of.is_some())?;
+    let name = m.machines.iter().find(|x| x.id == id).map_or(id, |x| x.name.as_str());
+    solidcraft_cam_sheet::filing::file_stem(model::copies::short_machine(name))
+}
+
+/// Where `setup`'s own programs go in the job's sheet folder: its op's folder ([`op_folder`]), and
+/// for a copy for another machine that machine's in it ([`version_folder`]).
+pub(super) fn setup_folder(m: &Manufacture, job: &JobContext, op: Option<u32>, setup: &Setup, there: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let folder = op_folder(job, op, &setup.name, there)?;
+    Some(match version_folder(m, setup) {
+        Some(machine) => folder.join(machine),
+        None => folder,
+    })
+}
+
 /// Where a post writes: the program file and the folder it is in. `path` wins; else `folder`, the
 /// op's in the job's sheet folder ([`op_folder`]), with the file named like the sheet.
 pub(crate) fn destination(cmd: &str, path: Option<&str>, folder: Option<PathBuf>, stem: &str, ext: &str) -> Result<(PathBuf, PathBuf)> {
@@ -1540,25 +1559,31 @@ pub(super) fn io_error(path: &Path, e: impl std::fmt::Display) -> EngineError {
     EngineError::Other(format!("{}: {e}", path.display()))
 }
 
-/// Makes the `OP<n>` folder when it is missing (`make`); its parent (the sheet folder) must
-/// exist. A folder the caller named in `path` is never made.
-fn ensure_folder(cmd: &str, folder: &Path, make: bool) -> Result<()> {
+/// Makes the `OP<n>` folder when it is missing, and the machine's in it (`make`: how many of them may
+/// be made); the sheet folder above them must exist. A folder the caller named in `path` is never made.
+fn ensure_folder(cmd: &str, folder: &Path, make: u8) -> Result<()> {
     if !folder_can_be_had(cmd, folder, make)? {
         return Ok(());
+    }
+    if let Some(parent) = folder.parent().filter(|x| make > 1 && !x.as_os_str().is_empty()) {
+        ensure_folder(cmd, parent, make - 1)?;
     }
     std::fs::create_dir(folder).map_err(|e| io_error(folder, e))
 }
 
 /// Whether `folder` is missing and may be made (Ok(true)), is there already (Ok(false)), or is
 /// refused; nothing is made.
-fn folder_can_be_had(cmd: &str, folder: &Path, make: bool) -> Result<bool> {
+fn folder_can_be_had(cmd: &str, folder: &Path, make: u8) -> Result<bool> {
     if cfg!(target_arch = "wasm32") || folder.as_os_str().is_empty() || folder.is_dir() {
         return Ok(false);
     }
-    if !make {
+    if make == 0 {
         return Err(bad(cmd, format!("the folder {} does not exist", folder.display())));
     }
     match folder.parent() {
+        Some(parent) if make > 1 && !parent.as_os_str().is_empty() => {
+            folder_can_be_had(cmd, parent, make - 1)?;
+        }
         Some(parent) if !parent.as_os_str().is_empty() && !parent.is_dir() => {
             return Err(bad(cmd, format!("the folder {} does not exist", parent.display())));
         }
@@ -1638,7 +1663,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let op = op_number(&setup, &s.cam_job);
     let units = sheet_units(s, r.dual_units);
     let lettered = naming::lettered_op(&s.cam_job, &setup.name, op).cloned();
-    let ops_folder = saved.as_ref().and_then(|p| p.folder.as_ref().map(PathBuf::from)).or_else(|| op_folder(&s.cam_job, op, &setup.name, Path::is_dir));
+    let ops_folder = saved.as_ref().and_then(|p| p.folder.as_ref().map(PathBuf::from)).or_else(|| setup_folder(&s.doc.manufacture, &s.cam_job, op, &setup, Path::is_dir));
     let mut warnings = Vec::new();
     // The shop's program name and O number (proshop-project #14), no number used twice in the job.
     let asked = r.program_number.or_else(|| saved.as_ref().and_then(|p| p.number));
@@ -1794,7 +1819,13 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         }
     }
     // The part check last: it is the slow step, so whatever the post refuses is said first.
-    folder_can_be_had(CMD, &folder, r.path.is_none())?;
+    // The op's folder, and in it the machine's for a copy of the op.
+    let may_make = match (&r.path, version_folder(&s.doc.manufacture, &setup)) {
+        (Some(_), _) => 0,
+        (None, Some(_)) => 2,
+        (None, None) => 1,
+    };
+    folder_can_be_had(CMD, &folder, may_make)?;
     // What a check found before is a list with its worst first: said ahead of the rest.
     let mut found_first: Vec<String> = Vec::new();
     let (part_hits, part_notes, mut unchecked, stock_hits, stock_notes) = if r.skip_checks {
@@ -1886,8 +1917,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     };
     // Checked before anything is written: a sheet that can't be made writes nothing.
     sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record), units)).map_err(|e| bad(CMD, e))?;
-    ensure_folder(CMD, &folder, r.path.is_none())?;
-    ensure_folder(CMD, &sheet_folder, true)?;
+    ensure_folder(CMD, &folder, may_make)?;
+    ensure_folder(CMD, &sheet_folder, 1)?;
     let by_name: Vec<(String, &str)> =
         files.iter().zip(&programs).filter_map(|(f, p)| Some((f.file_name()?.to_string_lossy().into_owned(), p.text.as_str()))).collect();
     // The machine's folder first: when it fails nothing is posted, and nothing of the part is moved.

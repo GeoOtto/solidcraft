@@ -29,6 +29,14 @@ pub fn stands_first(setups: &[Setup], at: usize) -> bool {
     setups.get(at).is_some_and(|x| !setups.iter().take(at).any(|o| o.op_id() == x.op_id()))
 }
 
+/// The makers in front of a machine's name that its short name leaves out: "VF-2SS".
+const MAKERS: [&str; 2] = ["Haas ", "Mazak "];
+
+/// A machine's name without its maker, as the op's versions are told apart by it.
+pub fn short_machine(name: &str) -> &str {
+    MAKERS.iter().find_map(|maker| name.strip_prefix(maker)).unwrap_or(name)
+}
+
 /// How one toolpath differs between two versions of an op.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Differs {

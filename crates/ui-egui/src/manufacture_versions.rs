@@ -47,14 +47,11 @@ pub(crate) fn last_op(m: &Manufacture) -> Option<&Setup> {
     (0..m.setups.len()).rev().find(|i| copies::stands_first(&m.setups, *i)).and_then(|i| m.setups.get(i))
 }
 
-/// The makers in front of a machine's name that a tab leaves out: "VF-2SS".
-const MAKERS: [&str; 2] = ["Haas ", "Mazak "];
-
 /// The machine of `setup` as its tab says it.
 pub(crate) fn machine_of(m: &Manufacture, setup: &Setup) -> String {
     let Some(id) = setup.machine.as_deref().filter(|x| !x.is_empty()) else { return tr!("ui.cam.machine_none").to_string() };
     let name = m.machines.iter().find(|x| x.id == id).map_or(id, |x| x.name.as_str());
-    MAKERS.iter().find_map(|maker| name.strip_prefix(maker)).unwrap_or(name).to_string()
+    copies::short_machine(name).to_string()
 }
 
 /// The machine of `setup`, where its op is on more than one.

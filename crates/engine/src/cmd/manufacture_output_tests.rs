@@ -279,6 +279,59 @@ fn two_setups_of_one_op_are_said_in_red_and_never_share_a_number() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// One op on two machines keeps its name and number for both: the first's program stays in the op's
+/// folder, the second's goes in a folder of its machine there (George, 2026-12-27).
+#[test]
+fn a_copy_of_an_op_for_another_machine_posts_in_a_folder_of_its_machine() {
+    let (mut s, setup, _) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let second = second_setup(&mut s, &setup, "OP50");
+    second_setup(&mut s, &setup, "OP60");
+    let gcode = job_folder(&mut s, "two-machines");
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    m.machines.push(solidcraft_doc::manufacture::model::Machine { id: "vm".into(), name: "Haas VM-3".into(), ..vf2() });
+    let [_, two, last] = m.setups.as_mut_slice() else { panic!("three setups") };
+    (two.copy_of, two.machine, two.op_number) = (Some(setup.clone()), Some("vm".into()), Some(50));
+    // Both are made under one id.
+    (last.id, last.op_number) = ("last".into(), Some(60));
+    for op in &mut last.operations {
+        op.id = format!("last-{}", op.id);
+    }
+    let quiet = |r: &Value| !says(r, "alerts", "same program name") && !says(r, "alerts", "another setup's") && !says(r, "warnings", "another setup's");
+
+    // The second machine's first, with no folder of the op there yet.
+    let own = gcode.join("OP50").join("VM-3");
+    let r = run(&mut s, "cam.post", json!({"setup": second, "post_as": "proven"}));
+    assert_eq!(r["program"], json!(own.join("123456_OP50.nc").to_string_lossy()), "{r}");
+    assert!(quiet(&r) && own.join("Setup sheet/123456_OP50.sheet.json").is_file(), "{r}");
+    let theirs = std::fs::read(own.join("123456_OP50.nc")).unwrap();
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
+    assert_eq!(r["program"], json!(gcode.join("OP50").join("123456_OP50.nc").to_string_lossy()), "{r}");
+    assert!(quiet(&r), "{r}");
+    assert_eq!(std::fs::read(own.join("123456_OP50.nc")).unwrap(), theirs, "the other machine's is as it was");
+    // The other way round: the first machine's is there already, and neither its program nor its sheet
+    // is moved or written again by the second's.
+    let first = [gcode.join("OP50/123456_OP50.nc"), gcode.join("OP50/Setup sheet/123456_OP50.sheet.json")];
+    let before = first.each_ref().map(|f| std::fs::read(f).unwrap());
+    std::fs::remove_dir_all(&own).unwrap();
+    let r = run(&mut s, "cam.post", json!({"setup": second, "post_as": "proven"}));
+    assert!(quiet(&r) && own.join("123456_OP50.nc").is_file() && own.join("Setup sheet/123456_OP50.sheet.json").is_file(), "{r}");
+    assert_eq!(first.each_ref().map(|f| std::fs::read(f).unwrap()), before, "the first machine's program and sheet are as they were");
+    assert!(!gcode.join("Archive G-code").exists() && !gcode.join("OP50/Archive G-code").exists(), "nothing was archived");
+    for id in [&setup, &second] {
+        let r = run(&mut s, "cam.post", json!({"setup": id}));
+        assert!(std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap().contains("O05001"), "{r}");
+    }
+    let r = run(&mut s, "cam.post", json!({"setup": "last"}));
+    assert!(quiet(&r) && std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap().contains("O06001"), "{r}");
+
+    // A copy with no machine has no folder of its own: it would post over the first, and that is said.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[1].machine = None;
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(says(&r, "alerts", "same program name"), "{r}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
 /// OP50.a is another piece of the part: the letter on the part, its own folder spelled as the shop
 /// has it, and the same O number as OP50 (George, 2026-12-24, proshop-project #27).
 #[test]
