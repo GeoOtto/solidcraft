@@ -206,6 +206,20 @@ pub(crate) fn generate_3d_with(
         }
     };
     let stack = tool_stack(tool, passes, surfaces)?;
+    // Made from what is picked in the design, a boundary holds the tool as one drawn there would.
+    let picked = match boundary {
+        Boundary3d::Faces { faces } => {
+            // How far past the faces' outline the center goes for the tool to reach what stands on it.
+            let grow = if matches!(strategy, Strategy::Adaptive3d { .. }) { tool.diameter } else { 0.5 * tool.diameter + 2.0 * tolerance };
+            let grow = grow + passes.radial_stock_to_leave.max(0.0);
+            Some(super::manufacture_boundary::outline_of(st, &setup.part_bodies, faces, &frame, FACET_SHARE * tolerance, grow, stop)?)
+        }
+        _ => match super::manufacture_boundary::from_picks(st, &setup.part_bodies, boundary, &frame, stop) {
+            Some(read) => Some(Boundary3d::Region { loops: read.map_err(|e| e.why)?.loops }),
+            None => None,
+        },
+    };
+    let boundary = picked.as_ref().unwrap_or(boundary);
     let region = match boundary {
         // Flow's passes run on the picked faces and nowhere else: no outline is needed.
         _ if is_flow => Vec::new(),
@@ -883,7 +897,11 @@ const FACET_SHARE: f64 = 0.125;
 /// `bodies`' faces as facets in `frame`, each in its face's group, and the faces the mesher gave
 /// no triangles (numbered as [`Part3d::read_grouped`] numbers them: body after body); `None`
 /// when a body could not be meshed at all.
-fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceFrame, bound: f64) -> Result<(Facets, Vec<usize>, f64), String> {
+pub(super) fn facets_of(
+    bodies: &[(&solidcraft_kernel::Body, Vec<usize>)],
+    frame: &SurfaceFrame,
+    bound: f64,
+) -> Result<(Facets, Vec<usize>, f64), String> {
     if !(bound.is_finite() && bound > 0.0) {
         return Err(format!("the facet size {bound} is not usable"));
     }
@@ -1070,8 +1088,7 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
             }
             Ok(loops.clone())
         }
-        Boundary3d::Part => Err("the part's outline is read with the part".into()),
-        Boundary3d::Faces { .. } => Err("a boundary from the silhouette of faces is not built yet: use the stock or draw the boundary".into()),
+        _ => Err("this boundary is read with the part".into()),
     }
 }
 

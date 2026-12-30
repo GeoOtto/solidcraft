@@ -868,6 +868,42 @@ pub enum Boundary3d {
     /// XY under `Positional`, in mm. Outer loops counter-clockwise, holes clockwise; the first
     /// point is not repeated.
     Region { loops: Vec<Vec<[f64; 2]>> },
+    /// Within the box, seen along the tool axis, round what is picked, each side moved out by its own
+    /// offset (mm; less than 0: in): X-, X+, Y- and Y+ of the frame `Region` is drawn in. Worked out
+    /// each time the toolpath is made, so it follows the design.
+    Box { around: BoundaryAround, offsets: [f64; 4] },
+    /// Within the smallest circle, seen along the tool axis, round what is picked, its radius grown by
+    /// `offset` (mm; less than 0: smaller). Worked out each time, as `Box`.
+    Circle { around: BoundaryAround, offset: f64 },
+    /// Within closed chains of design edges seen along the tool axis, moved out by `offset` (mm; less
+    /// than 0: in). A loop in another is an island, which more offset makes smaller: more is cut.
+    Chain { edges: Vec<String>, offset: f64 },
+    /// Within closed loops of sketch lines, seen and moved as `Chain`'s.
+    Sketch { sketch_curves: Vec<SketchCurves>, offset: f64 },
+}
+
+/// What a boundary worked out from the design, such as [`Boundary3d::Box`], goes round.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum BoundaryAround {
+    /// The bodies the operation machines.
+    #[default]
+    Part,
+    /// These design faces.
+    Faces { faces: Vec<String> },
+    /// These bodies of the design, by name.
+    Bodies { bodies: Vec<String> },
+}
+
+/// The curves a boundary is drawn by in one sketch of the design.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SketchCurves {
+    /// The sketch, by its feature id.
+    pub sketch: u64,
+    /// The ids in it of the curves and of whole texts (a text by the id of its link, so it is
+    /// followed when its words change). Empty: every line drawn in the sketch but construction.
+    #[serde(default)]
+    pub curves: Vec<String>,
 }
 
 /// Faces a 3D strategy treats their own way, instead of as `faces` and `passes` say (George,

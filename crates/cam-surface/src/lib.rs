@@ -21,6 +21,7 @@ pub mod bezier;
 pub mod blend;
 mod boxes;
 mod cells;
+pub mod circle;
 pub mod cusp;
 mod error;
 pub mod facets;
