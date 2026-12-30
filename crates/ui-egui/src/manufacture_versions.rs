@@ -235,7 +235,7 @@ impl DeleteVersion {
     /// `setup`, when deleting it changes what a later setup goes on from.
     pub(crate) fn asked(m: &Manufacture, setup: &str) -> Option<Self> {
         let x = m.setup(setup)?;
-        (has_others(m, x) && goes_on(m, setup)).then(|| Self { setup: setup.to_string() })
+        (has_others(m, x) && m.setups.iter().any(|y| copies::goes_on_from(y, setup))).then(|| Self { setup: setup.to_string() })
     }
 }
 
@@ -250,8 +250,8 @@ pub(crate) fn delete_form(
     let m = &app.session.doc.manufacture;
     let Some(x) = m.setup(&f.setup) else { return false };
     ui_kit::text(ui, &tr!("ui.cam.versions_delete", name = &named(m, x)), ui_kit::Text::Heading("cam_delete_version"));
-    if let Some(other) = copies::versions(&m.setups, x).find(|y| y.id != x.id) {
-        let next = m.setups.iter().filter(|y| matches!(&y.stock, Stock::FromSetup { setup, .. } if *setup == x.id));
+    if let Some(other) = copies::takes_over(&m.setups, &x.id) {
+        let next = m.setups.iter().filter(|y| copies::goes_on_from(y, &x.id));
         for (i, y) in next.enumerate() {
             let line = tr!("ui.cam.versions_delete_next", name = y.name.as_str(), machine = &machine_of(m, other));
             ui_kit::text(ui, &line, ui_kit::Text::Note(&format!("cam_delete_version_{i}")));
@@ -464,6 +464,9 @@ pub(crate) fn bring_form(
     if cuts.is_empty() {
         ui_kit::text(ui, tr!("ui.cam.versions_same_cuts"), ui_kit::Text::Note("cam_bring_none"));
     }
+    if let Some(line) = apart_words(from, to) {
+        ui_kit::text(ui, &line, ui_kit::Text::Note("cam_bring_apart"));
+    }
     if !feeds.is_empty() {
         let name = tr!("ui.cam.versions_feeds", count = &feeds.len().to_string()).to_string();
         let open = rows::fold(ui, "cam_bring_feeds", None, &name, "", false);
@@ -480,6 +483,15 @@ pub(crate) fn bring_form(
     let words = tr!("ui.cam.versions_bring", count = &f.ticked.len().to_string()).to_string();
     let params = || Ok(("cam.setup.bring_over", f.params(&all)));
     crate::manufacture_window::form_buttons_named(ui, (&words, "copy", !f.ticked.is_empty()), params, run, error)
+}
+
+/// What the two setups don't have alike beside their toolpaths, `None` for two that stand alike.
+pub(crate) fn apart_words(from: &Setup, to: &Setup) -> Option<String> {
+    let copies::StandsApart { zero, stock, fixtures } = copies::stands_apart(from, to);
+    let each =
+        [(zero, tr!("ui.cam.versions_apart_zero")), (stock, tr!("ui.cam.versions_apart_stock")), (fixtures, tr!("ui.cam.versions_apart_fixtures"))];
+    let what: Vec<&str> = each.into_iter().filter(|(apart, _)| *apart).map(|(_, word)| word).collect();
+    (!what.is_empty()).then(|| tr!("ui.cam.versions_apart", what = &what.join(", ")).to_string())
 }
 
 fn tick(ui: &mut egui::Ui, line: &Line, ticked: &mut Vec<String>) {

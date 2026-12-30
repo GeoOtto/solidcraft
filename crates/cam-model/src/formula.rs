@@ -187,6 +187,26 @@ impl Strategy {
 }
 
 impl Operation {
+    /// This operation with the numbers that math makes in it and the same math makes in `other` as
+    /// they are there: another tool, not another cut, tells the two apart.
+    pub fn with_shared_math(&self, other: &Operation) -> Operation {
+        const SAME: f64 = 1e-9;
+        let (mut op, mut there) = (Operation { edits: Vec::new(), ..self.clone() }, Operation { edits: Vec::new(), ..other.clone() });
+        for f in self.formulas.iter().filter(|f| other.formulas.contains(f)) {
+            let Some(value) = there.formula_number(&f.field) else { continue };
+            op.set_formula_number(&f.field, value);
+            // The height itself, worked out from what it is measured from, to its last digit too.
+            let height = |op: &mut Operation| op.strategy_mut().and_then(Strategy::passes_mut).and_then(|p| p.height(&f.field).map(|(z, _)| *z));
+            if let (Some(a), Some(b)) = (height(&mut op), height(&mut there))
+                && (a - b).abs() <= SAME
+                && let Some((z, _)) = op.strategy_mut().and_then(Strategy::passes_mut).and_then(|p| p.height(&f.field))
+            {
+                *z = b;
+            }
+        }
+        Operation { edits: self.edits.clone(), ..op }
+    }
+
     fn strategy_mut(&mut self) -> Option<&mut Strategy> {
         match &mut self.kind {
             OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. } => Some(strategy),

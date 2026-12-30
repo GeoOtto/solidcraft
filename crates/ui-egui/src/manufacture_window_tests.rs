@@ -3081,4 +3081,12 @@ fn an_op_on_two_machines_is_one_row_with_a_tab_for_each() {
     let asked = |id: &str| crate::manufacture_versions::DeleteVersion::asked(m, id).is_some();
     assert!(asked(&first) && !asked(&second) && !asked(&after));
     assert_eq!(crate::manufacture_versions::last_op(m).unwrap().id, after);
+    // The list says what else isn't alike, once it isn't.
+    let apart = |h: &Harness| {
+        let of = |id: &str| h.app.session.doc.manufacture.setup(id).unwrap();
+        crate::manufacture_versions::apart_words(of(&first), of(&second))
+    };
+    assert_eq!(apart(&h), None);
+    h.app.run("cam.setup.update", json!({"setup": second, "wcs": {"origin_at": {"at": "model", "x": "max", "y": "max", "z": "min"}}})).unwrap();
+    assert!(apart(&h).is_some_and(|line| line.contains("zero") && !line.contains("fixtures")), "{:?}", apart(&h));
 }

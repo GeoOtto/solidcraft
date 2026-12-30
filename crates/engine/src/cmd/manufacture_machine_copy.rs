@@ -104,6 +104,16 @@ fn copy_for_machine(s: &mut Session, p: &Value) -> Result<Value> {
             x.id = op;
         }
     }
+    if let Some(x) = manufacture(s).setups.get_mut(after + 1) {
+        let own = |id: &str| before.operations.iter().position(|o| o.id == id);
+        let ids: Vec<String> = x.operations.iter().map(|o| o.id.clone()).collect();
+        for f in &mut x.findings {
+            if let SetupFinding::OperationsNotFollowed { operations, .. } = f {
+                *operations = operations.iter().filter_map(|id| ids.get(own(id)?).cloned()).collect();
+            }
+        }
+        keep_own_originals(&mut x.operations, &before.operations);
+    }
     let look = super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read);
     let mut feeds_filled = Vec::new();
     if let (Some(folder), Some(mut made)) = (&r.feeds_folder, s.doc.manufacture.setups.get(after + 1).cloned()) {
@@ -194,10 +204,25 @@ fn with_feeds(to: &Operation, from: &Operation) -> Operation {
     }
 }
 
+/// Points each imported toolpath of `operations` at the original it is compared with there, where it
+/// names the one of `from`, the other version. One that has none there any more has nothing to be
+/// compared with.
+fn keep_own_originals(operations: &mut [Operation], from: &[Operation]) {
+    let ids: Vec<(String, String)> = operations.iter().map(|o| (o.id.clone(), o.first_id().to_string())).collect();
+    for i in operations.iter_mut().filter_map(|o| o.imported.as_mut()) {
+        let Some(named) = i.original.as_ref().filter(|named| !ids.iter().any(|(id, _)| id == *named)) else { continue };
+        let first = from.iter().find(|o| o.id == *named).map(Operation::first_id);
+        i.original = ids.iter().find(|(_, x)| Some(x.as_str()) == first).map(|(id, _)| id.clone());
+        i.compared = None;
+        i.waits &= i.original.is_some();
+    }
+}
+
 fn bring_over(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.bring_over";
     let r: BringOverParams = crate::schema::read(CMD, p)?;
     let (from, to) = two_versions(CMD, s, &r.from, &r.to)?;
+    let from_setup = from;
     if r.cuts.is_empty() && r.feeds.is_empty() && r.remove.is_empty() {
         return Err(bad(CMD, "nothing to bring over: name at least one toolpath"));
     }
@@ -214,7 +239,17 @@ fn bring_over(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let (mut next, from) = (to.operations.clone(), from.operations.clone());
+    // The ones in `from` nobody has looked at since its stock or zero moved, and why.
+    let not_followed = |x: &Setup| {
+        x.findings.iter().find_map(|f| match f {
+            SetupFinding::OperationsNotFollowed { operations, why } => Some((operations.clone(), why.clone())),
+            _ => None,
+        })
+    };
+    let (unseen, why) = not_followed(from_setup).unwrap_or_default();
     let to_id = to.id.clone();
+    // The toolpaths of `to` whose cut was brought, those of an unseen one apart.
+    let (mut looked_at, mut not_looked_at) = (Vec::new(), Vec::new());
     let mut changed = Vec::new();
     for (i, o) in from.iter().enumerate() {
         let (cut, feeds) = (r.cuts.contains(&o.id), r.feeds.contains(&o.id));
@@ -225,6 +260,10 @@ fn bring_over(s: &mut Session, p: &Value) -> Result<Value> {
             let mut now = if cut { with_cut(mine, o) } else { mine.clone() };
             if feeds {
                 now = with_feeds(&now, o);
+            }
+            if cut {
+                now = super::manufacture_formulas::worked_for_its_tool(&s.doc, &now);
+                if unseen.contains(&o.id) { &mut not_looked_at } else { &mut looked_at }.push(now.id.clone());
             }
             if now != *mine {
                 changed.push(now.id.clone());
@@ -239,9 +278,13 @@ fn bring_over(s: &mut Session, p: &Value) -> Result<Value> {
         let made = Operation { id: new_id(s, "op")?, copy_of: Some(o.first_id().to_string()), ..o.clone() };
         let before = from.iter().take(i).rev().find_map(|b| next.iter().position(|x| x.first_id() == b.first_id()));
         changed.push(made.id.clone());
+        if unseen.contains(&o.id) {
+            not_looked_at.push(made.id.clone());
+        }
         next.insert(before.map_or(0, |b| b + 1), made);
     }
     next.retain(|o| !r.remove.contains(&o.id));
+    keep_own_originals(&mut next, &from);
     for o in &mut next {
         let Some(tool) = s.doc.manufacture.tool(&o.tool) else { continue };
         if changed.contains(&o.id) {
@@ -250,9 +293,10 @@ fn bring_over(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(x) = manufacture(s).setup_mut(&to_id) {
         x.operations = next;
-        for id in changed.iter().chain(&r.remove) {
+        for id in looked_at.iter().chain(&r.remove) {
             x.operation_checked(id);
         }
+        x.note_not_followed(not_looked_at, why);
     }
     serde_json::to_value(BroughtOver { setup: to_id, changed, removed: r.remove }).map_err(|e| bad(CMD, e.to_string()))
 }
@@ -261,17 +305,7 @@ fn bring_over(s: &mut Session, p: &Value) -> Result<Value> {
 /// stands first after that: their stock, and a zero taken from it. The setup they go on from now, or
 /// `None` where the op has no other version.
 pub(super) fn go_on_from_another(s: &mut Session, gone: &str) -> Option<String> {
-    let setups = &s.doc.manufacture.setups;
-    let at = setups.iter().position(|x| x.id == gone)?;
-    let of = setups.get(at)?;
-    let uses = |x: &Setup| {
-        matches!(&x.stock, Stock::FromSetup { setup, .. } if setup == gone)
-            || x.zero_from.as_deref().is_some_and(|z| super::manufacture_zero::setups_named(z).contains(&gone))
-    };
-    let first_use = setups.iter().position(uses)?;
-    // Its result is made before it is used.
-    let other = copies::versions(setups, of).find(|x| x.id != gone && setups.iter().position(|y| y.id == x.id).is_some_and(|i| i < first_use))?;
-    let to = other.id.clone();
+    let to = copies::takes_over(&s.doc.manufacture.setups, gone)?.id.clone();
     for x in &mut manufacture(s).setups {
         if let Stock::FromSetup { setup, .. } = &mut x.stock
             && setup == gone

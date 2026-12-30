@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use solidcraft_doc::manufacture::model::{Setup, Stock, ZeroPick};
+use solidcraft_doc::manufacture::model::{ImportedFrom, Setup, SetupFinding, Stock, ZeroPick, copies};
 
 use crate::Session;
 use crate::cmd::manufacture_toolpath::tests::{add_op, plate};
@@ -180,4 +180,118 @@ fn the_versions_are_one_op_to_make_part_2_and_to_a_new_name() {
     assert_eq!(r["after"], json!(second));
     assert_eq!(setups(&s)[2].stock, Stock::FromSetup { setup: second, cuts: Vec::new(), tenon: None });
     assert_eq!(setups(&s)[2].machine.as_deref(), Some("two"));
+}
+
+fn unseen(s: &Session, setup: &str) -> Vec<String> {
+    let ids = |f: &SetupFinding| if let SetupFinding::OperationsNotFollowed { operations, .. } = f { Some(operations.clone()) } else { None };
+    of(s, setup).findings.iter().find_map(ids).unwrap_or_default()
+}
+
+/// The warning that a toolpath did not follow the stock goes along to the copy, stays through a new
+/// speed, and goes over with a cut that has it.
+#[test]
+fn a_toolpath_nobody_looked_at_stays_so_on_the_copy_and_where_it_is_brought() {
+    let (mut s, first, op) = job();
+    let more = face(&mut s, &first);
+    let warn = |s: &mut Session, setup: &str, ids: Vec<String>| {
+        crate::cmd::manufacture::manufacture(s).setup_mut(setup).unwrap().note_not_followed(ids, "the zero moved".into());
+    };
+    warn(&mut s, &first, vec![op.clone()]);
+    let second = copy(&mut s, &first);
+    let theirs: Vec<String> = of(&s, &second).operations.iter().map(|o| o.id.clone()).collect();
+    assert_eq!(unseen(&s, &second), [theirs[0].clone()]);
+    // A new speed says nothing of where it cuts.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "spindle_rpm": 4321.0}));
+    warn(&mut s, &first, vec![op.clone()]);
+    run(&mut s, "cam.setup.bring_over", json!({"from": first, "to": second, "feeds": [op]}));
+    assert_eq!((unseen(&s, &second), of(&s, &second).operations[0].spindle_rpm), (vec![theirs[0].clone()], 4321.0));
+    // The cut of one that was looked at is looked at there too, and one that wasn't takes it along.
+    step(&mut s, &op, 0.5);
+    assert!(unseen(&s, &first).is_empty(), "saved again");
+    run(&mut s, "cam.setup.bring_over", json!({"from": first, "to": second, "cuts": [op]}));
+    assert!(unseen(&s, &second).is_empty());
+    step(&mut s, &more, 0.25);
+    warn(&mut s, &first, vec![more.clone()]);
+    run(&mut s, "cam.setup.bring_over", json!({"from": first, "to": second, "cuts": [more]}));
+    assert_eq!(unseen(&s, &second), [theirs[1].clone()]);
+}
+
+/// An imported toolpath is compared with the original of its own version.
+#[test]
+fn an_imported_toolpath_keeps_an_original_of_its_own_on_every_version() {
+    let (mut s, first, op) = job();
+    let original = face(&mut s, &first);
+    let from = ImportedFrom { source: "Another program".into(), original: Some(original.clone()), ..Default::default() };
+    crate::cmd::manufacture::manufacture(&mut s).setup_mut(&first).unwrap().operations[0].imported = Some(from);
+    let second = copy(&mut s, &first);
+    let named = |s: &Session, setup: &str, i: usize| of(s, setup).operations[i].imported.clone().unwrap().original;
+    let theirs = of(&s, &second).operations[1].id.clone();
+    assert_eq!(named(&s, &second, 0), Some(theirs.clone()));
+    assert_eq!(copies::differing(of(&s, &first), of(&s, &second)), []);
+    // Its cut brought over keeps the original there.
+    step(&mut s, &op, 0.5);
+    run(&mut s, "cam.setup.bring_over", json!({"from": first, "to": second, "cuts": [op]}));
+    assert_eq!(named(&s, &second, 0), Some(theirs.clone()));
+    // One that comes whole names the one there, or none.
+    let copied = of(&s, &second).operations[0].id.clone();
+    run(&mut s, "cam.operation.delete", json!({"operation": copied}));
+    run(&mut s, "cam.setup.bring_over", json!({"from": first, "to": second, "cuts": [op]}));
+    assert_eq!(named(&s, &second, 0), Some(theirs.clone()));
+    let copied = of(&s, &second).operations[0].id.clone();
+    for id in [&copied, &theirs] {
+        run(&mut s, "cam.operation.delete", json!({"operation": id}));
+    }
+    run(&mut s, "cam.setup.bring_over", json!({"from": first, "to": second, "cuts": [op]}));
+    assert_eq!(named(&s, &second, 0), None);
+}
+
+/// Math goes along with the cut and comes to what the other machine's own tool makes of it.
+#[test]
+fn math_brought_over_is_worked_out_for_the_tool_there() {
+    let (mut s, first, op) = job();
+    let mut small = serde_json::to_value(&s.doc.manufacture.tools[0]).unwrap();
+    (small["id"], small["number"], small["diameter"]) = (json!("T9"), json!(9), json!(4.0));
+    (small["length_offset"], small["diameter_offset"]) = (json!(9), json!(9));
+    run(&mut s, "cam.tools.add", json!({"tools": [small]}));
+    let second = copy(&mut s, &first);
+    let theirs = of(&s, &second).operations[0].id.clone();
+    run(&mut s, "cam.operation.update", json!({"operation": theirs, "tool": "T9"}));
+    let across = of(&s, &first).operations[0].tool.clone();
+    let across = s.doc.manufacture.tool(&across).unwrap().diameter;
+    let mut half = passes(1.0);
+    half["stepover"] = json!(across / 2.0);
+    let math = json!([{"field": "stepover", "text": "diameter / 2"}]);
+    run(
+        &mut s,
+        "cam.operation.update",
+        json!({"operation": op, "kind": {"kind": "three_axis", "strategy": "face", "passes": half}, "formulas": math}),
+    );
+    assert_eq!(of(&s, &first).operations[0].formulas.len(), 1);
+    run(&mut s, "cam.setup.bring_over", json!({"from": first, "to": second, "cuts": [op]}));
+    let there = of(&s, &second).operations[0].clone();
+    assert_eq!((there.formulas.len(), there.formula_number("stepover"), there.tool.as_str()), (1, Some(2.0), "T9"));
+    // The same math: only the tool differs.
+    let d = run(&mut s, "cam.setup.versions_differ", json!({"setup": first, "with": second}))["toolpaths"].clone();
+    assert_eq!((&d[0]["cut"], &d[0]["feeds"]), (&json!(false), &json!(true)));
+    // The tool brought over too, the number is the first's again.
+    run(&mut s, "cam.setup.bring_over", json!({"from": first, "to": second, "feeds": [op]}));
+    assert_eq!(of(&s, &second).operations[0].formula_number("stepover"), Some(across / 2.0));
+    assert_eq!(copies::differing(of(&s, &first), of(&s, &second)), []);
+}
+
+#[test]
+fn two_versions_say_what_they_do_not_have_alike_and_which_one_takes_over() {
+    let (mut s, first, _) = job();
+    let after = made(&mut s, "cam.setup.create", json!({"name": "OP60", "stock": {"kind": "from_setup", "setup": first}}));
+    let second = copy(&mut s, &first);
+    let apart = |s: &Session| copies::stands_apart(of(s, &first), of(s, &second));
+    assert_eq!(apart(&s), copies::StandsApart::default());
+    run(&mut s, "cam.setup.update", json!({"setup": second, "wcs": {"origin_at": {"at": "model", "x": "max", "y": "max", "z": "min"}}}));
+    assert!(apart(&s).zero);
+    let over = |s: &Session, id: &str| copies::takes_over(setups(s), id).map(|x| x.id.clone());
+    assert_eq!((over(&s, &first), over(&s, &second), over(&s, &after)), (Some(second.clone()), None, None));
+    // One that stands after the op going on can't be gone on from.
+    crate::cmd::manufacture::manufacture(&mut s).setups.swap(1, 2);
+    assert_eq!(over(&s, &first), None);
+    assert!(s.execute("cam.setup.delete", &json!({"setup": first})).is_err());
 }

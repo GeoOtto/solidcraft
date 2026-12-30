@@ -67,3 +67,20 @@ fn a_hostile_file_is_trimmed() {
     op.trim_formulas();
     assert_eq!(op.formulas.len(), 1);
 }
+
+#[test]
+fn the_same_math_for_another_tool_is_the_same_cut() {
+    let mut a = pocket();
+    a.formulas = vec![math("bottom", "-diameter"), math("stepover", "diameter / 2")];
+    let mut b = a.clone();
+    b.tool = "another".into();
+    assert!(b.set_formula_number("bottom", -3.0) && b.set_formula_number("stepover", 1.5));
+    assert_ne!(a.kind, b.kind);
+    let differs = crate::copies::differs(&a, &b);
+    assert!(!differs.cut && differs.feeds);
+    // Its own math, or a number without any, is another cut.
+    b.formulas[1].text = "diameter / 3".into();
+    assert!(crate::copies::differs(&a, &b).cut);
+    (a.formulas, b.formulas) = (Vec::new(), Vec::new());
+    assert!(crate::copies::differs(&a, &b).cut);
+}
