@@ -789,6 +789,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.cut_time", "timeline_play"),
     ("ui.cam.panel_view", "eye"),
     // Tools.
+    ("ui.cam_tool_edit", "edit"),
     ("ui.cam_tool_new", "plus"),
     ("ui.cam_tools_pick_open", "library"),
     ("ui.cam_tools_copy", "copy"),

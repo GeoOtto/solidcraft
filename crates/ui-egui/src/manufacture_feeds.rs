@@ -147,6 +147,14 @@ pub fn sync(doc: &Document, texts: &mut FeedTexts, seen: &mut Seen, tool: FeedTo
     *seen = Seen { texts: texts.clone(), values, tool, started: true };
 }
 
+/// A box whose name ends in its unit: in a narrow panel the box gives way to the name, so the unit
+/// is still read.
+fn named_with_unit(ui: &mut egui::Ui, name: &str, text: &mut String) {
+    ui_kit::boxes_row(ui, name, &[""], |ui, _| {
+        ui_kit::text_row(ui, name, text, "");
+    });
+}
+
 /// Draw the linked rows, then link them. `per_rev` shows feed per revolution in place of feed per
 /// tooth (drills, taps and other hole tools: `cam_library::linked::per_rev_kind`). A box that
 /// can't be worked out for this tool (surface speed with no diameter, feed per tooth with no
@@ -162,7 +170,7 @@ pub fn rows(ui: &mut egui::Ui, doc: &Document, texts: &mut FeedTexts, seen: &mut
     let tap = tool.tap_pitch.is_some_and(|p| p.is_finite() && p > 0.0);
     ui_kit::text_row(ui, tr!("ui.cam_op_spindle"), &mut texts.rpm, "");
     if tool.diameter > 0.0 {
-        ui_kit::text_row(ui, surface, &mut texts.surface_speed, "");
+        named_with_unit(ui, surface, &mut texts.surface_speed);
     } else {
         ui_kit::value_row(ui, surface, unavailable);
     }
@@ -170,11 +178,11 @@ pub fn rows(ui: &mut egui::Ui, doc: &Document, texts: &mut FeedTexts, seen: &mut
         ui_kit::value_row(ui, feed, &texts.feed);
         ui_kit::value_row(ui, rev, &texts.feed_per_rev);
     } else {
-        ui_kit::text_row(ui, feed, &mut texts.feed, "");
+        named_with_unit(ui, feed, &mut texts.feed);
         if per_rev {
-            ui_kit::text_row(ui, rev, &mut texts.feed_per_rev, "");
+            named_with_unit(ui, rev, &mut texts.feed_per_rev);
         } else if tool.flutes > 0 {
-            ui_kit::text_row(ui, tooth, &mut texts.feed_per_tooth, "");
+            named_with_unit(ui, tooth, &mut texts.feed_per_tooth);
         } else {
             ui_kit::value_row(ui, tooth, unavailable);
         }

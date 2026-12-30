@@ -180,3 +180,40 @@ fn opening_a_tool_or_changing_its_size_leaves_rpm_and_feed_as_stored() {
     sync(&doc, &mut t, &mut seen, tool(10.0, 4));
     assert_eq!((t.rpm.as_str(), t.feed.as_str()), ("3055.8", "27.5"));
 }
+
+/// The unit is what tells surface speed from cutting feed: it stays read in the narrowest panel.
+#[test]
+fn a_narrow_tool_form_keeps_the_unit_of_every_speed_and_feed() {
+    crate::i18n::install();
+    let doc = inch_doc();
+    for (per_rev, names) in [
+        (false, [tr!("ui.cam_feeds_sfm"), tr!("ui.cam_feeds_ipm"), tr!("ui.cam_feeds_ipt")]),
+        (true, [tr!("ui.cam_feeds_sfm"), tr!("ui.cam_feeds_ipm"), tr!("ui.cam_feeds_ipr")]),
+    ] {
+        let ctx = crate::fonts::test_context();
+        let mut t = texts("12000", "123.45");
+        let mut seen = Seen::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(234.0, 400.0));
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::manufacture_label_icons::within(ui, |ui| rows(ui, &doc, &mut t, &mut seen, tool(12.7, 3), per_rev));
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        let mut drawn = Vec::new();
+        for shape in &shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                drawn.push((text.galley.job.text.clone(), text.galley.elided));
+            }
+        }
+        for name in names {
+            assert!(drawn.iter().any(|(text, elided)| text == name && !elided), "{name} is cut: {drawn:?}");
+        }
+        for value in [&t.rpm, &t.surface_speed, &t.feed] {
+            assert!(drawn.iter().any(|(text, elided)| text == value && !elided), "{value} is cut: {drawn:?}");
+        }
+    }
+}

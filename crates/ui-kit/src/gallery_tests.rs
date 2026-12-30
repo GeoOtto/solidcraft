@@ -2712,7 +2712,8 @@ fn gallery_covers_every_inline_element() {
                 // Inherited labels, state keys and accessors, parsers and size measurements do not render elements.
                 if !matches!(
                     name.as_str(),
-                    "cell_font"
+                    "button_picture_room"
+                        | "cell_font"
                         | "dimension"
                         | "eye_drag_id"
                         | "expressions"
