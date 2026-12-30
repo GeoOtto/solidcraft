@@ -467,8 +467,6 @@ fn a_prints_picture_never_shows_backward_nor_its_words_upside_down() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
-/// All at once they are too many to read: none shows until the face it is for is pointed at, or its
-/// line in the list is; the other two choices show the side looked at, and all.
 /// A callout for several alike leads to the one pointed at.
 #[test]
 fn a_ring_is_moved_to_another_place_alike() {
@@ -479,6 +477,8 @@ fn a_ring_is_moved_to_another_place_alike() {
     assert!(ring_at(&[], Vec3::ZERO).is_none());
 }
 
+/// All at once they are too many to read: none shows until the face it is for is pointed at, or its
+/// line in the list is; the other two choices show the side looked at, and all.
 #[test]
 fn only_the_dimensions_of_what_is_pointed_at_show_until_more_are_asked_for() {
     let _one = one_at_a_time();

@@ -871,8 +871,9 @@ fn on_face(app: &SolveApp, proj: &Proj, i: usize, dim: &Dim, axis: Option<Vec3>,
         let at = |c: Vec3| proj.to_screen(c + by);
         let [a, b, c, d] = sheet.corners();
         let faces_us = toward_us(&[at(a)?, at(b)?, at(c)?, at(d)?]);
-        if !faces_us || !(pointed.is_some() || sight.shows(proj, dim.key, at_place, p) || (sheet.toward().dot(view.out()) > 0.0 && sight.inside(dim)))
-        {
+        // Only a leader is drawn anew to the place pointed at; anything else shows where it is itself.
+        let moved = pointed.is_some() && p.arrows.len() == 1 && p.seen.first().is_some_and(|ring| !ring.is_empty());
+        if !faces_us || !(moved || sight.shows(proj, dim.key, at_place, p) || (sheet.toward().dot(view.out()) > 0.0 && sight.inside(dim))) {
             return None;
         }
         let points = |l: &Vec<[f64; 3]>| l.iter().map(|c| at(Vec3::from(*c))).collect::<Option<Vec<Pos2>>>();
@@ -902,7 +903,8 @@ fn on_face(app: &SolveApp, proj: &Proj, i: usize, dim: &Dim, axis: Option<Vec3>,
     })
 }
 
-/// The points round one place of a callout, moved to another alike, at `to`.
+/// The points round one place of a callout, moved to another alike, at `to`. Only moved: they lie
+/// the way the first place does also round one on another axis, which is near enough for a leader.
 fn ring_at(ring: &[[f64; 3]], to: Vec3) -> Option<Vec<Vec3>> {
     let around: Vec<Vec3> = ring.iter().copied().map(Vec3::from).collect();
     let middle = around.iter().copied().reduce(|a, b| a + b)? * (1.0 / around.len() as f64);
