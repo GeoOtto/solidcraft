@@ -8,6 +8,10 @@ use super::*;
 
 /// The plate with a block beside it that holds it, one face toolpath, posted.
 fn posted(folder: &str) -> (Session, String, String, std::path::PathBuf) {
+    posted_with(folder, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}))
+}
+
+fn posted_with(folder: &str, kind: serde_json::Value) -> (Session, String, String, std::path::PathBuf) {
     let (mut s, setup) = plate();
     run(&mut s, "solid.box", json!({"length": 60, "width": 10, "height": 8, "corner": [0, -14, 0], "operation": "new", "body_name": "Clamp"}));
     run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
@@ -15,7 +19,7 @@ fn posted(folder: &str) -> (Session, String, String, std::path::PathBuf) {
     let gcode = scratch(folder).join("700001").join("G-Code");
     std::fs::create_dir_all(&gcode).unwrap();
     run(&mut s, "cam.job.set", json!({"op": 50, "sheet_folder": gcode.to_string_lossy()}));
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let op = add_op(&mut s, &setup, kind);
     let r = run(&mut s, "cam.post", json!({"setup": setup}));
     run(&mut s, "cam.program.posted", json!({"setup": setup, "posted": r["posted"]}));
     (s, setup, op, gcode)
@@ -108,6 +112,23 @@ fn a_program_that_did_not_say_what_it_was_made_from_or_says_more_than_is_known_i
     let fixes = |l: &mut LastPost| l.from.iter_mut().filter(|p| p.what == what::FIXES).for_each(|p| p.print = text_print(b"gone"));
     assert_eq!(with(&fixes), (ProgramState::Changed, vec![Since::Fix]));
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+/// A Steep and Shallow from before the last pass at a sharp edge was kept could leave stock along
+/// it: a program posted from one says it is from before a fix. One of another kind goes on as it was.
+#[test]
+fn a_program_with_a_toolpath_from_before_its_fix_says_so() {
+    let steep = json!({"kind": "three_axis", "strategy": "steep_shallow3d", "faces": [], "slope": 45f64.to_radians(), "passes": passes(21.0, 15.0)});
+    let face = json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)});
+    for (kind, then) in [(steep, (ProgramState::Changed, vec![Since::Fix])), (face, (ProgramState::Posted, Vec::new()))] {
+        let (s, _, op, gcode) = posted_with("from-before-a-fix", kind);
+        let mut s = opened(&s);
+        let last = Arc::make_mut(&mut s.doc_mut().manufacture).nc_programs[0].last_post.as_mut().unwrap();
+        // As it was posted when no kind had a fix to its name.
+        last.from.iter_mut().filter(|p| p.what == what::FIXES && p.id == op).for_each(|p| p.print = text_print(b""));
+        assert_eq!(first(&s), then);
+        let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+    }
 }
 
 /// The list is only good while it names whatever a toolpath reads: a body read and not in it could be
