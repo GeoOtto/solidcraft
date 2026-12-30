@@ -3563,6 +3563,8 @@ fn standing_between(frame: &Frame, b: &ModelBody, level: f64, most: f64, corner:
     }
     let top = edges.map_or(level, |(_, hi)| hi);
     let top = sloped.iter().map(|(_, hi)| *hi).fold(top, f64::max);
+    // By a flat face it ends there, or a sliver nothing can be read in is left between the two.
+    let most = settled(most);
     if most < top {
         levels.push(most);
     }

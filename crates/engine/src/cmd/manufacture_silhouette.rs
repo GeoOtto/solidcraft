@@ -211,7 +211,7 @@ fn read_seen(st: &ModelState, machined: &[String], around: &BoundaryAround, fram
         if let Some(face) = reach.face {
             let of_body = match fine.entry(b.name.as_str()) {
                 Entry::Occupied(had) => had.into_mut(),
-                Entry::Vacant(new) => new.insert(facets(b, frame, FINE)?),
+                Entry::Vacant(new) => new.insert(facets(b, frame, FINE).map_err(|e| unread(b, &e))?),
             };
             let of_face: &[Facet] = of_body.get(&face).map_or(&[], Vec::as_slice);
             for up in [true, false] {
