@@ -7638,7 +7638,8 @@ fn has_toolpaths(s: &Session) -> bool {
 /// Every generated toolpath of this session's design that is still current, in program order.
 pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
     let mut out = statuses(s).current().to_vec();
-    let st = s.world_state().ok();
+    // Asked every frame: a design without toolpaths isn't placed for it.
+    let st = if out.is_empty() { None } else { s.world_state().ok() };
     if let Some(st) = st.as_deref() {
         let ops: Vec<&str> = out.iter().map(|t| t.operation.as_str()).collect();
         let old = super::manufacture_import_compare::old_compares(s, st, &ops);

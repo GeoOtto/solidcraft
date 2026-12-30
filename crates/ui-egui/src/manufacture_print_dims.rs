@@ -605,6 +605,10 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if crate::sketch_view::active_sketch(app).is_some() {
         return;
     }
+    // What stands in front of what is only asked with callouts to draw: it places the design.
+    if with_known(app, |_| ()).is_none() {
+        return;
+    }
     let ink = print_look::ink(&app.preferences);
     let cuts = crate::viewport::section_planes(app);
     let axis = only_along(app);
