@@ -80,6 +80,7 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
     let mut out = Seen { regions: Vec::new(), z: [f64::INFINITY, f64::NEG_INFINITY], bodies: Vec::new(), of_faces: false };
     let mut all: Vec<Area> = Vec::new();
     let mut reaches: Vec<(&ModelBody, Reach)> = Vec::new();
+    let mut fine: BTreeMap<&str, BTreeMap<usize, Vec<Facet>>> = BTreeMap::new();
     for (b, faces) in on {
         if b.body.is_mesh() {
             return Err(format!("{} is a mesh, so its outline can't be followed", b.name));
@@ -88,13 +89,43 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
         out.bodies.push(b.name.clone());
         let read = areas(b, faces.as_deref(), frame, &mut out.z, stop);
         going(stop)?;
-        let (found, reached) = read.map_err(|e| format!("the outline of {} can't be read: {e}", b.name))?;
+        let (found, reached, facets) = read.map_err(|e| format!("the outline of {} can't be read: {e}", b.name))?;
+        fine.extend(facets.map(|f| (b.name.as_str(), f)));
         reaches.extend(reached.into_iter().map(|r| (b, r)));
         for area in found {
             if let Err(why) = join(&mut all, &area) {
-                reaches.push((b, Reach { sides: sides(&area.points).collect(), face: None, why: Some(why) }));
+                reaches.push((b, Reach { sides: sides(&area.points).collect(), face: None, turns: false, why: Some(why) }));
             }
             going(stop)?;
+        }
+    }
+    // The faces that turn over, the widest first: most lie well inside what the rest already cover, and
+    // joining one on takes long.
+    let mut turning: Vec<&mut (&ModelBody, Reach)> = reaches.iter_mut().filter(|(_, r)| r.turns).collect();
+    turning.sort_by_cached_key(|(_, r)| {
+        let [x, y] = box_of(&r.sides).map(|[a, b]| b - a);
+        std::cmp::Reverse((x * y).to_bits())
+    });
+    for (b, reach) in turning {
+        going(stop)?;
+        // In one of them, so that what its sides go round is too.
+        if all.iter().any(|a| covered(std::slice::from_ref(a), &reach.sides, FINE)) {
+            continue;
+        }
+        let of_face = reach.face.and_then(|f| fine.get(b.name.as_str())?.get(&f)).map_or(&[][..], Vec::as_slice);
+        for up in [true, false] {
+            match facet_areas(of_face.iter().filter(|t| if up { lean(t) > SEEN } else { lean(t) < -SEEN }), up) {
+                Ok(areas) => {
+                    // Its lines can cross by a hair where it turns over, and by more where it winds over
+                    // itself: then what is joined has to be seen to hold it.
+                    let crossed = areas.iter().find_map(|a| check_region(std::slice::from_ref(&a.points)).err());
+                    reach.why = reach.why.take().or(crossed.map(|e| e.to_string()));
+                    for area in areas {
+                        reach.why = reach.why.take().or(join(&mut all, &area).err());
+                    }
+                }
+                Err(e) => reach.why = Some(e),
+            }
         }
     }
     if all.is_empty() {
@@ -104,10 +135,9 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
     // matter where the others cover it, as a thread down a hole. Those that aren't are read off their
     // facets, the ones that hardly lean too, and asked for again once all of those are joined on.
     let mut out_of_it = Vec::new();
-    let mut fine: BTreeMap<&str, BTreeMap<usize, Vec<Facet>>> = BTreeMap::new();
     for (b, mut reach) in reaches {
         going(stop)?;
-        if covered(&all, &reach.sides) {
+        if covered(&all, &reach.sides, OFF) {
             continue;
         }
         if let Some(face) = reach.face {
@@ -130,7 +160,7 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
     }
     for (b, reach) in out_of_it {
         going(stop)?;
-        if !covered(&all, &reach.sides) {
+        if !covered(&all, &reach.sides, OFF) {
             let why = reach.why.unwrap_or_else(|| "a face of it stands out past the rest".into());
             return Err(format!("the outline of {} can't be read: {why}", b.name));
         }
@@ -266,20 +296,48 @@ fn along_all(run: &[Seg2]) -> Option<Seg2> {
 
 type Side = ([f64; 2], [f64; 2]);
 
-/// Whether each of `sides`, all along it, is inside one of `all` or within [`OFF`] of its edge.
-fn covered(all: &[Area], sides: &[Side]) -> bool {
-    let rounds: Vec<Vec<Side>> = all.iter().map(|a| self::sides(&a.points).collect()).collect();
-    sides.iter().all(|m| all.iter().zip(&rounds).any(|(a, round)| covers(&a.points, round.iter().copied(), *m)))
+/// The box round `sides`, along X and along Y.
+fn box_of(sides: &[Side]) -> [[f64; 2]; 2] {
+    let wider = |[lo, hi]: [f64; 2], v: f64| [lo.min(v), hi.max(v)];
+    std::array::from_fn(|k| sides.iter().flat_map(|(a, b)| [a[k], b[k]]).fold([f64::INFINITY, f64::NEG_INFINITY], wider))
 }
 
-/// Whether `m` is inside the loop `points` all along it, or as near it as [`OFF`]; `near` are the sides of
+/// Whether each of `sides`, all along it, is inside one of `all` or within `off` of its edge.
+fn covered(all: &[Area], sides: &[Side], off: f64) -> bool {
+    let rounds: Vec<(&Area, Vec<Side>)> = all.iter().map(|a| (a, self::sides(&a.points).collect())).collect();
+    covered_near(&rounds, sides, off)
+}
+
+/// [`covered`], each area with the sides of it that may be by `sides`. Halved down to one side, but only
+/// where the edge of an area comes near: elsewhere all of them are inside it or none.
+fn covered_near(all: &[(&Area, Vec<Side>)], sides: &[Side], off: f64) -> bool {
+    let Some(first) = sides.first() else { return true };
+    let around = box_of(sides);
+    let by = |(a, b): &Side| around.iter().enumerate().all(|(k, [lo, hi])| a[k].max(b[k]) + off >= *lo && a[k].min(b[k]) - off <= *hi);
+    let mut near = Vec::new();
+    for (area, round) in all {
+        let round: Vec<Side> = round.iter().copied().filter(by).collect();
+        if !round.is_empty() {
+            near.push((*area, round));
+        } else if inside(&area.points, first.0) {
+            return true;
+        }
+    }
+    if sides.len() == 1 {
+        return near.iter().any(|(a, round)| covers(&a.points, round.iter().copied(), *first, off));
+    }
+    let (one, other) = sides.split_at(sides.len() / 2);
+    !near.is_empty() && covered_near(&near, one, off) && covered_near(&near, other, off)
+}
+
+/// Whether `m` is inside the loop `points` all along it, or as near it as `off`; `near` are the sides of
 /// the loop that may be by it.
-fn covers(points: &[[f64; 2]], near: impl Iterator<Item = Side>, m: Side) -> bool {
+fn covers(points: &[[f64; 2]], near: impl Iterator<Item = Side>, m: Side, off: f64) -> bool {
     let at = |p: [f64; 2]| Vec2::new(p[0], p[1]);
-    let apart = |(a, b): Side| (0..2).any(|k| a[k].max(b[k]) + OFF < m.0[k].min(m.1[k]) || m.0[k].max(m.1[k]) + OFF < a[k].min(b[k]));
+    let apart = |(a, b): Side| (0..2).any(|k| a[k].max(b[k]) + off < m.0[k].min(m.1[k]) || m.0[k].max(m.1[k]) + off < a[k].min(b[k]));
     let near: Vec<Side> = near.filter(|w| !apart(*w)).collect();
     // How far a point of `m` is from a side is the most at one of its ends.
-    if near.iter().any(|(a, b)| [m.0, m.1].iter().all(|p| line(*a, *b).distance_to(at(*p)) <= OFF)) {
+    if near.iter().any(|(a, b)| [m.0, m.1].iter().all(|p| line(*a, *b).distance_to(at(*p)) <= off)) {
         return true;
     }
     let left = |a: [f64; 2], b: [f64; 2], p: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
@@ -288,9 +346,9 @@ fn covers(points: &[[f64; 2]], near: impl Iterator<Item = Side>, m: Side) -> boo
         return true;
     }
     let mid = [f64::midpoint(m.0[0], m.1[0]), f64::midpoint(m.0[1], m.1[1])];
-    let holds = inside(points, mid) || near.iter().any(|(a, b)| line(*a, *b).distance_to(at(mid)) <= OFF);
+    let holds = inside(points, mid) || near.iter().any(|(a, b)| line(*a, *b).distance_to(at(mid)) <= off);
     // Down to a length that can't be farther out than its middle by more than the lines are read to.
-    holds && (at(m.0).dist(at(m.1)) <= FINE || [(m.0, mid), (mid, m.1)].iter().all(|half| covers(points, near.iter().copied(), *half)))
+    holds && (at(m.0).dist(at(m.1)) <= FINE || [(m.0, mid), (mid, m.1)].iter().all(|half| covers(points, near.iter().copied(), *half, off)))
 }
 
 /// Whether the loop `points` lies inside the loop `round`, clear of it all along.
@@ -314,9 +372,13 @@ struct Reach {
     sides: Vec<Side>,
     /// The face, where its facets may tell more of it.
     face: Option<usize>,
+    /// It turns over, so its edges don't tell what it covers.
+    turns: bool,
     /// Why it couldn't be read for sure.
     why: Option<String>,
 }
+
+type Read = (Vec<Area>, Vec<Reach>, Option<BTreeMap<usize, Vec<Facet>>>);
 
 /// The sides of `facets` seen along the tool.
 fn seen_sides(facets: &[Facet]) -> Vec<Side> {
@@ -325,8 +387,9 @@ fn seen_sides(facets: &[Facet]) -> Vec<Side> {
 }
 
 /// The areas the faces of `b` (all, or `only` these) cover seen along the tool, the largest first, and
-/// `z` widened to their heights; and what every face reaches, for [`covered`].
-fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2], stop: Stop<'_>) -> Result<(Vec<Area>, Vec<Reach>), String> {
+/// `z` widened to their heights, but for the faces that turn over; what every face reaches, for
+/// [`covered`]; and the body's fine facets, where they were read.
+fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2], stop: Stop<'_>) -> Result<Read, String> {
     let q = BodyQuery::of(&b.body);
     let along = |v: &Vec3| (v.x * frame.z[0] + v.y * frame.z[1] + v.z * frame.z[2]).abs();
     // Each edge with the faces it bounds; one on the same face twice is its seam, not its border.
@@ -421,39 +484,20 @@ fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2],
     let mut reached = Vec::new();
     for f in by_edge {
         match edges(f) {
-            Some(sides) => reached.push(Reach { sides, face: Some(f), why: None }),
+            Some(sides) => reached.push(Reach { sides, face: Some(f), turns: false, why: None }),
             None => nearly.push(f),
         }
     }
-    if !turned.is_empty() || !nearly.is_empty() {
-        let fine = facets(b, frame, FINE)?;
-        for f in turned {
-            going(stop)?;
-            let of_face: &[Facet] = fine.get(&f).map_or(&[], Vec::as_slice);
+    let fine = if turned.is_empty() && nearly.is_empty() { None } else { Some(facets(b, frame, FINE)?) };
+    for (f, turns) in turned.into_iter().map(|f| (f, true)).chain(nearly.into_iter().map(|f| (f, false))) {
+        let of_face = fine.as_ref().and_then(|b| b.get(&f)).map_or(&[][..], Vec::as_slice);
+        if turns {
             *z = of_face.iter().flatten().fold(*z, |z, p| [z[0].min(p[2]), z[1].max(p[2])]);
-            let (mut why, mut face) = (None, Vec::new());
-            for up in [true, false] {
-                match facet_areas(of_face.iter().filter(|t| if up { lean(t) > SEEN } else { lean(t) < -SEEN }), up) {
-                    Ok(areas) => {
-                        // Its lines can cross by a hair where it turns over, and by more where it winds
-                        // over itself: then what is joined has to be seen to hold it.
-                        why = why.or(areas.iter().find_map(|a| check_region(std::slice::from_ref(&a.points)).err()).map(|e| e.to_string()));
-                        for area in areas {
-                            why = why.or(join(&mut face, &area).err());
-                        }
-                    }
-                    Err(e) => why = Some(e),
-                }
-            }
-            found.extend(face);
-            reached.push(Reach { sides: seen_sides(of_face), face: Some(f), why });
         }
-        for f in nearly {
-            reached.push(Reach { sides: seen_sides(fine.get(&f).map_or(&[], Vec::as_slice)), face: Some(f), why: None });
-        }
+        reached.push(Reach { sides: seen_sides(of_face), face: Some(f), turns, why: None });
     }
     found.sort_by(|a, b| area2(&b.points).total_cmp(&area2(&a.points)));
-    Ok((found, reached))
+    Ok((found, reached, fine))
 }
 
 type Facet = [[f64; 3]; 3];
@@ -676,12 +720,20 @@ mod tests {
     #[test]
     fn a_point_on_the_outline_or_inside_it_is_covered() {
         let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
-        let held = |points: &[[f64; 2]], a: [f64; 2], b: [f64; 2]| covers(points, sides(points), (a, b));
+        let held = |points: &[[f64; 2]], a: [f64; 2], b: [f64; 2]| covers(points, sides(points), (a, b), OFF);
         assert!(held(&square, [5.0, 5.0], [6.0, 5.0]) && held(&square, [5.0, 5.0], [10.0 + FINE, 5.0]) && !held(&square, [5.0, 5.0], [10.1, 5.0]));
         // Across a notch: both its ends are on the outline and its middle is not; nor a hair past the edge.
         let notched = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [6.0, 10.0], [6.0, 5.0], [4.0, 5.0], [4.0, 10.0], [0.0, 10.0]];
         assert!(!held(&notched, [1.0, 9.0], [9.0, 9.0]) && !held(&notched, [0.0, 10.0], [10.0, 10.0]) && held(&notched, [1.0, 4.0], [9.0, 4.0]));
         assert!(held(&notched, [0.0, 10.0 + FINE], [4.0, 10.0 + FINE]) && !held(&notched, [0.0, 10.0 + 2.0 * OFF], [4.0, 10.0 + 2.0 * OFF]));
+        // Many at once are held where each of them is.
+        let area = |points: &[[f64; 2]]| Area { outer: Loop2 { segs: sides(points).map(|(a, b)| line(a, b)).collect() }, points: points.to_vec() };
+        let two = [area(&notched), area(&[[20.0, 0.0], [30.0, 0.0], [30.0, 10.0]])];
+        let mut many: Vec<Side> = (0..200).map(|k| f64::from(k) / 50.0).map(|x| ([x, 1.0], [10.0 - x, 4.0])).collect();
+        many.push(([22.0, 1.0], [29.0, 1.0]));
+        assert!(covered(&two, &many, OFF) && !covered(&two[..1], &many, OFF) && !covered(&two[1..], &many, OFF));
+        many.insert(77, ([1.0, 9.0], [9.0, 9.0]));
+        assert!(!covered(&two, &many, OFF), "one of them crosses the notch");
         let small = [[2.0, 2.0], [4.0, 2.0], [4.0, 4.0]];
         assert!(well_inside(&square, &small) && !well_inside(&small, &square));
         assert!(!well_inside(&square, &[[2.0, 0.0], [4.0, 2.0], [4.0, 4.0]]), "it touches, so it is joined");
