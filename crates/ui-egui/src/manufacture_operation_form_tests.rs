@@ -44,7 +44,7 @@ pub(crate) fn job() -> (SolveApp, String) {
 
 /// Picks judged in the setup's WCS.
 fn wcs<'a>(app: &'a SolveApp, st: &'a solidcraft_engine::doc::ModelState, setup: &'a str) -> Level<'a> {
-    Level { session: &app.session, state: st, setup, plane: None, walls: false }
+    Level { session: &app.session, state: st, setup, plane: None, walls: false, climbs: false, uprights: false }
 }
 
 /// The level edges of Part (round the top and bottom), as picks.
@@ -1279,7 +1279,7 @@ fn a_drilling_chamfers_its_holes_top_edges() {
     click_edge(&mut app, top);
     form.geometry = {
         let st = app.session.world_state().unwrap();
-        let at = Level { session: &app.session, state: &st, setup: &setup, plane: None, walls: false };
+        let at = Level { session: &app.session, state: &st, setup: &setup, plane: None, walls: false, climbs: false, uprights: false };
         hole_rims(&at, &app.session.selection)
     };
     refresh_shown(&app, &mut form);
@@ -1582,7 +1582,7 @@ fn a_face_sets_the_tool_orientation_and_picks_follow_its_plane() {
 
     // In that plane the side is a floor and the top is not.
     let st = app.session.world_state().unwrap();
-    let at = Level { session: &app.session, state: &st, setup: &setup, plane: form.plane(), walls: false };
+    let at = Level { session: &app.session, state: &st, setup: &setup, plane: form.plane(), walls: false, climbs: false, uprights: false };
     assert_eq!(refs_from_selection(&at, &[top(&app)], Geometry::Floors).refs.len(), 0);
     let floor = refs_from_selection(&at, std::slice::from_ref(&right), Geometry::Floors).refs;
     assert_eq!(floor.len(), 1);
@@ -1863,6 +1863,50 @@ fn a_click_on_a_modelled_chamfer_picks_its_wall_edges_and_takes_its_width() {
     assert_eq!(crate::manufacture_operation_form::chamfer_angle_off(&app.session.doc, &form), None);
 }
 
+/// A block 60 x 40 x 20 with its right half stepped down to z 10. An open chain on its front goes
+/// down the step and on, is one row, and its Bottom is the low edge's height.
+#[test]
+fn an_open_chain_goes_down_over_a_step_as_one_pick() {
+    let mut app = SolveApp::new(Session::default(), Services::default());
+    run(&mut app, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut app, "solid.box", json!({"length": 30, "width": 40, "height": 10, "corner": [30, 0, 10], "operation": "cut", "targets": ["Part"]}));
+    let setup = run(&mut app, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    (form.contour_open_chain, form.open_chain_set) = (true, true);
+    let at = |x: Option<f64>, z: Option<f64>| {
+        move |q: &Vec3| q.y.abs() < 1e-9 && x.is_none_or(|x| (q.x - x).abs() < 1e-9) && z.is_none_or(|z| (q.z - z).abs() < 1e-9)
+    };
+    click_edge(&mut app, at(None, Some(20.0)));
+    live_pick(&mut app, &mut form, false);
+    assert_eq!((form.geometry.len(), form.note.as_deref()), (3, None), "{:?}", form.geometry);
+    refresh_shown(&app, &mut form);
+    assert_eq!((form.shown.rows.len(), form.shown.rows[0].kind), (1, RowKind::Chain));
+    let (st, low) = (app.session.world_state().unwrap(), at(None, Some(10.0)));
+    let i = st.body("Part").unwrap().body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&low)).unwrap();
+    let [low, _] = solidcraft_engine::cmd::manufacture_plane::edge_height(&st, &app.session, &setup, None, "Part", i).unwrap();
+    assert_eq!(form.bottom, crate::length_input::shown(&app.session.doc, low));
+    // The low edge is in it already: a click there takes the whole chain out.
+    click_edge(&mut app, at(None, Some(10.0)));
+    live_pick(&mut app, &mut form, false);
+    assert!(form.geometry.is_empty(), "{:?}", form.geometry);
+    // Clicked on the step's own upright edge, it is the same chain.
+    click_edge(&mut app, at(Some(30.0), None));
+    live_pick(&mut app, &mut form, false);
+    assert_eq!((form.geometry.len(), form.note.as_deref()), (3, None), "{:?}", form.geometry);
+    // One edge at a time, the upright one first: it waits for the level ones, then all are one chain.
+    form.geometry.clear();
+    for (i, edge) in [(Some(30.0), None), (None, Some(20.0)), (None, Some(10.0))].into_iter().enumerate() {
+        click_edge(&mut app, at(edge.0, edge.1));
+        live_pick(&mut app, &mut form, true);
+        assert_eq!(form.geometry.len(), i + 1, "{:?} {:?}", form.geometry, form.note);
+        let waits = tr!("ui.cam_op_upright_needs_level");
+        assert_eq!(form.note.as_deref(), (i == 0).then_some(waits.as_ref()));
+    }
+    refresh_shown(&app, &mut form);
+    assert_eq!((form.shown.rows.len(), form.shown.rows[0].kind), (1, RowKind::Chain));
+}
+
 #[test]
 fn a_click_in_the_view_picks_straight_into_the_form() {
     let (mut app, setup) = job();
@@ -1940,7 +1984,7 @@ fn a_hole_click_not_along_the_tool_says_how_far_it_is_tilted() {
     let hole = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Cylinder { .. }))).unwrap().0;
     let (sin, cos) = 30f64.to_radians().det_sin_cos();
     let plane = ([0.0, 0.0, 0.0], [cos, 0.0, -sin], [sin, 0.0, cos]);
-    let at = Level { session: &app.session, state: &st, setup: &setup, plane: Some(&plane), walls: true };
+    let at = Level { session: &app.session, state: &st, setup: &setup, plane: Some(&plane), walls: true, climbs: false, uprights: false };
     let picked = refs_from_selection(&at, std::slice::from_ref(&hole), Geometry::Holes);
     assert!(picked.refs.is_empty());
     assert_eq!(picked.why.as_deref(), Some(tr!("ui.cam_op_why_wall_tilted", angle = "30").as_ref()));

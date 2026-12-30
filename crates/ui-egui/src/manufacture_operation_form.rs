@@ -46,7 +46,7 @@ use std::sync::{Arc, OnceLock};
 use solidcraft_cam_engrave::snap::{Guide, Held, Spots};
 use solidcraft_engine::cmd::manufacture_face_spots::{design_to_plane, face_spots};
 use solidcraft_engine::cmd::manufacture_finish_after::{After, FinishAfter, begin_finish_after};
-use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
+use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, edge_is_upright, face_level, is_flat_wall};
 use solidcraft_engine::cmd::manufacture_tap_holes as tap_holes;
 
 use crate::manufacture_chamfer_holes as chamfer_holes;
@@ -4405,6 +4405,26 @@ pub(crate) struct Level<'a> {
     /// Flat walls along the tool axis count as well as round ones (Bore: a slot's or pocket's
     /// walls, bored round their loop).
     pub walls: bool,
+    /// Edges that climb count as well as level ones (2D Contour: it is cut as seen from above).
+    pub climbs: bool,
+    /// Of those, upright ones by themselves too: picked edge by edge, or as an open chain.
+    pub uprights: bool,
+}
+
+/// Whether the form's edges may climb: a contour's own, not those of its other lists.
+fn climbs(form: &OperationForm) -> bool {
+    form.strategy == StrategyChoice::Contour && form.pick_into == PickInto::Geometry
+}
+
+/// Whether all a contour has picked are upright edges: a point as the tool sees it, with nothing to
+/// go along yet.
+fn only_uprights(app: &SolveApp, form: &OperationForm) -> bool {
+    if !climbs(form) || form.geometry.is_empty() {
+        return false;
+    }
+    let Ok(st) = app.session.world_state() else { return false };
+    let upright = |body: &str, index: usize| edge_is_upright(&st, &app.session, &form.setup, form.plane(), body, index);
+    edge_sels(&st, form.geometry.iter()).iter().all(|s| matches!(s, Sel::Edge { body, index, .. } if upright(body, *index)))
 }
 
 /// The references `selection` gives a strategy taking `want`, level to the tool orientation:
@@ -4417,14 +4437,21 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
     let mut out = Picked::default();
     // The openings taken so far, by their edges: two sides of one selected together are one pick.
     let mut openings: Vec<(&str, Vec<usize>)> = Vec::new();
+    // Upright edges go with the edges they join; a loop has none of its own.
+    let rising = at.climbs
+        && want == Geometry::Edges
+        && (at.uprights
+            || selection
+                .iter()
+                .any(|i| matches!(i, Sel::Edge { body, index, .. } if !edge_is_upright(st, at.session, at.setup, at.plane, body, *index))));
     for item in selection {
         let named = match (item, want) {
             (Sel::Edge { body, index, .. }, Geometry::Edges) => {
-                let level = edge_is_level(st, at.session, at.setup, at.plane, body, *index);
-                if !level && out.why.is_none() {
+                let fits = edge_is_level(st, at.session, at.setup, at.plane, body, *index) || rising;
+                if !fits && out.why.is_none() {
                     out.why = Some(tr!("ui.cam_op_why_edge_not_level").to_string());
                 }
-                st.body(body).filter(|_| level).and_then(|b| naming::edge_names(b).get(*index).cloned()).map(|n| format_geometry_ref(body, &n))
+                st.body(body).filter(|_| fits).and_then(|b| naming::edge_names(b).get(*index).cloned()).map(|n| format_geometry_ref(body, &n))
             }
             (Sel::Edge { body, index, .. }, Geometry::Curve) => {
                 st.body(body).and_then(|b| naming::edge_names(b).get(*index).cloned()).map(|n| format_geometry_ref(body, &n))
@@ -5591,7 +5618,15 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
             }
         }
         let items = whole_faces(&st, form, &items, picking_into(form));
-        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane, walls: form.strategy == StrategyChoice::Bore };
+        let at = Level {
+            session: &app.session,
+            state: &st,
+            setup: &form.setup,
+            plane,
+            walls: form.strategy == StrategyChoice::Bore,
+            climbs: climbs(form),
+            uprights: alone || form.contour_open_chain && form.open_chain_set,
+        };
         let mut picked = refs_from_selection(&at, &items, want);
         if rims {
             let tops = hole_rims(&at, &items);
@@ -5610,6 +5645,9 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     let before = form.geometry.len();
     take_picked(app, form, picked, want);
     form.auto_holes = false;
+    if form.note.is_none() && only_uprights(app, form) {
+        form.note = Some(tr!("ui.cam_op_upright_needs_level").to_string());
+    }
     if let Some(size) = modelled.filter(|_| form.geometry.len() > before) {
         take_chamfer_size(app, form, size);
     }
@@ -5738,7 +5776,9 @@ fn expand_click(
     item: &Sel,
     alone: bool,
 ) -> (Vec<Sel>, Option<solidcraft_engine::cmd::manufacture_plane::ChamferFace>, Option<String>) {
-    use solidcraft_engine::cmd::manufacture_plane::{NotAWall, chamfer_edges, chamfer_of_edge, edge_chain, open_run, smooth_chain, wall_click};
+    use solidcraft_engine::cmd::manufacture_plane::{
+        NotAWall, chamfer_edges, chamfer_of_edge, edge_chain, open_run, smooth_chain, stepped_run, wall_click,
+    };
     let into_geometry = form.pick_into == PickInto::Geometry;
     let want = wanted(form);
     let chamfering = into_geometry && form.strategy == StrategyChoice::Chamfer;
@@ -5757,7 +5797,14 @@ fn expand_click(
     match item {
         // Open chain ticked by hand asks for less than the loop: one wall of a slot, say.
         Sel::Edge { body, index, point } if walls && !alone && form.contour_open_chain && form.open_chain_set => {
-            (edges_of(body, open_run(st, session, setup, plane, body, *index), *point), None, None)
+            // A contour is cut as it is seen from above, so its chain goes on over a step.
+            let run = if form.strategy == StrategyChoice::Contour { stepped_run } else { open_run };
+            (edges_of(body, run(st, session, setup, plane, body, *index), *point), None, None)
+        }
+        Sel::Edge { body, index, point }
+            if into_geometry && !alone && form.strategy == StrategyChoice::Contour && !edge_is_level(st, session, setup, plane, body, *index) =>
+        {
+            (edges_of(body, stepped_run(st, session, setup, plane, body, *index), *point), None, None)
         }
         Sel::Edge { body, index, point } if want == Geometry::Edges && !alone => {
             // A trace may climb; every other edge operation cuts at one height.
@@ -5777,7 +5824,7 @@ fn expand_click(
         // Another edge of a loop picked already stands for the one that was picked, so a second
         // click takes the loop out.
         Sel::Edge { body, index, point } if want == Geometry::Floors => {
-            let at = Level { session, state: st, setup, plane, walls: false };
+            let at = Level { session, state: st, setup, plane, walls: false, climbs: false, uprights: false };
             let names = st.body(body).map(solidcraft_engine::doc::naming::edge_names).unwrap_or_default();
             let picked = |e: &usize| names.get(*e).is_some_and(|n| picking_into(form).contains(&format_geometry_ref(body, n)));
             let edge = opening_loop(&at, body, *index).and_then(|round| round.into_iter().find(picked)).unwrap_or(*index);
@@ -5853,7 +5900,15 @@ pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: 
             }
         }
         let items = whole_faces(&st, form, &items, picking_into(form));
-        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: form.strategy == StrategyChoice::Bore };
+        let at = Level {
+            session: &app.session,
+            state: &st,
+            setup: &form.setup,
+            plane: form.plane(),
+            walls: form.strategy == StrategyChoice::Bore,
+            climbs: climbs(form),
+            uprights: false,
+        };
         let mut picked = refs_from_selection(&at, &items, want);
         if wall_why.is_some() {
             picked.why = wall_why;
@@ -6001,7 +6056,7 @@ fn edge_sels<'a>(st: &solidcraft_engine::doc::ModelState, refs: impl Iterator<It
 /// each picked edge.
 fn outline_sels(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &OperationForm, refs: &[String]) -> Vec<Sel> {
     use solidcraft_engine::doc::naming;
-    let at = Level { session: &app.session, state: st, setup: &form.setup, plane: form.plane(), walls: false };
+    let at = Level { session: &app.session, state: st, setup: &form.setup, plane: form.plane(), walls: false, climbs: false, uprights: false };
     let point = solidcraft_kernel::api::record::Vec3::new(0.0, 0.0, 0.0);
     let mut out = Vec::new();
     for r in refs {
@@ -6622,7 +6677,7 @@ pub(crate) fn refresh_drill_deep(app: &SolveApp, form: &mut OperationForm) {
 /// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
 /// diameter, and no row shows a persistent name.
 fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &OperationForm, edges: bool) -> Vec<PickRow> {
-    use solidcraft_engine::cmd::manufacture_plane::{edge_chain, edge_height, edge_loop, face_height};
+    use solidcraft_engine::cmd::manufacture_plane::{edge_chain, edge_height, edge_loop, face_height, stepped_run};
     use solidcraft_engine::doc::naming;
     let doc = &app.session.doc;
     let floors = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Floors;
@@ -6723,6 +6778,13 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                     // A smooth chain that closes keeps the loop meaning and reads as a loop.
                     chain = !ch.closed;
                 }
+                if form.strategy == StrategyChoice::Contour && !(ch.closed && members.len() == ch.edges.len()) {
+                    let run = stepped_run(st, &app.session, &form.setup, form.plane(), body, *index);
+                    let in_run = found(&run);
+                    if run.len() > members.len() && in_run.len() == run.len() {
+                        (members, chain) = (in_run, true);
+                    }
+                }
             }
         }
         for &j in &members {
@@ -6798,7 +6860,11 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         };
         let label = if several { format!("{body}: {label}") } else { label };
         let round = if floors && *is_edge {
-            opening_loop(&Level { session: &app.session, state: st, setup: &form.setup, plane: form.plane(), walls: false }, body, *index)
+            opening_loop(
+                &Level { session: &app.session, state: st, setup: &form.setup, plane: form.plane(), walls: false, climbs: false, uprights: false },
+                body,
+                *index,
+            )
         } else {
             None
         };
@@ -6863,7 +6929,15 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
     } else {
         let (items, _, _) = expand_click(&st, &app.session, form, &item, alone || form.single_edges);
         let items = rims_as_walls(&st, app, form, items);
-        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: form.strategy == StrategyChoice::Bore };
+        let at = Level {
+            session: &app.session,
+            state: &st,
+            setup: &form.setup,
+            plane: form.plane(),
+            walls: form.strategy == StrategyChoice::Bore,
+            climbs: climbs(form),
+            uprights: alone || form.contour_open_chain && form.open_chain_set,
+        };
         let list = picking_into(form);
         let items = whole_faces(&st, form, &items, list);
         let refs = refs_from_selection(&at, &items, want).refs;
@@ -7362,7 +7436,7 @@ pub(crate) fn all_holes(app: &mut SolveApp, form: &OperationForm) -> Vec<(String
         })
         .collect();
     let refs = {
-        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: false };
+        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: false, climbs: false, uprights: false };
         let walls: Vec<Sel> = faces
             .into_iter()
             .filter(|f| {

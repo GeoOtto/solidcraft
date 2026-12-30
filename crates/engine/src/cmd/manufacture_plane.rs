@@ -386,6 +386,18 @@ pub fn edge_is_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&P
     }
 }
 
+/// Whether body edge `edge` runs straight along `plane`'s tool axis (in `setup`; `None` = its WCS):
+/// a wall's upright corner, a point as the tool sees it.
+pub fn edge_is_upright(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> bool {
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return false };
+    let Some(f) = frame_of(su, plane) else { return false };
+    let all = b.edge_points();
+    let Some((_, pts)) = all.get(edge) else { return false };
+    let mut seen = pts.iter().map(|p| f.point_in(arr(*p)));
+    let Some(first) = seen.next() else { return false };
+    seen.all(|p| (p[0] - first[0]).abs() <= LEVEL_MM && (p[1] - first[1]).abs() <= LEVEL_MM)
+}
+
 /// The edges one click on contour edge `edge` stands for: the whole loop it lies in, round a
 /// face beside it (the face the tool looks at first), when every edge of that loop lies level
 /// to the plane; else the edge alone. Alt-click asks for the edge alone and skips this.
@@ -623,6 +635,104 @@ pub fn smooth_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Pl
 /// click's worth of an open chain, never the whole loop round a face with corners in it.
 pub fn open_run(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Vec<usize> {
     run_through(st, s, setup, plane, body, edge, true).edges
+}
+
+/// [`open_run`] as seen from above: it also goes on over a step of the wall, along the upright edge
+/// there to the edge above or below that runs on from it, and along edges that climb. The upright
+/// edges passed are in it. An upright `edge` gives the run that goes along it, or only itself where none does.
+pub fn stepped_run(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Vec<usize> {
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return vec![edge] };
+    let Some(f) = frame_of(su, plane) else { return vec![edge] };
+    let (q, all) = (BodyQuery::of(&b.body), b.edge_points());
+    let flat = |d: [f64; 3]| [d[0], d[1], 0.0];
+    let on_plan = |a: [f64; 3], b: [f64; 3]| same_vertex(flat(a), flat(b));
+    // In the toolpath's own axes.
+    let read = |e: usize| -> Option<ChainEnds> {
+        let mut faces = q.edge_faces(e);
+        faces.dedup();
+        let seam = faces.len() < q.edge_faces(e).len();
+        let ends = chain_ends(&q, all.get(e).map(|(_, p)| p), e).filter(|_| !seam || e == edge)?;
+        Some(ChainEnds { at: ends.at.map(|p| f.point_in(p)), out: ends.out.map(|d| f.dir_in(d)), side: wall_side(&q, e, &f) })
+    };
+    let real: Vec<Option<ChainEnds>> = (0..all.len()).map(read).collect();
+    let upright = |c: &ChainEnds| !c.comes_round() && on_plan(c.at[0], c.at[1]);
+    let posts: Vec<(usize, [[f64; 3]; 2])> = real.iter().enumerate().filter_map(|(e, c)| c.filter(upright).map(|c| (e, c.at))).collect();
+    // The posts from one corner to another over or under it, one on the other where there are two.
+    let climb = |from: [f64; 3], to: [f64; 3]| -> Option<Vec<usize>> {
+        let (mut at, mut over) = (from, Vec::new());
+        while !same_vertex(at, to) {
+            let nearer = |p: [f64; 3]| (p[2] - to[2]).abs() < (at[2] - to[2]).abs();
+            let step = |(e, [a, b]): &(usize, [[f64; 3]; 2])| {
+                let other = if same_vertex(*a, at) { *b } else if same_vertex(*b, at) { *a } else { return None };
+                nearer(other).then_some((*e, other))
+            };
+            let (e, next) = posts.iter().find_map(step)?;
+            over.push(e);
+            at = next;
+        }
+        Some(over)
+    };
+    let walk = |edge: usize| -> Vec<usize> {
+        let Some(first) = real.get(edge).copied().flatten().filter(|c| !c.comes_round()) else { return vec![edge] };
+        // Both ways from the edge: at a corner the one edge that runs on from it, seen from above; where
+        // there is none, the nearest one over or under it.
+        let mut taken = vec![edge];
+        let mut halves: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+        for (half, end) in halves.iter_mut().zip([1usize, 0]) {
+            let (mut point, mut arrive, mut cur) = (first.at[end], scale(first.out[end], -1.0), edge);
+            while taken.len() < CHAIN_CAP {
+                let ways: Vec<(usize, usize, f64)> = real
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(c, ends)| Some((c, ends.as_ref().filter(|x| c != cur && !upright(x) && !x.comes_round())?)))
+                    .flat_map(|(c, ends)| [0usize, 1].map(|s| (c, s, ends)))
+                    .filter(|(_, s, ends)| on_plan(ends.at[*s], point) && smooth(flat(arrive), flat(ends.out[*s])))
+                    .map(|(c, s, ends)| (c, s, (ends.at[s][2] - point[2]).abs()))
+                    .collect();
+                let here: Vec<&(usize, usize, f64)> = ways.iter().filter(|w| w.2 <= JOIN_MM).collect();
+                let (next, over) = match here.as_slice() {
+                    [one] => (**one, Vec::new()),
+                    [] => {
+                        let mut reached: Vec<_> = ways.iter().filter_map(|w| Some((*w, climb(point, real.get(w.0)?.as_ref()?.at[w.1])?))).collect();
+                        reached.sort_by(|a, b| a.0.2.total_cmp(&b.0.2));
+                        let fork = matches!(reached.as_slice(), [a, b, ..] if (a.0.2 - b.0.2).abs() <= JOIN_MM);
+                        match reached.into_iter().next().filter(|_| !fork) {
+                            Some(found) => found,
+                            None => break,
+                        }
+                    }
+                    _ => break,
+                };
+                let (c, s, _) = next;
+                let Some(ends) = real.get(c).copied().flatten() else { break };
+                // The metal stays on the clicked edge's side.
+                let reversed = (s == 1) == (end == 1);
+                let sense = if reversed { -1 } else { 1 };
+                if first.side.is_some_and(|want| ends.side.map(|v| v * sense) != Some(want)) {
+                    break;
+                }
+                // Round to where it began: the posts on the way belong to it still.
+                let round = taken.contains(&c);
+                for e in over.into_iter().chain((!round).then_some(c)) {
+                    if !taken.contains(&e) {
+                        taken.push(e);
+                        half.push(e);
+                    }
+                }
+                if round {
+                    break;
+                }
+                (point, arrive, cur) = (ends.at[1 - s], scale(ends.out[1 - s], -1.0), c);
+            }
+        }
+        let [ahead, behind] = halves;
+        behind.into_iter().rev().chain([edge]).chain(ahead).collect()
+    };
+    let Some((_, [foot, _])) = posts.iter().find(|(e, _)| *e == edge) else { return walk(edge) };
+    // The runs that begin or pass where it stands: the one that climbs it.
+    let beside = |c: &ChainEnds| !upright(c) && !c.comes_round() && c.at.iter().any(|p| on_plan(*p, *foot));
+    let runs = real.iter().enumerate().filter(|(_, c)| c.as_ref().is_some_and(beside)).map(|(e, _)| walk(e));
+    runs.into_iter().find(|run| run.contains(&edge)).unwrap_or_else(|| vec![edge])
 }
 
 /// Whether a contour round the closed level loop edge `edge` lies in runs inside it, going by the

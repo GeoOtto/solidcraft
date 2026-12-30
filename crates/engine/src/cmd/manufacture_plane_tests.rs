@@ -734,6 +734,36 @@ fn an_open_slots_edge_chains_round_its_end_and_stops_at_the_side() {
     }
 }
 
+/// A 60 x 40 x 20 block stepped down to z 10 past x 30, its front left corner rounded r 5. The run
+/// along its front goes down the step and round the corner at the height it is at there.
+#[test]
+fn a_run_seen_from_above_goes_over_a_step_and_stays_up_round_a_corner() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 30, "width": 40, "height": 10, "corner": [30, 0, 10], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 10]], "radius": 5, "body": "Part"}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let front = |p: &Vec3| p.y.abs() < 1e-6;
+    let (_, high) = edge_where(&s, |p| front(p) && (p.z - 20.0).abs() < 1e-6);
+    let (_, low) = edge_where(&s, |p| front(p) && (p.z - 10.0).abs() < 1e-6);
+    let (_, post) = edge_where(&s, |p| front(p) && (p.x - 30.0).abs() < 1e-6);
+    let st = s.world_state().unwrap();
+    let pts = st.body("Part").unwrap().body.edge_faces_and_points();
+    let mut found: Vec<Vec<usize>> = [high, low].iter().map(|e| stepped_run(&st, &s, &setup, None, "Part", *e)).collect();
+    assert!(found[0].windows(3).any(|w| w == [high, post, low] || w == [low, post, high]), "in order along the front: {found:?}");
+    found.iter_mut().for_each(|f| f.sort_unstable());
+    assert_eq!(found[0], found[1], "either side of the step gives the same run");
+    let all: Vec<Vec3> = found[0].iter().flat_map(|e| pts[*e].1.clone()).collect();
+    assert_eq!(found[0].len(), 5, "the side, the round corner and the front in two, with the step: {all:?}");
+    assert!(all.iter().all(|p| p.z > 10.0 - 1e-6 && (p.x > 30.0 - 1e-6 || p.z > 20.0 - 1e-6)), "never the foot of the wall: {all:?}");
+    let mut by_post = stepped_run(&st, &s, &setup, None, "Part", post);
+    by_post.sort_unstable();
+    assert_eq!(by_post, found[0], "the step's upright edge gives the run that goes along it");
+    let (_, corner) = edge_where(&s, |p| (p.x - 60.0).abs() < 1e-6 && front(p));
+    assert_eq!(stepped_run(&st, &s, &setup, None, "Part", corner), vec![corner], "a block's own corner has no run along it");
+    assert_eq!(open_run(&st, &s, &setup, None, "Part", high).len(), 3, "at one height it ends at the step");
+}
+
 /// A 60 x 40 x 20 block whose top right edge is chamfered 10 into a slope down to x 60 at z 10,
 /// and the slope's top edge rounded r 5. Along the front face, the top line, the round and the
 /// slope join smoothly: a trace (`level` off) clicked on the slope climbs over the round to the
