@@ -101,6 +101,44 @@ fn the_button_lays_the_views_and_the_slider_moves_them_before_it_lets_go() {
 }
 
 #[test]
+fn a_print_just_read_goes_on_the_part_by_itself() {
+    let _one = one_at_a_time();
+    let (mut h, plane, folder) = plate_with_print("read");
+    h.app.set_localized_status("Read.".to_owned(), false);
+    just_read(&mut h.app, plane);
+    settle(&mut h);
+    assert_eq!(laid(&h.app, plane).len(), 2, "{:?}", h.app.status);
+    let said = h.app.status.clone().unwrap();
+    assert!(said.0.starts_with("Read. ") && !said.2, "what the read said stays: {said:?}");
+    // Nothing is drawn until something is pointed at: no picture of a view, and no callout.
+    for (_, _, canvas) in laid(&h.app, plane) {
+        let id = canvas.id.number().unwrap();
+        let corners = h.app.session.doc.canvas_corners(&h.app.session.doc.evaluation_values(), canvas, &h.app.session.model.state()).unwrap();
+        assert!(!crate::manufacture_print_dims::picture_reads(&h.app, id, corners.map(cad_values::Vec3::from)), "{id}");
+    }
+    assert!(crate::manufacture_print_labels::faces_meant(&h.app).is_empty());
+    // With no solid shown there is nothing to lay it on, and nobody asked.
+    ask(Ask::Edit { params: json!({"plane": plane, "remove": true}) });
+    h.frames(2);
+    let body = h.app.session.model.state().bodies[0].name.clone();
+    h.app.session.visibility.hidden_bodies.push(body);
+    let before = h.app.status.clone().map(|s| s.0);
+    just_read(&mut h.app, plane);
+    assert!(LAYING.with(|l| l.borrow().is_none()) && h.app.status.clone().map(|s| s.0) == before);
+    // Stop ends the laying alone: the print stays read, and that is what is said.
+    h.app.session.visibility.hidden_bodies.clear();
+    let rows = record(&h.app, plane).unwrap().rows.len();
+    h.app.set_localized_status("Read.".to_owned(), false);
+    just_read(&mut h.app, plane);
+    assert!(LAYING.with(|l| l.borrow().is_some()) && manufacture_print_rows::working());
+    manufacture_print_rows::stop_work(&mut h.app);
+    settle(&mut h);
+    assert!(laid(&h.app, plane).is_empty() && !manufacture_print_rows::working());
+    assert_eq!((record(&h.app, plane).unwrap().rows.len(), h.app.status.clone().unwrap().0.as_str()), (rows, "Read."));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
 fn a_print_being_worked_on_is_not_laid_until_that_is_done() {
     let _one = one_at_a_time();
     let (mut h, plane, folder) = plate_with_print("busy");

@@ -33,6 +33,8 @@ struct Laying {
     document: String,
     plane: u64,
     pdf: String,
+    /// What the window said of a print just read, laid by itself; none for the button.
+    read: Option<String>,
     done: Receiver<Result<(), String>>,
 }
 
@@ -245,7 +247,7 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     if let Some((document, plane, pdf)) = PICKED.with(|p| p.borrow_mut().take())
         && document == app.session.document_id
     {
-        start(app, plane, pdf);
+        start(app, plane, pdf, None);
     }
     finish(app, ctx);
     // A slider let go of by closing the panel it is in.
@@ -257,7 +259,7 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
 /// Lay the print on `plane`: its PDF asked for when not known.
 fn lay(app: &mut SolveApp, plane: u64) {
     if let Some(pdf) = manufacture_print_rows::print_pdf(app, plane) {
-        start(app, plane, pdf);
+        start(app, plane, pdf, None);
         return;
     }
     let document = app.session.document_id.clone();
@@ -269,14 +271,29 @@ fn lay(app: &mut SolveApp, plane: u64) {
     });
 }
 
+/// A print read for the first time goes on the part by itself, so its dimensions show there on
+/// pointing. Not where there is nothing to lay it on; the button tells why. Nothing of this shows as
+/// a fault, as nobody asked for it.
+pub(crate) fn just_read(app: &mut SolveApp, plane: u64) {
+    if manufacture_print_rows::working() {
+        return;
+    }
+    let Some(pdf) = manufacture_print_rows::print_pdf(app, plane) else { return };
+    if solidcraft_engine::cmd::print_lay_input(&app.session, plane, &pdf).is_ok() {
+        let read = app.status.as_ref().map(|(text, ..)| text.clone()).unwrap_or_default();
+        start(app, plane, pdf, Some(read));
+    }
+}
+
 /// Start finding the views on a worker.
-fn start(app: &mut SolveApp, plane: u64, pdf: String) {
+fn start(app: &mut SolveApp, plane: u64, pdf: String, read: Option<String>) {
     // The file picker can answer after other work on the print began.
     if manufacture_print_rows::working() {
         return app.set_localized_status(tr!("ui.print_on_part.wait").to_string(), true);
     }
     let input = match solidcraft_engine::cmd::print_lay_input(&app.session, plane, &pdf) {
         Ok(input) => input,
+        Err(_) if read.is_some() => return,
         Err(e) => return app.set_status(e.to_string(), true),
     };
     let (tx, done) = std::sync::mpsc::channel();
@@ -286,12 +303,16 @@ fn start(app: &mut SolveApp, plane: u64, pdf: String) {
     });
     match started {
         Ok(_) => {
-            app.set_localized_status(tr!("ui.print_on_part.laying").to_string(), false);
-            LAYING.with(|l| *l.borrow_mut() = Some(Laying { document: app.session.document_id.clone(), plane, pdf, done }));
+            if read.is_none() {
+                app.set_localized_status(tr!("ui.print_on_part.laying").to_string(), false);
+            }
+            LAYING.with(|l| *l.borrow_mut() = Some(Laying { document: app.session.document_id.clone(), plane, pdf, read, done }));
         }
         Err(e) => {
             manufacture_print_rows::end_work();
-            app.set_status(e.to_string(), true);
+            if read.is_none() {
+                app.set_status(e.to_string(), true);
+            }
         }
     }
 }
@@ -313,6 +334,10 @@ fn finish(app: &mut SolveApp, ctx: &egui::Context) {
     });
     let Some((was, answer)) = done else { return };
     if manufacture_print_rows::end_work_stopped(app) {
+        // Only the laying is stopped: the print is read and stays so.
+        if let Some(read) = was.read {
+            app.set_localized_status(read, false);
+        }
         return;
     }
     if was.document != app.session.document_id {
@@ -320,20 +345,27 @@ fn finish(app: &mut SolveApp, ctx: &egui::Context) {
     }
     // The part was changed while its views were found: found again, still off the window's thread.
     if answer.is_ok() && !solidcraft_engine::cmd::print_lay_is_ready(&app.session, was.plane, &was.pdf) {
-        return start(app, was.plane, was.pdf);
+        return start(app, was.plane, was.pdf, was.read);
     }
+    let said = app.status.clone();
     match answer.and_then(|()| app.run(LAY, json!({"plane": was.plane, "pdf": was.pdf}))) {
+        // Nobody asked for it, and the panel still has the button. A command that fails says so by itself.
+        Err(_) if was.read.is_some() => app.status = said,
         Err(e) => app.set_status(e, true),
         Ok(v) => {
             let views: Vec<String> = v["views"].as_array().into_iter().flatten().filter_map(|w| w["side"].as_str()).map(side_label).collect();
             let mut text = tr!("ui.print_on_part.laid", views = &views.join(", ")).to_string();
             let left: Vec<&str> = v["left"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            for why in &left {
+            // What stays on the sheet is told to who pressed the button.
+            for why in left.iter().filter(|_| was.read.is_none()) {
                 text = format!("{text} {why}.");
             }
             let off: Vec<&str> = v["switched_off"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             if !off.is_empty() {
                 text = format!("{text} {}", tr!("ui.print_on_part.switched_off", views = &off.join(", ")));
+            }
+            if let Some(read) = was.read.filter(|read| app.status.as_ref().is_some_and(|(now, ..)| now == read)) {
+                text = format!("{read} {text}");
             }
             // A drawing that stays on the sheet, a 3D picture say, is no fault.
             app.set_localized_status(text, false);
