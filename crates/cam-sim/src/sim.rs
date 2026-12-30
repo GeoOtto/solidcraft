@@ -227,7 +227,7 @@ fn aside(cell: f64, radius: f64, from: f64, sure: bool, mut meets: impl FnMut(f6
 }
 
 /// A part of the tool this wide has a line of the stock in it wherever it stands.
-fn least_radius(cell: f64) -> f64 {
+pub(crate) fn least_radius(cell: f64) -> f64 {
     cell * std::f64::consts::FRAC_1_SQRT_2 + 1e-6
 }
 
@@ -505,7 +505,7 @@ pub(crate) fn simulate_asked(
     let cut_radius = cutter.max_radius(|k| k == ToolPart::Flutes);
     let cell = stock.cell();
     let radii = PARTS.map(|q| cutter.max_radius(|k| k == q));
-    let straight = PARTS.map(|q| q != ToolPart::Flutes && cutter.straight_sided(q));
+    let straight = PARTS.map(|q| cutter.straight_sided(q));
     let narrow: Vec<bool> = PARTS.iter().map(|&q| cutter.max_radius(|k| k == q) <= cut_radius + 1e-9).collect();
     // Where a cut has been, against the setup's first stock: this run's columns as they are at
     // each pose, a strip's own and the few rows past its edges ([`OwnCuts`]).
@@ -670,9 +670,9 @@ pub(crate) fn simulate_asked(
                         let key = (span.move_index, span.rapid, p);
                         // Only what reaches further in than the move's poses so far is looked for.
                         let so_far = found.get(&key).map_or(0.0, |h| h.aside);
-                        // How far in from its side a shank or holder is comes with the first look at a
-                        // tool standing straight up; one that leans is asked for again below.
-                        let look = if upright && straight.get(p).copied().unwrap_or(false) && so_far < f64::INFINITY {
+                        // How far in from its side the part is comes with the first look at a tool
+                        // standing straight up; one that leans is asked for again below.
+                        let look = if upright && so_far < f64::INFINITY {
                             strip
                                 .overlap_and_reach(&cutter, pose.tip, part, inner, first_stock)
                                 .map(|(depth, clear, reach)| (depth, clear, Some(reach)))
@@ -695,18 +695,22 @@ pub(crate) fn simulate_asked(
                                 Some(o) if within => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
                                 _ => Skin::default(),
                             };
-                            let aside = if part == ToolPart::Flutes {
-                                f64::INFINITY
-                            } else if within || so_far == f64::INFINITY {
+                            let aside = if within || so_far == f64::INFINITY {
                                 so_far
                             } else if let Some(reach) = reach {
                                 if reach < radii.get(p).copied().unwrap_or(0.0) - least_radius(cell) { so_far.max(reach) } else { f64::INFINITY }
+                            } else if !straight.get(p).copied().unwrap_or(false) {
+                                // A ball that leans has no side to be made less at.
+                                f64::INFINITY
                             } else {
-                                let mut meets = |by: f64| {
-                                    let less = cutter.part_narrowed(part, by);
-                                    less.is_some_and(|c| strip.overlap(&c, pose.tip, pose.axis, |_| true, None, None).is_some())
-                                };
-                                if so_far > 0.0 && !meets(so_far) {
+                                let mut stands_in =
+                                    |c: Option<Cutter>| c.is_some_and(|c| strip.overlap(&c, pose.tip, pose.axis, |_| true, None, None).is_some());
+                                // A point or a neck may have its own middle in the stock.
+                                let center = stands_in(cutter.part_center(part, least_radius(cell)));
+                                let mut meets = |by: f64| stands_in(cutter.part_narrowed(part, by));
+                                if center {
+                                    f64::INFINITY
+                                } else if so_far > 0.0 && !meets(so_far) {
                                     so_far
                                 } else {
                                     aside(cell, radii.get(p).copied().unwrap_or(0.0), so_far, asked.is_some(), meets)

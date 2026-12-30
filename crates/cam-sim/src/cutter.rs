@@ -294,28 +294,34 @@ impl Cutter {
         Some(Cutter { tool: self.tool.clone(), pieces, bottom: BottomOnce::default(), flute_length: self.flute_length })
     }
 
-    /// Whether its `part` is made of cylinders and cones only, so that [`Cutter::reach_in`] says all
-    /// of how far in material comes.
+    /// Whether its `part` is made of cylinders and cones only, so that [`Cutter::part_narrowed`] can
+    /// make it less.
     pub(crate) fn straight_sided(&self, part: ToolPart) -> bool {
         self.pieces.iter().all(|(p, piece)| *p != part || matches!(piece, Piece::Frustum { .. }))
     }
 
     /// How far in from the side of its pieces `part` accepts the material `col` (heights) of a line
     /// comes that stands `away` from the axis of the tool upright at the height `tip`: the most the
-    /// pieces can be made less all round and still meet some of it; 0 where it meets none. Round
-    /// pieces are passed over ([`Cutter::straight_sided`]).
-    pub(crate) fn reach_in(&self, away: f64, tip: f64, col: &[(f64, f64)], part: impl Fn(ToolPart) -> bool) -> f64 {
+    /// pieces can be made less all round and still meet some of it; 0 where it meets none. Infinite
+    /// where the line stands within `center` of the axis at a height a piece has: a point is no wider
+    /// there than it is deep, so its own width would say it is hardly in.
+    pub(crate) fn reach_in(&self, away: f64, center: f64, tip: f64, col: &[(f64, f64)], part: impl Fn(ToolPart) -> bool) -> f64 {
         let mut most = 0.0_f64;
         for (_, piece) in self.pieces.iter().filter(|(p, _)| part(*p)) {
-            let Piece::Frustum { h0, h1, r0, r1 } = *piece else { continue };
-            if r0.max(r1) - away <= most {
+            let (h0, h1) = piece.h_range();
+            // Where it is widest: a round piece may be so between its ends.
+            let widest = if let Piece::Sphere { hc, .. } = *piece { hc.clamp(h0, h1) } else { h0 };
+            if piece.radius_at(widest).max(piece.radius_at(h1)) - away <= most {
                 continue;
             }
             for &(from, to) in col {
                 let (a, b) = ((from - tip).max(h0), (to - tip).min(h1));
                 // As the overlap counts it: a touch is none.
                 if b - a > 1e-9 {
-                    most = most.max(piece.radius_at(a).max(piece.radius_at(b)) - away);
+                    if away <= center {
+                        return f64::INFINITY;
+                    }
+                    most = most.max(piece.radius_at(a).max(piece.radius_at(b)).max(piece.radius_at(widest.clamp(a, b))) - away);
                 }
             }
         }
@@ -333,6 +339,19 @@ impl Cutter {
             }
         }
         (!pieces.is_empty()).then(|| Cutter { tool: self.tool.clone(), pieces, bottom: BottomOnce::default(), flute_length: self.flute_length })
+    }
+
+    /// The middle of its `part` alone, `radius` wide and as long as it was, where the part is not as
+    /// wide all along: [`Cutter::part_narrowed`] loses a point or a neck before its widest place.
+    /// `None` for a part as wide all along, which has no such place, and for a round piece.
+    pub(crate) fn part_center(&self, part: ToolPart, radius: f64) -> Option<Cutter> {
+        let (mut pieces, mut least, mut most) = (Vec::new(), f64::INFINITY, 0.0_f64);
+        for (_, piece) in self.pieces.iter().filter(|(p, _)| *p == part) {
+            let Piece::Frustum { h0, h1, r0, r1 } = *piece else { return None };
+            (least, most) = (least.min(r0).min(r1), most.max(r0).max(r1));
+            pieces.push((part, Piece::Frustum { h0, h1, r0: radius, r1: radius }));
+        }
+        (most > least).then(|| Cutter { tool: self.tool.clone(), pieces, bottom: BottomOnce::default(), flute_length: self.flute_length })
     }
 
     /// The machine's spindle `rings` alone, where they stand over `tool`: their face on the top of

@@ -18,6 +18,7 @@ use crate::cutter::{Cutter, Sweep, ToolPart};
 use crate::head::{BlockSweep, Head};
 use crate::motion::Span;
 use crate::obstacle::Obstacle;
+use crate::sim::least_radius;
 
 /// How many columns of two stocks are held against each other at a time on one core.
 const COMPARED: usize = 1 << 15;
@@ -868,8 +869,8 @@ fn overlap_in(
             if let Some(reach) = reach.as_deref_mut() {
                 // Only a column nearer the axis than the furthest in so far can be further in.
                 let (away, left) = ((x - tip.x).powi(2) + (y - tip.y).powi(2), band.radius - *reach);
-                if away < left * left {
-                    *reach = reach.max(cutter.reach_in(away.sqrt(), tip.z, col, part));
+                if left > 0.0 && away < left * left {
+                    *reach = reach.max(cutter.reach_in(away.sqrt(), least_radius(g.cell), tip.z, col, part));
                 }
             }
             if inner_clear && let Some(c) = inner {
