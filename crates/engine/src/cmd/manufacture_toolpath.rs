@@ -665,7 +665,7 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
 /// How far above a floor (mm) [`closed_in`] reads the walls round it.
 const CLOSED_IN_ABOVE: f64 = 1e-3;
 
-fn seg_reversed(s: &Seg2) -> Option<Seg2> {
+pub(super) fn seg_reversed(s: &Seg2) -> Option<Seg2> {
     match *s {
         Seg2::Line { a, b } => Some(Seg2::Line { a: b, b: a }),
         Seg2::Arc { center, radius, start, sweep } => Some(Seg2::Arc { center, radius, start: start + sweep, sweep: -sweep }),
@@ -4864,7 +4864,7 @@ fn strategy_of(op: &Operation) -> Option<&Strategy> {
 
 /// A level edge (a line or a circular arc) at right angles to the tool axis, as one segment in
 /// `frame`'s XY plane, for a trace. A free-form edge is refused by name.
-fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<Seg2, String> {
+pub(super) fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<Seg2, String> {
     let exact = true_shape::edge_exact(&b.body, index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
     use solidcraft_kernel::api::record::brep::Curve;
     let read = |n: usize| -> std::result::Result<Vec<[f64; 3]>, String> {
@@ -5218,6 +5218,7 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
         solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
     }
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    super::manufacture_trace::sketch_key(s, &op).hash(&mut h);
     // The heights links clear: the setup's part, fixture bodies and stock, and for stock left by
     // an earlier setup that setup's stock and zero, down its chain (Verify Vera on #365).
     super::manufacture_ceiling::hash_ceiling_inputs(&mfg.setups, setup, &mut h);
@@ -6436,6 +6437,7 @@ fn make_and_keep(
     // Made just now (not kept from before): what the heights and the stock read go with it.
     let raw = if bodies_read.is_none() {
         used.extend(super::manufacture_heights::bodies_read(op));
+        used.extend(super::manufacture_boundary::bodies_read(op));
         used.extend(setup.stock.bodies());
         let gone = bodies_gone(st, setup, op, &raw);
         if unresolved.is_empty() && gone.is_empty() {

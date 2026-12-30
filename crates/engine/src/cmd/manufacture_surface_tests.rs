@@ -1376,3 +1376,144 @@ fn a_3d_adaptive_stays_out_of_a_loop_inside_its_boundary() {
     }
     assert!(lengths[0] > 0 && lengths[1..] == [0, 0], "{lengths:?}");
 }
+
+/// A 3D toolpath held in the box round a picked body cuts inside it, each side moved by its own
+/// offset, follows that body when it moves or goes, and cuts nothing where nothing is left of the box.
+#[test]
+fn a_box_round_a_picked_body_holds_the_tool_and_follows_the_body() {
+    let (mut s, setup) = boss();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 8, "height": 2, "corner": [4, 6, 60], "operation": "new", "body_name": "Mark"}));
+    let held = |mut kind: Value, offsets: [f64; 4]| {
+        kind["boundary"] = json!({"boundary": "box", "around": {"what": "bodies", "bodies": ["Mark"]}, "offsets": offsets});
+        kind
+    };
+    for kind in [steep_shallow(), adaptive(json!([]))] {
+        let op = add_op(&mut s, &setup, held(kind.clone(), [1.0, 2.0, 3.0, 4.0]));
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let cuts = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }));
+        let b =
+            cuts.fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, m| [b[0].min(m.to[0]), b[1].max(m.to[0]), b[2].min(m.to[1]), b[3].max(m.to[1])]);
+        assert!(b[0] > 2.99 && b[1] < 16.01 && b[2] > 2.99 && b[3] < 18.01, "outside its box: {b:?}");
+        assert!(b[1] - b[0] > 10.0 && b[3] - b[2] > 10.0, "only part of its box: {b:?}");
+        let gone = add_op(&mut s, &setup, held(kind, [0.0, 0.0, -4.0, -4.0]));
+        assert!(made(&s, &gone).unwrap_err().contains("nothing is left"));
+    }
+    let op = s.doc.manufacture.setups[0].operations[0].id.clone();
+    let on_screen = |s: &crate::Session| crate::cmd::manufacture_toolpath::shown_toolpaths(s).iter().any(|t| t.operation == op);
+    let generated = |s: &mut crate::Session| run(s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["findings"].to_string();
+    generated(&mut s);
+    assert!(on_screen(&s));
+    run(&mut s, "body.rename", json!({"body": "Mark", "name": "Stop"}));
+    let kind = serde_json::to_string(&s.doc.manufacture.setups[0].operations[0].kind).unwrap();
+    assert!(kind.contains("Stop") && !kind.contains("Mark"), "{kind}");
+    generated(&mut s);
+    run(&mut s, "solid.remove", json!({"bodies": ["Stop"]}));
+    assert!(!on_screen(&s), "still current without the body its box goes round");
+    assert!(generated(&mut s).contains("Stop"));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(!on_screen(&s), "still said to be not made with the body back");
+}
+
+/// A 3D toolpath held in a sketch cuts inside it and beside its island, and is out of date when the
+/// sketch changes; an open one cuts nothing and says so.
+#[test]
+fn a_sketched_boundary_holds_the_tool_and_follows_the_sketch() {
+    let (mut s, setup) = boss();
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Held"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [20, 20], "radius": 15}));
+    run(&mut s, "sketch.circle.center", json!({"center": [20, 20], "radius": 5}));
+    run(&mut s, "sketch.finish", json!({}));
+    let sketch = s.world_state().unwrap().sketches.last().unwrap().feature;
+    let mut kind = steep_shallow();
+    kind["boundary"] = json!({"boundary": "sketch", "sketch_curves": [{"sketch": sketch, "curves": []}], "offset": 1.0});
+    let op = add_op(&mut s, &setup, kind);
+    let cut = |s: &crate::Session| {
+        let (t, _) = made(s, &op).unwrap().expect("a 3D strategy");
+        let away = |m: &Move| cad_geom::det::hypot(m.to[0] - 20.0, m.to[1] - 20.0);
+        let far = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(away);
+        far.fold([f64::MAX, f64::MIN], |a, d| [a[0].min(d), a[1].max(d)])
+    };
+    let [near, far] = cut(&s);
+    assert!(near > 3.99 && far < 16.01 && far > 14.0, "{near} to {far}");
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let current = |s: &crate::Session| crate::cmd::manufacture_toolpath::shown_toolpaths(s).iter().any(|t| t.operation == op);
+    assert!(current(&s));
+    run(&mut s, "sketch.edit", json!({"sketch": "Held"}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [3, 0]]}));
+    run(&mut s, "sketch.finish", json!({}));
+    assert!(!current(&s), "still current with its sketch changed");
+    assert!(made(&s, &op).unwrap_err().contains("doesn't close"));
+}
+
+/// The outline of a picked face holds the tool as the part's own outline does: its center goes past the
+/// face by the tool's reach and no further.
+#[test]
+fn an_outline_of_picked_faces_holds_the_tool_beside_them() {
+    let (mut s, setup) = boss();
+    let top = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let level = |i: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9);
+        let names = solidcraft_doc::naming::face_names(b);
+        (0..names.len()).filter(level).map(|i| format_geometry_ref("Part", &names[i])).collect::<Vec<_>>()
+    };
+    assert_eq!(top.len(), 1);
+    for (kind, past) in [(steep_shallow(), 0.5), (adaptive(json!([])), 1.0)] {
+        let mut kind = kind;
+        kind["boundary"] = json!({"boundary": "faces", "faces": top});
+        let op = add_op(&mut s, &setup, kind);
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let reach = past * end_mill()["diameter"].as_f64().unwrap() + 1.0;
+        let cuts: Vec<_> = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+        let on = |k: usize| cuts.iter().fold([f64::MAX, f64::MIN], |b, m| [b[0].min(m.to[k]), b[1].max(m.to[k])]);
+        for [lo, hi] in [on(0), on(1)] {
+            assert!(lo > 15.0 - reach && hi < 25.0 + reach && hi - lo > 9.0, "{lo} to {hi}, reach {reach}");
+        }
+    }
+}
+
+/// A finish beside stock taller than its stick-out, held against the stock check: read for the
+/// cutter alone the way down stays a rapid and takes the holder through the stock; read for the
+/// whole tool it is fed there, and the check still says that the holder rubs.
+#[test]
+fn a_finishs_rapid_down_beside_tall_stock_never_takes_the_holder_through_it() {
+    use solidcraft_cam_sim::{EventKind, ToolPart};
+    use solidcraft_doc::manufacture::model::{Coolant, Tool, ToolKind};
+    let (s, setup_id) = boss();
+    let setup = s.doc.manufacture.setup(&setup_id).unwrap();
+    let mut tool: Tool = serde_json::from_value(end_mill()).unwrap();
+    tool.kind = ToolKind::BallEndMill;
+    (tool.diameter, tool.shaft_diameter, tool.corner_radius) = (6.0, 6.0, 3.0);
+    (tool.flute_length, tool.shoulder_length, tool.body_length) = (10.0, 10.0, 10.0);
+    let nose = json!({"height": 50.0, "lower_diameter": 28.0, "upper_diameter": 28.0});
+    tool.holder = Some(serde_json::from_value(json!({"description": "Holder", "product_id": null, "segments": [nose]})).unwrap());
+    let parts: Vec<(f64, f64)> = Stack::of(&tool, 0.0).unwrap().pieces.iter().map(|p| (p.lift, p.radius)).collect();
+    let blank = || solidcraft_cam_sim::DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 40.0, 20.0], 0.25).unwrap();
+    let rapid = |to| Move::rapid(to);
+    // The wall is at X 0, the tool a millimeter off it, its tip at 2: the holder is 8 under the top.
+    let hits = |parts: &[(f64, f64)]| {
+        let stock = InProcessStock { dexels: blank(), frame: solidcraft_math::Rigid3::IDENTITY };
+        let left = StockLeft::new(&stock, setup, None).unwrap();
+        let line = Move::linear([-4.0, 30.0, 2.0], 1000.0, MoveRole::Cut);
+        let mut moves = vec![rapid([-4.0, 10.0, 60.0]), rapid([-4.0, 10.0, 2.0]), line, rapid([-4.0, 30.0, 60.0])];
+        let feed_tool = FeedTool { parts, part_clear: &|_, _| true };
+        finish_feed::feed_into_stock(&mut moves, &left, &feed_tool, PLUNGE_FROM, 0.0, 300.0, solidcraft_cam_toolpath::Stop::NEVER).unwrap();
+        let toolpath = Toolpath {
+            operation: "finish".into(),
+            tool: "T1".into(),
+            spindle_rpm: 10000.0,
+            coolant: Coolant::Flood,
+            work_plane: None,
+            moves,
+            findings: Vec::new(),
+            control_profile: None,
+        };
+        let report = solidcraft_cam_sim::simulate(&toolpath, &tool, &mut blank(), &solidcraft_cam_sim::SimOptions::default()).unwrap();
+        let count = |kind: EventKind| report.events.iter().filter(|e| e.kind == kind).count();
+        (count(EventKind::RapidIntoStock { part: ToolPart::Holder }), count(EventKind::StockCollision { part: ToolPart::Holder }))
+    };
+    let (rapids, _) = hits(&parts[..1]);
+    assert!(rapids > 0, "the holder goes through the stock at a rapid, or this shows nothing");
+    let (rapids, rubs) = hits(&parts);
+    assert!(rapids == 0 && rubs > 0, "{rapids} rapids and {rubs} feeds through the stock");
+}

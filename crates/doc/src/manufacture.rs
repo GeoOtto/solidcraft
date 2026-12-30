@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    Boundary3d, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock,
+    Boundary3d, BoundaryAround, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock,
     StockRule, Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
@@ -66,7 +66,8 @@ fn model_version() -> u32 {
     solidcraft_cam_model::MODEL_VERSION
 }
 
-/// The keys a design body's bare name is saved under in a setup. (`bodies` is a fixture model's own.)
+/// The keys a design body's bare name is saved under in a setup. (`bodies` is a fixture model's own,
+/// but for the ones an operation's boundary goes round.)
 const BODY_KEYS: [&str; 4] = ["part_bodies", "fixture_bodies", "body", "also"];
 
 /// Puts the new names of `renames` in `saved`, a part of a saved setup kept under `key`: a body's bare
@@ -96,7 +97,7 @@ fn follow_bodies(saved: &mut serde_json::Value, key: &str, renames: &std::collec
             fields
                 .iter_mut()
                 .filter(|(k, _)| k.as_str() != "workholding" && !(on_library && k.as_str() == "body"))
-                .fold(false, |any, (k, v)| follow_bodies(v, k, renames) | any)
+                .fold(false, |any, (k, v)| follow_bodies(v, if key == "around" && k == "bodies" { "part_bodies" } else { k }, renames) | any)
         }
         _ => false,
     }
@@ -1153,6 +1154,41 @@ fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Bounda
             }
             Ok(())
         }
+        Boundary3d::Box { around, offsets } => {
+            for d in offsets {
+                length("boundary offset", *d)?;
+            }
+            check_around(around)
+        }
+        Boundary3d::Circle { around, offset } => {
+            length("boundary offset", *offset)?;
+            check_around(around)
+        }
+        Boundary3d::Chain { edges, offset } => {
+            length("boundary offset", *offset)?;
+            if edges.is_empty() {
+                return Err("a `chain` boundary must name at least one edge".into());
+            }
+            refs("boundary.edges", edges)
+        }
+        Boundary3d::Sketch { sketch_curves, offset } => {
+            length("boundary offset", *offset)?;
+            if sketch_curves.is_empty() || sketch_curves.len() > 10_000 {
+                return Err("a `sketch` boundary must name a sketch, and at most 10000".into());
+            }
+            sketch_curves.iter().try_for_each(|s| refs("boundary.sketch_curves.curves", &s.curves))
+        }
+    }
+}
+
+/// What a box or a circle goes round is named.
+fn check_around(around: &BoundaryAround) -> Result<(), String> {
+    match around {
+        BoundaryAround::Part => Ok(()),
+        BoundaryAround::Faces { faces } if faces.is_empty() => Err("a boundary round faces must name at least one".into()),
+        BoundaryAround::Faces { faces } => refs("boundary.around.faces", faces),
+        BoundaryAround::Bodies { bodies } if bodies.is_empty() => Err("a boundary round bodies must name at least one".into()),
+        BoundaryAround::Bodies { bodies } => refs("boundary.around.bodies", bodies),
     }
 }
 
@@ -1706,7 +1742,7 @@ mod tests {
             "name": "A",
             "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
             "wcs": [zero("fixture"), {"on": "part", "body": "A"}],
-            "operations": [{"faces": ["A::F1:top", "F2:side", "B::A|B"]}],
+            "operations": [{"faces": ["A::F1:top", "F2:side", "B::A|B"], "boundary": {"around": {"what": "bodies", "bodies": ["A"]}}}],
         });
         let renames = std::collections::HashMap::from([("A", "B"), ("B", "A")]);
         assert!(follow_bodies(&mut saved, "", &renames));
@@ -1719,7 +1755,7 @@ mod tests {
                 "name": "A",
                 "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
                 "wcs": [zero("fixture"), {"on": "part", "body": "B"}],
-                "operations": [{"faces": ["B::F1:top", "F2:side", "A::A|B"]}],
+                "operations": [{"faces": ["B::F1:top", "F2:side", "A::A|B"], "boundary": {"around": {"what": "bodies", "bodies": ["B"]}}}],
             })
         );
         assert!(!follow_bodies(&mut saved, "", &std::collections::HashMap::from([("D", "E")])));

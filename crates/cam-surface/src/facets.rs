@@ -596,6 +596,11 @@ impl Facets {
         self.tris.is_empty()
     }
 
+    /// Every facet's corners, each on a face of the body.
+    pub fn corners(&self) -> impl Iterator<Item = P3> + '_ {
+        self.tris.iter().flat_map(|t| t.p)
+    }
+
     /// The box round every facet, grown by the bound (the true faces lie in it).
     pub fn bounds(&self) -> Option<Box3> {
         let e = self.bound;

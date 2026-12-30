@@ -744,6 +744,8 @@ pub struct OperationForm {
     pub boundary: usize,
     pub boundary_faces: Vec<String>,
     pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
+    /// The box, circle, chain or sketch a saved toolpath is held in (choice 3), kept as saved.
+    pub boundary_picks: Option<Boundary3d>,
     pub groups: Vec<GroupForm>,
     /// Probing: the type (index into [`PROBE_KINDS`]), the overtravel and clearance (lengths)
     /// and the feed (per minute, as the other feeds).
@@ -1212,6 +1214,7 @@ impl OperationForm {
             boundary: 0,
             boundary_faces: Vec::new(),
             boundary_region: None,
+            boundary_picks: None,
             groups: Vec::new(),
             probe_kind: if strategy == StrategyChoice::ProbeGeometry { SIZE_KIND } else { 0 },
             probe_kind_picked: None,
@@ -1677,7 +1680,9 @@ impl OperationForm {
             Boundary3d::Faces { faces } => (1, faces.clone(), None),
             Boundary3d::Part => (2, Vec::new(), None),
             Boundary3d::Region { loops } => (3, Vec::new(), Some(loops.clone())),
+            Boundary3d::Box { .. } | Boundary3d::Circle { .. } | Boundary3d::Chain { .. } | Boundary3d::Sketch { .. } => (3, Vec::new(), None),
         };
+        self.boundary_picks = (self.boundary == 3 && self.boundary_region.is_none()).then(|| boundary.clone());
         self.groups = surfaces
             .iter()
             .map(|g| {
@@ -2861,6 +2866,7 @@ impl OperationForm {
             (1, _) => Boundary3d::Faces { faces: self.boundary_faces.clone() },
             (2, _) => Boundary3d::Part,
             (3, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
+            (3, None) => self.boundary_picks.clone().unwrap_or_default(),
             _ => Boundary3d::Stock,
         };
         let mut surfaces = Vec::new();
@@ -7171,6 +7177,14 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> 
     let mut boundaries = vec![tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces"), tr!("ui.cam_op_boundary_part")];
     if form.boundary_region.is_some() {
         boundaries.push(tr!("ui.cam_op_boundary_region"));
+    }
+    if let Some(picks) = &form.boundary_picks {
+        boundaries.push(match picks {
+            Boundary3d::Circle { .. } => tr!("ui.circle"),
+            Boundary3d::Chain { .. } => tr!("ui.chain"),
+            Boundary3d::Sketch { .. } => tr!("ui.sketch"),
+            _ => tr!("Bounding box"),
+        });
     }
     let before = form.boundary;
     tip(ui, tr!("ui.cam_op_tip_boundary"), |ui| {
