@@ -11,7 +11,7 @@ use solidcraft_doc::{Document, ModelState};
 
 use super::manufacture::{manufacture, part_bounds, part_bounds_in};
 use super::manufacture_same_part::same_part;
-use super::manufacture_zero::{ZeroCheck, check_setup};
+use super::manufacture_zero::{ZeroCheck, check_setup_in_window};
 use crate::params::bad;
 use crate::{Result, Session};
 
@@ -194,9 +194,10 @@ pub(crate) fn stock_finding(s: &Session, setup: &Setup) -> Option<SetupFinding> 
 
 /// What the Manufacture tree says under `setup`: its stock against its part ([`stock_finding`]) and
 /// its zero against what it was picked from. `None` while the design is not wholly built, when
-/// neither can be told.
-pub fn standing(s: &Session, setup: &Setup) -> Option<(Option<SetupFinding>, ZeroCheck)> {
-    whole(s).then(|| (stock_finding(s, setup), check_setup(s, setup)))
+/// neither can be told; the zero alone is `None` while the model of a fixture it is on is read
+/// beside the window.
+pub fn standing(s: &Session, setup: &Setup) -> Option<(Option<SetupFinding>, Option<ZeroCheck>)> {
+    whole(s).then(|| (stock_finding(s, setup), check_setup_in_window(s, setup)))
 }
 
 /// Whether two stocks of the same kind have the same sizes in the same place, to [`SAME`].

@@ -263,7 +263,7 @@ fn zero_waits_for_a_click(root: &Path) -> Harness {
 
 /// George, 2026-12-24: zero wouldn't go on the vise's bed, and nothing said why. A click
 /// on the bed sets Z there whichever axes are ticked, one on a jaw takes the jaws' top, and one on
-/// the vise's front says what can be used.
+/// the vise's front puts Y there (George, 2026-12-29: "allow selecting fixture components").
 #[test]
 fn a_click_on_the_vises_bed_sets_zs_zero() {
     use crate::manufacture_setup::{AxisFrom, Origin, datum_pick};
@@ -308,12 +308,13 @@ fn a_click_on_the_vises_bed_sets_zs_zero() {
     let (on_jaw, _) = form(&h);
     let Origin::Axes(rows) = &on_jaw.origin else { panic!("{:?}", on_jaw.origin) };
     assert_eq!(rows[2], AxisFrom::Spot(Some(datum_pick(&vise.fixture, "vise:jaw_top"))), "{rows:?} {:?}", on_jaw.missed);
-    // The vise's front, under the bed: none of its places.
+    // The vise's front, under the bed: none of its places, so Y goes on that face itself.
     look(&mut h, "front");
     h.step(&json!({"click": {"world": [middle[0], middle[1], bed_z - 25.0]}})).unwrap();
     h.frames(3);
     let (after, _) = form(&h);
-    assert_eq!(after.origin, on_jaw.origin, "nothing moved");
-    assert!(after.missed.is_some_and(|w| w.contains("Test vise")), "said why");
+    let (Origin::Axes(was), Origin::Axes(rows)) = (&on_jaw.origin, &after.origin) else { panic!("{:?}", after.origin) };
+    assert_eq!((&rows[0], &rows[2], &after.missed), (&was[0], &was[2], &None), "only Y moved");
+    assert!(matches!(&rows[1], AxisFrom::Spot(Some(p)) if p["on"] == "fixture" && p["fixture"] == vise.fixture.as_str()), "{rows:?}");
     let _ = std::fs::remove_dir_all(&root);
 }

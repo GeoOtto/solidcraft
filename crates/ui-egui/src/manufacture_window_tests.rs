@@ -1663,7 +1663,7 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
 
 /// One clearance to fixtures for the whole setup, so a job in low jaws has it typed once.
 #[test]
-fn a_setup_has_one_clearance_to_fixtures_for_all_its_toolpaths() {
+fn a_setup_has_its_clearance_to_fixtures_beside_and_over_them() {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("document.units", json!({"units": "in"})).unwrap();
@@ -1675,24 +1675,48 @@ fn a_setup_has_one_clearance_to_fixtures_for_all_its_toolpaths() {
     };
     let sent = |h: &Harness, f: &SetupForm| setup_params(&h.app.session.doc, f).map(|p| p.get("fixture_avoid").cloned());
     let mut f = open(&mut h);
-    assert_eq!(f.workholding.clearance, "0.1 in", "never blank");
+    assert_eq!(f.workholding.clearance, ["0.1 in", "0.1 in"], "never blank");
     assert_eq!(sent(&h, &f), Ok(None), "left alone, it says nothing");
-    f.workholding.clearance = ".003".into();
+    f.workholding.clearance = [".003".into(), ".25".into()];
     let set = sent(&h, &f).unwrap().unwrap();
-    assert!(["radial", "axial"].iter().all(|k| (set["set"][k].as_f64().unwrap() - 0.0762).abs() < 1e-9), "{set}");
+    let near = |k: &str, mm: f64| (set["set"][k].as_f64().unwrap() - mm).abs() < 1e-9;
+    assert!(near("radial", 0.0762) && near("axial", 6.35), "the wall's beside, the floor's over: {set}");
     h.app.run("cam.setup.update", json!({"setup": id, "fixture_avoid": set})).unwrap();
     let mut f = open(&mut h);
-    assert_eq!(f.workholding.clearance, "0.003 in");
+    assert_eq!(f.workholding.clearance, ["0.003 in", "0.25 in"]);
     assert_eq!(sent(&h, &f), Ok(None), "opened and saved as it is");
-    f.workholding.clearance = "0".into();
+    f.workholding.clearance[1] = "0".into();
     assert_eq!(sent(&h, &f).unwrap().unwrap()["set"]["axial"], 0.0, "none at all is fine");
-    f.workholding.clearance = " ".into();
+    f.workholding.clearance = [" ".into(), String::new()];
     assert_eq!(sent(&h, &f), Ok(Some(json!({"set": null}))), "emptied, it is the shop's own again");
-    f.workholding.clearance = ".1".into();
+    f.workholding.clearance = [".1".into(), String::new()];
     let set = sent(&h, &f).unwrap().unwrap();
     assert!((set["set"]["radial"].as_f64().unwrap() - 2.54).abs() < 1e-9, "typed, the shop's distance is the setup's own: {set}");
-    f.workholding.clearance = "-.01".into();
+    f.workholding.clearance = [".1".into(), "-.01".into()];
     assert!(sent(&h, &f).unwrap_err().contains("Clearance to fixtures"));
+}
+
+/// George, 2026-12-29: "When the manufacturing panel is blank initially, provide a "Create New
+/// Setup" button. Similarly, when a setup is empty, provide a "Create New Toolpath" button."
+#[test]
+fn an_empty_panel_starts_a_setup_and_an_empty_setup_a_toolpath() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    open(&mut h.app);
+    h.frames(4);
+    h.step(&json!({"click": {"handle": "cam:create-setup"}})).unwrap();
+    h.frames(4);
+    assert!(matches!(h.app.manufacture.as_ref().unwrap().form, Some(Form::Setup(_))), "the new setup's form");
+    assert!(crate::scenario::rect_of("cam:create-setup").is_none(), "gone while the form is open");
+    h.app.manufacture.as_mut().unwrap().form = None;
+    let id = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    h.frames(4);
+    h.step(&json!({"click": {"handle": format!("cam:create-toolpath:{id}")}})).unwrap();
+    h.frames(4);
+    let w = h.app.manufacture.as_ref().unwrap();
+    assert!(matches!(&w.form, Some(Form::Operation(f)) if f.setup == id), "a new toolpath in it");
 }
 
 /// The shop's starting values are read beside the window while the workspace is up, so a form that

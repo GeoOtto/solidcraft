@@ -67,3 +67,39 @@ fn a_changed_model_file_is_found_beside_the_window() {
     assert!(files.reading.is_some() && begin_read(&app.session).is_some(), "still waiting for the one");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A saved job opened with the shop's folder gone: the window reads no file to say how its zero on a
+/// vise's face stands (Verify Vera, 2026-12-29). It says nothing of it until the read beside it has
+/// answered, then why, and that line stays while the next change to the design is looked at.
+#[test]
+fn a_zero_on_a_vise_out_of_reach_is_said_only_once_the_read_beside_the_window_answers() {
+    crate::i18n::install();
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-zero-beside-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let def = crate::manufacture_fixture_view::tests::library_with_a_vise(&root);
+    let mut s = solidcraft_engine::Session::default();
+    s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    s.execute("cam.setup.create", &json!({"workholding": [{"def": def, "config": {}}]})).unwrap();
+    let fixture = s.doc.manufacture.setups[0].workholding[0].use_id().to_string();
+    let face = json!([{"on": "fixture", "fixture": fixture, "body": "Fixed", "geometry": {"kind": "face", "name": "f1"}}]);
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].zero_from = Some(serde_json::from_value(face).unwrap());
+    s.cam_fixture_folder = Some(root.join("away").to_string_lossy().into_owned());
+    s.cam_fixture_files_beside = true;
+    let mut app = SolveApp::new(s, crate::Services::default());
+    let ctx = egui::Context::default();
+    let said = |app: &SolveApp| crate::manufacture_window::setup_warnings(app, &ctx)[0].clone();
+    assert!(said(&app).is_empty(), "nothing yet: {:?}", said(&app));
+    let (mut files, mut told) = (FixtureFiles::default(), Vec::new());
+    for _ in 0..2000 {
+        files.tick(&mut app, &ctx);
+        told = said(&app);
+        if !told.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(told.len() == 1 && format!("{told:?}").contains("missing"), "{told:?}");
+    app.session.execute("solid.box", &json!({"length": 5, "width": 5, "height": 5, "body_name": "Other"})).unwrap();
+    assert_eq!(said(&app), told, "it stays");
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -15,8 +15,9 @@ use solidcraft_engine::doc::manufacture::model::ToolKind;
 use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_page as page;
-use crate::manufacture_setup::PickFor;
 use crate::manufacture_rows as rows;
+use crate::manufacture_setup::PickFor;
+use crate::manufacture_setup_order::SetupPart;
 use crate::ui_kit;
 
 /// What is picked in the program tree.
@@ -72,8 +73,11 @@ pub struct SetupForm {
     /// read, and its reading (`None` when the parameters make no setup).
     pub zero_read: Option<(Value, Vec<Value>, Option<solidcraft_engine::cmd::manufacture_zero::ZeroRead>)>,
     /// Whether the edited setup's zero still holds on its picks, by the design it was checked on
-    /// (session, revision, setup): checked again only when one of them changes, never each frame.
-    pub zero_moved: Option<((u64, u64, String), Option<String>)>,
+    /// (session, revision, models read, setup): checked again only when one of them changes, never each frame.
+    pub zero_moved: Option<((u64, u64, u64, String), Option<String>)>,
+    /// What was known of the fixtures' models read beside the window when the zero picks were last
+    /// read: they are read again when more is.
+    pub(crate) models_beside: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -231,6 +235,13 @@ pub fn start(app: &mut SolveApp, id: &str) {
     in_shop_unit(app, |app| start_in_unit(app, id))
 }
 
+/// A new setup's form with the shop's starting values in it.
+fn started_setup_form(app: &mut SolveApp, program: &Value) -> SetupForm {
+    let shop = setup_defaults(app);
+    let op_number = new_op_number(app, shop.as_ref());
+    SetupForm { op_number, ..new_setup_form(app, program).seeded(&app.session.doc, shop) }
+}
+
 fn start_in_unit(app: &mut SolveApp, id: &str) {
     // Program shows and hides the setups and operations panel, as the Browser's button does: with
     // the panel already open it used to do nothing (George, 2026-12-07).
@@ -242,9 +253,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
     match id {
         "cam.setup.create" | "cam.setup.from_template" => {
             let p = program(app);
-            let shop = setup_defaults(app);
-            let op_number = new_op_number(app, shop.as_ref());
-            let mut form = SetupForm { op_number, ..new_setup_form(app, &p).seeded(&app.session.doc, shop) };
+            let mut form = started_setup_form(app, &p);
             if id == "cam.setup.from_template" {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
             }
@@ -732,6 +741,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
         preview: None,
         zero_read: None,
         zero_moved: None,
+        models_beside: 0,
         place,
         stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
         workholding: crate::manufacture_workholding::new_fields(),
@@ -887,6 +897,7 @@ pub(crate) fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> Set
         preview: None,
         zero_read: None,
         zero_moved: None,
+        models_beside: 0,
     }
 }
 
@@ -1864,6 +1875,7 @@ pub(crate) fn drop_slot(rows: &[DropRow], y: f32) -> Option<(usize, usize, f32)>
 /// What a row's menu or double-click asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RowAction {
+    NewSetup,
     EditSetup(String),
     NewOperation(String),
     EditOperation(String),
@@ -2075,6 +2087,10 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
                 w.open_form(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
             }
         }
+        RowAction::NewSetup => {
+            let form = started_setup_form(app, program);
+            w.open_form(Form::Setup(Box::new(form)));
+        }
         RowAction::NewOperation(setup) => {
             w.pick = Some(Pick::Setup(setup.clone()));
             let shop = shop_defaults(app);
@@ -2143,41 +2159,50 @@ fn sizes_shown(app: &SolveApp, mm: impl Iterator<Item = f64>) -> String {
     mm.map(|v| crate::length_input::shown(&app.session.doc, v)).collect::<Vec<_>>().join(" x ")
 }
 
-/// The lines of [`setup_warnings`], and the design (its session and revision) they were worked out for.
-type SetupWarnings = ((u64, u64), std::sync::Arc<Vec<Vec<crate::manufacture_warnings::Line>>>);
+/// The lines of [`setup_warnings`], and what they were worked out for: the design (its session and
+/// revision) and the fixtures' models read beside the window by then.
+#[derive(Clone)]
+struct SetupWarnings {
+    of: (u64, u64, u64),
+    lines: std::sync::Arc<Vec<Vec<crate::manufacture_warnings::Line>>>,
+    /// The line of each setup's zero, by its id: it stands while the zero can't be told yet.
+    zeros: std::collections::BTreeMap<String, Option<crate::manufacture_warnings::Line>>,
+}
 
 /// What there is to say of each setup's zero, stock and saved heights, in the program's order: a
 /// mark on the setup's row that opens the list (Verify Vera, 2026-12-23: a zero that is off its
 /// picks belongs on the setup in the tree, not only in its form; George, 2026-12-23: warnings in a
 /// list opened with a click). Worked out once per change to the design; while it is being dragged
-/// or sketched the last lines stay.
+/// or sketched the last lines stay. No file is read here: while the model of a fixture the zero is
+/// on is read beside the window, the last line of that zero stands.
 pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::Arc<Vec<Vec<crate::manufacture_warnings::Line>>> {
     use crate::manufacture_warnings::Line;
     use solidcraft_engine::cmd::manufacture_stock_follow::standing;
     use solidcraft_engine::cmd::manufacture_zero::ZeroCheck;
     use solidcraft_engine::doc::manufacture::model::SetupFinding;
     let id = egui::Id::unique("sc_cam_setup_warnings");
-    let now = (app.session.uid, app.session.work_revision());
-    let last = ctx.data(|d| d.get_temp::<SetupWarnings>(id)).filter(|(was, _)| was.0 == now.0);
-    if let Some((was, lines)) = &last
-        && *was == now
+    let now = (app.session.uid, app.session.work_revision(), solidcraft_engine::cmd::manufacture_fixture_solids::models_beside_changed());
+    let last = ctx.data(|d| d.get_temp::<SetupWarnings>(id)).filter(|last| last.of.0 == now.0);
+    if let Some(last) = &last
+        && last.of == now
     {
-        return lines.clone();
+        return last.lines.clone();
     }
     let shown = |mm: f64| crate::length_input::shown(&app.session.doc, mm);
     let mut all = Vec::new();
+    let mut zeros = std::collections::BTreeMap::new();
     for setup in &app.session.doc.manufacture.setups {
         let Some((stock, zero)) = standing(&app.session, setup) else {
-            return last.map(|(_, lines)| lines).unwrap_or_default();
+            return last.map(|last| last.lines).unwrap_or_default();
         };
-        let mut lines = Vec::new();
-        match zero {
-            ZeroCheck::Holds => {}
-            ZeroCheck::Moved { by } => {
-                lines.push(Line::words(&tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")), true))
-            }
-            ZeroCheck::Unresolved(why) => lines.push(Line::words(&tr!("ui.cam.zero_unread", why = &why), true)),
-        }
+        let zero = match zero {
+            Some(ZeroCheck::Holds) => None,
+            Some(ZeroCheck::Moved { by }) => Some(Line::words(&tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")), true)),
+            Some(ZeroCheck::Unresolved(why)) => Some(Line::words(&tr!("ui.cam.zero_unread", why = &why), true)),
+            None => last.as_ref().and_then(|last| last.zeros.get(&setup.id)).cloned().flatten(),
+        };
+        zeros.insert(setup.id.clone(), zero.clone());
+        let mut lines: Vec<Line> = zero.into_iter().collect();
         match stock {
             Some(SetupFinding::PartPastStock { by }) => lines.push(Line::words(&tr!("ui.cam.setup_part_past_stock", by = &shown(by)), true)),
             Some(SetupFinding::StockBehind { has, wants, why }) => {
@@ -2217,7 +2242,7 @@ pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::
         all.push(lines);
     }
     let all = std::sync::Arc::new(all);
-    ctx.data_mut(|d| d.insert_temp::<SetupWarnings>(id, (now, all.clone())));
+    ctx.data_mut(|d| d.insert_temp(id, SetupWarnings { of: now, lines: all.clone(), zeros }));
     all
 }
 
@@ -2283,6 +2308,14 @@ fn program_view(
     }
     let warned = setup_warnings(app, ui.ctx());
     let mut asked = None;
+    // With a form open there is one to finish first.
+    if setups.is_empty() && w.form.is_none() {
+        let new = ui_kit::icon_label_button(ui, tr!("ui.cam.create_setup"), "cam_setup", true, false);
+        crate::scenario::publish_target("cam:create-setup", new.rect);
+        if new.clicked() {
+            asked = Some(RowAction::NewSetup);
+        }
+    }
     let cutting = crate::manufacture_playback_view::cutting(ui.ctx());
     // A drag that picks started on one of this frame's rows, and the operations' rows it can cross.
     let mut sweep_from = false;
@@ -2548,6 +2581,16 @@ fn program_view(
                     ui_kit::text(ui, words, ui_kit::Text::Note(&format!("cam_waits_{oid}"))).on_hover_text(about);
                 });
             }
+        }
+        if ops.is_empty() && w.form.is_none() {
+            ui.horizontal(|ui| {
+                ui.add_space(under);
+                let new = ui_kit::icon_label_button(ui, tr!("ui.cam.create_toolpath"), "cam_tool_flat_end_mill", true, false);
+                crate::scenario::publish_target(&format!("cam:create-toolpath:{id}"), new.rect);
+                if new.clicked() {
+                    asked = Some(RowAction::NewOperation(id.clone()));
+                }
+            });
         }
         let programs = crate::manufacture_nc_program::show_rows(app, ui, &nc_rows, &id, w.nc.as_deref());
         if programs.picked.is_some() {
@@ -2969,7 +3012,7 @@ pub(crate) fn zero_click(app: &mut SolveApp, proj: &crate::viewport::Proj, click
     };
     if let Some(Form::Setup(f)) = app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
         match hit {
-            Ok(hit) => f.place.take_fixture(&hit.fixture, hit.pick.and_then(|p| serde_json::to_value(p).ok())),
+            Ok(hit) => f.place.take_fixture(&hit.fixture, hit.pick.and_then(|p| serde_json::to_value(p).ok()), &hit.axes),
             Err(why) => f.place.missed = Some(why),
         }
     }
@@ -2979,19 +3022,23 @@ pub(crate) fn zero_click(app: &mut SolveApp, proj: &crate::viewport::Proj, click
 /// For a setup being edited whose zero was made from picks: what happened when the picks no
 /// longer give the saved zero, in the shop's words; `None` while they hold.
 fn zero_moved_words(app: &SolveApp, f: &mut SetupForm) -> Option<String> {
-    use solidcraft_engine::cmd::manufacture_zero::{ZeroCheck, check_setup};
+    use solidcraft_engine::cmd::manufacture_zero::{ZeroCheck, check_setup_in_window};
     f.place.zero_was.as_ref()?;
     let id = f.editing.clone()?;
-    let key = (app.session.uid, app.session.work_revision(), id);
+    let beside = solidcraft_engine::cmd::manufacture_fixture_solids::models_beside_changed();
+    let key = (app.session.uid, app.session.work_revision(), beside, id);
     if let Some((was, words)) = &f.zero_moved
         && *was == key
     {
         return words.clone();
     }
-    let words = app.session.doc.manufacture.setup(&key.2).and_then(|setup| match check_setup(&app.session, setup) {
-        ZeroCheck::Holds => None,
-        ZeroCheck::Moved { by } => Some(tr!("ui.cam.zero_moved", by = &crate::length_input::shown(&app.session.doc, by)).to_string()),
-        ZeroCheck::Unresolved(why) => Some(tr!("ui.cam.zero_unread", why = &why).to_string()),
+    let last = f.zero_moved.take().filter(|(was, _)| was.0 == key.0 && was.3 == key.3).and_then(|(_, words)| words);
+    let words = app.session.doc.manufacture.setup(&key.3).and_then(|setup| match check_setup_in_window(&app.session, setup) {
+        // Its fixture's model is read beside the window.
+        None => last,
+        Some(ZeroCheck::Holds) => None,
+        Some(ZeroCheck::Moved { by }) => Some(tr!("ui.cam.zero_moved", by = &crate::length_input::shown(&app.session.doc, by)).to_string()),
+        Some(ZeroCheck::Unresolved(why)) => Some(tr!("ui.cam.zero_unread", why = &why).to_string()),
     });
     f.zero_moved = Some((key, words.clone()));
     words
@@ -3005,8 +3052,9 @@ fn params_without_picks(doc: &solidcraft_engine::doc::Document, probe: &SetupFor
     setup_params(doc, &bare).ok()
 }
 
-/// Asks the engine again what the form's zero picks give, when they or the setup changed.
-fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm) {
+/// Asks the engine again what the form's zero picks give, when they or the setup changed, or
+/// `again`. While a fixture's model is read beside the window, what the same picks gave stands.
+fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm, again: bool) {
     let Some(picks) = f.place.zero_picks(&app.session.doc) else {
         f.zero_read = None;
         return;
@@ -3018,12 +3066,14 @@ fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm) {
         f.zero_read = None;
         return;
     };
-    if f.zero_read.as_ref().is_some_and(|(was, had, _)| *was == bare && had == picks) {
+    if !again && f.zero_read.as_ref().is_some_and(|(was, had, _)| *was == bare && had == picks) {
         return;
     }
+    let last = f.zero_read.take().filter(|(_, had, _)| had == picks).and_then(|(_, _, read)| read);
     let read = serde_json::from_value::<Vec<solidcraft_engine::doc::manufacture::model::ZeroPick>>(Value::Array(picks.clone()))
         .ok()
-        .and_then(|typed| solidcraft_engine::cmd::manufacture_zero::read(&app.session, &bare, &typed).ok());
+        .and_then(|typed| solidcraft_engine::cmd::manufacture_zero::read_in_window(&app.session, &bare, &typed).ok())
+        .and_then(|read| read.or(last));
     f.zero_read = Some((bare, picks.clone(), read));
 }
 
@@ -3207,7 +3257,9 @@ fn refresh_left(app: &SolveApp, ctx: &egui::Context, f: &mut SetupForm) {
 
 /// Works the drawn setup out again when the form's parameters changed.
 pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manufacture_setup::Placement>) {
-    refresh_zero_read(app, f);
+    let beside = solidcraft_engine::cmd::manufacture_fixture_solids::models_beside_changed();
+    let again = std::mem::replace(&mut f.models_beside, beside) != beside;
+    refresh_zero_read(app, f, again);
     let mut probe = f.clone();
     if let Some(place) = shown {
         probe.place = place;
@@ -3240,7 +3292,7 @@ pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<c
     }
     // The setup runs in the work offset of the vise holding the stock (as the engine makes it).
     crate::manufacture_workholding::follow_offsets(&mut f.workholding, &mut f.offset);
-    if f.preview.as_ref().is_some_and(|(was, _)| *was == params) {
+    if !again && f.preview.as_ref().is_some_and(|(was, _)| *was == params) {
         return;
     }
     let preview = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &params);
@@ -3320,20 +3372,8 @@ pub(crate) fn orientation_summary(p: &crate::manufacture_setup::Placement) -> St
     }
 }
 
-/// The setup form. False when it closes (Cancel, or OK sent its command).
-fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mut Option<(&'static str, Value)>, error: &mut Option<String>) -> bool {
-    crate::manufacture_setup_figure::set_stock_color(ui.ctx(), crate::prefs::cam_stock_colour(&app.preferences));
-    load_machines(app, f);
-    setup_head(app, ui, f);
-    page::pair(ui, f, machine_row, |ui, f| {
-        ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, tr!("ui.cam.on_machine_hint"));
-    });
-    let size = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(stock_size);
-    for line in long_stock_lines(&app.session.doc, f, size) {
-        ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning);
-    }
-    // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset. Each
-    // part folds away once it is done (George 2026-12-07), and folded shows what it holds.
+/// The setup form's part and stock, and what follows from a change of either.
+fn stock_part(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, size: Option<[f64; 3]>, error: &mut Option<String>) {
     let stock_was = f.stock.stock_bodies().to_vec();
     let kind_was = f.stock.kind;
     // The casting stock is a copy of the part as ticked now.
@@ -3410,6 +3450,10 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     if !taken.is_empty() && f.place.part.iter().any(|p| !taken.contains(p)) {
         f.place.part.retain(|p| !taken.contains(p));
     }
+}
+
+/// The setup form's vises, risers and clamps, and how far toolpaths stay off them.
+fn fixture_part(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm) {
     // Not from an old drawing: parallels ticked now keep the height they get.
     let drawn = f.preview.as_ref().filter(|(was, _)| !was.is_null()).and_then(|(_, p)| p.as_ref());
     f.workholding.stock_height = drawn.and_then(stock_size).map(|s| s[2]).or_else(|| {
@@ -3422,25 +3466,28 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     f.workholding.on_sides = drawn.map(|p| crate::manufacture_workholding::on_sides(&p.jaws_above)).unwrap_or_default();
     refresh_left(app, ui.ctx(), f);
     crate::manufacture_workholding::follow_stock(&app.session.doc, &mut f.workholding);
-    let empty = crate::manufacture_workholding::nothing_holds(&f.workholding);
     let summary = fixture_summary(&f.workholding);
     crate::manufacture_on_machine::refresh(app, &mut f.workholding, f.machine.as_deref().filter(|m| !m.is_empty()));
-    let mut fixture = |ui: &mut egui::Ui| {
+    // It folds like the others, also with nothing in it (George, 2026-12-29): the line then says so.
+    let summary = if summary.is_empty() { tr!("ui.cam.fix_none_picked").to_string() } else { summary };
+    setup_part(ui, "cam_setup_fixture", tr!("ui.cam.fix_heading"), &summary, |ui| {
+        crate::manufacture_templates::show_usual(app, ui, f);
         crate::manufacture_workholding::show(app, ui, &mut f.workholding);
         crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
         crate::manufacture_workholding::show_clearance(ui, &app.session.doc, &mut f.workholding);
-    };
-    // With nothing in it there is no folding it away and forgetting it (George, 2026-12-23).
-    if empty {
-        page::section(ui, tr!("ui.cam.fix_heading"));
-        fixture(ui);
-    } else {
-        setup_part(ui, "cam_setup_fixture", tr!("ui.cam.fix_heading"), &summary, fixture);
-    }
+    });
+}
+
+/// The setup form's tool axis and X.
+fn orientation_part(ui: &mut egui::Ui, f: &mut SetupForm) {
     let summary = orientation_summary(&f.place);
     setup_part(ui, "cam_setup_orientation", tr!("ui.cam.section_orientation"), &summary, |ui| {
         crate::manufacture_setup::show_orientation(ui, &mut f.place)
     });
+}
+
+/// The setup form's zero and work offset. The placement a hovered direction or origin would make.
+fn origin_part(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, size: Option<[f64; 3]>) -> Option<crate::manufacture_setup::Placement> {
     let shown = hovered_placement(app, f);
     let st = app.session.world_state().ok();
     let words = crate::manufacture_setup::origin_words(shown.as_ref().unwrap_or(&f.place), st.as_deref());
@@ -3462,6 +3509,31 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     // Said whether or not the section is folded.
     if let Some(moved) = moved.filter(|_| matches!(f.place.origin, crate::manufacture_setup::Origin::AsSet)) {
         ui_kit::text(ui, &moved, ui_kit::Text::Error("cam_zero_moved"));
+    }
+    shown
+}
+
+/// The setup form. False when it closes (Cancel, or OK sent its command).
+fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mut Option<(&'static str, Value)>, error: &mut Option<String>) -> bool {
+    crate::manufacture_setup_figure::set_stock_color(ui.ctx(), crate::prefs::cam_stock_colour(&app.preferences));
+    load_machines(app, f);
+    setup_head(app, ui, f);
+    page::pair(ui, f, machine_row, |ui, f| {
+        ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, tr!("ui.cam.on_machine_hint"));
+    });
+    let size = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(stock_size);
+    for line in long_stock_lines(&app.session.doc, f, size) {
+        ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning);
+    }
+    // Each section folds away once it is done (George 2026-12-07), and folded shows what it holds.
+    let mut shown = None;
+    for part in crate::manufacture_setup_order::order(&app.preferences.cam_setup_order) {
+        match part {
+            SetupPart::Stock => stock_part(app, ui, f, size, error),
+            SetupPart::Orientation => orientation_part(ui, f),
+            SetupPart::Origin => shown = origin_part(app, ui, f, size),
+            SetupPart::Fixture => fixture_part(app, ui, f),
+        }
     }
     refresh_preview(app, f, shown);
     // Saved as one fixture from the setup as it now stands.

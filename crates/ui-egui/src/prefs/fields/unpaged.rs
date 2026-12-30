@@ -81,6 +81,9 @@ macro_rules! unpaged_preferences {
             /// (George, 2026-12-23: in the shop an operation is a step of the job). The words only;
             /// commands and saved files keep their names.
             cam_say_operation: bool = false;
+            /// The setup form's sections in this person's own order, by name (`manufacture_setup_order`);
+            /// empty: the usual order.
+            cam_setup_order: Vec<String> = Vec::new();
             /// The address of the shop's own system (ProShop), https and one host. Open Work Order goes
             /// there for a job that came without its own link; empty: only a job's own link opens.
             cam_shop_site: String = "https://millmold.adionsystems.com".to_string();

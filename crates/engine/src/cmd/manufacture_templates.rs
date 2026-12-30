@@ -413,10 +413,10 @@ fn innermost(mut pick: &ZeroPick) -> &ZeroPick {
     pick
 }
 
-/// Whether a zero pick means the same on another job: a fixture's named place, or a side of the
-/// stock's or the part's box.
+/// Whether a zero pick means the same on another job: a fixture's named place, a face or hole of a
+/// library fixture, or a side of the stock's or the part's box.
 fn any_job_has(pick: &ZeroPick) -> bool {
-    matches!(innermost(pick), ZeroPick::Datum { .. } | ZeroPick::Side { .. })
+    matches!(innermost(pick), ZeroPick::Datum { .. } | ZeroPick::Fixture { .. } | ZeroPick::Side { .. })
 }
 
 /// The zero a template keeps of `setup`: its picks when every one means the same on another job.
@@ -449,6 +449,8 @@ fn zero_place_gone(pick: &ZeroPick, uses: &[FixtureUse]) -> Option<String> {
     let (fixture, datum) = match innermost(pick) {
         ZeroPick::Datum { fixture, datum } => (fixture, datum),
         ZeroPick::Side { .. } => return None,
+        // Whether its model still has that face is read when the zero is.
+        ZeroPick::Fixture { fixture, .. } => return (!uses.iter().any(|u| u.use_id() == fixture)).then(|| format!("fixture {fixture:?}")),
         _ => return Some("a pick that is not a fixture's named place or a side".into()),
     };
     let Some(u) = uses.iter().find(|u| u.use_id() == fixture) else {

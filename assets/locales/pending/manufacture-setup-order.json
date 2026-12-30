@@ -1,0 +1,90 @@
+{
+  "en": {
+    "operation_word.ui.cam.create_toolpath": "Create New Operation",
+    "prefs.manufacture.setup_order": "New Setup, top to bottom",
+    "prefs.manufacture.setup_order_help": "The order of the sections in New Setup and Edit Setup.",
+    "prefs.manufacture.setup_order_up": "Move up",
+    "ui.cam.create_setup": "Create New Setup",
+    "ui.cam.create_toolpath": "Create New Toolpath",
+    "ui.cam.fix_clear_row": "Clear",
+    "ui.cam.fix_none_picked": "None picked",
+    "ui.cam.fix_usual_tip": "What usually stands on this machine, with its riser and its zero. Save one with Save as Template on a setup's right-click menu."
+  },
+  "ar": {
+    "operation_word.ui.cam.create_toolpath": "إنشاء عملية جديدة",
+    "prefs.manufacture.setup_order": "إعداد جديد، من الأعلى إلى الأسفل",
+    "prefs.manufacture.setup_order_help": "ترتيب الأقسام عند إنشاء إعداد أو تحريره.",
+    "prefs.manufacture.setup_order_up": "نقل إلى أعلى",
+    "ui.cam.create_setup": "إنشاء إعداد جديد",
+    "ui.cam.create_toolpath": "إنشاء مسار أداة جديد",
+    "ui.cam.fix_clear_row": "خلوص",
+    "ui.cam.fix_none_picked": "لم يُحدَّد شيء",
+    "ui.cam.fix_usual_tip": "ما يُثبَّت عادةً على هذه الآلة، مع قاعدة الرفع ونقطة الصفر. احفظ واحدًا بالأمر «حفظ كقالب» في قائمة النقر الأيمن للإعداد."
+  },
+  "de": {
+    "operation_word.ui.cam.create_toolpath": "Neue Operation erstellen",
+    "prefs.manufacture.setup_order": "Neue Aufspannung, von oben nach unten",
+    "prefs.manufacture.setup_order_help": "Die Reihenfolge der Abschnitte beim Anlegen und Bearbeiten einer Aufspannung.",
+    "prefs.manufacture.setup_order_up": "Nach oben",
+    "ui.cam.create_setup": "Neue Aufspannung erstellen",
+    "ui.cam.create_toolpath": "Neuen Werkzeugweg erstellen",
+    "ui.cam.fix_clear_row": "Abst.",
+    "ui.cam.fix_none_picked": "Nichts gewählt",
+    "ui.cam.fix_usual_tip": "Was normalerweise auf dieser Maschine steht, mit Erhöhung und Nullpunkt. Über „Als Vorlage speichern“ im Rechtsklickmenü einer Aufspannung anlegen."
+  },
+  "he": {
+    "operation_word.ui.cam.create_toolpath": "יצירת פעולה חדשה",
+    "prefs.manufacture.setup_order": "הגדרה חדשה, מלמעלה למטה",
+    "prefs.manufacture.setup_order_help": "סדר המקטעים ביצירה ובעריכה של הגדרה.",
+    "prefs.manufacture.setup_order_up": "הזזה למעלה",
+    "ui.cam.create_setup": "יצירת הגדרה חדשה",
+    "ui.cam.create_toolpath": "יצירת מסלול כלי חדש",
+    "ui.cam.fix_clear_row": "מרווח",
+    "ui.cam.fix_none_picked": "לא נבחר דבר",
+    "ui.cam.fix_usual_tip": "מה שעומד בדרך כלל על המכונה הזו, עם ההגבהה ונקודת האפס שלו. שומרים אחד עם 'שמירה כתבנית' בתפריט הלחיצה הימנית של הגדרה."
+  },
+  "ja": {
+    "operation_word.ui.cam.create_toolpath": "新しい操作を作成",
+    "prefs.manufacture.setup_order": "新しいセットアップの並び（上から）",
+    "prefs.manufacture.setup_order_help": "セットアップの作成と編集でのセクションの順番です。",
+    "prefs.manufacture.setup_order_up": "上へ移動",
+    "ui.cam.create_setup": "新しいセットアップを作成",
+    "ui.cam.create_toolpath": "新しいツールパスを作成",
+    "ui.cam.fix_clear_row": "間隔",
+    "ui.cam.fix_none_picked": "未選択",
+    "ui.cam.fix_usual_tip": "この機械にいつも載っているもの(ライザーと原点を含む)です。セットアップの右クリックメニューの「テンプレートとして保存」で登録します。"
+  },
+  "ko": {
+    "operation_word.ui.cam.create_toolpath": "새 작업 만들기",
+    "prefs.manufacture.setup_order": "새 셋업, 위에서 아래로",
+    "prefs.manufacture.setup_order_help": "셋업을 만들거나 편집할 때 나오는 항목의 순서입니다.",
+    "prefs.manufacture.setup_order_up": "위로 이동",
+    "ui.cam.create_setup": "새 셋업 만들기",
+    "ui.cam.create_toolpath": "새 공구 경로 만들기",
+    "ui.cam.fix_clear_row": "간격",
+    "ui.cam.fix_none_picked": "선택 없음",
+    "ui.cam.fix_usual_tip": "이 기계에 보통 올려 두는 고정구이며, 라이저와 원점도 함께 들어갑니다. 셋업의 오른쪽 클릭 메뉴에서 템플릿으로 저장하면 추가됩니다."
+  },
+  "vi": {
+    "operation_word.ui.cam.create_toolpath": "Tạo nguyên công mới",
+    "prefs.manufacture.setup_order": "Thiết lập mới, từ trên xuống",
+    "prefs.manufacture.setup_order_help": "Thứ tự các mục khi tạo và sửa thiết lập.",
+    "prefs.manufacture.setup_order_up": "Chuyển lên",
+    "ui.cam.create_setup": "Tạo thiết lập mới",
+    "ui.cam.create_toolpath": "Tạo đường chạy dao mới",
+    "ui.cam.fix_clear_row": "Hở",
+    "ui.cam.fix_none_picked": "Chưa chọn",
+    "ui.cam.fix_usual_tip": "Đồ gá thường đặt trên máy này, kèm đế nâng và điểm gốc của nó. Lưu bằng lệnh Lưu thành mẫu trong menu chuột phải của thiết lập."
+  },
+  "zh": {
+    "operation_word.ui.cam.create_toolpath": "创建新工序",
+    "prefs.manufacture.setup_order": "新建装夹，从上到下",
+    "prefs.manufacture.setup_order_help": "新建和编辑装夹时各部分的顺序。",
+    "prefs.manufacture.setup_order_up": "上移",
+    "ui.cam.create_setup": "创建新装夹",
+    "ui.cam.create_toolpath": "创建新刀具路径",
+    "ui.cam.fix_clear_row": "间隙",
+    "ui.cam.fix_none_picked": "未选择",
+    "ui.cam.fix_usual_tip": "这台机床上常用的夹具，连同垫高座和零点。在设置的右键菜单中用“另存为模板”保存。"
+  }
+}

@@ -270,6 +270,7 @@ mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 mod manufacture_setup_art;
 mod manufacture_setup_figure;
+mod manufacture_setup_order;
 mod manufacture_shop_feeds;
 mod manufacture_shop_file;
 pub mod manufacture_stock;

@@ -354,3 +354,31 @@ fn a_nickname_is_shown_first_and_either_name_finds_it() {
     assert_eq!(f.called(&f.uses[0]), "Big blue");
     assert_eq!(parents(&f, "none"), [("kurt".to_string(), "Big blue".to_string())]);
 }
+
+/// With one vise its opening and work offset are under More, folded, unless they hold something of
+/// their own: a second vise taken out leaves the first one's G55 in sight (Verify Vera, 2026-12-29).
+#[test]
+fn a_lone_vises_own_offset_and_opening_stay_in_sight() {
+    crate::i18n::install();
+    let mut h = setup_open(false);
+    h.step(&json!({"call": "ui.resize", "params": {"width": 1600, "height": 3000}})).unwrap();
+    let shown = |h: &mut crate::scenario::Harness| {
+        h.frames(4);
+        [tr!("ui.cam.fix_opening"), tr!("ui.cam.fix_offset")]
+            .map(|row| solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).is_some_and(|r| r.is_positive()))
+    };
+    typed(&mut h, |doc, f| add(doc, &mut f.workholding, &vise()));
+    assert_eq!(shown(&mut h), [false, false], "the usual ones are folded");
+    typed(&mut h, |doc, f| add(doc, &mut f.workholding, &vise()));
+    assert_eq!(shown(&mut h), [true, true], "two vises");
+    typed(&mut h, |_, f| {
+        f.workholding.uses[1].offset = "G55".into();
+        remove(&mut f.workholding, 0);
+    });
+    assert_eq!(shown(&mut h), [false, true], "its own offset");
+    typed(&mut h, |_, f| {
+        f.workholding.uses[0].offset = "G54".into();
+        f.workholding.uses[0].opening = 1;
+    });
+    assert_eq!(shown(&mut h), [true, false], "a typed opening");
+}

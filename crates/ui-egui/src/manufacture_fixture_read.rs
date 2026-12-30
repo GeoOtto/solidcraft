@@ -9,6 +9,8 @@ use solidcraft_engine::cmd::manufacture_fixture_files::{
     FixtureRead, FixtureReadDone, begin_read, begin_read_again, fixture_file_gone, fixture_files_changed, fixture_folder_away, take_read,
 };
 
+use solidcraft_engine::cmd::manufacture_fixture_solids::models_waiting;
+
 use crate::SolveApp;
 
 /// The read going on, and how often the files had changed when last looked.
@@ -18,10 +20,17 @@ pub(crate) struct FixtureFiles {
     changed: u64,
     /// While the folder can't be reached: when to look for it again (egui's clock, s).
     look_again: Option<f64>,
+    /// The read going on of the models the window waits for, and when it started (egui's clock, s).
+    models: Option<mpsc::Receiver<()>>,
+    models_from: Option<f64>,
 }
 
 /// How often a folder that can't be reached is looked for, s.
 const LOOK_AGAIN_S: f64 = 10.0;
+
+/// The least time between two reads of the models the window waits for, s: with more of them than
+/// are kept in memory each read lets another go.
+const MODELS_APART_S: f64 = 1.0;
 
 impl FixtureFiles {
     /// Once a frame: starts the read that is due, one at a time. Whether a file was found changed
@@ -55,8 +64,34 @@ impl FixtureFiles {
                 Err(_) => app.session.cam_fixture_files_beside = false,
             }
         }
+        self.read_models(app, ctx);
         let changed = fixture_files_changed();
         std::mem::replace(&mut self.changed, changed) != changed
+    }
+
+    /// Starts the read of the models something in the window waits for, one at a time.
+    fn read_models(&mut self, app: &SolveApp, ctx: &egui::Context) {
+        if self.models.as_ref().is_some_and(|m| m.try_recv() == Err(mpsc::TryRecvError::Empty)) || !app.session.cam_fixture_files_beside {
+            return;
+        }
+        self.models = None;
+        let now = ctx.input(|i| i.time);
+        if let Some(from) = self.models_from.filter(|from| now < from + MODELS_APART_S) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(from + MODELS_APART_S - now));
+            return;
+        }
+        self.models_from = None;
+        let Some(waiting) = models_waiting() else { return };
+        let (tx, rx) = mpsc::channel();
+        let wake = ctx.clone();
+        let started = crate::worker::spawn("fixture models", move || {
+            waiting.run();
+            let _ = tx.send(());
+            wake.request_repaint();
+        });
+        if started.is_ok() {
+            (self.models, self.models_from) = (Some(rx), Some(now));
+        }
     }
 
     /// The read that looks for a folder out of reach again, every [`LOOK_AGAIN_S`]: it coming back

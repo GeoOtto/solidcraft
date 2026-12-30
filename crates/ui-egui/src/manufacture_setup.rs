@@ -142,7 +142,7 @@ pub fn axes_rows(picks: &[Value]) -> Option<([AxisFrom; 3], [f64; 3])> {
             "part" | "stock" | "design_fixture" if ["point", "on_face", "axis"].iter().any(|k| inner["geometry"]["kind"] == *k) => {
                 Some(AxisFrom::Spot(Some(inner.clone())))
             }
-            "construction" | "sketch" | "datum" => Some(AxisFrom::Spot(Some(inner.clone()))),
+            "construction" | "sketch" | "datum" | "fixture" => Some(AxisFrom::Spot(Some(inner.clone()))),
             _ => None,
         }
     };
@@ -193,7 +193,7 @@ pub fn axis_words(axis: usize, row: &AxisFrom, names: Names<'_>) -> String {
             if *part { tr!("ui.cam.axis_on_part", side = &side) } else { tr!("ui.cam.axis_on_stock", side = &side) }.to_string()
         }
         AxisFrom::Spot(None) => tr!("ui.cam.axis_spot_none").to_string(),
-        AxisFrom::Spot(Some(pick)) if pick["on"] == "datum" => zero_pick_words(pick, names.fixtures),
+        AxisFrom::Spot(Some(pick)) if pick["on"] == "datum" || pick["on"] == "fixture" => zero_pick_words(pick, names.fixtures),
         AxisFrom::Spot(Some(pick)) => spot_words(pick),
         AxisFrom::Setup(id) => {
             let name = names.earlier.iter().find(|(i, _)| i == id).map_or(id.as_str(), |(_, n)| n.as_str());
@@ -301,7 +301,9 @@ pub fn zero_pick_words(pick: &Value, fixtures: &[ZeroFixture]) -> String {
     }
     let body = match on.as_str() {
         "stock" => tr!("ui.cam.origin_word_stock").to_string(),
-        "part" | "design_fixture" | "fixture" => text(&pick["body"]),
+        "part" | "design_fixture" => text(&pick["body"]),
+        // What the person knows it by, not the name of a body in its model.
+        "fixture" => fixtures.iter().find(|f| pick["fixture"] == f.id.as_str()).map_or_else(|| text(&pick["fixture"]), |f| f.name.clone()),
         _ => return tr!("ui.cam.zero_what_unknown").to_string(),
     };
     match pick["geometry"]["kind"].as_str() {
@@ -514,12 +516,19 @@ impl Placement {
 
     /// Put setup axis `axis` on a fixture's place; the other two stay where they are.
     fn set_axis(&mut self, axis: usize, pick: Value) {
+        self.set_axes(&[axis], &pick);
+    }
+
+    /// [`Self::set_axis`] for every one of `axes`: a hole on a riser sets X and Y.
+    fn set_axes(&mut self, axes: &[usize], pick: &Value) {
         let mut rows = self.rows_now();
         if matches!(self.origin, Origin::AsSet) {
             self.away = self.saved_away();
         }
-        if let (Some(row), Some(away)) = (rows.get_mut(axis), self.away.get_mut(axis)) {
-            (*row, *away) = (AxisFrom::Spot(Some(pick)), "0".into());
+        for axis in axes {
+            if let (Some(row), Some(away)) = (rows.get_mut(*axis), self.away.get_mut(*axis)) {
+                (*row, *away) = (AxisFrom::Spot(Some(pick.clone())), "0".into());
+            }
         }
         self.origin = Origin::Axes(rows);
         // An axis whose place could not be told is what the next click is for.
@@ -537,8 +546,9 @@ impl Placement {
     }
 
     /// Take a click on a fixture: `pick` is the place clicked, `None` for a face that is none of
-    /// `fixture`'s, which is then said with the places it has.
-    pub fn take_fixture(&mut self, fixture: &str, pick: Option<Value>) {
+    /// `fixture`'s, which is then said with the places it has. `sets`: the setup axes a face or hole
+    /// that is no named place can set.
+    pub fn take_fixture(&mut self, fixture: &str, pick: Option<Value>, sets: &[usize]) {
         self.missed = None;
         let of = self.fixtures.iter().find(|x| x.id == fixture);
         let name = of.map_or_else(|| fixture.to_string(), |x| x.name.clone());
@@ -559,15 +569,16 @@ impl Placement {
             self.missed = self.toggle_zero_pick(pick).err();
             return;
         }
-        // A flat place sets the one axis it is square to, whichever are ticked.
-        let Some(axis) = self.square.iter().position(|at| at.contains(&pick)) else {
+        // A flat place sets the one axis it is square to, whichever are ticked; a hole its two.
+        let axes = self.square.iter().position(|at| at.contains(&pick)).map_or_else(|| sets.to_vec(), |axis| vec![axis]);
+        if axes.is_empty() {
             self.missed = Some(tr!("ui.cam.zero_fixture_not_square", fixture = &name).to_string());
             return;
-        };
+        }
         if self.pick == Some(PickFor::Origin) {
             self.pick = None;
         }
-        self.set_axis(axis, pick);
+        self.set_axes(&axes, &pick);
     }
 
     /// The command fields these choices set: `part_bodies`, and `wcs`'s axes and `origin_at`.
@@ -1159,7 +1170,7 @@ pub fn show_origin(
     let mut at = was;
     let words = [tr!("ui.cam.origin_stock"), tr!("ui.cam.origin_model"), tr!("ui.cam.fix_heading"), tr!("ui.cam.zero_other")];
     let place = fixture_zero(fixtures);
-    let none = (place.is_none() && was != ON_FIXTURE).then(|| tr!("ui.cam.zero_no_fixture"));
+    let none = (fixtures.is_empty() && was != ON_FIXTURE).then(|| tr!("ui.cam.zero_no_fixture"));
     let targets = ["cam:zero-on:stock", "cam:zero-on:part", "cam:zero-on:fixture", "cam:zero-on:other"];
     let segments = ui_kit::Segments {
         enabled: &[true, true, none.is_none(), true],
@@ -1172,7 +1183,8 @@ pub fn show_origin(
             (ON_STOCK, _) => f.origin = Origin::Stock(sides),
             (ON_PART, _) => f.origin = Origin::Model(sides),
             (ON_FIXTURE, Some(picks)) => f.origin = Origin::Picks(picks),
-            (ON_FIXTURE, None) => {}
+            // A riser has no named place: the next click on it says where.
+            (ON_FIXTURE, None) => other_zero(f, 3),
             _ => other_zero(f, 3),
         }
     }
@@ -1840,13 +1852,22 @@ mod tests {
         assert_eq!(axes_rows(&picks), Some((rows, [0.0, 0.0, 25.4])), "opens again as it was saved");
         // A click on the fixed jaw sets Y, whichever axes are ticked; one elsewhere says so.
         (f.pick, f.spot_axes) = (Some(PickFor::Spot), [true, false, false]);
-        f.take_fixture("v1", Some(jaw.clone()));
+        f.take_fixture("v1", Some(jaw.clone()), &[]);
         assert!(matches!(&f.origin, Origin::Axes(rows) if rows[1] == AxisFrom::Spot(Some(jaw.clone())) && rows[0] == side(1)), "{:?}", f.origin);
         assert_eq!(f.missed, None);
         let was = f.origin.clone();
-        f.take_fixture("v1", None);
+        f.take_fixture("v1", None, &[]);
         assert!(f.missed.as_ref().is_some_and(|w| w.contains("6 in vise") && w.contains("Fixed jaw")), "{:?}", f.missed);
         assert_eq!(f.origin, was);
+        // A hole in it that is no named place sets X and Y together, by the vise's name in words.
+        let hole = json!({"on": "fixture", "fixture": "v1", "body": "Base", "geometry": {"kind": "axis", "name": "Base:face:4"}});
+        f.take_fixture("v1", Some(hole.clone()), &[0, 1]);
+        let spot = AxisFrom::Spot(Some(hole));
+        assert!(matches!(&f.origin, Origin::Axes(rows) if rows[0] == spot && rows[1] == spot), "{:?}", f.origin);
+        assert!(axis_words(0, &spot, f.names()).contains("6 in vise"));
+        let picks = f.zero_picks(&doc).unwrap();
+        assert!(axes_rows(&picks).is_some_and(|(rows, _)| rows[0] == spot && rows[1] == spot), "opens again as it was saved: {picks:?}");
+        f.origin = was;
         // A distance that can't be read is said, not left out.
         f.away[0] = "abc".into();
         assert!(f.params(&doc, &mut Map::new(), &mut Map::new()).is_err());

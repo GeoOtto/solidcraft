@@ -18,6 +18,7 @@ use crate::SolveApp;
 use crate::manufacture_fixture_view::piece_state;
 use crate::manufacture_window::SetupForm;
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 
 /// What a new setup starts from once the templates are read.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,6 +39,9 @@ pub struct TemplateChoice {
     pub read: Option<String>,
     /// `(id, label, machine)`, in the engine's order.
     pub list: Vec<(String, String, Option<String>)>,
+    /// Those of `list` with fixtures: `(id, name, machine)`. Offered in the Fixture section as what
+    /// usually stands on that machine; one that names no machine (empty) on every one.
+    pub usual: Vec<(String, String, String)>,
     /// 0: none; `i`: `list[i - 1]`.
     pub pick: usize,
     /// The pick the form was last filled from.
@@ -53,8 +57,15 @@ impl TemplateChoice {
     }
 }
 
-fn read_list(app: &mut SolveApp, folder: &str) -> Result<Vec<(String, String, Option<String>)>, String> {
+fn read_list(app: &mut SolveApp, folder: &str, usual: &mut Vec<(String, String, String)>) -> Result<Vec<(String, String, Option<String>)>, String> {
     let answer = app.session.execute("cam.setup.templates", &json!({ "folder": folder })).map_err(|e| e.to_string())?;
+    let held = answer["templates"].as_array().into_iter().flatten().filter(|t| t["fixtures"].as_array().is_some_and(|x| !x.is_empty()));
+    *usual = held
+        .filter_map(|t| {
+            let id = t["id"].as_str()?;
+            Some((id.to_string(), t["name"].as_str().unwrap_or(id).to_string(), t["machine"].as_str().unwrap_or_default().to_string()))
+        })
+        .collect();
     Ok(answer["templates"]
         .as_array()
         .into_iter()
@@ -94,16 +105,62 @@ pub fn fill(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<Strin
     if axes["offset"].is_object() {
         f.offset = crate::manufacture_window::offset_text(&axes["offset"]);
     }
-    let uses: Vec<solidcraft_engine::doc::manufacture::model::FixtureUse> =
-        serde_json::from_value(preview["workholding"].clone()).unwrap_or_default();
-    f.workholding = crate::manufacture_workholding::template_fields(doc, &uses);
-    // A zero on the template's fixtures (a vise's fixed jaw face, bed and center) comes with it.
-    if let Some(picks) = preview["zero_from"].as_array().filter(|p| !p.is_empty()) {
-        f.place.origin = crate::manufacture_setup::Origin::Picks(picks.clone());
-    }
+    fill_fixtures(app, f, preview);
     // A template with no machine keeps the one the form shows.
     if let Some(m) = preview["machine"].as_str() {
         f.machine = Some(m.to_string());
+    }
+    Ok(answer["findings"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect())
+}
+
+/// The fixtures of a template's `preview`, and its zero on them (a vise's fixed jaw face, bed and
+/// center) when it has one.
+fn fill_fixtures(app: &SolveApp, f: &mut SetupForm, preview: &Value) {
+    let uses: Vec<solidcraft_engine::doc::manufacture::model::FixtureUse> =
+        serde_json::from_value(preview["workholding"].clone()).unwrap_or_default();
+    f.workholding = crate::manufacture_workholding::template_fields(&app.session.doc, &uses);
+    if let Some(picks) = preview["zero_from"].as_array().filter(|p| !p.is_empty()) {
+        f.place.origin = crate::manufacture_setup::Origin::Picks(picks.clone());
+    }
+}
+
+/// What usually stands on the setup's machine, one press each, while the setup has no fixture
+/// (George, 2026-12-29: "quick selection of common machine fixtures", its riser and zero with it).
+/// Nothing else in the form changes: not the stock, the orientation or the machine.
+pub(crate) fn show_usual(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm) {
+    if !f.workholding.uses.is_empty() {
+        return;
+    }
+    let on = f.machine.as_deref().unwrap_or_default();
+    let here: Vec<(String, String)> =
+        f.template.usual.iter().filter(|(.., m)| m.is_empty() || m == on).map(|(id, name, _)| (id.clone(), name.clone())).collect();
+    // An empty row still takes a line's room.
+    if here.is_empty() {
+        return;
+    }
+    let mut pressed = None;
+    ui.horizontal_wrapped(|ui| {
+        for (id, name) in &here {
+            let button = ui_kit::icon_label_button(ui, name, "cam_template", true, false).backing_on_hover_text(tr!("ui.cam.fix_usual_tip"));
+            crate::scenario::publish_target(&format!("cam:usual-fixtures:{id}"), button.rect);
+            if button.clicked() {
+                pressed = Some(id.clone());
+            }
+        }
+    });
+    let Some(id) = pressed else { return };
+    f.template.notes = take_usual(app, f, &id).unwrap_or_else(|e| vec![e]);
+}
+
+fn take_usual(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<String>, String> {
+    let folder = crate::manufacture_fixture_view::library_folder(app, false);
+    let answer = app.session.execute("cam.setup.template_params", &json!({ "folder": folder, "template": id })).map_err(|e| e.to_string())?;
+    let preview = &answer["preview"];
+    fill_fixtures(app, f, preview);
+    let zeroed = preview["zero_from"].as_array().is_some_and(|p| !p.is_empty());
+    let offset = &preview["wcs"]["offset"];
+    if zeroed && offset.is_object() {
+        f.offset = crate::manufacture_window::offset_text(offset);
     }
     Ok(answer["findings"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect())
 }
@@ -127,6 +184,7 @@ pub fn refresh(app: &mut SolveApp, f: &mut SetupForm) {
     }
     f.template.read = Some(folder.clone());
     f.template.list.clear();
+    f.template.usual.clear();
     f.template.notes.clear();
     f.template.pick = 0;
     f.template.applied = 0;
@@ -136,7 +194,7 @@ pub fn refresh(app: &mut SolveApp, f: &mut SetupForm) {
         }
         return;
     }
-    match read_list(app, &folder) {
+    match read_list(app, &folder, &mut f.template.usual) {
         Ok(list) => f.template.list = list,
         Err(e) => {
             f.template.notes.push(e);

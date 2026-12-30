@@ -43,7 +43,7 @@ use solidcraft_kernel_api::Vec3;
 use solidcraft_kernel_api::regions::Regions as _;
 
 use super::manufacture::{from_wcs, stock_as_box};
-use super::manufacture_fixture_solids::{FixtureSolids, box_stock_solid, design_to_wcs, fixture_solids, read_model_for_picture, solids_where};
+use super::manufacture_fixture_solids::{FixtureSolids, box_stock_solid, design_to_wcs, fixture_solids, read_model_for_picture, solids_in_memory, solids_where};
 use super::manufacture_fixture_view::wcs_to_design;
 use super::manufacture_plane::Plane;
 use super::manufacture_soft_jaws as soft_jaws;
@@ -443,6 +443,13 @@ impl ProbeLook {
         }
     }
 
+    /// The body each of `picks` is on, as it stands now, in design coordinates; or why it can't be
+    /// used, in words. A model unchanged on disk is not read again; `in_memory`: no file is looked at.
+    pub(super) fn bodies_of(&self, picks: &[ZeroPick], in_memory: bool) -> Vec<Result<ModelBody, String>> {
+        let standing = Standing::of_picks_from(self, picks, in_memory, &|| false);
+        picks.iter().map(|pick| standing.find(pick).map(|f| f.body)).collect()
+    }
+
     /// [`stock_edges`]' answer.
     pub fn stock_edges(&self) -> Vec<Vec<Point>> {
         let solids = stock_solids(&self.st, &self.bar, &self.setup.wcs).unwrap_or_default();
@@ -508,12 +515,21 @@ impl<'a> Standing<'a> {
 
     /// Only what `picks` are on, for the view: a model unchanged on disk is not read again.
     fn of_picks(look: &'a ProbeLook, picks: &[ZeroPick], cancel: &dyn Fn() -> bool) -> Self {
+        Self::of_picks_from(look, picks, false, cancel)
+    }
+
+    /// [`Self::of_picks`], `in_memory` with no look at the disk.
+    fn of_picks_from(look: &'a ProbeLook, picks: &[ZeroPick], in_memory: bool, cancel: &dyn Fn() -> bool) -> Self {
         let (st, setup) = (&*look.st, &look.setup);
         let on_stock = picks.iter().any(|p| matches!(p, ZeroPick::Stock { .. }));
         let wanted = |u: &FixtureUse| picks.iter().any(|p| matches!(p, ZeroPick::Fixture { fixture, .. } if fixture == u.use_id()));
         let fixtures = if setup.workholding.iter().any(wanted) {
             let folder = look.folder.as_deref().map(Path::new);
-            solids_where(&setup.workholding, &setup.stock, folder, look.stock_box, cancel, true, &wanted)
+            if in_memory {
+                solids_in_memory(setup, folder, look.stock_box, &wanted)
+            } else {
+                solids_where(&setup.workholding, &setup.stock, folder, look.stock_box, cancel, true, &wanted)
+            }
         } else {
             Err("it has no fixture".into())
         };

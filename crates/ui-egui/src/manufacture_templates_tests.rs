@@ -176,12 +176,39 @@ fn a_template_fills_the_zero_on_its_vises_named_places() {
         "zero_from": picks,
     });
     std::fs::write(root.join("templates/vf-2ss-b.json"), b.to_string()).unwrap();
+    let any = json!({"id": "any", "name": "Any", "workholding": [{"fixture": "vise", "config": {}}]});
+    std::fs::write(root.join("templates/any.json"), any.to_string()).unwrap();
     h.app.start("cam.setup.from_template");
     h.frames(2);
     let mut f = setup_form(&h);
     crate::manufacture_templates::fill(&mut h.app, &mut f, "vf-2ss-b").unwrap();
     assert_eq!(f.offset, "G56");
     assert_eq!(f.place.origin, crate::manufacture_setup::Origin::Picks(picks.as_array().unwrap().clone()));
+
+    // The same as what usually stands on that machine: its fixtures, zero and offset alone.
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let mut usual = setup_form(&h);
+    let mut offered = usual.template.usual.clone();
+    offered.sort();
+    let row = |id: &str, name: &str, on: &str| (id.to_string(), name.to_string(), on.to_string());
+    assert_eq!(offered, [row("any", "Any", ""), row("vf-2ss-b", "B", "vf-2ss")], "one with no fixture is not offered");
+    let was = usual.clone();
+    take_usual(&mut h.app, &mut usual, "vf-2ss-b").unwrap();
+    assert_eq!((usual.workholding.uses.len(), usual.offset.as_str(), &usual.place.origin), (1, "G56", &f.place.origin));
+    assert_eq!((&usual.stock, &usual.machine, &usual.place.z), (&was.stock, &was.machine, &was.place.z), "nothing else changes");
+    // Pressed in the form on that machine; with a fixture in, it is not offered any more.
+    if let Some(Form::Setup(open)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        open.machine = Some("vf-2ss".into());
+    }
+    // Tall enough for the whole form: a press on a button scrolled away goes nowhere.
+    h.call("ui.resize", json!({"width": 1600, "height": 3000}));
+    h.frames(5);
+    assert!(crate::scenario::rect_of("cam:usual-fixtures:any").is_some(), "one that names no machine is offered on every one");
+    h.step(&json!({"click": {"handle": "cam:usual-fixtures:vf-2ss-b"}})).unwrap();
+    h.frames(3);
+    assert_eq!(setup_form(&h).workholding.uses.len(), 1);
+    assert!(crate::scenario::rect_of("cam:usual-fixtures:vf-2ss-b").is_none());
 
     // Picks that pin no point yet: the setup is drawn with its fixtures where it was, so nothing
     // says they are missing. Fixtures that can't be placed say why.

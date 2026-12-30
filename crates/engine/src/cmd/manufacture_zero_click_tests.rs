@@ -9,7 +9,7 @@ const IN: f64 = 25.4;
 
 /// George, 2026-12-24: a click on the vise's bed did nothing and said nothing.
 #[test]
-fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_face_picks_none() {
+fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_flat_face_itself() {
     let dir = tempfile::Builder::new().prefix("solidcraft-zero-click-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
     let mut s = Session::default();
     let plate = json!({"folder": dir.path().to_string_lossy(), "name": "P", "length": 8.0 * IN, "width": 8.0 * IN, "thickness": 1.5 * IN});
@@ -35,9 +35,9 @@ fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_face_picks_none() {
 
     let design = |p: [f64; 3]| from_wcs(&setup.wcs, p);
     // Zero an inch over that place: Z alone, X and Y on the stock's sides.
-    let side = |axis: &str| json!({"on": "side", "of": "stock", "axis": axis, "side": "min"});
+    let side_of = |axis: &str| json!({"on": "side", "of": "stock", "axis": axis, "side": "min"});
     let over = json!({"on": "away", "axis": "z", "by": IN, "pick": {"on": "datum", "fixture": id, "datum": "top"}});
-    let picks: Vec<ZeroPick> = serde_json::from_value(json!([side("x"), side("y"), over])).unwrap();
+    let picks: Vec<ZeroPick> = serde_json::from_value(json!([side_of("x"), side_of("y"), over])).unwrap();
     let zero = super::super::manufacture_zero::read(&s, &p, &picks).unwrap().zero.unwrap();
     let want = design([0.0, 0.0, -30.0 + IN]);
     assert!((0..3).all(|k| (zero[k] - want[k]).abs() < 1e-9), "{zero:?} {want:?}");
@@ -50,9 +50,46 @@ fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_face_picks_none() {
     assert_eq!(hit.pick, Some(ZeroPick::Datum { fixture: id.clone(), datum: "top".into() }));
     let at = design([110.0, 45.0, -30.0]);
     assert!((0..3).all(|k| (hit.at[k] - at[k]).abs() < 1e-6), "{hit:?}");
-    // Its side, from outside: met, and none of its places. Past the plate: nothing.
+    // Its side, from outside: none of its places, so the face itself, which sets X. Zero on it is
+    // where the ray met it, and follows the plate. Past the plate: nothing.
     let side = click([500.0, 25.0, -45.0], [400.0, 25.0, -45.0]).unwrap();
-    assert_eq!((side.fixture.as_str(), side.pick), (id.as_str(), None));
+    assert_eq!((side.fixture.as_str(), side.axes.as_slice()), (id.as_str(), [0].as_slice()));
+    let on_side = side.pick.clone().unwrap();
+    assert!(matches!(&on_side, ZeroPick::Fixture { fixture, geometry: ZeroGeometry::Face { .. }, .. } if *fixture == id), "{on_side:?}");
+    let x = json!({"on": "axes", "axes": ["x"], "pick": serde_json::to_value(&on_side).unwrap()});
+    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    let picks: Vec<ZeroPick> = serde_json::from_value(json!([x, side_of("y"), side_of("z")])).unwrap();
+    let zero = super::super::manufacture_zero::read(&s, &p, &picks).unwrap().zero.unwrap();
+    // X of the setup is the design's Y.
+    assert!((zero[1] - side.at[1]).abs() < 1e-6, "{zero:?} {:?}", side.at);
+    // The face is the fixture's, so it means the same on another job: a template keeps it.
+    let mut on_the_face = p.clone();
+    on_the_face["wcs"] = json!({"x_axis": [0, 1, 0], "z_axis": [0, 0, 1], "origin_at": {"at": "picks", "picks": picks}});
+    let made = s.execute("cam.setup.create", &on_the_face).unwrap();
+    let keep = json!({"folder": dir.path().to_string_lossy(), "setup": made["setup"], "name": "On the side"});
+    assert_eq!(s.execute("cam.setup.save_template", &keep).unwrap()["left_out"], json!([]));
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("templates/on-the-side.json")).unwrap()).unwrap();
+    assert_eq!(saved["zero_from"][0]["pick"], serde_json::to_value(&on_side).unwrap());
+    // The window's thread looks at no file (Verify Vera, 2026-12-29): with the shop's folder gone
+    // the zero can't be told until a thread beside it has looked, and then why is said. The same
+    // answer again is no news. Everything else reads the file itself.
+    use super::super::manufacture_fixture_solids::{models_beside_changed, models_waiting};
+    use super::super::manufacture_zero::{ZeroCheck, check_setup, check_setup_in_window, read_in_window};
+    let setup = s.doc.manufacture.setup(made["setup"].as_str().unwrap()).unwrap().clone();
+    s.cam_fixture_files_beside = true;
+    assert_eq!(check_setup_in_window(&s, &setup), Some(ZeroCheck::Holds), "its model is in memory");
+    s.cam_fixture_folder = Some(dir.path().join("away").to_string_lossy().into_owned());
+    assert_eq!(check_setup_in_window(&s, &setup), None);
+    assert_eq!(read_in_window(&s, &p, setup.zero_from.as_ref().unwrap()), Ok(None));
+    assert!(super::super::manufacture_pick::preview(&s, &on_the_face).unwrap_err().contains("still being read"));
+    let lost = |now: Option<ZeroCheck>| matches!(now, Some(ZeroCheck::Unresolved(why)) if why.contains("missing"));
+    assert!(lost(Some(check_setup(&s, &setup))));
+    let before = models_beside_changed();
+    models_waiting().unwrap().run();
+    let told = models_beside_changed();
+    assert!(told > before && lost(check_setup_in_window(&s, &setup)));
+    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    assert_eq!(check_setup_in_window(&s, &setup), Some(ZeroCheck::Holds));
     assert_eq!(click([400.0, 25.0, 100.0], [400.0, 25.0, 0.0]), None);
 }
 

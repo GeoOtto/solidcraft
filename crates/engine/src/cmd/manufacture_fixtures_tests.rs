@@ -404,10 +404,10 @@ fn a_setup_zero_goes_on_a_vises_named_places_and_never_moves_by_itself() {
         );
         assert_eq!(origin(&s), stored);
     }
-    // A datum the fixture no longer has, and a face picked on the fixture's model (not read yet).
+    // A datum the fixture no longer has, and a face picked on a model there is no folder for.
     for (pick, says) in [
         (datum("jaw-top"), "has no datum"),
-        (json!({"on": "fixture", "fixture": "vise-2", "body": "Fixed", "geometry": {"kind": "face", "name": "f1"}}), "named places"),
+        (json!({"on": "fixture", "fixture": "vise-2", "body": "Fixed", "geometry": {"kind": "face", "name": "f1"}}), "no fixture library folder is set"),
     ] {
         let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [pick]}}})).unwrap_err();
         assert!(e.to_string().contains(says), "{e}");

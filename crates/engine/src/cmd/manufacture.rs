@@ -241,6 +241,11 @@ pub(super) mod picture {
         (out, taken)
     }
 
+    /// Whether a setup is being drawn here ([`allowed`]), not made.
+    pub fn drawing() -> bool {
+        TAKEN.with(|t| t.borrow().is_some())
+    }
+
     /// The box in the WCS around the picture of body `name`, while [`allowed`].
     pub(super) fn of(name: &str, body: &solidcraft_doc::ModelBody, wcs: &Wcs) -> Option<([f64; 3], [f64; 3])> {
         let mesh = TAKEN.with(|t| t.borrow().is_some()).then(|| body.mesh())?;
@@ -597,6 +602,8 @@ fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick])
         Stock::Body { .. } | Stock::FromSetup { .. } => held_box(cmd, s, setup).ok(),
         _ => None,
     };
+    // A setup only drawn is worked out on the window's thread.
+    let models = if picture::drawing() { super::manufacture_zero::for_the_window(s) } else { super::manufacture_zero::Models::Files };
     let context = super::manufacture_zero::ZeroContext {
         wcs: &setup.wcs,
         stock: &setup.stock,
@@ -606,7 +613,7 @@ fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick])
         workholding: &setup.workholding,
         setups: &s.doc.manufacture.setups,
         this: &setup.id,
-        design: &super::manufacture_zero::design_rules(s, picks),
+        design: &super::manufacture_zero::design_rules(s, Some((setup, models)), picks),
         placed: std::cell::OnceCell::new(),
     };
     super::manufacture_zero::solve(&st, &context, picks)

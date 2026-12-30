@@ -113,6 +113,87 @@ pub(crate) fn read_ahead(folder: &Path, models: &[ModelRef]) {
     }
 }
 
+/// The models the window's thread wanted and found not in memory, each with its library folder:
+/// [`models_waiting`] hands them out to be read beside the window.
+static WAITING: Mutex<Vec<(PathBuf, ModelRef)>> = Mutex::new(Vec::new());
+
+/// Why a model read beside the window can't be used, by its file and hash, until it can.
+static REFUSED: Mutex<Vec<(PathBuf, String, Miss)>> = Mutex::new(Vec::new());
+
+/// How often a read beside the window gave another answer than before.
+static READ_BESIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What a fixture's model that is still to be read beside the window is refused with.
+pub(crate) const NOT_READ: &str = "is still being read";
+
+/// The models still to be read for the window, to be read on any thread.
+pub struct ModelsWaiting(Vec<(PathBuf, ModelRef)>);
+
+/// The models the window waits for, once: `None` when it waits for none.
+pub fn models_waiting() -> Option<ModelsWaiting> {
+    let waiting = std::mem::take(&mut *WAITING.lock().ok()?);
+    (!waiting.is_empty()).then_some(ModelsWaiting(waiting))
+}
+
+/// Another number whenever what the window can say of a fixture's model may have changed: one it
+/// waited for was read or refused, or a file was found changed.
+pub fn models_beside_changed() -> u64 {
+    READ_BESIDE.load(std::sync::atomic::Ordering::Relaxed) + super::manufacture_fixture_files::fixture_files_changed()
+}
+
+impl ModelsWaiting {
+    /// Reads each into memory, or keeps why it can't be used.
+    pub fn run(self) {
+        for (folder, model) in self.0 {
+            let file = folder.join(&model.path);
+            let read = read_model(&folder, &model, true).err();
+            let Ok(mut refused) = REFUSED.lock() else { return };
+            let before = refused.iter().position(|(f, h, _)| *f == file && *h == model.sha256).map(|i| refused.remove(i).2);
+            let same = read.is_some() && read == before;
+            // One too big to be kept is not in memory after all: the window goes on waiting.
+            let news = !same && (read.is_some() || kept_model(&file, &model.sha256).is_some());
+            if let Some(why) = read {
+                refused.push((file, model.sha256, why));
+                let over = refused.len().saturating_sub(MOST_REFUSED);
+                refused.drain(..over);
+            }
+            drop(refused);
+            if news {
+                READ_BESIDE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// How many refused models are remembered; the oldest go first.
+const MOST_REFUSED: usize = 64;
+
+/// `model` from memory only, without a look at the disk: the window's thread never waits for the
+/// shop's folder (Verify Vera, 2026-12-29). One not there is asked for ([`models_waiting`]) and
+/// refused with what the last read of it said, or with [`NOT_READ`].
+fn model_in_memory(folder: &Path, model: &ModelRef) -> Result<Arc<solidcraft_kernel::StepImport>, Miss> {
+    if let Some(in_design) = model_in_design(model) {
+        return in_design;
+    }
+    let file = folder.join(&model.path);
+    if let Some(import) = kept_model(&file, &model.sha256) {
+        return Ok(import);
+    }
+    if let Ok(mut waiting) = WAITING.lock()
+        && !waiting.iter().any(|(f, m)| f == folder && m == model)
+    {
+        waiting.push((folder.to_path_buf(), model.clone()));
+    }
+    let refused = REFUSED.lock().ok().and_then(|r| r.iter().find(|(f, h, _)| *f == file && *h == model.sha256).map(|r| r.2.clone()));
+    Err(refused.unwrap_or_else(|| Miss::Other(NOT_READ.into())))
+}
+
+/// A model that is no file of the library: a component of the design, or a plate made from its sizes.
+fn model_in_design(model: &ModelRef) -> Option<Result<Arc<solidcraft_kernel::StepImport>, Miss>> {
+    let read = super::manufacture_fixture_piece::kept(model).or_else(|| super::manufacture_new_plate::made_from(model))?;
+    Some(read.map_err(Miss::Other))
+}
+
 /// The model at `file` with hash `sha256`, read again only when it isn't kept.
 pub(crate) fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc<solidcraft_kernel::StepImport>, String> {
     let _alone = Importing::begin(file);
@@ -318,6 +399,16 @@ pub(crate) fn solids_where(
     solids_held(workholding, stock, (folder, None), stock_box, cancel, if by_stamp { Held::Drawn } else { Held::ToLibrary }, wanted)
 }
 
+/// [`solids_where`] for the window's thread: from the models in memory only.
+pub(crate) fn solids_in_memory(
+    setup: &Setup,
+    folder: Option<&Path>,
+    stock_box: Option<StockBox>,
+    wanted: &dyn Fn(&FixtureUse) -> bool,
+) -> Result<FixtureSolids, String> {
+    solids_held(&setup.workholding, &setup.stock, (folder, None), stock_box, &|| false, Held::InMemory, wanted)
+}
+
 /// [`fixture_solids`] for keeping a tool off: what the setup draws is there, also when the library
 /// has newer numbers for it or no longer has it, which [`FixtureSolids::as_drawn`] says. Running
 /// through a vise a person sees there is worse than keeping off old numbers (Verify Vera,
@@ -337,6 +428,8 @@ pub(crate) fn solids_to_keep_off(
 enum Held {
     /// Nothing: a picture, its models taken from the kept ones.
     Drawn,
+    /// Nothing, and no file is looked at: only models in memory ([`model_in_memory`]).
+    InMemory,
     /// The library as it is now: one that changed there is not checked.
     ToLibrary,
     /// The setup's own copy, saying where the library's is another or gone.
@@ -352,11 +445,12 @@ fn solids_held(
     held: Held,
     wanted: &dyn Fn(&FixtureUse) -> bool,
 ) -> Result<FixtureSolids, String> {
-    let by_stamp = held == Held::Drawn;
+    let by_stamp = matches!(held, Held::Drawn | Held::InMemory);
     // A file that held what is kept of it when this was started isn't read again.
     let held_kept = |file: &Path, m: &ModelRef| files.filter(|f| f.model(&m.path) == m.sha256).and_then(|_| kept_model(file, &m.sha256));
     let read = |folder: &Path, m: &ModelRef| match held_kept(&folder.join(&m.path), m) {
         Some(import) => Ok(import),
+        None if held == Held::InMemory => model_in_memory(folder, m),
         None => read_model(folder, m, by_stamp),
     };
     let placed = place(workholding, stock, stock_box).map_err(|e| e.to_string())?;
@@ -528,6 +622,7 @@ fn solids_held(
 
 /// Why a model can't be used: missing (a `ModelMissing` finding), changed (`ModelChanged`), or
 /// another reason in words. Each leaves its fixture not checked.
+#[derive(Clone, PartialEq)]
 enum Miss {
     Missing(String),
     Changed(String),
@@ -555,11 +650,8 @@ impl Miss {
 /// A model of the library folder read and held to its hash (with `by_stamp`, taken from the kept
 /// models while its file keeps its size and time).
 fn read_model(folder: &Path, model: &ModelRef, by_stamp: bool) -> Result<Arc<solidcraft_kernel::StepImport>, Miss> {
-    if let Some(kept) = super::manufacture_fixture_piece::kept(model) {
-        return kept.map_err(Miss::Other);
-    }
-    if let Some(made) = super::manufacture_new_plate::made_from(model) {
-        return made.map_err(Miss::Other);
+    if let Some(in_design) = model_in_design(model) {
+        return in_design;
     }
     let path = &model.path;
     if !solidcraft_cam_fixture::model_path_is_valid(path) {

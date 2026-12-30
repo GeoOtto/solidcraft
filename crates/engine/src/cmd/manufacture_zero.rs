@@ -52,12 +52,23 @@ impl ZeroContext<'_> {
     }
 }
 
+/// Where a zero pick's library fixture is read from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Models {
+    /// Its file, unless that is unchanged since it was read.
+    Files,
+    /// Memory only, for the window's thread.
+    InMemory,
+}
+
 /// The picks of `picks` (inside axes picks too) that are on the design's own reference geometry,
 /// each read from the open design as it stands: a construction point is a corner, an axis a line,
 /// a plane a face; a sketch point, or a sketch circle's or arc's center, is a point. A feature,
-/// sketch or id that is gone is said in words.
-pub fn design_rules(s: &Session, picks: &[ZeroPick]) -> Vec<(ZeroPick, Result<ZeroRule, String>)> {
+/// sketch or id that is gone is said in words. With the `setup` whose fixtures they may be on, the
+/// faces and holes of library fixtures too, where the fixtures stand now.
+pub(crate) fn design_rules(s: &Session, setup: Option<(&Setup, Models)>, picks: &[ZeroPick]) -> Vec<(ZeroPick, Result<ZeroRule, String>)> {
     let mut out: Vec<(ZeroPick, Result<ZeroRule, String>)> = Vec::new();
+    let mut on_fixtures: Vec<ZeroPick> = Vec::new();
     let mut walk: Vec<&ZeroPick> = picks.iter().collect();
     while let Some(p) = walk.pop() {
         let read = match p {
@@ -67,13 +78,41 @@ pub fn design_rules(s: &Session, picks: &[ZeroPick]) -> Vec<(ZeroPick, Result<Ze
             }
             ZeroPick::Construction { feature, name } => on_construction(s, *feature, name),
             ZeroPick::Sketch { sketch, id } => on_sketch(s, *sketch, id),
+            ZeroPick::Fixture { .. } if !on_fixtures.contains(p) => {
+                on_fixtures.push(p.clone());
+                continue;
+            }
             _ => continue,
         };
         if !out.iter().any(|(q, _)| q == p) {
             out.push((p.clone(), read));
         }
     }
+    if let Some(setup) = setup.filter(|_| !on_fixtures.is_empty()) {
+        out.extend(on_library_fixtures(s, setup, on_fixtures));
+    }
     out
+}
+
+/// Each of `picks`, all on library fixtures of `setup`, from the fixture's exact model as it stands
+/// in the setup now (George, 2026-12-29: zero on any part of a fixture).
+fn on_library_fixtures(s: &Session, (setup, models): (&Setup, Models), picks: Vec<ZeroPick>) -> Vec<(ZeroPick, Result<ZeroRule, String>)> {
+    let bodies = match super::manufacture_probe_picks::begin_probe_look(s, setup, true) {
+        Ok(look) => look.bodies_of(&picks, models == Models::InMemory),
+        Err(why) => picks.iter().map(|_| Err(why.clone())).collect(),
+    };
+    let read = |pick: &ZeroPick, body: Result<ModelBody, String>| match pick {
+        ZeroPick::Fixture { geometry, .. } => on_body(&body?, geometry),
+        _ => Err("this pick is not on a fixture".into()),
+    };
+    picks
+        .into_iter()
+        .zip(bodies)
+        .map(|(pick, body)| {
+            let rule = read(&pick, body);
+            (pick, rule)
+        })
+        .collect()
 }
 
 /// A construction point, axis or plane by its feature id, as it is now.
@@ -460,15 +499,12 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
         ZeroPick::DesignFixture { body: b, geometry } => on_body(body(b, c.fixture_bodies, "a fixture body")?, geometry),
         ZeroPick::Stock { geometry } => on_stock(st, c, geometry),
         ZeroPick::Datum { fixture, datum } => on_datum(c, fixture, datum),
-        // The fixture's model is read by the fixture library's own exact reader, which is not
-        // wired here yet: until then the pick does not resolve (never a guess from the mesh).
-        ZeroPick::Fixture { fixture, .. } => {
-            if c.workholding.iter().any(|u| u.use_id() == fixture) {
-                Err("a face picked on a library fixture can not be read yet: use the fixture's named places (fixed jaw face, bed, center)".into())
-            } else {
-                Err(format!("fixture {fixture:?} is no longer in this setup"))
-            }
-        }
+        // Read from the fixture's exact model by whoever has the session ([`design_rules`]).
+        ZeroPick::Fixture { fixture, .. } => match c.design.iter().find(|(q, _)| q == pick) {
+            _ if !c.workholding.iter().any(|u| u.use_id() == fixture) => Err(format!("fixture {fixture:?} is no longer in this setup")),
+            Some((_, rule)) => rule.clone(),
+            None => Err("the fixture's model was not read for this pick".into()),
+        },
         // Each is one or more planes, not one rule: read through [`rules`].
         ZeroPick::Axes { .. } | ZeroPick::Away { .. } | ZeroPick::Side { .. } => {
             Err("a pick for some axes gives one plane per axis: read it with `rules`".into())
@@ -678,7 +714,12 @@ pub fn check(st: &ModelState, c: &ZeroContext, picks: Option<&[ZeroPick]>) -> Ze
 }
 
 /// Run `f` with what `setup`'s picks are resolved against, in the open design as it stands.
-fn with_context<R>(s: &Session, setup: &Setup, picks: &[ZeroPick], f: impl FnOnce(&ModelState, &ZeroContext) -> R) -> Result<R, String> {
+fn with_context<R>(
+    s: &Session,
+    (setup, models): (&Setup, Models),
+    picks: &[ZeroPick],
+    f: impl FnOnce(&ModelState, &ZeroContext) -> R,
+) -> Result<R, String> {
     let st = s.world_state().map_err(|e| e.to_string())?;
     let measured = match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => held_box("cam.setup.zero", s, setup).ok(),
@@ -695,7 +736,7 @@ fn with_context<R>(s: &Session, setup: &Setup, picks: &[ZeroPick], f: impl FnOnc
         workholding: &setup.workholding,
         setups: &s.doc.manufacture.setups,
         this: &setup.id,
-        design: &design_rules(s, picks),
+        design: &design_rules(s, Some((setup, models)), picks),
         placed: std::cell::OnceCell::new(),
     };
     Ok(f(&st, &context))
@@ -703,14 +744,38 @@ fn with_context<R>(s: &Session, setup: &Setup, picks: &[ZeroPick], f: impl FnOnc
 
 /// [`check`] for a setup of the open design as it stands.
 pub fn check_setup(s: &Session, setup: &Setup) -> ZeroCheck {
+    check_reading(s, setup, Models::Files)
+}
+
+fn check_reading(s: &Session, setup: &Setup, models: Models) -> ZeroCheck {
     let Some(picks) = setup.zero_from.as_deref() else { return ZeroCheck::Holds };
-    with_context(s, setup, picks, |st, c| check(st, c, Some(picks))).unwrap_or_else(ZeroCheck::Unresolved)
+    with_context(s, (setup, models), picks, |st, c| check(st, c, Some(picks))).unwrap_or_else(ZeroCheck::Unresolved)
+}
+
+/// What the window's thread reads a zero pick's fixture from: memory, where there is a thread to
+/// read the files beside it.
+pub(super) fn for_the_window(s: &Session) -> Models {
+    if s.cam_fixture_files_beside { Models::InMemory } else { Models::Files }
+}
+
+/// Whether `why` is that a fixture's model is still being read beside the window.
+fn waits(why: &str) -> bool {
+    why.contains(super::manufacture_fixture_solids::NOT_READ)
+}
+
+/// [`check_setup`] for the window's thread, which never waits for the shop's folder. `None` while
+/// the model of a fixture the zero is on is read beside it.
+pub fn check_setup_in_window(s: &Session, setup: &Setup) -> Option<ZeroCheck> {
+    match check_reading(s, setup, for_the_window(s)) {
+        ZeroCheck::Unresolved(why) if waits(&why) => None,
+        now => Some(now),
+    }
 }
 
 /// Each of `picks` in `setup` as it stands in the open design ([`rule`]); none when the design
 /// can't be read.
 pub(super) fn setup_rules(s: &Session, setup: &Setup, picks: &[ZeroPick]) -> Vec<Result<ZeroRule, String>> {
-    with_context(s, setup, picks, |st, c| picks.iter().map(|p| rule(st, c, p)).collect()).unwrap_or_default()
+    with_context(s, (setup, Models::Files), picks, |st, c| picks.iter().map(|p| rule(st, c, p)).collect()).unwrap_or_default()
 }
 
 /// What a click on a design body picks for zero, read from the exact face or edge: a flat face
@@ -804,7 +869,7 @@ pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64
 /// # Errors
 /// In words, when it is gone, or on something else (the stock, a fixture, another setup).
 pub fn click_rule(s: &Session, pick: &ZeroPick) -> Result<ZeroRule, String> {
-    if let Some((_, rule)) = design_rules(s, std::slice::from_ref(pick)).pop() {
+    if let Some((_, rule)) = design_rules(s, None, std::slice::from_ref(pick)).pop() {
         return rule;
     }
     Err("pick a construction point, axis or plane, or a sketch point or circle".into())
@@ -916,8 +981,23 @@ fn pins(w: &Wcs, rule: &ZeroRule) -> String {
 /// # Errors
 /// The command's own words when the parameters make no setup.
 pub fn read(s: &Session, params: &serde_json::Value, picks: &[ZeroPick]) -> Result<ZeroRead, String> {
+    read_from(s, params, picks, Models::Files)
+}
+
+/// [`read`] for the window's thread, which never waits for the shop's folder. `None` while the
+/// model of a fixture picked on is read beside it.
+///
+/// # Errors
+/// As there.
+pub fn read_in_window(s: &Session, params: &serde_json::Value, picks: &[ZeroPick]) -> Result<Option<ZeroRead>, String> {
+    let read = read_from(s, params, picks, for_the_window(s))?;
+    let waiting = read.zero.as_ref().is_err_and(|why| waits(why)) || read.pins.iter().any(|p| p.as_ref().is_err_and(|why| waits(why)));
+    Ok((!waiting).then_some(read))
+}
+
+fn read_from(s: &Session, params: &serde_json::Value, picks: &[ZeroPick], models: Models) -> Result<ZeroRead, String> {
     let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
-    with_context(s, &setup, picks, |st, c| ZeroRead {
+    with_context(s, (&setup, models), picks, |st, c| ZeroRead {
         // Through `rules`, so a pick for some axes reads as the axes it sets (Verify Vera on #656).
         pins: picks
             .iter()

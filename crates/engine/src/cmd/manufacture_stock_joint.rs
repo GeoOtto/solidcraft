@@ -134,7 +134,7 @@ pub(crate) fn refresh(s: &Session, setup: &mut Setup) -> Vec<SetupFinding> {
     let picks: Vec<ZeroPick> = joined.iter().map(|(_, to, _)| to.clone()).collect();
     let read = match s.world_state() {
         Ok(st) => {
-            let design = design_rules(s, &picks);
+            let design = design_rules(s, None, &picks);
             let c = context(s, setup, &design);
             joined.iter().map(|(_, to, near)| point_of(&st, &c, to, *near)).collect()
         }

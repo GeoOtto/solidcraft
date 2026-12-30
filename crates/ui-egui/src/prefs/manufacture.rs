@@ -96,10 +96,11 @@ fn refresh(app: &mut SolveApp) {
 }
 
 /// Restore Defaults: the built-in values, in the copy being edited (Save writes them), and the
-/// built-in word for a toolpath.
+/// built-in word for a toolpath and order of New Setup's sections.
 pub(super) fn restore(app: &mut SolveApp) {
     app.prefs_window.cam_defaults.edit = ShopDefaults::default();
     app.preferences.cam_say_operation = Prefs::default().cam_say_operation;
+    app.preferences.cam_setup_order = Prefs::default().cam_setup_order;
 }
 
 /// Write the edited values to the shop's file, then read it back.
@@ -145,6 +146,9 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                 app.preferences.cam_say_operation = word == 1;
                 crate::scenario::publish_target("prefs:cam_say_operation", response.rect);
             });
+        });
+        ui_kit::settings_section(ui, "cam_setup_order", tr!(app, "prefs.manufacture.setup_order"), |ui| {
+            ui_kit::settings_form(ui, labels, |ui| crate::manufacture_setup_order::preference(app, ui));
         });
         ui_kit::settings_section(ui, "cam_simulate", tr!(app, "prefs.manufacture.simulate"), |ui| {
             let every = setting::cam_check_every_operation(app, ui);

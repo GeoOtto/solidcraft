@@ -1,13 +1,16 @@
 //! Zero from a click on a fixture in the view (George sets Z off the vise's bed on every vise job):
 //! the clicked face, read from the fixture's exact model, stands for the named place it lies on
-//! (the bed, the fixed jaw's face), so the pick follows the vise and never holds a loose point.
+//! (the bed, the fixed jaw's face), so the pick follows the vise and never holds a loose point. On
+//! none of them it is kept by the face's own name (George, 2026-12-29: zero on any fixture piece).
 
 use std::path::Path;
 
 use solidcraft_cam_fixture::zero_places;
 use solidcraft_cam_fixture::{StockBox, place};
+use solidcraft_doc::ModelBody;
 use solidcraft_doc::manufacture::model::zero;
-use solidcraft_doc::manufacture::model::{FixtureUse, Setup, ZeroPick, ZeroRule};
+use solidcraft_doc::manufacture::model::{FixtureUse, Setup, ZeroGeometry, ZeroPick, ZeroRule};
+use solidcraft_doc::naming::face_names;
 
 use super::manufacture::from_wcs;
 use super::manufacture_fixture_edit::flat_face;
@@ -35,8 +38,12 @@ pub struct ZeroClick {
     pub at: [f64; 3],
     /// The fixture met.
     pub fixture: String,
-    /// The pick of the named place the clicked face lies on; `None` for a face on none.
+    /// The pick of the named place the clicked face lies on, else of the face itself: a flat one,
+    /// or a round one's axis. `None` for any other shape.
     pub pick: Option<ZeroPick>,
+    /// The setup axes it can set, 0 X, 1 Y, 2 Z: the one a flat face is square to, the two a hole
+    /// runs square to. None for one turned from them.
+    pub axes: Vec<usize>,
 }
 
 /// Every flat named place of the setup's fixtures; none for one that can't be placed.
@@ -128,18 +135,35 @@ pub fn on_fixture(
     };
     let at = design(first.hit.point);
     let fixture = u.use_id().to_string();
-    let missed = || Ok(Some(ZeroClick { at, fixture: fixture.clone(), pick: None }));
-    if first.hit.surface != "plane" {
-        return missed();
-    }
+    let w = &setup.wcs;
+    let axes = [w.x_axis, cross(w.z_axis, w.x_axis), w.z_axis];
+    let sets = |rule: ZeroRule| (0..3).filter(|k| zero::on_axes(rule, &[axes[*k]]).is_ok()).collect::<Vec<_>>();
+    let missed = || Ok(Some(ZeroClick { at, fixture: fixture.clone(), pick: None, axes: Vec::new() }));
     let import = read_model_for_picture(folder, &first.model).ok_or("its model can't be read")?;
+    let body = import.bodies.iter().find(|b| b.name == first.hit.body).map(|b| ModelBody::new(b.name.clone(), b.body.clone(), 0));
+    let name = body.as_ref().and_then(|b| face_names(b).get(first.hit.face).cloned());
+    let itself = |geometry: ZeroGeometry| ZeroPick::Fixture { fixture: fixture.clone(), body: first.hit.body.clone(), geometry };
+    if first.hit.surface != "plane" {
+        use solidcraft_kernel::FaceSurface;
+        let round = body.as_ref().and_then(|b| match solidcraft_kernel::face_surface(&b.body, first.hit.face)? {
+            FaceSurface::Cylinder { origin, axis, .. } | FaceSurface::Cone { apex: origin, axis, .. } => Some((origin, origin + axis.vec())),
+            _ => None,
+        });
+        let Some(((from, to), name)) = round.zip(name) else { return missed() };
+        let (point, tip) = (design([from.x, from.y, from.z]), design([to.x, to.y, to.z]));
+        let rule = ZeroRule::Line { point, direction: std::array::from_fn(|k| tip[k] - point[k]) };
+        return Ok(Some(ZeroClick { at, axes: sets(rule), pick: Some(itself(ZeroGeometry::Axis { name })), fixture: fixture.clone() }));
+    }
     let flat = flat_face(&import, &FaceRef { body: first.hit.body.clone(), face: first.hit.face }, "face")?;
     let point = design(flat.point);
     let tip = design(std::array::from_fn(|k| flat.point[k] + flat.normal[k]));
     let normal: [f64; 3] = std::array::from_fn(|k| tip[k] - point[k]);
-    let Some(place) = places.iter().find(|p| p.fixture == fixture && on_plane(p, point, normal)) else { return missed() };
-    let pick = ZeroPick::Datum { fixture: place.fixture.clone(), datum: place.place.clone() };
-    Ok(Some(ZeroClick { at, fixture, pick: Some(pick) }))
+    let axes = sets(ZeroRule::Plane { point, normal });
+    let pick = match places.iter().find(|p| p.fixture == fixture && on_plane(p, point, normal)) {
+        Some(place) => Some(ZeroPick::Datum { fixture: place.fixture.clone(), datum: place.place.clone() }),
+        None => name.map(|name| itself(ZeroGeometry::Face { name })),
+    };
+    Ok(Some(ZeroClick { at, axes, pick, fixture: fixture.clone() }))
 }
 
 /// How far, mm, the clicked face of the model may be from the place it is taken for: a library's

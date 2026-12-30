@@ -174,11 +174,11 @@ pub struct WorkholdingFields {
     /// Fixtures left out of the view by the eye on their card (use ids), while the form is open.
     /// The view only: the check still keeps the tool clear of them.
     pub hidden: Vec<String>,
-    /// How far the setup's toolpaths stay off its fixtures, and what the box opened with: one
-    /// value for all, each toolpath can have its own (a jaw run over close needed it typed on
-    /// every toolpath, 2026-12-25).
-    pub clearance: String,
-    pub clearance_was: String,
+    /// How far the setup's toolpaths stay off its fixtures, and what the boxes opened with: beside
+    /// them, then over them. For all its toolpaths; each can have its own (a jaw run over close
+    /// needed it typed on every toolpath, 2026-12-25).
+    pub clearance: [String; 2],
+    pub clearance_was: [String; 2],
     /// The setup's stock height along its Z, mm, from the drawn stock: with no shop height,
     /// ticked parallels start tall enough that the part stands [`PARALLEL_SHOWS`] above the jaws.
     pub stock_height: Option<f64>,
@@ -451,6 +451,11 @@ pub fn follow_offsets(f: &mut WorkholdingFields, setup: &mut String) {
     }
 }
 
+/// Whether a vise's offset is another than a lone vise starts in, or can't be read.
+fn offset_of_its_own(u: &UseFields) -> bool {
+    !u.offset.trim().is_empty() && offset_read(&u.offset).as_deref() != Some("G54")
+}
+
 /// A vise's work offset: picked from the ones no other vise has.
 fn offset_row(ui: &mut egui::Ui, u: &mut UseFields, taken: &[String]) {
     let none = if u.holds() { tr!("ui.cam.fix_offset_setup") } else { tr!("ui.cam.box_none") };
@@ -629,41 +634,50 @@ pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
 }
 
 fn clearance_opens(doc: &Document, f: &mut WorkholdingFields, avoid: FixtureAvoid) {
-    f.clearance = length_input::shown(doc, avoid.radial);
+    f.clearance = [avoid.radial, avoid.axial].map(|mm| length_input::shown(doc, mm));
     f.clearance_was.clone_from(&f.clearance);
 }
 
-/// The setup's Clearance to fixtures, once there is something to stay off.
+/// The setup's Clearance to fixtures, once there is something to stay off: beside them, and over
+/// them (George, 2026-12-29: "separate Wall and Floor fields on the same line").
 pub fn show_clearance(ui: &mut egui::Ui, doc: &Document, f: &mut WorkholdingFields) {
-    if f.clearance_was.is_empty() {
+    if f.clearance_was.iter().all(String::is_empty) {
         clearance_opens(doc, f, FixtureAvoid::DEFAULT);
     }
     if f.uses.is_empty() && f.design.is_empty() && f.clearance == f.clearance_was {
         return;
     }
+    // The short word leaves the two boxes room for their units in a narrow panel.
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_clearance_tip"), |ui| {
-        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_clearance"), &mut f.clearance);
+        ui_kit::boxes_row(ui, tr!("ui.cam.fix_clear_row"), &[tr!("ui.cam_op_unit_wall"), tr!("ui.cam_op_unit_floor")], |ui, i| {
+            if let Some(text) = f.clearance.get_mut(i) {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_clearance"), text);
+            }
+        });
     });
 }
 
-/// The `fixture_avoid` parameter the box makes: `None` while it is as it opened. Emptied, it
-/// clears the setup's. The shop's own distance typed is the setup's own like any other, so it
+/// The `fixture_avoid` parameter the two boxes make: `None` while they are as they opened. Both
+/// emptied, they clear the setup's; one emptied is the shop's own distance. The shop's own distance
+/// typed is the setup's own like any other, so it
 /// stands over a person's default too.
 pub fn clearance_param(doc: &Document, f: &WorkholdingFields) -> Result<Option<Value>, String> {
-    let typed = f.clearance.trim();
-    if typed == f.clearance_was.trim() {
+    let typed = f.clearance.each_ref().map(|t| t.trim());
+    if typed == f.clearance_was.each_ref().map(|t| t.trim()) {
         return Ok(None);
     }
-    if typed.is_empty() {
+    if typed.iter().all(|t| t.is_empty()) {
         return Ok(Some(json!({"set": null})));
     }
     let bad = |reason: &str| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_fixture_clearance"), reason = reason).to_string();
-    let off = length_input::eval(doc, typed, Kind::Length).map_err(|e| bad(&e.to_string()))?;
-    let avoid = FixtureAvoid { radial: off, axial: off };
+    let read = |text: &str, shop: f64| {
+        if text.is_empty() { Ok(shop) } else { length_input::eval(doc, text, Kind::Length).map_err(|e| bad(&e.to_string())) }
+    };
+    let avoid = FixtureAvoid { radial: read(typed[0], FixtureAvoid::DEFAULT.radial)?, axial: read(typed[1], FixtureAvoid::DEFAULT.axial)? };
     if !avoid.is_valid() {
-        return Err(bad(typed));
+        return Err(bad(&typed.join(", ")));
     }
-    Ok(Some(json!({"set": {"radial": off, "axial": off}})))
+    Ok(Some(json!({"set": {"radial": avoid.radial, "axial": avoid.axial}})))
 }
 
 /// Fields for a NEW setup holding `uses` (a setup template's fixtures). The library is read on the
@@ -1143,7 +1157,28 @@ fn grip_row(ui: &mut egui::Ui, u: &mut UseFields, label: &str) {
     ui_kit::marked_expr_row(ui, label, &mut u.grip, tr!("ui.cam.fix_grip_hint"), mark);
 }
 
-/// The jaws' opening, and what the stock sits on in them: the grip, or the parallels.
+/// How far the jaws are open: closed on the stock, typed, or on the part.
+fn opening_rows(ui: &mut egui::Ui, u: &mut UseFields, last_stock: bool) {
+    if u.def.slide.is_none() {
+        return;
+    }
+    let kinds = [tr!("ui.cam.fix_opening_closed"), tr!("ui.cam.fix_opening_typed"), tr!("ui.cam.fix_opening_part")];
+    let kinds = if last_stock { &kinds[..] } else { &kinds[..2] };
+    let was = (u.opening, u.opening_value.clone());
+    ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, kinds);
+    u.opening_follows &= u.opening == was.0;
+    if u.opening == 1 {
+        ui_kit::expr_row(ui, tr!("ui.cam.fix_opening_value"), &mut u.opening_value);
+    }
+    if (u.opening, &u.opening_value) != (was.0, &was.1) {
+        u.typed_on_part = last_stock;
+    }
+    if last_stock && closes_elsewhere(u) {
+        ui_kit::text(ui, tr!("ui.cam.fix_closes_elsewhere"), ui_kit::Text::Note("cam_fix_closes_elsewhere"));
+    }
+}
+
+/// Which way the jaws are, and what the stock sits on in them: the grip, or the parallels.
 /// What a right-click asked for the parallels' height, for [`my_defaults::setup_act`].
 fn jaw_rows(
     doc: &Document,
@@ -1151,26 +1186,12 @@ fn jaw_rows(
     u: &mut UseFields,
     shop_height: &str,
     (stock_height, bar): (Option<f64>, Option<f64>),
-    (last_stock, on_sides, left_on): (bool, Option<f64>, &[SetupFinding]),
+    (on_sides, left_on): (Option<f64>, &[SetupFinding]),
     own: &my_defaults::Saved,
     shop: Option<&solidcraft_cam_library::shop_defaults::ShopDefaults>,
 ) -> Option<my_defaults::Ask> {
     let mut asked = None;
     if u.def.slide.is_some() {
-        let kinds = [tr!("ui.cam.fix_opening_closed"), tr!("ui.cam.fix_opening_typed"), tr!("ui.cam.fix_opening_part")];
-        let kinds = if last_stock { &kinds[..] } else { &kinds[..2] };
-        let was = (u.opening, u.opening_value.clone());
-        ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, kinds);
-        u.opening_follows &= u.opening == was.0;
-        if u.opening == 1 {
-            ui_kit::expr_row(ui, tr!("ui.cam.fix_opening_value"), &mut u.opening_value);
-        }
-        if (u.opening, &u.opening_value) != (was.0, &was.1) {
-            u.typed_on_part = last_stock;
-        }
-        if last_stock && closes_elsewhere(u) {
-            ui_kit::text(ui, tr!("ui.cam.fix_closes_elsewhere"), ui_kit::Text::Note("cam_fix_closes_elsewhere"));
-        }
         reversed_row(ui, u);
     }
     if u.def.seat.is_none() && u.def.jaw_sets.is_empty() {
@@ -1239,6 +1260,12 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let was_joined = joint::holds(f);
     let (mut back, mut role) = (false, false);
     let taken = f.uses.get(i).map(|u| offsets_taken(f, u.use_id())).unwrap_or_default();
+    // With one vise the opening follows the stock and the offset is the setup's: both go under
+    // More until there is another vise to tell it from (George, 2026-12-29).
+    let several = f.uses.iter().filter(|u| seated(&u.def)).count() > 1;
+    let mut own_offset = false;
+    // Anything but the usual in them stays in sight (Verify Vera, 2026-12-29).
+    let (opening_out, offset_out) = f.uses.get(i).map_or((several, several), |u| (several || u.opening != 0, several || offset_of_its_own(u)));
     let mut hidden = f.uses.get(i).is_some_and(|u| f.hidden.iter().any(|h| h == u.use_id()));
     let was_hidden = hidden;
     let on_table = crate::manufacture_on_machine::on_the_table(doc, f, i);
@@ -1412,7 +1439,10 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         }
         // Joined beside the one that holds the stock, it runs in that one's offset.
         if u.joined.is_none() || main.as_deref().is_none_or(|m| m == u.use_id()) {
-            offset_row(ui, u, &taken);
+            own_offset = true;
+            if offset_out {
+                offset_row(ui, u, &taken);
+            }
             if typed_offset(u).is_err() {
                 ui_kit::text(ui, tr!("ui.cam.bad_offset"), ui_kit::Text::Error("cam_fix_offset_bad"));
             }
@@ -1477,12 +1507,21 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut save = false;
     let can_save = library_def.is_some() && !f.folder.is_empty();
     let (shop_height, stock_up) = (&f.parallels_height, (f.stock_height, f.bar_under));
-    let sides = (f.last_stock, f.on_sides.iter().find(|(id, _)| id == u.use_id()).map(|(_, by)| *by), f.left_on.as_slice());
+    let sides = (f.on_sides.iter().find(|(id, _)| id == u.use_id()).map(|(_, by)| *by), f.left_on.as_slice());
+    if opening_out {
+        opening_rows(ui, u, last_stock);
+    }
     if u.holds() {
         parallels = jaw_rows(doc, ui, u, shop_height, stock_up, sides, &own, shop.as_ref());
     }
     ui_kit::section(ui, "cam_fix_more", tr!("ui.cam.fix_more"), false, |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam.fix_turn"), "cam_fix_turn", &mut u.turn, &TURN_NAMES);
+        if !opening_out {
+            opening_rows(ui, u, last_stock);
+        }
+        if own_offset && !offset_out {
+            offset_row(ui, u, &taken);
+        }
         if !u.holds() {
             parallels = jaw_rows(doc, ui, u, shop_height, stock_up, sides, &own, shop.as_ref());
         }
