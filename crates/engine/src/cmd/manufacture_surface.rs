@@ -39,7 +39,7 @@ use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
     BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, SurfaceGroup,
-    SurfaceRole, Tool, Toolpath,
+    SurfaceRole, Tool, ToolKind, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 use solidcraft_math::Vec3;
@@ -175,8 +175,8 @@ pub(crate) fn generate_3d_with(
         }
         .into());
     }
-    if !is_flow && !faces.is_empty() {
-        return Err("choosing faces to machine is not built yet: leave the face list empty to machine the whole part, and use surface groups to keep the tool off faces".into());
+    if !faces.is_empty() && matches!(strategy, Strategy::SteepShallow3d { .. }) {
+        return Err("choosing faces to machine is not built yet for Steep and Shallow: leave the face list empty to machine the whole part, and use surface groups to keep the tool off faces".into());
     }
     if !(tolerance.is_finite() && tolerance > 0.0) {
         return Err(format!("the tolerance {tolerance} is not usable"));
@@ -188,6 +188,21 @@ pub(crate) fn generate_3d_with(
     };
     // Said on the toolpath: what was asked for and done another way.
     let mut asked: Vec<String> = Vec::new();
+    // Faces picked to machine: a group of their own at the toolpath's stock, so they can be told from
+    // the rest, which is still read, so the tool never cuts into it. A face already in a surface group
+    // keeps that group's role, and is not machined on its own.
+    let own: Vec<String> =
+        if is_flow { Vec::new() } else { faces.iter().filter(|f| !surfaces.iter().any(|g| g.faces.contains(f))).cloned().collect() };
+    if own.is_empty() && !faces.is_empty() && !is_flow {
+        asked.push("The faces picked to machine are all in surface groups: the whole part was machined".to_string());
+    }
+    let mut with_own = surfaces.clone();
+    let own_group = (!own.is_empty()).then(|| {
+        let role = SurfaceRole::Cut { radial_stock_to_leave: passes.radial_stock_to_leave, axial_stock_to_leave: passes.axial_stock_to_leave };
+        with_own.push(SurfaceGroup { faces: own, role });
+        with_own.len()
+    });
+    let surfaces = &with_own;
     let (part, facets, bodies) = read_part(st, &model.bodies, surfaces, &frame, FACET_SHARE * tolerance)?;
     // Stopped while meshing there are no facets: the exact faces are not the way on.
     if stop.flag().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -206,7 +221,29 @@ pub(crate) fn generate_3d_with(
     // The faces Flow or Blend follows, whichever surface groups they are in, and how low the tip
     // need go for them.
     let (follow, unread) = if is_flow { flow_faces(st, &model.bodies, &bodies, faces, &exact)? } else { (Vec::new(), 0) };
-    let narrowed = if is_flow { narrowed_floor(&exact, &follow, passes, surfaces, tool, tolerance) } else { None };
+    // The faces picked to machine alone: their outline is the boundary, their heights the passes' band.
+    let chosen: Option<Part3d> = own_group.map(|g| {
+        let mut p = exact.clone();
+        p.patches.retain(|q| q.group == g);
+        p.unread.retain(|u| u.group == g);
+        p
+    });
+    let chosen = match chosen {
+        Some(p) if p.patches.is_empty() && p.unread.is_empty() => {
+            asked.push("The faces picked to machine could not be read: the whole part was machined".to_string());
+            None
+        }
+        p => p,
+    };
+    // The top as asked, and the picked faces' heights, for saying why nothing was cut.
+    let asked_top = passes.top;
+    let asked_bottom = passes.bottom;
+    let chosen_heights = chosen.as_ref().and_then(Part3d::bounds).map(|b| (b.min[2], b.max[2]));
+    let narrowed = match chosen_heights {
+        _ if is_flow => narrowed_floor(&exact, &follow, passes, surfaces, tool, tolerance),
+        Some((low, high)) => Some(narrowed_to(passes, low, high, matches!(strategy, Strategy::Adaptive3d { .. }), tool, tolerance)),
+        None => None,
+    };
     let passes = narrowed.as_ref().unwrap_or(passes);
     let part: &dyn Surface = match &facets {
         Ok((mixed, bare, named, gap)) => {
@@ -233,14 +270,20 @@ pub(crate) fn generate_3d_with(
     };
     let held = real.map(|real| solidcraft_cam_surface::in_place::InPlace { model: part, part: real });
     let part: &dyn Surface = held.as_ref().map_or(part, |h| h);
+    // Finishing picked faces cuts only where the tool touches one of them.
+    let alone = chosen
+        .as_ref()
+        .filter(|_| !matches!(strategy, Strategy::Adaptive3d { .. }))
+        .map(|picked| solidcraft_cam_surface::picked::Picked { whole: part, picked });
+    let part: &dyn Surface = alone.as_ref().map_or(part, |a| a);
+    // How far past an outline the center goes for the tool to reach what stands on it.
+    let past_line = if matches!(strategy, Strategy::Adaptive3d { .. }) { tool.diameter } else { 0.5 * tool.diameter + 2.0 * tolerance };
+    let past_line = past_line + passes.radial_stock_to_leave.max(0.0);
     let stack = tool_stack(tool, passes, surfaces)?;
     // Made from what is picked in the design, a boundary holds the tool as one drawn there would.
     let picked = match boundary {
         Boundary3d::Faces { faces } => {
-            // How far past the faces' outline the center goes for the tool to reach what stands on it.
-            let grow = if matches!(strategy, Strategy::Adaptive3d { .. }) { tool.diameter } else { 0.5 * tool.diameter + 2.0 * tolerance };
-            let grow = grow + passes.radial_stock_to_leave.max(0.0);
-            Some(super::manufacture_boundary::outline_of(st, &model.bodies, faces, &frame, FACET_SHARE * tolerance, grow, stop)?)
+            Some(super::manufacture_boundary::outline_of(st, &model.bodies, faces, &frame, FACET_SHARE * tolerance, past_line, stop)?)
         }
         _ => match super::manufacture_boundary::from_picks(st, &model.bodies, boundary, &frame, stop) {
             Some(read) => Some(Boundary3d::Region { loops: read.map_err(|e| e.why)?.loops }),
@@ -251,6 +294,19 @@ pub(crate) fn generate_3d_with(
     let region = match boundary {
         // Flow's passes run on the picked faces and nowhere else: no outline is needed.
         _ if is_flow => Vec::new(),
+        // Picked faces are machined alone: their outline bounds the tool, sooner than the stock's or
+        // the part's. A boundary drawn, or worked out from picks, was set on purpose and holds.
+        Boundary3d::Stock | Boundary3d::Part if let Some(chosen) = &chosen => {
+            // Finishing, what a ring of them goes round is another surface: left out.
+            let holes = !matches!(strategy, Strategy::Adaptive3d { .. });
+            let loops = solidcraft_cam_surface::silhouette::outline_of_picked(chosen, past_line, holes, stop).map_err(|e| e.to_string())?;
+            if loops.is_empty() {
+                asked.push("The outline of the picked faces could not be read: the stock was used as the boundary".to_string());
+                boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
+            } else {
+                loops
+            }
+        }
         Boundary3d::Part => {
             // The tool's centre may go a tool width (and the radial stock) outside the part's
             // outline: the outside walls are finished, and roughing has room to clear round
@@ -329,7 +385,7 @@ pub(crate) fn generate_3d_with(
             // as wide as its bar (George's 1.0 round bar, 2026-12-22: nothing cut, or only the
             // level over the part). What it reaches past the stock is air, and not cut.
             let past = match (boundary, &prism) {
-                (Boundary3d::Stock, Some(p)) => p.grown(cutter.radius + tolerance),
+                (Boundary3d::Stock, Some(p)) if chosen.is_none() => p.grown(cutter.radius + tolerance),
                 _ => None,
             };
             let regions: Vec<Region2> = past.unwrap_or_else(|| match boundary {
@@ -363,7 +419,7 @@ pub(crate) fn generate_3d_with(
                 floors,
                 body_over: tool.stepdown_over_foot(),
                 foot_cut: tool.stepdown_cutting_foot(),
-                lane: faces.is_empty(),
+                lane: chosen.is_none(),
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
@@ -609,6 +665,19 @@ pub(crate) fn generate_3d_with(
     {
         feed_finishing(&mut moves, &mut findings, &finish, setup, work_plane.as_ref(), tool, [Some(part), real], &stack, tolerance, &feeds, stop)?;
     }
+    // Nothing cut always says why, in red.
+    let cuts = moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }));
+    if !cuts && !findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
+        let whole = part.bounds().map(|b| (b.min[2], b.max[2]));
+        let corner = match tool.kind {
+            _ if matches!(strategy, Strategy::Adaptive3d { .. }) => 0.0,
+            ToolKind::BallEndMill => 0.5 * tool.diameter,
+            ToolKind::BullNoseEndMill => tool.corner_radius,
+            _ => 0.0,
+        };
+        let kind = nothing_cut([asked_top, asked_bottom], chosen_heights, passes, whole, corner);
+        findings.insert(0, Finding { at: [0.0, 0.0, passes.top], kind });
+    }
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
     let toolpath = Toolpath {
@@ -622,6 +691,53 @@ pub(crate) fn generate_3d_with(
         control_profile: None,
     };
     Ok(Some((toolpath, used)))
+}
+
+/// Why a 3D operation cut nothing, in shop words (its lengths `{}`, written in the reader's
+/// units): the picked faces (`picked`, their lowest and highest point) or the part (`part`) lie
+/// outside the heights asked (`top` and `bottom`, the stock's top and the operation's bottom as
+/// set), or the heights left once narrowed to the picked faces (`passes`) leave no room; else no
+/// pass met the part inside the boundary. A finish whose tool touches above its tip (`corner`: its
+/// corner or ball radius) says how low the bottom height has to go for it to reach the bottom of the
+/// faces.
+fn nothing_cut([top, bottom]: [f64; 2], picked: Option<(f64, f64)>, passes: &Passes, part: Option<(f64, f64)>, corner: f64) -> FindingKind {
+    let not_made = |why: &str, lengths: &[f64]| FindingKind::NotMade { why: why.to_string(), lengths: lengths.to_vec() };
+    match (picked, part) {
+        (Some((lo, hi)), _) if lo > top || hi < bottom => not_made(
+            "Nothing cut: the picked faces (from {} to {} high) are outside the toolpath's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
+            &[lo, hi, top, bottom],
+        ),
+        (None, Some((lo, hi))) if lo > top || hi < bottom => not_made(
+            "Nothing cut: the part (from {} to {} high) is outside the toolpath's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
+            &[lo, hi, top, bottom],
+        ),
+        _ if passes.top <= passes.bottom => not_made(
+            "Nothing cut: the top height ({}) is not above the bottom height ({}) once kept to the picked faces; check where the stock is placed and the top and bottom heights",
+            &[passes.top, passes.bottom],
+        ),
+        (Some((lo, _)), _) if corner > 0.0 && passes.bottom > lo - corner + 1e-6 => not_made(
+            "Nothing cut: a ball or corner radius touches a sloped face above its tip, so the tip has to go lower than the face to cut it. The bottom height ({}) stops it; try a bottom height of {} ({} below the lowest of the picked faces)",
+            &[passes.bottom, lo - corner, corner],
+        ),
+        _ => not_made(
+            "Nothing cut: no pass met the part inside the boundary between the top ({}) and bottom ({}) heights; check the boundary, where the stock is placed and the heights",
+            &[passes.top, passes.bottom],
+        ),
+    }
+}
+
+/// `passes` kept to faces picked to machine, from `low` to `high`. Finishing, the tip goes no higher
+/// than their top and the stock on it, and no more than a tool width under their lowest point: a round
+/// or pointed end touches above its tip. Roughing cuts all the stock standing over them, from the top
+/// down, and stops at their lowest point: a pocket's floor picked is its whole pocket.
+fn narrowed_to(passes: &Passes, low: f64, high: f64, roughing: bool, tool: &Tool, tolerance: f64) -> Passes {
+    let left = passes.axial_stock_to_leave.max(0.0);
+    let (top, bottom) = if roughing {
+        (passes.top, Some(low + left).filter(|z| *z < passes.top - tolerance).unwrap_or(passes.bottom))
+    } else {
+        (passes.top.min(high + left + tolerance), low - tool.diameter - left - tolerance)
+    };
+    Passes { top, bottom: passes.bottom.max(bottom), ..passes.clone() }
 }
 
 /// The faces named by `faces` as Flow follows them: numbered as [`read_part`] numbers them (the

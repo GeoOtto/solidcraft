@@ -1717,3 +1717,116 @@ fn toolpaths_alike_but_for_their_model_are_each_made_on_their_own() {
         assert!((at - z).abs() < 0.06, "{at} against {z}");
     }
 }
+
+/// Faces picked to machine are machined alone: the boundary is their outline,
+/// a tool width (Adaptive's room) round it.
+#[test]
+fn picked_faces_bound_the_toolpath_to_their_outline() {
+    let (mut s, setup) = boss();
+    let faces = boss_faces(&s);
+    let mut op = adaptive(json!([]));
+    op["faces"] = json!(faces);
+    let op = add_op(&mut s, &setup, op);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    assert!(cuts_stay_off(&t, 5.0) > 0, "it cuts");
+    for m in t.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })) {
+        // The boss's outline grown by the tool's width, and the outline fit's slack.
+        assert!(off_boss(m.to) <= 10.0 + 0.5, "{:?} at {:?} is outside the picked boss's outline", m.kind, m.to);
+    }
+    assert!(t.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("whole part"))), "{:?}", t.findings);
+}
+
+/// A pocket's floor picked alone: 3D Adaptive cuts the pocket from the top
+/// down to its floor, not nothing.
+#[test]
+fn adaptive_roughing_on_a_picked_pocket_floor_clears_the_pocket() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 60, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 20, "height": 6, "base": [30, 30, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .clone();
+    let floor = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let at = (0..names.len())
+            .find(|i| {
+                matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point })
+                    if normal.z.abs() > 0.99 && (point.z - 14.0).abs() < 1e-9)
+            })
+            .expect("the pocket has a floor");
+        format_geometry_ref("Part", &names[at])
+    };
+    let mut kind = adaptive(json!([]));
+    kind["faces"] = json!([floor]);
+    kind["passes"]["bottom"] = json!(14.0);
+    let op = add_op(&mut s, setup.as_str().unwrap(), kind);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let cuts = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }));
+    let lowest = cuts.map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!((14.0..=14.0 + 2.0 * 0.1 + 1e-6).contains(&lowest), "the floor at 14 is cleared, got {lowest}");
+}
+
+/// Parallel on the boss picked: every cut touches the boss, whichever boundary was saved, and the
+/// whole part is cut without the pick. Steep and Shallow can't yet, and says so.
+#[test]
+fn parallel_cuts_only_the_picked_boss() {
+    let (mut s, setup) = boss();
+    let faces = boss_faces(&s);
+    let mut furthest = |faces: &[String], boundary: &str| {
+        let mut op = steep_shallow();
+        op["strategy"] = json!("parallel3d");
+        op["angle"] = json!(0.0);
+        for only in ["slope", "overlap", "shallow_angle", "cusp", "edge_band"] {
+            op.as_object_mut().unwrap().remove(only);
+        }
+        op["faces"] = json!(faces);
+        op["boundary"] = json!({"boundary": boundary});
+        let op = add_op(&mut s, &setup, op);
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let cuts: Vec<f64> = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| off_boss(m.to)).collect();
+        assert!(cuts.len() > 10, "{:?}", t.findings);
+        cuts.into_iter().fold(f64::NEG_INFINITY, f64::max)
+    };
+    for boundary in ["stock", "part"] {
+        let (alone, whole) = (furthest(&faces, boundary), furthest(&[], boundary));
+        assert!(alone < 5.0 + 0.5 && whole > alone + 1.0, "{boundary}: {alone} on the pick, {whole} without");
+    }
+    let mut op = steep_shallow();
+    op["faces"] = json!(faces);
+    let op = add_op(&mut s, &setup, op);
+    assert!(made(&s, &op).unwrap_err().contains("not built yet for Steep and Shallow"));
+}
+
+/// A finish whose heights miss what it cuts gives no moves, and says why in red.
+#[test]
+fn a_3d_finish_that_cuts_nothing_says_why() {
+    let (mut s, setup) = boss();
+    let faces = boss_faces(&s);
+    for (parallel, picked, whose) in [(true, faces, "picked faces"), (false, Vec::new(), "the part")] {
+        let mut op = steep_shallow();
+        if parallel {
+            op["strategy"] = json!("parallel3d");
+            op["angle"] = json!(0.0);
+            op.as_object_mut().unwrap().remove("slope");
+        }
+        op["faces"] = json!(picked);
+        // Heights over the part, as a part placed too low gives.
+        for (height, z) in [("top", 40.0), ("bottom", 30.0), ("retract_height", 50.0), ("clearance_height", 60.0)] {
+            op["passes"][height] = json!(z);
+        }
+        let op = add_op(&mut s, &setup, op);
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        assert!(!t.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })), "{whose}");
+        let why: Vec<&String> =
+            t.findings.iter().filter_map(|f| if let FindingKind::NotMade { why, .. } = &f.kind { Some(why) } else { None }).collect();
+        assert!(why.len() == 1 && why[0].starts_with("Nothing cut") && why[0].contains(whose), "{whose}: {why:?}");
+    }
+}
