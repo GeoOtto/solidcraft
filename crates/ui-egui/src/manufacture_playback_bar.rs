@@ -7,8 +7,8 @@ use solidcraft_engine::cmd::manufacture_playback::{Player, PlayerOp};
 use solidcraft_theme::Tokens;
 
 use super::{
-    Lines, MARKS_LISTED, PlayMark, SPEEDS, State, clock, close, found_lines, lanes, lines_round, mark_places, marks_for, open, play_program, press,
-    shade, state, tick, waits_for_stock,
+    Lines, MARKS_LISTED, PlayMark, SPEEDS, State, clock, close, found_lines, lanes, lines_round, mark_places, marks_for, marks_of, open,
+    play_program, press, shade, state, tick, waits_for_stock,
 };
 use crate::{SolveApp, manufacture_rows as rows, ui_kit};
 

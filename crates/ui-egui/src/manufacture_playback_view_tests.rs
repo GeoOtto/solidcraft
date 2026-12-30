@@ -356,7 +356,8 @@ fn with_one_toolpath_picked_only_it_is_played_on_the_stock_left_for_it() {
         let player = state(&h.ctx).lock().unwrap().player.clone().unwrap().1;
         let tool = shown(&h.app, &h.ctx).unwrap().tool.unwrap();
         let own = player.pose(to - 1e-6).unwrap().pose.tip;
-        assert!((tool.tip - Vec3::new(own.x, own.y, own.z)).length() < 1e-9 && player.tool(to - 1e-6).is_some_and(|t| t == tool.outline));
+        let off = [tool.tip.x - own.x, tool.tip.y - own.y, tool.tip.z - own.z];
+        assert!(off.iter().all(|d| d.abs() < 1e-9) && player.tool(to - 1e-6).is_some_and(|t| t == tool.outline));
         assert!(state(&h.ctx).lock().unwrap().shown_at(&player) < to || to >= player.duration());
         // The bar is that toolpath alone: its middle is the middle of it.
         let strip = spot("cam:playback-slider");
