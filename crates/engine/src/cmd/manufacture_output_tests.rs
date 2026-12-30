@@ -1638,6 +1638,47 @@ fn a_rub_in_a_slots_wall_on_a_big_plate_is_red_wherever_the_wall_stands() {
     }
 }
 
+/// A wall deeper than the flutes, cut level by level down the side of a long block (cells of about
+/// .7 mm), each level leaning in by `lean`: what the shank does at the wall above.
+#[test]
+fn a_shank_beside_a_wall_that_leans_in_by_a_hair_is_not_said_to_rub_by_a_cell() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut short = end_mill();
+    short["id"] = json!("short");
+    short["number"] = json!(2);
+    short["flute_length"] = json!(10.0);
+    short["shoulder_length"] = json!(10.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [short]}));
+    let mut su = boxed(&mut s, &setup);
+    su.stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [900.0, 140.0, 0.0], tenon: None };
+    put_setup(&mut s, &su);
+    // Walls at many places between the cells, slanted across them.
+    let walls = |lean: f64| {
+        let mut moves = Vec::new();
+        for wall in 0..12 {
+            for level in 1..16 {
+                let (x, z) = (60.0 + 60.0471 * f64::from(wall) + lean * f64::from(level), -2.0 * f64::from(level));
+                moves.extend([
+                    mv(MoveKind::Rapid, [x, -10.0, 5.0], 0.0),
+                    mv(MoveKind::Rapid, [x, -10.0, z], 0.0),
+                    mv(MoveKind::Linear, [x + 6.0, 10.0, z], 500.0),
+                    mv(MoveKind::Rapid, [x + 6.0, 10.0, 5.0], 0.0),
+                ]);
+            }
+        }
+        path_of(&op, "short", moves)
+    };
+    for lean in [0.0, 0.0005, 0.002] {
+        let found = stock_of(&s, &su, vec![walls(lean)]);
+        let red: Vec<_> = holding(&found).into_iter().filter(|i| !i.may_touch).map(|i| &i.message).collect();
+        assert!(red.is_empty(), "leaning in by {lean}: {red:?}");
+    }
+    // Leaning in by a real amount, the shank rubs, and it is said by how much.
+    let found = stock_of(&s, &su, vec![walls(0.2)]);
+    let rubs: Vec<_> = holding(&found).into_iter().filter(|i| i.kind == "holder_hits_stock" && !i.may_touch).collect();
+    assert!(rubs.len() > 100, "{} {:?}", rubs.len(), rubs.first());
+}
+
 #[test]
 fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
     let (mut s, setup, op) = session_with_setup("OP20");

@@ -141,11 +141,19 @@ pub(crate) fn margin(cell: f64) -> f64 {
 const SURE_INSIDE: f64 = 0.025;
 
 /// Whether a stock event can't be told from the stock check's own extra material: the tool less
-/// the skin cleared it, or it is within the margin of the cells.
+/// the skin cleared it, or it is within the margin of the cells, or in from a side ([`in_by_the_skin`]).
 fn in_doubt(e: &cam_sim::SimEvent, edge: f64) -> bool {
     matches!(e.kind, cam_sim::EventKind::RapidIntoStock { .. } | cam_sim::EventKind::StockCollision { .. })
         && !of_spindle(e)
-        && (e.within_erosion || (e.depth.is_finite() && e.depth <= edge))
+        && (e.within_erosion || (e.depth.is_finite() && e.depth <= edge) || in_by_the_skin(e, edge))
+}
+
+/// Whether a part of the tool is in from the stock's side by no more than the skin the check keeps
+/// along every wall already cut (half of `edge`) and [`SURE_INSIDE`]. What it is really in by is
+/// what is over that skin: a wall that leans in by a hair from one level to the next, less than
+/// .0001 in, had the shank "rub" by the size of the check's cells on a long block.
+fn in_by_the_skin(e: &cam_sim::SimEvent, edge: f64) -> bool {
+    e.aside.is_some_and(|a| !a.at_least && a.by <= 0.5 * edge + SURE_INSIDE)
 }
 
 /// Whether a stock event is of the machine's spindle.
@@ -577,7 +585,9 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 continue;
             }
             // One in doubt is said by how much of the stock's height it goes through, as its margin is.
-            let e = &cam_sim::SimEvent { aside: e.aside.filter(|_| !in_doubt(e, edge)), ..*e };
+            // Where it is its reach in from a side that is in doubt, that reach is what is said.
+            let by_the_side = !e.within_erosion && e.depth > edge && in_by_the_skin(e, edge);
+            let e = &cam_sim::SimEvent { aside: e.aside.filter(|_| by_the_side || !in_doubt(e, edge)), ..*e };
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
             if holds(&issue.kind) && e.within_erosion && (e.in_cut_skin || (earlier_known && e.in_earlier_cut_skin)) {
                 thin.push((e.move_index, issue.rapid));
@@ -593,7 +603,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 );
                 issue.may_touch = true;
                 may_touch.push((issue, true));
-            } else if holds(&issue.kind) && e.depth.is_finite() && e.depth <= edge {
+            } else if holds(&issue.kind) && (by_the_side && in_doubt(e, edge) || e.depth.is_finite() && e.depth <= edge) {
                 issue.message = format!("{} (may touch: within the stock check's {} margin)", issue.message, length_words(edge, units));
                 issue.may_touch = true;
                 may_touch.push((issue, false));
