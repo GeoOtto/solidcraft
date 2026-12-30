@@ -705,7 +705,7 @@ fn ticking_a_vise_runs_the_part_in_it_too() {
     let said = other.run_findings();
     let [f @ solidcraft_doc::manufacture::model::SetupFinding::RunLeftOut { .. }] = &said[..] else { panic!("{said:?}") };
     let solidcraft_doc::manufacture::model::SetupFinding::RunLeftOut { fixture, why } = solidcraft_cam_sheet::by_name(f, &other.workholding) else {
-        unreachable!()
+        panic!("{f:?}")
     };
     assert_eq!(fixture, "Vise (G56)");
     assert!(why.ends_with("as Vise (G54)"), "{why}");

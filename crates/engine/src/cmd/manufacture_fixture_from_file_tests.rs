@@ -463,7 +463,7 @@ fn a_body_put_on_the_vise_or_taken_off_it_is_said_and_isnt_red() {
     let stop = json!({"length": 10, "width": 10, "height": 10, "corner": max, "operation": "new_body", "body_name": "Stop"});
     run(&mut s, "solid.box", stop);
     let stays = SetupFinding::PieceBodyStays { fixture: "v".into(), body: "Stop".into() };
-    assert_eq!(said(&s), [stays.clone()]);
+    assert_eq!(said(&s), std::slice::from_ref(&stays));
     run(&mut s, "solid.remove", json!({"bodies": ["Nut"]}));
     run(&mut s, "component.activate", json!({"component": 0}));
     let gone = SetupFinding::PieceBodyGone { fixture: "v".into(), body: "Nut".into() };

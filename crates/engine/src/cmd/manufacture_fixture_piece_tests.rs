@@ -384,7 +384,7 @@ fn the_next_part_of_an_op_says_a_plate_came_without_its_hand_change() {
         checked(s, &second, Some(dir.path())).1.findings.into_iter().filter(|f| matches!(f, SetupFinding::PieceNotCopied { .. })).collect()
     };
     let line = SetupFinding::PieceNotCopied { fixture: "p".into(), jaws: false, from: "OP50".into(), component: Some(copy) };
-    assert_eq!(not_copied(&s), [line.clone()]);
+    assert_eq!(not_copied(&s), std::slice::from_ref(&line));
     assert!(line.is_red());
     let words = solidcraft_cam_sheet::setup_finding(
         &solidcraft_cam_sheet::by_name(&line, &uses(&s, &second)),
@@ -545,7 +545,7 @@ fn a_linked_fixture_changed_in_the_design_is_said_not_used() {
     assert!(said(&s).is_empty());
     run(&mut s, "component.break_link", json!({"component": linked}));
     let line = SetupFinding::LinkedChangeNotUsed { fixture: "p".into() };
-    assert_eq!(said(&s), [line.clone()]);
+    assert_eq!(said(&s), std::slice::from_ref(&line));
     assert!(line.is_red());
     // A rename, and a save and opening it again, keep the link with its setup.
     run(&mut s, "cam.setup.update", json!({"setup": setup, "name": "OP60"}));
