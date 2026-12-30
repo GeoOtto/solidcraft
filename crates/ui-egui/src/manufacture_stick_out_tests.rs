@@ -177,3 +177,52 @@ fn the_row_says_the_shortest_only_of_the_toolpath_as_it_is_saved() {
     assert_eq!(tool(&h.app).body_length, mm, "pressed at {at:?} on {there:?}");
     assert!(h.widget(&words).is_none(), "the old answer is gone with the old stick-out");
 }
+
+/// A 2D Chamfer's row names are long: however narrow the panel, the shortest is inside its
+/// row, never on a second line the row doesn't show.
+#[test]
+fn the_shortest_is_in_sight_however_narrow_the_panel() {
+    use crate::manufacture_operation_form::StrategyChoice;
+    let (mut h, setup, _) = job();
+    let app = &mut *h.app;
+    let mut chamfer = serde_json::to_value(tool(app)).unwrap();
+    for (key, value) in
+        [("id", json!("cm")), ("number", json!(7)), ("length_offset", json!(7)), ("diameter_offset", json!(7)), ("description", json!("CM"))]
+    {
+        chamfer[key] = value;
+    }
+    (chamfer["kind"], chamfer["tip_angle"]) = (json!("chamfer_mill"), json!(std::f64::consts::FRAC_PI_2));
+    app.run("cam.tools.add", json!({"tools": [chamfer]})).unwrap();
+    app.run("solid.cylinder", json!({"radius": 4, "height": 20, "base": [20, 15, 0], "operation": "cut", "targets": ["Part"]})).unwrap();
+    app.preferences.default_units = "in".into();
+    app.run("document.units", json!({"units": "in"})).unwrap();
+    crate::length_input::with_unit("in", || {
+        let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
+        let mut form = OperationForm::new(&app.session.doc, &program, &setup, StrategyChoice::Chamfer);
+        crate::manufacture_chamfer_holes::add_by_diameter(app, &mut form, |_| true);
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        let op = app.run(id, params).unwrap()["operation"].as_str().unwrap().to_owned();
+        crate::manufacture_actions::check_here(app, &egui::Context::default(), &setup);
+        assert!(crate::manufacture_actions::stick_out(app, &op).is_some_and(|s| s.shortest.is_some()), "told");
+        crate::manufacture_window::open(app);
+        let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
+        for width in (260..=440).step_by(45) {
+            let mut form = OperationForm::edit(&app.session.doc, &program, &op).unwrap();
+            let (_, as_opened) = form.draft(&app.session.doc, &program).unwrap();
+            assert_eq!(Some(&as_opened), app.session.doc.manufacture.setups[0].operations.iter().find(|o| o.id == op), "opened, not changed");
+            form.unchanged = true;
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let ctx = crate::fonts::test_context();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 900.0));
+            for step in 0..6 {
+                solidcraft_ui_registry::clear_handles();
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(step) * 0.1), ..Default::default() };
+                ctx.run_ui(input, |ui| crate::manufacture_window::form_content(app, ui)).textures_delta.clear();
+            }
+            let at = |name: &str| solidcraft_ui_registry::rect_of(name).unwrap_or_else(|| panic!("{name} at {width}"));
+            let row = at(&format!("dialog:control:{}", tr!("ui.cam_tools_column_stick_out")));
+            let shortest = at("cam:stick-out-shortest");
+            assert!(row.expand(1.0).contains_rect(shortest), "at {width}: {shortest} in {row}");
+        }
+    });
+}

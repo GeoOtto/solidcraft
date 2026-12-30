@@ -126,6 +126,16 @@ fn help(doc: &Document, tool: &Tool, mine: &StickOut, own: f64, all: &OfTool, of
     lines.join("\n")
 }
 
+/// How wide the row's number and what it offers are beside each other.
+fn room(ui: &egui::Ui, now: &str, words: Option<&str>) -> f32 {
+    let wide = |text: &str, style: egui::TextStyle| {
+        ui.painter().layout_no_wrap(text.to_owned(), style.resolve(ui.style()), egui::Color32::PLACEHOLDER).size().x.ceil()
+    };
+    let space = ui.spacing();
+    let words = words.map_or(0.0, |words| space.item_spacing.x + wide(words, egui::TextStyle::Button) + 2.0 * space.button_padding.x);
+    wide(now, egui::TextStyle::Body) + words + 1.0
+}
+
 /// The Stick-out row: what `tool` sticks out now and, while the check of the toolpath `operation` as
 /// it is saved still holds, the shortest that clears every toolpath with the tool. The stick-out to
 /// give the tool, once that is pressed.
@@ -136,31 +146,37 @@ pub(crate) fn row(app: &SolveApp, ui: &mut egui::Ui, tool: &Tool, operation: Opt
     }
     let t = solidcraft_theme::Tokens::get();
     let found = operation.and_then(|id| crate::manufacture_actions::stick_out(app, id));
+    // Both in one narrow box: the unit is the one of every box of the form.
+    let shown = |mm: f64| tool_size(doc, mm).trim_end_matches(crate::length_input::unit(doc)).trim().to_owned();
+    let now = shown(tool.body_length);
+    let offered = found.and_then(|f| f.shortest.map(|mm| (f, mm))).map(|(found, own)| {
+        let all = of_tool(app, &tool.id);
+        let offer = offer(tool, own, &all);
+        (offer, tr!("ui.cam_op_stick_out_shortest", value = &shown(offer.mm)).to_string(), help(doc, tool, found, own, &all, offer))
+    });
     let mut press = None;
+    // In a narrow panel they start nearer to the row's name: what doesn't fit is out of sight.
+    let room = room(ui, &now, offered.as_ref().map(|(_, words, _)| words.as_str()));
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam_op_tip_stick_out"), |ui| {
-        ui_kit::row(ui, tr!("ui.cam_tools_column_stick_out"), |ui| {
-            // Both in one narrow box: the unit is the one of every box of the form.
-            let shown = |mm: f64| tool_size(doc, mm).trim_end_matches(crate::length_input::unit(doc)).trim().to_owned();
-            ui.horizontal_wrapped(|ui| {
-                let red = found.is_some_and(|f| f.too_short);
-                let now = ui.add(egui::Label::new(egui::RichText::new(shown(tool.body_length)).color(if red { t.error } else { t.form_ink })));
-                if red {
-                    now.backing_on_hover_text(tr!("ui.cam_op_stick_out_too_short"));
-                }
-                let Some((found, own)) = found.and_then(|f| f.shortest.map(|mm| (f, mm))) else { return };
-                let all = of_tool(app, &tool.id);
-                let offer = offer(tool, own, &all);
-                let words = tr!("ui.cam_op_stick_out_shortest", value = &shown(offer.mm)).to_string();
-                let help = help(doc, tool, found, own, &all, offer);
-                if !offer.press {
-                    ui.add(egui::Label::new(egui::RichText::new(words).color(t.form_dim))).backing_on_hover_text(help);
-                    return;
-                }
-                let button = ui_kit::button(ui, words, ui_kit::Button::Small);
-                crate::scenario::publish_target("cam:stick-out-shortest", button.rect);
-                if button.backing_on_hover_text(help).clicked() {
-                    press = Some(offer.mm);
-                }
+        ui_kit::with_control_room(ui, room, |ui| {
+            ui_kit::row(ui, tr!("ui.cam_tools_column_stick_out"), |ui| {
+                ui.horizontal(|ui| {
+                    let red = found.is_some_and(|f| f.too_short);
+                    let now = ui.add(egui::Label::new(egui::RichText::new(now).color(if red { t.error } else { t.form_ink })).extend());
+                    if red {
+                        now.backing_on_hover_text(tr!("ui.cam_op_stick_out_too_short"));
+                    }
+                    let Some((offer, words, help)) = offered else { return };
+                    if !offer.press {
+                        ui.add(egui::Label::new(egui::RichText::new(words).color(t.form_dim)).extend()).backing_on_hover_text(help);
+                        return;
+                    }
+                    let button = ui_kit::button(ui, words, ui_kit::Button::Small);
+                    crate::scenario::publish_target("cam:stick-out-shortest", button.rect);
+                    if button.backing_on_hover_text(help).clicked() {
+                        press = Some(offer.mm);
+                    }
+                });
             });
         });
     });
