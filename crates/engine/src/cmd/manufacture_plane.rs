@@ -1509,7 +1509,7 @@ fn deg(r: f64) -> String {
 /// Why a tool axis pointing down is refused where no machine model says otherwise.
 const DOWN: &str = "this tool axis points down: no tool reaches a face from below. Give the setup a five-axis machine that tilts that far, or set up the part the other way up";
 
-fn reach(machine: &Machine, (origin, x, z): Plane) -> std::result::Result<(Vec<RotaryPosition>, Option<String>), String> {
+pub(super) fn reach(machine: &Machine, (origin, x, z): Plane) -> std::result::Result<(Vec<RotaryPosition>, Option<String>), String> {
     if machine.table_axes.is_empty() && machine.head_axes.iter().all(|a| a.kind == solidcraft_doc::manufacture::model::AxisKind::Linear) {
         if dot(z, [0.0, 0.0, 1.0]) > 1.0 - LEVEL {
             return Ok((Vec::new(), None));

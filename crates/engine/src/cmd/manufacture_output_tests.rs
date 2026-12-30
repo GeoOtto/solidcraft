@@ -891,6 +891,19 @@ fn a_tilted_setup_posts_through_dwo_on_the_umc_and_simulates_in_its_plane() {
     assert!(found.issues.iter().all(|i| i.kind != "rapid_into_stock"), "{found:?}");
 }
 
+/// Simulate says of a toolpath whose tool turns as it cuts that the machine's travel is Post's to
+/// check, and nothing of one that keeps its axis, tilted or not.
+#[test]
+fn a_tool_that_turns_as_it_cuts_says_where_the_travel_is_checked() {
+    let (s, setup, op) = session_with_setup("OP20");
+    let setup = s.doc.manufacture.setup(&setup).unwrap();
+    let mut turning = hand_path(&op);
+    turning.moves.last_mut().unwrap().axis = [0.0, 0.6, 0.8];
+    let note = |t: Toolpath| turns_while_cutting(setup, &[(op.clone(), Arc::new(t))]);
+    assert_eq!(note(turning).unwrap(), "Face 1: the machine's travel is not checked here, only when the program is posted");
+    assert!(note(hand_path(&op)).is_none() && note(side_path(&op)).is_none());
+}
+
 #[test]
 fn a_tilted_setup_on_a_vertical_is_refused_in_plain_words() {
     let (mut s, setup, op) = session_with_setup("OP20");

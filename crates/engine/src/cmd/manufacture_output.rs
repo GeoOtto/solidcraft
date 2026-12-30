@@ -1314,14 +1314,15 @@ pub(crate) fn alerts_of(
 /// The toolpaths of `setup` whose tool is tilted a way its machine can't reach, each with the line
 /// that says so. The part and the stock are checked all the same, but nothing says the machine can
 /// run it, so its row must not read as checked and clear. The machine is asked as the playback asks
-/// it. A setup with no machine picked has none to ask.
+/// it, and the plane as the toolpath's form asks it, which knows how far the rotaries turn. A setup
+/// with no machine picked has none to ask.
 fn tilts_out_of_reach(m: &Manufacture, setup: &Setup, paths: &[(String, Arc<Toolpath>)]) -> Vec<(String, String)> {
     let Some(machine) = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id)) else { return Vec::new() };
     let refused = |t: &Toolpath| {
         let (_, x, z) = t.work_plane.unwrap_or(([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]));
         let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
         let mut last = None;
-        t.moves.iter().find_map(|mv| {
+        let no_way = t.moves.iter().find_map(|mv| {
             // Most toolpaths keep one axis from end to end: it is asked once.
             if last.replace(mv.axis) == Some(mv.axis) {
                 return None;
@@ -1329,10 +1330,20 @@ fn tilts_out_of_reach(m: &Manufacture, setup: &Setup, paths: &[(String, Arc<Tool
             let axis: [f64; 3] = std::array::from_fn(|i| x[i] * mv.axis[0] + y[i] * mv.axis[1] + z[i] * mv.axis[2]);
             let tilted = axis[0].abs() > 1e-9 || axis[1].abs() > 1e-9 || axis[2] < 0.0;
             tilted.then(|| cam_sim::machine::pose_for_tip(machine, [0.0; 3], 0.0, [0.0; 3], axis, None).err()).flatten()
-        })
+        });
+        no_way.or_else(|| t.work_plane.filter(|_| !t.moves.is_empty()).and_then(|plane| super::manufacture_plane::reach(machine, plane).err()))
     };
     let name = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
     paths.iter().filter_map(|(id, t)| refused(t).map(|why| (id.clone(), format!("{} is not checked on the machine: {why}", name(id))))).collect()
+}
+
+/// The note for the toolpaths of `setup` whose tool turns from move to move: how far that takes the
+/// machine's axes is looked at on the posted program alone.
+fn turns_while_cutting(setup: &Setup, paths: &[(String, Arc<Toolpath>)]) -> Option<String> {
+    let turns = |t: &Toolpath| t.moves.windows(2).any(|w| matches!(w, [a, b] if a.axis.iter().zip(&b.axis).any(|(a, b)| (a - b).abs() > 1e-9)));
+    let named = |(id, _): &(String, Arc<Toolpath>)| setup.operations.iter().find(|o| o.id == *id).map_or_else(|| id.clone(), |o| o.name.clone());
+    let names: Vec<String> = paths.iter().filter(|(_, t)| turns(t)).map(named).collect();
+    (!names.is_empty()).then(|| format!("{}: the machine's travel is not checked here, only when the program is posted", names.join(", ")))
 }
 
 fn owned(paths: Vec<(String, Arc<Toolpath>)>) -> Vec<Toolpath> {
@@ -1440,6 +1451,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         operations.push((op, line));
     }
     unchecked.extend(setup_own);
+    let turning = turns_while_cutting(&setup, &shared);
     let toolpaths = owned(shared);
     clock.lap("findings and toolpath copies");
     let sheet = build_sheet(s, &setup, &toolpaths, None, units);
@@ -1460,6 +1472,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.issues.extend(other);
     out.warnings.extend(notes);
     out.warnings.extend(drilling.notes);
+    out.warnings.extend(turning);
     clock.lap("report");
     let value = on_screen(CMD, out, units);
     clock.lap("answer written");
