@@ -2,13 +2,14 @@
 //! what a post goes by (`cam.program.*`), and whether anything in one was
 //! changed since it was posted.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{Value, json};
+use solidcraft_cam_sheet::filing::Spelled;
 use solidcraft_cam_sheet::{JobContext, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
 use solidcraft_doc::manufacture_program::{MAX_NC_PROGRAMS, NcProgram};
@@ -229,6 +230,16 @@ pub(super) fn as_posted(cmd: &str, s: &Session, setup: &mut Setup, id: &str) -> 
     Ok(program)
 }
 
+/// The files `program`'s last post wrote, when it was of the toolpaths `setup` has now ([`as_posted`]):
+/// posted as the next try, they are what it takes the place of.
+pub(super) fn posted_of_the_same(program: &NcProgram, setup: &Setup) -> Vec<String> {
+    let Some(last) = &program.last_post else { return Vec::new() };
+    let now: BTreeSet<&str> = setup.operations.iter().map(|o| o.id.as_str()).collect();
+    let was: BTreeSet<&str> = last.toolpaths.iter().map(String::as_str).collect();
+    let name = |f: &String| f.rsplit(['/', '\\']).next().map(str::to_string);
+    if now == was { last.files.iter().filter_map(name).collect() } else { Vec::new() }
+}
+
 /// What a program of `setup` is made from: everything typed that reaches the file (its toolpaths'
 /// values, tools, machine, zero, what the setup's name says of the program's), a point, and the
 /// moves themselves.
@@ -246,7 +257,10 @@ fn typed(m: &Manufacture, setup: &Setup) -> u64 {
         o.feeds_source = Default::default();
         o.feeds_filled.clear();
     }
-    let name = naming::setup_program("", setup.op_number.unwrap_or(0), &setup.name, false).0.to_string();
+    let (mut name, _) = naming::setup_program("", setup.op_number.unwrap_or(0), &setup.name, false);
+    // Written out, as the programs posted before the short names were (George, 2026-12-27).
+    name.spelled = Spelled { stage: true, rev: true };
+    let name = name.to_string();
     setup.name.clear();
     let tools: Vec<_> = m.tools.iter().filter(|t| setup.operations.iter().any(|o| o.tool == t.id)).collect();
     let machine = m.machines.iter().find(|x| Some(&x.id) == setup.machine.as_ref());

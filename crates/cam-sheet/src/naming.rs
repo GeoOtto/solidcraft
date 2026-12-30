@@ -2,7 +2,7 @@
 //! opened for a ProShop job. The names themselves are the shop's program-name standard, read and
 //! numbered in [`crate::filing`]; this picks the part, op and ending for one setup.
 
-use crate::filing::{ProgramName, file_stem, is_fixture_program, parse_program_name};
+use crate::filing::{ProgramName, Spelled, file_stem, is_fixture_program, parse_program_name};
 use crate::job::JobContext;
 use crate::job_file::JobOp;
 
@@ -11,10 +11,10 @@ use crate::job_file::JobOp;
 /// put everything else in a folder").
 pub const SHEET_SUBFOLDER: &str = "Setup sheet";
 
-/// The standard name of the program a setup posts, `<part>_OP<op>-<stage><rev><try>`, and what is
+/// The standard name of the program a setup posts, `<part>_OP<op><stage><rev><try>`, and what is
 /// worth saying about it. The stage, revision and try are the setup name's own; without them the
-/// stage is `-1` (`-0` when the setup only probes, `probe_only`) and the revision `A` (George, 2026-12-01: "1a for now"),
-/// the same defaults ProShop's side gives Fusion's setups. A fixture program's setup
+/// stage is `-1` (`-0` when the setup only probes, `probe_only`) and the revision `A`, neither
+/// of them written out (George, 2026-12-27: "the 1 and the A are implied if they are not there"). A fixture program's setup
 /// (`1234-501.a-FX50_OP10`) keeps the part its own name gives.
 pub fn setup_program(part: &str, op: u32, setup_name: &str, probe_only: bool) -> (ProgramName, Vec<String>) {
     let mut notes = Vec::new();
@@ -33,6 +33,7 @@ pub fn setup_program(part: &str, op: u32, setup_name: &str, probe_only: bool) ->
         stage: own.and_then(|n| n.stage).or(Some(u32::from(!probe_only))),
         rev: own.map(|n| n.rev.clone()).filter(|r| !r.is_empty()).unwrap_or_else(|| "A".into()),
         try_mark: own.and_then(|n| n.try_mark),
+        spelled: Spelled::default(),
     };
     (name, notes)
 }

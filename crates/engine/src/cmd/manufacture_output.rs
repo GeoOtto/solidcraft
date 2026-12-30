@@ -58,7 +58,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<PostResult>)
         .noundo()
         .read_only()
-        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); program?: a saved NC program of the setup, by id (its toolpaths, name, number, machine and folder); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one) → folder, program, sheet, lines, warnings, posted, toolpaths (both for cam.program.posted)"),
+        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); program?: a saved NC program of the setup, by id (its toolpaths, name, number, machine and folder); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one) → folder, program, sheet, lines, warnings, posted, toolpaths (both for cam.program.posted)"),
     CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
         .icon("cam_program")
         .contract(&JOB)
@@ -1599,7 +1599,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         (Some(own), Some(folder)) => {
             let there = super::manufacture_filing::listing(&folder)?;
             let archived = super::manufacture_filing::archived_names(&folder)?;
-            named = Some(tries::name_post(post_as, own, &there, &archived, limit).map_err(|e| bad(CMD, e))?);
+            let same = saved.as_ref().map(|p| super::manufacture_nc_program::posted_of_the_same(p, &setup)).unwrap_or_default();
+            named = Some(tries::name_post(post_as, own, &there, &archived, limit, &same).map_err(|e| bad(CMD, e))?);
         }
         _ if post_as != PostAs::Program => {
             return Err(bad(
@@ -1607,7 +1608,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
                 if r.path.is_some() || s.cam_job.sheet_folder.is_none() {
                     "a try, a proven program or a new revision is only posted into the job's folder: open the part from ProShop, or post as Program"
                 } else {
-                    "a try, a proven program or a new revision needs the op and the part number for its name: put OP and its number in the setup's name (OP50-1A), set the job's part number, or post as Program"
+                    "a try, a proven program or a new revision needs the op and the part number for its name: put OP and its number in the setup's name (OP50), set the job's part number, or post as Program"
                 },
             ));
         }
@@ -1840,6 +1841,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         number: program_record.number.unwrap_or_default(),
         files: written.iter().cloned().chain([sheet_path.to_string_lossy().into_owned()]).collect(),
         made_from: super::manufacture_nc_program::made_from(&s.doc.manufacture, &as_kept, &shared),
+        toolpaths: setup.operations.iter().map(|o| o.id.clone()).collect(),
         alerts: alerts.clone(),
         left_out: missing,
         unchecked: r.skip_checks && r.found.is_none(),

@@ -15,7 +15,12 @@ fn rough() -> PostAs {
 }
 
 fn post(post_as: PostAs, folder: &[&str], archived: &[&str]) -> Named {
-    name_post(post_as, &own("123456-5007-0010_OP50-1A"), &files(folder), &files(archived), None).expect("a name")
+    repost(post_as, folder, archived, folder)
+}
+
+/// Posted by a program whose last post wrote `its`, with the toolpaths it still holds.
+fn repost(post_as: PostAs, folder: &[&str], archived: &[&str], its: &[&str]) -> Named {
+    name_post(post_as, &own("123456-5007-0010_OP50-1A"), &files(folder), &files(archived), None, &files(its)).expect("a name")
 }
 
 #[test]
@@ -84,9 +89,9 @@ fn a_hand_loaded_tools_program_is_found_under_its_short_name() {
         let (me, tried) = (own("123456-5007-0010_OP50-1A"), own("123456-5007-0010_OP50-1AR1"));
         let named = [None, Some(2), Some(3)].map(|n| format!("{}.eia", control_name(&tried, control, n)));
         let there = [&named[..], &["8-0010_OP50-1AR1.eia".into()]].concat();
-        let next = name_post(rough(), &me, &there, &[], Some(control)).expect("a name");
+        let next = name_post(rough(), &me, &there, &[], Some(control), &there).expect("a name");
         assert_eq!((next.name.try_mark, &next.archive[..]), (Some(('R', 2)), &named[..]));
-        let proven = name_post(PostAs::Proven, &me, &there, &[], Some(control)).expect("a name");
+        let proven = name_post(PostAs::Proven, &me, &there, &[], Some(control), &there).expect("a name");
         assert_eq!(proven.archive, named);
         assert_eq!(proven.tries.iter().map(|t| t.piece).collect::<Vec<_>>(), [None, Some(2), Some(3)]);
     }
@@ -105,17 +110,17 @@ fn a_program_filed_as_proven_while_another_is_tried_is_said_in_red() {
 
 #[test]
 fn a_try_typed_in_the_setups_name_is_posted_as_typed() {
-    let named = name_post(PostAs::Program, &own("P1_OP50-1AR3"), &files(&["P1_OP50-1A.nc"]), &[], None).expect("a name");
+    let named = name_post(PostAs::Program, &own("P1_OP50-1AR3"), &files(&["P1_OP50-1A.nc"]), &[], None, &[]).expect("a name");
     assert_eq!(named.name.to_string(), "P1_OP50-1AR3");
     // Proven drops it.
-    let named = name_post(PostAs::Proven, &own("P1_OP50-1AR3"), &files(&["P1_OP50-1AR3.nc"]), &[], None).expect("a name");
+    let named = name_post(PostAs::Proven, &own("P1_OP50-1AR3"), &files(&["P1_OP50-1AR3.nc"]), &[], None, &[]).expect("a name");
     assert_eq!((named.name.to_string().as_str(), named.archive.len()), ("P1_OP50-1A", 1));
 }
 
 #[test]
 fn a_typed_number_is_kept_and_a_wrong_letter_or_zero_is_refused() {
     let me = own("P1_OP50-1A");
-    let at = |letter, number| name_post(PostAs::Try { letter, number }, &me, &[], &[], None);
+    let at = |letter, number| name_post(PostAs::Try { letter, number }, &me, &[], &[], None, &[]);
     assert_eq!(at('S', Some(6)).expect("a name").name.to_string(), "P1_OP50-1AS6");
     assert!(at('S', Some(0)).is_err());
     assert!(at('X', None).is_err());
@@ -153,7 +158,7 @@ fn tries_are_found_under_their_short_names() {
     let me = own("123456-5007-0010_OP50-1A");
     let there = files(&["7-0010_OP50-1AR1.eia", "8-0010_OP50-1AR5.eia"]);
     let archived = files(&["OP50 7-0010_OP50-1AR2 (replaced 2026-12-23 0930).eia"]);
-    let named = name_post(rough(), &me, &there, &archived, Some(MAZAK)).expect("a name");
+    let named = name_post(rough(), &me, &there, &archived, Some(MAZAK), &there).expect("a name");
     assert_eq!(named.name.try_mark, Some(('R', 3)));
     assert_eq!(named.archive, ["7-0010_OP50-1AR1.eia"]);
 }
@@ -172,7 +177,7 @@ fn a_typed_short_part_name_is_used_and_earlier_tries_are_still_found() {
     // Tries posted before and after the short name was typed count together.
     let there = files(&["11D6_OP50-1AR2.eia"]);
     let archived = files(&["OP50 7-0010_OP50-1AR1 (replaced 2026-12-23 0930).eia"]);
-    let named = name_post(rough(), &own("123456-5007-0010_OP50-1A"), &there, &archived, Some(typed)).expect("a name");
+    let named = name_post(rough(), &own("123456-5007-0010_OP50-1A"), &there, &archived, Some(typed), &there).expect("a name");
     assert_eq!((named.name.try_mark, named.archive.len()), (Some(('R', 3)), 1));
 }
 
@@ -182,4 +187,47 @@ fn a_proven_program_is_compared_with_its_try_but_for_the_name() {
     assert!(same_but_name((tried, "P1_OP50-1AR2"), ("O05001 (P1_OP50-1A)\nG1 X1.\n", "P1_OP50-1A")));
     assert!(!same_but_name((tried, "P1_OP50-1AR2"), ("O05001 (P1_OP50-1A)\nG1 X2.\n", "P1_OP50-1A")));
     assert!(same_but_name((tried, "P1_OP50-1AR2"), ("O05001 (P1_OP50-1A)\n\n(NOTE: CHECK THE JAW)\nG1 X1.\n", "P1_OP50-1A")));
+}
+
+/// George, 2026-12-27: "the 1 and the A are implied if they are not there".
+#[test]
+fn a_name_without_its_stage_and_revision_is_the_same_program() {
+    let short = |post_as, folder: &[&str]| {
+        let me = ProgramName { spelled: Spelled::default(), ..own("P1_OP50-1A") };
+        name_post(post_as, &me, &files(folder), &[], None, &files(folder)).expect("a name")
+    };
+    let named = |n: &Named| (n.name.to_string(), n.archive.clone());
+    assert_eq!(named(&short(PostAs::Program, &[])), ("P1_OP50".into(), vec![]));
+    assert_eq!(named(&short(rough(), &[])), ("P1_OP50R1".into(), vec![]));
+    // A file keeps its name, and is found under either.
+    assert_eq!(named(&short(PostAs::Program, &["P1_OP50-1A.nc"])), ("P1_OP50-1A".into(), vec![]));
+    assert_eq!(named(&short(PostAs::Program, &["P1_OP50.nc", "P1_OP50-1A.nc"])), ("P1_OP50".into(), files(&["P1_OP50-1A.nc"])));
+    assert_eq!(named(&short(rough(), &["P1_OP50-1AR1.nc"])), ("P1_OP50R2".into(), files(&["P1_OP50-1AR1.nc"])));
+    assert_eq!(named(&short(PostAs::Proven, &["P1_OP50-1AR1.nc", "P1_OP50F1.nc"])).0, "P1_OP50");
+    assert_eq!(named(&short(rough(), &["P1_OP50-1A.nc"])).0, "P1_OP50BR1", "A is proven, so this is for B");
+    assert_eq!(named(&short(PostAs::NextRevision, &["P1_OP50.nc"])), ("P1_OP50B".into(), files(&["P1_OP50.nc"])));
+    // A part 2 and the probe program are others.
+    assert_eq!(named(&short(rough(), &["P1_OP50-2R4.nc", "P1_OP50-0.nc"])), ("P1_OP50R1".into(), vec![]));
+}
+
+/// George, 2026-12-27: a rough is posted and run while the rest is programmed.
+#[test]
+fn a_try_of_other_toolpaths_stays_in_the_folder() {
+    let there = ["123456-5007-0010_OP50-1AF1.nc", "123456-5007-0010_OP50-1AF2.nc"];
+    let finish = PostAs::Try { letter: 'F', number: None };
+    let next = repost(finish, &there, &[], &there[1..]);
+    assert_eq!((next.name.try_mark, &next.archive[..]), (Some(('F', 3)), &files(&there[1..])[..]));
+    assert!(repost(finish, &there, &[], &[]).archive.is_empty());
+}
+
+#[test]
+fn a_further_programs_mark_never_reads_as_the_op() {
+    let me = ProgramName { spelled: Spelled::default(), ..own("11D6_OP50-1A") };
+    assert_eq!(control_name(&me, MAZAK, None), "11D6_OP50");
+    let second = control_name(&me, MAZAK, Some(2));
+    assert_eq!(second, "11D6_OP50-1.2");
+    let tried = ProgramName { try_mark: Some(('R', 1)), ..me.clone() };
+    let there = [tried.clone(), me].map(|n| format!("{}.eia", control_name(&n, MAZAK, Some(2))));
+    let found: Vec<_> = there.iter().filter_map(|f| same_program(f, &tried, Some(MAZAK))).map(|t| (t.piece, t.name.try_mark)).collect();
+    assert_eq!(found, [(Some(2), Some(('R', 1))), (Some(2), None)]);
 }

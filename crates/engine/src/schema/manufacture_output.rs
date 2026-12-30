@@ -134,23 +134,24 @@ pub struct UncheckedOperation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PostAsParam {
-    /// The program at its revision now (`OP50-1A`), over the one there, which goes to the archive.
+    /// The program at its revision now (`OP50`), over the one there, which goes to the archive.
     #[default]
     Program,
-    /// A rough try, `OP50-1AR1`, then `R2` ...; the try of the same kind before it goes to the archive.
+    /// A rough try, `OP50R1`, then `R2` ...; the one before it goes to the archive when it holds the same
+    /// toolpaths.
     TryRough,
-    /// A semi-finish try, `OP50-1AS1`.
+    /// A semi-finish try, `OP50S1`.
     TrySemiFinish,
-    /// A finish try, `OP50-1AF1`.
+    /// A finish try, `OP50F1`.
     TryFinish,
-    /// A drill try, `OP50-1AD1`.
+    /// A drill try, `OP50D1`.
     TryDrill,
-    /// A try of anything else, `OP50-1AT1`.
+    /// A try of anything else, `OP50T1`.
     TryOther,
-    /// The tries are done: `OP50-1A`, and every try goes to the archive. Said in red when the
+    /// The tries are done: `OP50`, and every try goes to the archive. Said in red when the
     /// program is not the same as the last try.
     Proven,
-    /// The next revision, `OP50-1B`; the earlier one goes to the archive.
+    /// The next revision, `OP50B`; the earlier one goes to the archive.
     NextRevision,
 }
 
@@ -178,7 +179,7 @@ pub struct PostParams {
     #[serde(default)]
     pub machine: Option<String>,
     /// The control's program number (Haas `O` number, 1 to 99999). Without it: op x 100 + stage
-    /// (`OP50-1` is 5001), the shop's rule; ops 90 to 99 are 8000 + op x 10 + stage (`OP98-1` is
+    /// (`OP50` is 5001), the shop's rule; ops 90 to 99 are 8000 + op x 10 + stage (`OP98-1` is
     /// 8981). Never in the 9000s, and never one another setup of the job posts under.
     #[serde(default)]
     pub program_number: Option<u32>,

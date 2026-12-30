@@ -623,7 +623,7 @@ pub struct NextPart {
     pub name: String,
     /// The id of the setup it follows and takes its stock from.
     pub after: String,
-    /// That setup's new name, when its part number was put in ("OP50" is "OP50-1").
+    /// That setup's new name, when its part number was put in (a second "OP50" is "OP50-2").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed: Option<String>,
     /// The fixtures whose plate or soft jaws were changed by hand in the design: the new setup has

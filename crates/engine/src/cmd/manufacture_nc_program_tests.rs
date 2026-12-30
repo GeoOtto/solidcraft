@@ -44,13 +44,13 @@ fn the_first_post_of_a_setup_keeps_its_program_and_a_change_after_it_is_told() {
     let saved = s.doc.manufacture.nc_programs.clone();
     assert_eq!((saved.len(), saved[0].setup.as_str(), saved[0].operations.clone()), (1, setup.as_str(), Some(vec![op.clone()])));
     let last = saved[0].last_post.clone().unwrap();
-    assert_eq!((last.name.as_str(), last.number), ("700001_OP50-1A", 5001));
+    assert_eq!((last.name.as_str(), last.number), ("700001_OP50", 5001));
     assert_eq!(last.files[0], r["program"].as_str().unwrap());
     assert!(last.files[1].ends_with(".sheet.json") && last.runs.is_some_and(|t| t > 0.0) && last.left_out.is_empty(), "{last:?}");
     assert!(!last.unchecked && last.alerts.iter().any(|a| a.contains("no part body")), "{last:?}");
     assert_eq!(state(&s), ProgramState::Posted);
     let shown = program_rows(&s)[0].clone();
-    assert_eq!((shown.name.as_deref(), shown.number), (Some("700001_OP50-1A"), 5001));
+    assert_eq!((shown.name.as_deref(), shown.number), (Some("700001_OP50"), 5001));
     assert_eq!(shown.folder.as_deref(), r["folder"].as_str());
     // Posted again it is the same one, and it is saved and read back with the design.
     let id = saved[0].id.clone();
@@ -158,7 +158,7 @@ fn a_copy_posts_its_own_toolpaths_under_the_next_stage_and_number() {
     run(&mut s, "cam.program.update", json!({"program": first, "operations": [op]}));
     run(&mut s, "cam.program.update", json!({"program": copy, "operations": [second]}));
     let (a, b) = (post(&mut s, &setup, Some(&first)), post(&mut s, &setup, Some(&copy)));
-    assert_eq!((file_of(&a).as_str(), file_of(&b).as_str()), ("700001_OP50-1A.nc", "700001_OP50-2A.nc"));
+    assert_eq!((file_of(&a).as_str(), file_of(&b).as_str()), ("700001_OP50.nc", "700001_OP50-2.nc"));
     let numbers: Vec<u32> = s.doc.manufacture.nc_programs.iter().map(|p| p.last_post.as_ref().unwrap().number).collect();
     assert_eq!(numbers, [5001, 5002]);
     let text = |r: &Value| std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap();
@@ -220,7 +220,7 @@ fn what_is_typed_for_a_program_is_what_it_posts_with() {
     let gcode = job_folder(&mut s, "nc-typed");
     // The form that makes the first one shows what it would post under.
     let first = first_program(&s, &setup);
-    assert_eq!((first.name.as_deref(), first.number), (Some("700001_OP50-1A"), 5001));
+    assert_eq!((first.name.as_deref(), first.number), (Some("700001_OP50"), 5001));
     assert_eq!(first.folder, Some(gcode.join("OP50").to_string_lossy().into_owned()));
     let id = run(&mut s, "cam.program.create", json!({"setup": setup, "name": "", "number": 1233}))["program"].as_str().unwrap().to_string();
     assert_eq!((s.doc.manufacture.nc_programs[0].name.clone(), s.doc.manufacture.nc_programs[0].number), (None, Some(1233)));
@@ -238,7 +238,7 @@ fn what_is_typed_for_a_program_is_what_it_posts_with() {
     // Cleared, they follow the setup again.
     run(&mut s, "cam.program.update", json!({"program": id, "name": "", "number": 0, "folder": ""}));
     let r = post(&mut s, &setup, Some(&id));
-    assert_eq!(r["program"], json!(gcode.join("OP50").join("700001_OP50-1A.nc").to_string_lossy()));
+    assert_eq!(r["program"], json!(gcode.join("OP50").join("700001_OP50.nc").to_string_lossy()));
     for (what, p) in [
         ("macros", json!({"program": id, "number": 9001})),
         ("no machine", json!({"program": id, "machine": "lathe"})),

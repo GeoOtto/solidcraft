@@ -39,7 +39,7 @@ fn a_design_opened_by_hand_goes_to_its_parts_page_and_names_its_setups() {
     app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
     app.run("cam.setup.create", json!({"name": "Setup1", "op_number": 50})).unwrap();
     assert!(start(&mut app, NAME_SETUPS));
-    assert_eq!(app.manufacture_job.names.clone().expect("card")["renames"][0]["to"], "TP-1000_OP50-1A");
+    assert_eq!(app.manufacture_job.names.clone().expect("card")["renames"][0]["to"], "TP-1000_OP50");
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn name_setups_shows_its_card_only_when_there_is_something_to_name_from() {
     app.session.cam_job = job(&["--part", "P-1", "--machine", "OP50=VM-05"]);
     assert!(start(&mut app, NAME_SETUPS));
     let shown = app.manufacture_job.names.clone().expect("card");
-    assert_eq!(shown["renames"][0]["to"], "P-1_OP50-1A");
+    assert_eq!(shown["renames"][0]["to"], "P-1_OP50");
     assert_eq!(app.session.doc.manufacture.setups[0].name, "Setup1", "nothing renamed before OK");
 }
 

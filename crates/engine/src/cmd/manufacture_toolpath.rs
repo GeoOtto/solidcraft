@@ -6496,7 +6496,7 @@ fn what_it_cuts(op: &Operation) -> Operation {
 }
 
 /// `setup` with only what its toolpaths depend on besides its operations: its name cuts nothing, so
-/// OP50 becoming OP50-1 (`cam.setup.next_part`), or any new name, leaves them all current. The line
+/// OP50 becoming OP50-2 (`cam.setup.next_part`), or any new name, leaves them all current. The line
 /// that a piece came over without its change by hand holds another setup's name, and cuts nothing
 /// either.
 pub(super) fn without_name(setup: &Setup) -> Setup {

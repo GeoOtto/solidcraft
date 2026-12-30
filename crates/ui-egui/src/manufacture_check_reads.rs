@@ -73,7 +73,7 @@ fn same_program(was: &Manufacture, now: &Manufacture, setup: &str) -> bool {
         && was.machines.iter().all(|m| now.machines.iter().find(|x| x.id == m.id) == Some(m))
 }
 
-/// Whether two setups are the same but for what they are called, as OP50 is once it is OP50-1
+/// Whether two setups are the same but for what they are called, as OP50 is once it is OP50 rough
 /// beside a new OP50-2. One linked with its pre-op is spoken of by its name.
 fn same_but_named(a: &Setup, b: &Setup) -> bool {
     a == b || a.name != b.name && a.id == b.id && a.made_by.is_none() && *a == Setup { name: a.name.clone(), ..b.clone() }
@@ -149,8 +149,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// OP50 split into OP50-1 and OP50-2 (George, 2026-12-26): what was checked of OP50 holds under
-    /// its new name, and OP60, which starts from OP50-2 now, is checked again.
+    /// OP50 split into OP50 and OP50-2 (George, 2026-12-26): what was checked of OP50 holds, also
+    /// under a new name, and OP60, which starts from OP50-2 now, is checked again.
     #[test]
     fn a_split_op_keeps_its_check_and_the_op_after_it_is_checked_again() {
         let mut s = Session::default();
@@ -163,8 +163,8 @@ mod tests {
         reads.look(&s);
         let was = (reads.of(&s, &first), reads.of(&s, &after));
         let second = id(run(&mut s, "cam.setup.next_part", json!({"setup": first})));
+        run(&mut s, "cam.setup.update", json!({"setup": first, "name": "OP50 rough"}));
         reads.look(&s);
-        assert_eq!(s.doc.manufacture.setup(&first).unwrap().name, "OP50-1");
         assert_eq!(reads.of(&s, &first), was.0);
         assert_ne!(reads.of(&s, &after), was.1);
         // Work on the second part leaves the first's check standing too.

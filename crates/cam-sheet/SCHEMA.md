@@ -1,7 +1,7 @@
 # SolidCraft setup sheet file, version 1
 
 `cam.post` writes this file into a `Setup sheet` folder beside the posted program, named like the
-program: `123456-5007-0010_OP50-1A.sheet.json` (the shop's program name, proshop-project #14),
+program: `123456-5007-0010_OP50.sheet.json` (the shop's program name, proshop-project #14),
 or `OP50 26-1177.sheet.json` when the part is not known. It is data, not a layout: a shop's own
 tooling turns it into the sheet it prints or files. This page is for readers outside Rust; the types in `src/lib.rs`
 are the definition.
@@ -162,13 +162,17 @@ The replaced program's sheet and pictures go into a folder beside it there, `<ar
 under their own names.
 
 Tries (`cam.post`'s `post_as`; George, 2026-12-23): while a program is being proven it is posted as
-`<part>_OP50-1AR1`, then `R2` (R rough, S semi-finish, F finish, D drill, T anything else), each with
-its own sheet, whose first warning starts with `TRY R2`. The try of the same kind before it goes to the archive.
-Posted as proven it is `<part>_OP50-1A` and its tries go to the archive; once A is there, a try is for B.
+`<part>_OP50R1`, then `R2` (R rough, S semi-finish, F finish, D drill, T anything else), each with
+its own sheet, whose first warning starts with `TRY R2`. The try of the same kind and the
+same toolpaths before it goes to the archive; one of other toolpaths stays, since it may be running.
+Posted as proven it is `<part>_OP50` and its tries go to the archive; once A is there, a try is for B.
 
-The Mazak takes 16 characters in a program's name, so its files are `<short part>_OP50-1A.eia`: the
-short part name typed for the design (`11D6`), else the end of the part number (`7-0010_OP50-1AR1`).
+The Mazak takes 16 characters in a program's name, so its files are `<short part>_OP50.eia`: the
+short part name typed for the design (`11D6`), else the end of the part number (`7-0010_OP50R1`).
 The whole name is in the program's first comment line and in `program.comment`.
+
+Stage 1 and revision A are left off a name and implied (George, 2026-12-27): `OP50` and `OP50-1A` are the
+same program, and one that is filed already keeps the name its file has.
 
 Only when there is no program name does the sheet fall back to `<OPn> <part> <WO>.sheet.json`.
 

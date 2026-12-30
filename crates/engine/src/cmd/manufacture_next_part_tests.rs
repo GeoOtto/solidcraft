@@ -35,7 +35,7 @@ fn face(s: &mut Session, setup: &str) -> String {
 }
 
 #[test]
-fn op50_becomes_op50_1_and_a_new_op50_2_starts_where_it_leaves_off() {
+fn op50_keeps_its_name_and_a_new_op50_2_starts_where_it_leaves_off() {
     let (mut s, first) = job("OP50");
     face(&mut s, &first);
     let after = run(&mut s, "cam.setup.create", json!({"name": "OP60", "stock": {"kind": "from_setup", "setup": first}}))["setup"]
@@ -45,11 +45,11 @@ fn op50_becomes_op50_1_and_a_new_op50_2_starts_where_it_leaves_off() {
     let was = setups(&s)[0].clone();
     let r = run(&mut s, "cam.setup.next_part", json!({"setup": first}));
     let second = r["setup"].as_str().unwrap().to_string();
-    assert_eq!((&r["name"], &r["renamed"], &r["after"]), (&json!("OP50-2"), &json!("OP50-1"), &json!(first)));
-    assert_eq!(names(&s), ["OP50-1", "OP50-2", "OP60"]);
+    assert_eq!((&r["name"], &r["renamed"], &r["after"]), (&json!("OP50-2"), &Value::Null, &json!(first)));
+    assert_eq!(names(&s), ["OP50", "OP50-2", "OP60"]);
     let (one, two, next) = (&setups(&s)[0], &setups(&s)[1], &setups(&s)[2]);
-    // The first keeps all it had but its name.
-    assert_eq!(*one, Setup { name: "OP50-1".into(), ..was });
+    // The first keeps all it had, its name too: its 1 is implied.
+    assert_eq!(*one, was);
     assert_eq!((&two.id, two.op_number, &two.machine, &two.wcs), (&second, Some(50), &one.machine, &one.wcs));
     assert_eq!((&two.part_bodies, &two.material_text), (&one.part_bodies, &one.material_text));
     assert!(two.operations.is_empty() && two.findings.is_empty());
@@ -59,7 +59,7 @@ fn op50_becomes_op50_1_and_a_new_op50_2_starts_where_it_leaves_off() {
     assert_eq!((&next.id, &next.stock), (&after, &Stock::FromSetup { setup: second.clone(), cuts: Vec::new(), tenon: None }));
     // Asked of either part, the next one goes last.
     assert_eq!(run(&mut s, "cam.setup.next_part", json!({"setup": first}))["name"], json!("OP50-3"));
-    assert_eq!(names(&s), ["OP50-1", "OP50-2", "OP50-3", "OP60"]);
+    assert_eq!(names(&s), ["OP50", "OP50-2", "OP50-3", "OP60"]);
     assert_eq!(setups(&s)[2].stock, Stock::FromSetup { setup: second, cuts: Vec::new(), tenon: None });
     // One undo step each.
     run(&mut s, "edit.undo", json!({}));
@@ -95,15 +95,14 @@ fn a_part_is_named_after_its_op_whatever_else_the_name_says() {
         (x.last, x.renamed, x.name)
     };
     let to = |last: usize, renamed: Option<&str>, name: &str| (last, renamed.map(str::to_string), name.to_string());
-    assert_eq!(of(&[("OP50 rough", None)], 0), to(0, Some("OP50-1 rough"), "OP50-2"));
-    // The revision stays with the program it belongs to.
-    assert_eq!(of(&[("1234-501.a_OP50B", None)], 0), to(0, Some("1234-501.a_OP50-1B"), "1234-501.a_OP50-2"));
+    assert_eq!(of(&[("OP50 rough", None)], 0), to(0, None, "OP50-2"));
+    assert_eq!(of(&[("1234-501.a_OP50B", None)], 0), to(0, None, "1234-501.a_OP50-2"));
     assert_eq!(of(&[("OP50-1", None), ("OP60", None)], 0), to(0, None, "OP50-2"));
     // The op number only in its box.
-    assert_eq!(of(&[("First side", Some(50))], 0), to(0, Some("OP50-1 First side"), "OP50-2"));
+    assert_eq!(of(&[("First side", Some(50))], 0), to(0, Some("OP50 First side"), "OP50-2"));
     // Another piece's OP50 is another op.
     assert_eq!(of(&[("1234-501.a_OP50-1A", None), ("1234-501.b_OP50-1A", None)], 0), to(0, None, "1234-501.a_OP50-2"));
-    // Two that would post as the same -1: the last one is the second part already.
+    // Two that would post as the same part 1: the last one is the second part already.
     assert_eq!(of(&[("OP50 rough", None), ("OP50 finish", None)], 0), to(1, Some("OP50-2 finish"), "OP50-3"));
     // The probe program.
     assert_eq!(of(&[("OP50-0", None)], 0), to(0, None, "OP50-1"));
@@ -115,13 +114,14 @@ fn a_part_is_named_after_its_op_whatever_else_the_name_says() {
 
 /// OP50 posts a second program of its own as OP50-2: the next part is OP50-3.
 #[test]
-fn a_new_part_never_takes_the_number_of_a_copied_program() {
+fn a_new_part_never_takes_the_number_of_a_second_program() {
     let (mut s, first) = job("OP50");
     face(&mut s, &first);
-    let own = run(&mut s, "cam.program.create", json!({"setup": first}))["program"].as_str().unwrap().to_string();
-    run(&mut s, "cam.program.copy", json!({"program": own}));
+    for _ in 0..2 {
+        run(&mut s, "cam.program.create", json!({"setup": first}));
+    }
     let r = run(&mut s, "cam.setup.next_part", json!({"setup": first}));
-    assert_eq!((&r["name"], &r["renamed"]), (&json!("OP50-3"), &json!("OP50-1")));
+    assert_eq!((&r["name"], &r["renamed"]), (&json!("OP50-3"), &Value::Null));
 }
 
 /// Where the vise's bodies stand in the design's own coordinates, by name.
@@ -270,7 +270,7 @@ fn finished_toolpaths_stay_through_the_split() {
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let made = setup_toolpaths_key(&s, &first).unwrap();
     run(&mut s, "cam.setup.next_part", json!({"setup": first}));
-    assert_eq!((names(&s)[0], setup_toolpaths_key(&s, &first)), ("OP50-1", Some(made)));
+    assert_eq!((names(&s)[0], setup_toolpaths_key(&s, &first)), ("OP50", Some(made)));
 }
 
 #[test]
@@ -305,7 +305,7 @@ fn a_new_name_in_the_line_about_a_piece_keeps_the_second_parts_toolpaths_and_sto
     let second = run(&mut s, "cam.setup.next_part", json!({"setup": first}))["setup"].as_str().unwrap().to_string();
     let next = face(&mut s, &second);
     let line = |from: &str| SetupFinding::PieceNotCopied { fixture: "p".into(), jaws: false, from: from.into(), component: None };
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[1].findings.push(line("OP50-1"));
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[1].findings.push(line("OP50"));
     for o in [&op, &next] {
         run(&mut s, "cam.operation.generate", json!({"operation": o}));
     }
@@ -315,8 +315,8 @@ fn a_new_name_in_the_line_about_a_piece_keeps_the_second_parts_toolpaths_and_sto
     let cut = |s: &Session| stock_left(s, &setups(s)[1]).map(|l| l.cut);
     let made = setup_toolpaths_key(&s, &second);
     assert!(made.is_some() && cut(&s) == Some(true), "{:?}", cut(&s));
-    run(&mut s, "cam.setup.update", json!({"setup": first, "name": "OP50-1 rough"}));
-    assert_eq!(setups(&s)[1].findings, [line("OP50-1 rough")]);
+    run(&mut s, "cam.setup.update", json!({"setup": first, "name": "OP50 rough"}));
+    assert_eq!(setups(&s)[1].findings, [line("OP50 rough")]);
     assert_eq!((setup_toolpaths_key(&s, &second), cut(&s)), (made, Some(true)));
 }
 

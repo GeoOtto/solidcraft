@@ -3704,7 +3704,8 @@ fn write_bytes(
         })?
     };
     super::component_link::forget_file_digests(measure_written(to_write).as_deref());
-    s.path = Some(path.to_string());
+    let was = s.path.replace(path.to_string());
+    s.follow_part_folder(was.as_deref());
     s.disk = disk;
     s.read_only = false;
     // Inspect the directory once. A save over the opening limit keeps its history for the next save.

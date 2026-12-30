@@ -56,6 +56,9 @@ pub struct LastPost {
     pub files: Vec<String>,
     /// What it was made from, as one number: another one now says it was changed since.
     pub made_from: String,
+    /// The toolpaths in it, by id. None saved: posted by a version that didn't say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toolpaths: Vec<String>,
     /// The red lines it was posted with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alerts: Vec<String>,

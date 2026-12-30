@@ -111,9 +111,9 @@ fn name_setups_from_the_jobs_ops() {
     assert_eq!(
         p.renames,
         vec![
-            Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "1234-501.a_OP40-1A".into(), op: 40 },
-            Rename { setup_id: "s1".into(), from: "Setup2".into(), to: "1234-501.a_OP50-1A".into(), op: 50 },
-            Rename { setup_id: "s2".into(), from: "Setup3".into(), to: "1234-501.a_OP60-1A".into(), op: 60 },
+            Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "1234-501.a_OP40".into(), op: 40 },
+            Rename { setup_id: "s1".into(), from: "Setup2".into(), to: "1234-501.a_OP50".into(), op: 50 },
+            Rename { setup_id: "s2".into(), from: "Setup3".into(), to: "1234-501.a_OP60".into(), op: 60 },
         ]
     );
     assert_eq!(p.left_alone, vec![("Setup4".to_string(), "no op left for it on the Work Order".to_string())]);
@@ -125,7 +125,7 @@ fn name_setups_from_the_jobs_ops() {
 fn named_and_fixture_setups_are_left_alone() {
     let j = job(Some("P"), &[50, 60], &[]);
     let p = propose_setup_names(&j, &setups(&["Setup1", "P_OP50-2B", "P-FX50_OP10-1A"]));
-    assert_eq!(p.renames, vec![Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "P_OP60-1A".into(), op: 60 }]);
+    assert_eq!(p.renames, vec![Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "P_OP60".into(), op: 60 }]);
     assert_eq!(
         p.left_alone,
         vec![("P_OP50-2B".to_string(), "already named for OP50".to_string()), ("P-FX50_OP10-1A".to_string(), "a fixture program".to_string())]
@@ -157,22 +157,22 @@ fn names(j: &JobContext, s: &[SetupNow]) -> Vec<String> {
 fn an_op_with_a_letter_puts_it_on_the_part() {
     let three = setups(&["Setup1", "Setup2", "Setup3"]);
     let j = job_with("P", &[&cut("60"), &cut("50.B"), &cut("50")]);
-    assert_eq!(names(&j, &three), ["P_OP50-1A", "P.b_OP50-1A", "P_OP60-1A"]);
+    assert_eq!(names(&j, &three), ["P_OP50", "P.b_OP50", "P_OP60"]);
     assert!(!j.notes.iter().any(|n| n.contains("50")), "{:?}", j.notes);
     // Named already, on the part or on the op, or set for OP50 too: kept, and offered to no other.
     let mut some = setups(&["Setup1", "p.B_OP50-1A", "Setup3"]);
-    assert_eq!(names(&j, &some), ["P_OP50-1A", "P_OP60-1A"]);
+    assert_eq!(names(&j, &some), ["P_OP50", "P_OP60"]);
     some[1].op_number = Some(50);
-    assert_eq!(names(&j, &some), ["P_OP50-1A", "P_OP60-1A"]);
+    assert_eq!(names(&j, &some), ["P_OP50", "P_OP60"]);
     assert_eq!(propose_setup_names(&j, &some).left_alone, [("p.B_OP50-1A".to_string(), "already set for OP50.B".to_string())]);
-    assert_eq!(names(&j, &setups(&["Setup1", "P_OP50.b-1A", "Setup3"])), ["P_OP50-1A", "P_OP60-1A"]);
+    assert_eq!(names(&j, &setups(&["Setup1", "P_OP50.b-1A", "Setup3"])), ["P_OP50", "P_OP60"]);
     // Set for OP50 where only OP50.a is planned: that one's, so no other setup gets it.
     let mut rough = setups(&["Rough", "Setup2"]);
     rough[0].op_number = Some(50);
-    assert_eq!(names(&job_with("P", &[&cut("50.a"), &cut("60")]), &rough), ["P_OP60-1A"]);
+    assert_eq!(names(&job_with("P", &[&cut("50.a"), &cut("60")]), &rough), ["P_OP60"]);
     // One that is not cut on a machine names nothing.
     let deburr = r#"{"op": "60.a", "machining": false, "resource": "BENCH"}"#;
-    assert_eq!(names(&job_with("P", &[&cut("50"), deburr, &cut("70")]), &three), ["P_OP50-1A", "P_OP70-1A"]);
+    assert_eq!(names(&job_with("P", &[&cut("50"), deburr, &cut("70")]), &three), ["P_OP50", "P_OP70"]);
 }
 
 /// A part that is one piece already (`P.a`) gets no second letter: OP50.b's setup is left to the
@@ -181,11 +181,11 @@ fn an_op_with_a_letter_puts_it_on_the_part() {
 fn a_part_that_ends_in_a_letter_leaves_a_lettered_op_to_the_person() {
     let three = setups(&["Setup1", "Setup2", "Setup3"]);
     let j = job_with("P-1.a", &[&cut("50"), &cut("50.b"), &cut("60")]);
-    assert_eq!(names(&j, &three), ["P-1.a_OP50-1A"]);
+    assert_eq!(names(&j, &three), ["P-1.a_OP50"]);
     let left = propose_setup_names(&j, &three).left_alone;
     assert!(left.len() == 2 && left.iter().all(|(_, why)| why.contains("OP50.b comes next")), "{left:?}");
     // Named by hand, the next one is OP60 again.
-    assert_eq!(names(&j, &setups(&["Setup1", "P-1.a_OP50.B-1A", "Setup3"])), ["P-1.a_OP50-1A", "P-1.a_OP60-1A"]);
+    assert_eq!(names(&j, &setups(&["Setup1", "P-1.a_OP50.B-1A", "Setup3"])), ["P-1.a_OP50", "P-1.a_OP60"]);
 }
 
 /// A setup already set for an OP number keeps its name, whatever it is called, and its op is
@@ -196,7 +196,7 @@ fn a_setup_set_for_an_op_is_left_alone() {
     let mut s = setups(&["Setup1", "Roughing"]);
     s[1].op_number = Some(50);
     let p = propose_setup_names(&j, &s);
-    assert_eq!(p.renames, vec![Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "P_OP60-1A".into(), op: 60 }]);
+    assert_eq!(p.renames, vec![Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "P_OP60".into(), op: 60 }]);
     assert_eq!(p.left_alone, vec![("Roughing".to_string(), "already set for OP50".to_string())]);
 }
 
@@ -218,7 +218,7 @@ const FIVE_OPS: &str = r#"{"op": 100, "description": "Final inspection", "machin
 fn setups_are_planned_for_the_machining_ops_in_op_order() {
     let rows = planned_setups(&job_file(FIVE_OPS), &[]);
     let read: Vec<_> = rows.iter().map(|r| (r.number.as_str(), r.name.as_deref().unwrap(), r.resource.as_deref())).collect();
-    assert_eq!(read, [("40", "P_OP40-1A", None), ("50", "P_OP50-1A", Some("C-05")), ("60", "P_OP60-1A", Some("C-Small"))]);
+    assert_eq!(read, [("40", "P_OP40", None), ("50", "P_OP50", Some("C-05")), ("60", "P_OP60", Some("C-Small"))]);
     assert!(rows.iter().all(|r| r.hold.is_none() && r.piece.is_none()));
     assert_eq!(rows[2].description.as_deref(), Some("Side 2"));
     let mut no_part = job_file(FIVE_OPS);
@@ -230,7 +230,7 @@ fn setups_are_planned_for_the_machining_ops_in_op_order() {
 fn an_op_with_a_setup_is_left_out_and_one_before_it_is_held() {
     let j = job_file(FIVE_OPS);
     // By its op number, by the shop's name, and by a plain "OP50".
-    for (name, op) in [("Roughing", Some(50)), ("P_OP50-1A", None), ("OP50", None)] {
+    for (name, op) in [("Roughing", Some(50)), ("P_OP50", None), ("OP50", None)] {
         let mut s = setups(&[name]);
         s[0].op_number = op;
         let rows = planned_setups(&j, &s);
@@ -253,16 +253,16 @@ fn an_op_with_a_letter_is_planned_as_its_own_piece() {
     let held = |s: &[SetupNow]| planned_setups(&j, s).into_iter().map(|r| (r.number, r.hold)).collect::<Vec<_>>();
     let rows = planned_setups(&j, &[]);
     let read: Vec<_> = rows.iter().map(|r| (r.number.as_str(), r.name.as_deref().unwrap(), r.piece.as_deref())).collect();
-    assert_eq!(read, [("50", "P_OP50-1A", None), ("50.A", "P.a_OP50-1A", Some("a")), ("60", "P_OP60-1A", None), ("70", "P_OP70-1A", None)]);
+    assert_eq!(read, [("50", "P_OP50", None), ("50.A", "P.a_OP50", Some("a")), ("60", "P_OP60", None), ("70", "P_OP70", None)]);
     assert!(rows.iter().all(|r| r.hold.is_none() && r.resource.as_deref() == Some("VF-2SS")));
     // OP60 of the part is there: that is no setup of piece a, and OP50 comes before it.
     let before = |name: &str| Some(PlannedHold::Before(name.into()));
-    assert_eq!(held(&setups(&["P_OP60-1A"])), [("50".to_string(), before("P_OP60-1A")), ("50.A".into(), None), ("70".into(), None)]);
+    assert_eq!(held(&setups(&["P_OP60"])), [("50".to_string(), before("P_OP60")), ("50.A".into(), None), ("70".into(), None)]);
     // An op of piece a that the job doesn't have holds only that piece.
-    assert_eq!(held(&setups(&["P.a_OP60-1A"]))[..2], [("50".to_string(), None), ("50.A".into(), before("P.a_OP60-1A"))]);
+    assert_eq!(held(&setups(&["P.a_OP60"]))[..2], [("50".to_string(), None), ("50.A".into(), before("P.a_OP60"))]);
     // Made already, with the letter on the part or on the op.
-    for name in ["P.a_OP50-1A", "P_OP50.A-1A"] {
-        assert_eq!(held(&setups(&["P_OP50-1A", name])), [("60".to_string(), None), ("70".into(), None)], "{name}");
+    for name in ["P.a_OP50", "P_OP50.A-1A"] {
+        assert_eq!(held(&setups(&["P_OP50", name])), [("60".to_string(), None), ("70".into(), None)], "{name}");
     }
     // The part is one piece already: OP50.b can't be named, and holds back no other op.
     let rows = planned_setups(&job_with("P-1.a", &[&cut("50"), &cut("50.b"), &cut("60")]), &[]);
@@ -274,5 +274,5 @@ fn a_machining_op_with_no_machine_planned_yet_still_gets_a_setup() {
     let j = job_file(r#"{"op": 50, "description": "Side 1", "machining": true}, {"op": 60, "machining": false}, {"op": 70}"#);
     let rows = planned_setups(&j, &[]);
     assert_eq!(rows.iter().map(|r| (r.op, r.resource.as_deref(), r.description.as_deref())).collect::<Vec<_>>(), [(50, None, Some("Side 1"))]);
-    assert_eq!(names(&j, &setups(&["Setup1", "Setup2"])), ["P_OP50-1A"]);
+    assert_eq!(names(&j, &setups(&["Setup1", "Setup2"])), ["P_OP50"]);
 }

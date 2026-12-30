@@ -135,13 +135,13 @@ fn name_setups_shows_then_renames_and_sets_the_op() {
     assert!(refused(&mut s, "cam.setups.name.preview", json!({})).contains("ProShop"));
     s.cam_job = job(&["--part", "P-1", "--machine", "OP50=VM-05", "--machine", "OP60=VM-05"]);
     let shown = run(&mut s, "cam.setups.name.preview", json!({}));
-    assert_eq!(shown["renames"][0]["to"], "P-1_OP50-1A");
-    assert_eq!(shown["renames"][1]["to"], "P-1_OP60-1A");
+    assert_eq!(shown["renames"][0]["to"], "P-1_OP50");
+    assert_eq!(shown["renames"][1]["to"], "P-1_OP60");
     // The preview changes nothing.
     assert_eq!(s.doc.manufacture.setups[0].name, "Setup1");
     run(&mut s, "cam.setups.name", json!({"renames": shown["renames"].clone()}));
     let m = &s.doc.manufacture;
-    assert_eq!((m.setups[0].name.as_str(), m.setups[0].op_number), ("P-1_OP50-1A", Some(50)));
+    assert_eq!((m.setups[0].name.as_str(), m.setups[0].op_number), ("P-1_OP50", Some(50)));
     assert_eq!((m.setups[1].id.as_str(), m.setups[1].op_number), (ids[1].as_str(), Some(60)));
     // One undo puts both back.
     run(&mut s, "edit.undo", json!({}));
@@ -158,9 +158,9 @@ fn name_setups_of_a_design_opened_by_hand_goes_by_each_setups_own_op() {
     let folder = json!({"customers_folder": "/jobs"});
     let shown = run(&mut s, "cam.setups.name.preview", folder);
     let to: Vec<&str> = shown["renames"].as_array().unwrap().iter().filter_map(|r| r["to"].as_str()).collect();
-    assert_eq!(to, ["TP-1000_OP50-1A", "TP-1000_OP60-1A"]);
+    assert_eq!(to, ["TP-1000_OP50", "TP-1000_OP60"]);
     run(&mut s, "cam.setups.name", json!({"renames": shown["renames"].clone(), "customers_folder": "/jobs"}));
-    assert_eq!(s.doc.manufacture.setups[1].name, "TP-1000_OP60-1A");
+    assert_eq!(s.doc.manufacture.setups[1].name, "TP-1000_OP60");
 }
 
 #[test]
@@ -169,7 +169,7 @@ fn name_setups_refuses_what_the_preview_did_not_show() {
     s.cam_job = job(&["--part", "P-1", "--machine", "OP50=VM-05"]);
     let shown = run(&mut s, "cam.setups.name.preview", json!({}));
     // Another name, another op, or a job that changed since: refused, nothing renamed.
-    for bad in [json!([{"setup": ids[0], "to": "Anything", "op": 50}]), json!([{"setup": ids[0], "to": "P-1_OP50-1A", "op": 70}]), json!([])] {
+    for bad in [json!([{"setup": ids[0], "to": "Anything", "op": 50}]), json!([{"setup": ids[0], "to": "P-1_OP50", "op": 70}]), json!([])] {
         refused(&mut s, "cam.setups.name", json!({"renames": bad}));
     }
     s.cam_job = job(&["--part", "P-2", "--machine", "OP50=VM-05"]);
@@ -186,15 +186,15 @@ fn setups_from_the_job_are_shown_then_made_each_from_the_one_before() {
     let cells = json!({ "machine_resources": { id.as_str(): ["c-05"] } });
     let shown = run(&mut s, "cam.setups.from_job.preview", cells);
     let rows = shown["rows"].as_array().unwrap();
-    assert_eq!((rows[0]["name"].as_str(), rows[0]["description"].as_str()), (Some("P-1_OP50-1A"), Some("Side 1")));
+    assert_eq!((rows[0]["name"].as_str(), rows[0]["description"].as_str()), (Some("P-1_OP50"), Some("Side 1")));
     assert_eq!(rows[0]["machine"].as_str(), Some(id.as_str()));
     assert_eq!((rows[1]["op"].as_u64(), &rows[1]["machine"]), (Some(60), &Value::Null), "a group is no machine");
     assert!(s.doc.manufacture.setups.is_empty(), "the preview makes nothing");
-    let picks = json!([{"op": 60, "name": "P-1_OP60-1A"}, {"op": 50, "name": "P-1_OP50-1A", "machine": id}]);
+    let picks = json!([{"op": 60, "name": "P-1_OP60"}, {"op": 50, "name": "P-1_OP50", "machine": id}]);
     let first = json!({"stock_fixed": {"shape": "box", "size": [50.0, 40.0, 25.0], "top": 0.0}});
     let made = run(&mut s, "cam.setups.from_job", json!({"setups": picks, "first": first, "next": first}));
     let setups = &s.doc.manufacture.setups;
-    assert_eq!(setups.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["P-1_OP50-1A", "P-1_OP60-1A"]);
+    assert_eq!(setups.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["P-1_OP50", "P-1_OP60"]);
     assert_eq!(setups.iter().map(|x| x.op_number).collect::<Vec<_>>(), [Some(50), Some(60)]);
     assert_eq!((setups[0].machine.as_deref(), setups[1].machine.as_deref()), (Some(id.as_str()), None));
     assert_eq!(made["setups"][1], setups[1].id.as_str());
@@ -213,13 +213,13 @@ fn setups_from_the_job_are_all_made_or_none() {
     let (mut s, _) = with_setups(&[]);
     s.cam_job = job(&["--part", "P-1", "--machine", "OP50=C-05", "--machine", "OP60=C-05"]);
     let pick = |op: u32, name: &str| json!({"op": op, "name": name});
-    let (a, b) = (pick(50, "P-1_OP50-1A"), pick(60, "P-1_OP60-1A"));
+    let (a, b) = (pick(50, "P-1_OP50"), pick(60, "P-1_OP60"));
     // Not what the list shows, one op twice, or nothing.
-    for bad in [json!([pick(70, "P-1_OP70-1A")]), json!([a, pick(60, "Mine")]), json!([a, a]), json!([])] {
+    for bad in [json!([pick(70, "P-1_OP70")]), json!([a, pick(60, "Mine")]), json!([a, a]), json!([])] {
         refused(&mut s, "cam.setups.from_job", json!({"setups": bad}));
     }
     // The second can't be made, so the first isn't either.
-    let gone = json!({"op": 60, "name": "P-1_OP60-1A", "machine": "no such machine"});
+    let gone = json!({"op": 60, "name": "P-1_OP60", "machine": "no such machine"});
     refused(&mut s, "cam.setups.from_job", json!({"setups": [a, gone]}));
     refused(&mut s, "cam.setups.from_job", json!({"setups": [a, b], "next": {"part_bodies": ["Not here"]}}));
     refused(&mut s, "cam.setups.from_job", json!({"setups": [a, b], "first": 5}));
@@ -241,7 +241,7 @@ fn two_machines_with_one_work_cell_are_named_and_neither_is_picked() {
 
 #[test]
 fn a_fixtures_setup_is_never_the_one_before() {
-    let pick = |op: u32| json!({"op": op, "name": format!("P-1_OP{op}-1A")});
+    let pick = |op: u32| json!({"op": op, "name": format!("P-1_OP{op}")});
     let block = json!({"stock_fixed": {"shape": "box", "size": [50.0, 40.0, 25.0], "top": 0.0}});
     let stock = |s: &Session, i: usize| serde_json::to_value(&s.doc.manufacture.setups[i].stock).unwrap();
     // Soft jaws alone: the first new setup is the part's first, from its own stock.
@@ -252,7 +252,7 @@ fn a_fixtures_setup_is_never_the_one_before() {
     assert_eq!(stock(&s, 1)["kind"], "box");
     assert_eq!(stock(&s, 2)["setup"], s.doc.manufacture.setups[1].id.as_str());
     // Soft jaws last: the next one starts from the part's setup before them.
-    let (mut s, ids) = with_setups(&["P-1_OP50-1A", "P-1-FX60_OP10-1A"]);
+    let (mut s, ids) = with_setups(&["P-1_OP50", "P-1-FX60_OP10-1A"]);
     s.cam_job = job(&["--part", "P-1", "--machine", "OP50=C-05", "--machine", "OP60=C-05"]);
     assert_eq!(run(&mut s, "cam.setups.from_job.preview", json!({}))["setups"], json!([ids[0]]));
     run(&mut s, "cam.setups.from_job", json!({"setups": [pick(60)], "next": block}));
@@ -275,7 +275,7 @@ fn an_op_with_a_letter_is_made_as_its_own_piece() {
     let stock = |s: &Session, i: usize| serde_json::to_value(&s.doc.manufacture.setups[i].stock).unwrap();
     let id = |s: &Session, i: usize| s.doc.manufacture.setups[i].id.clone();
     let named: Vec<_> = s.doc.manufacture.setups.iter().map(|x| (x.name.as_str(), x.op_number)).collect();
-    assert_eq!(named, [("P-1_OP50-1A", Some(50)), ("P-1.a_OP50-1A", Some(50)), ("P-1_OP60-1A", Some(60))]);
+    assert_eq!(named, [("P-1_OP50", Some(50)), ("P-1.a_OP50", Some(50)), ("P-1_OP60", Some(60))]);
     assert_eq!((stock(&s, 0)["kind"].as_str(), stock(&s, 1)["kind"].as_str()), (Some("box"), Some("box")));
     assert_ne!(stock(&s, 0), stock(&s, 1));
     assert_eq!(stock(&s, 2)["setup"], id(&s, 0).as_str(), "OP60 starts from OP50, not from piece a");
@@ -283,4 +283,37 @@ fn an_op_with_a_letter_is_made_as_its_own_piece() {
     assert_eq!((shown["rows"].as_array().unwrap().len(), &shown["rows"][0]["before"]), (1, &json!(id(&s, 1))));
     run(&mut s, "cam.setups.from_job", json!({"setups": picks[3..], "next": {}}));
     assert_eq!(stock(&s, 3)["setup"], id(&s, 1).as_str());
+}
+
+/// Opened by itself from the part's folder, a design posts to that part's programs, as one opened
+/// for its job does; saved on for another part, to the other's.
+#[test]
+fn a_design_opened_from_a_parts_folder_posts_to_that_part() {
+    let root = tempfile::tempdir().unwrap();
+    let part = |name: &str, programs: bool| {
+        let design = root.path().join(name).join("CAM_Data");
+        std::fs::create_dir_all(&design).unwrap();
+        let g_code = root.path().join(name).join("G-Code");
+        if programs {
+            std::fs::create_dir_all(&g_code).unwrap();
+        }
+        (design.join("Plate.sc").to_string_lossy().into_owned(), Some(g_code.to_string_lossy().into_owned()).filter(|_| programs))
+    };
+    let ((one, its), (two, others), (bare, none)) = (part("TP-1", true), part("TP-2", true), part("TP-3", false));
+    let outside = root.path().join("Plate.sc").to_string_lossy().into_owned();
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    for (path, folder) in [(&outside, &None), (&one, &its), (&two, &others), (&bare, &none), (&one, &its)] {
+        run(&mut s, "file.save_as", json!({"path": path}));
+        assert_eq!(s.cam_job.sheet_folder, *folder, "saved as {path}");
+    }
+    let mut s = Session::default();
+    for (path, folder) in [(&one, &its), (&two, &others), (&outside, &None), (&bare, &none)] {
+        run(&mut s, "doc.open", json!({"path": path}));
+        assert_eq!(s.cam_job.sheet_folder, *folder, "opened {path}");
+    }
+    // A job that was given keeps its own folder.
+    s.cam_job = job(&["--part", "TP-9", "--sheet-folder", &outside]);
+    run(&mut s, "file.save_as", json!({"path": one}));
+    assert_eq!(s.cam_job.sheet_folder.as_deref(), Some(outside.as_str()));
 }

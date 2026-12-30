@@ -375,14 +375,14 @@ fn the_next_part_of_an_op_says_a_plate_came_without_its_hand_change() {
     let not_copied = |s: &Session| -> Vec<SetupFinding> {
         checked(s, &second, Some(dir.path())).1.findings.into_iter().filter(|f| matches!(f, SetupFinding::PieceNotCopied { .. })).collect()
     };
-    let line = SetupFinding::PieceNotCopied { fixture: "p".into(), jaws: false, from: "OP50-1".into(), component: Some(copy) };
+    let line = SetupFinding::PieceNotCopied { fixture: "p".into(), jaws: false, from: "OP50".into(), component: Some(copy) };
     assert_eq!(not_copied(&s), [line.clone()]);
     assert!(line.is_red());
     let words = solidcraft_cam_sheet::setup_finding(
         &solidcraft_cam_sheet::by_name(&line, &uses(&s, &second)),
         solidcraft_cam_sheet::DisplayUnits::Inches,
     );
-    assert!(words.text.contains("Ring plate") && words.text.contains("OP50-1"), "{}", words.text);
+    assert!(words.text.contains("Ring plate") && words.text.contains("in OP50 "), "{}", words.text);
     // Saved for something else it is still so.
     run(&mut s, "cam.setup.update", json!({"setup": second, "material_text": "17-4"}));
     assert_eq!(not_copied(&s), [line]);

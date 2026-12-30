@@ -1978,7 +1978,7 @@ pub(crate) fn setup_menu(id: &str, m: &solidcraft_engine::doc::manufacture::Manu
             ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "cam_simulate"),
             RowAction::Simulate { setup: id.into(), operation: None },
         ),
-        // OP50 into OP50-1 and OP50-2 (George, 2026-12-26: "rightclick on the setup and make part 2").
+        // OP50 and OP50-2 (George, 2026-12-26: "rightclick on the setup and make part 2").
         (
             ui_kit::Item::action("cam:next_part", &tr!("ui.cam.next_part", name = &part), "copy"),
             RowAction::Run("cam.setup.next_part", json!({ "setup": id })),

@@ -1,6 +1,7 @@
 //! Splitting an op into parts (George, 2026-12-26: "How do we easily make a op50-1 op50-2", "Like
-//! rightclick on the setup and make part 2 or something"): `cam.setup.next_part` turns OP50 into
-//! OP50-1 and adds OP50-2 after it, set up the same way on the stock OP50-1 leaves.
+//! rightclick on the setup and make part 2 or something"): `cam.setup.next_part` adds OP50-2 after
+//! OP50, set up the same way on the stock OP50 leaves. OP50 keeps its name: its 1 is implied
+//! (George, 2026-12-27).
 
 use serde_json::Value;
 use solidcraft_cam_sheet::filing;
@@ -24,14 +25,14 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.setup.next_part", 
     .icon("copy")
     .contract(&NEXT_PART)
     .output(output_schema_for::<NextPart>)
-    .params("setup: id (any part of its op) → setup: id of the new one, name, after: id of the setup it follows, renamed?: that setup's new name (OP50 becomes OP50-1), without_hand_changes?: fixtures whose plate or soft jaws were changed by hand, copied without that (the new setup says so in its findings until they are changed there too). The new one has the same machine, fixtures, zero, work offset and material, its stock is what the one before leaves, and it has no operations; its fixtures change on their own")];
+    .params("setup: id (any part of its op) → setup: id of the new one, name, after: id of the setup it follows, renamed?: that setup's new name, when its part number has to be said (a second setup named OP50 becomes OP50-2), without_hand_changes?: fixtures whose plate or soft jaws were changed by hand, copied without that (the new setup says so in its findings until they are changed there too). The new one has the same machine, fixtures, zero, work offset and material, its stock is what the one before leaves, and it has no operations; its fixtures change on their own")];
 
 /// What [`next_part`] would do to a setup's op: read by the menu for its words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Split {
     /// Where the op's last part is in the program: the new one is a copy of it and goes after it.
     pub last: usize,
-    /// The last part's own name with its stage put in, when it had none.
+    /// The last part's own name with its stage put in, when it had none and is not part 1.
     pub renamed: Option<String>,
     /// The new part's number: 2 for `OP50-2`.
     pub number: u32,
@@ -72,9 +73,14 @@ pub fn split(setups: &[Setup], programs: &[NcProgram], id: &str) -> Option<Split
     let number = first.max(others.unwrap_or(0)).max(copies.unwrap_or(0)).saturating_add(1);
     let head = own.as_ref().and_then(|_| filing::up_to_op(&source.name)).unwrap_or_else(|| format!("OP{}", op.1));
     let renamed = match &own {
+        // Part 1 is implied where a name doesn't say it.
+        Some(_) if first == 1 => None,
         Some(_) => filing::with_stage(&source.name, first),
         // The op number is only in its own box: the name takes it, so both parts read alike.
-        None if solidcraft_cam_sheet::op_number_in(&source.name).is_none() => Some(format!("OP{}-{first} {}", op.1, source.name.trim())),
+        None if solidcraft_cam_sheet::op_number_in(&source.name).is_none() => {
+            let part = if first == 1 { String::new() } else { format!("-{first}") };
+            Some(format!("OP{}{part} {}", op.1, source.name.trim()))
+        }
         None => None,
     };
     Some(Split { last, renamed: renamed.filter(|n| mfg::name_is_valid(n)), number, name: format!("{head}-{number}") })

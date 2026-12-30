@@ -8,26 +8,26 @@ fn named(part: &str, op: u32, setup: &str) -> String {
 
 #[test]
 fn a_setup_posts_under_the_shops_standard_name() {
-    assert_eq!(named("123456-5007-0010", 98, "OP98"), "123456-5007-0010_OP98-1A");
-    assert_eq!(named("123456", 98, "Setup 1"), "123456_OP98-1A");
-    assert_eq!(named("123456", 20, "OP20 rough"), "123456_OP20-1A");
+    assert_eq!(named("123456-5007-0010", 98, "OP98"), "123456-5007-0010_OP98");
+    assert_eq!(named("123456", 98, "Setup 1"), "123456_OP98");
+    assert_eq!(named("123456", 20, "OP20 rough"), "123456_OP20");
     // The setup's own stage, revision and try are kept; a setup that only probes is stage 0.
     assert_eq!(named("1234-501.a", 50, "1234-501.a_OP50-2B"), "1234-501.a_OP50-2B");
-    assert_eq!(named("1234-501.a", 60, "OP60B"), "1234-501.a_OP60-1B");
-    assert_eq!(setup_program("1234-501.a", 50, "OP50", true).0.to_string(), "1234-501.a_OP50-0A");
-    assert_eq!(named("1234-501.a", 50, "OP50 finish and probe"), "1234-501.a_OP50-1A");
+    assert_eq!(named("1234-501.a", 60, "OP60B"), "1234-501.a_OP60B");
+    assert_eq!(setup_program("1234-501.a", 50, "OP50", true).0.to_string(), "1234-501.a_OP50-0");
+    assert_eq!(named("1234-501.a", 50, "OP50 finish and probe"), "1234-501.a_OP50");
     // A fixture's program keeps the part its own name gives.
-    assert_eq!(named("1234-501.a", 10, "1234-501.a-FX50_OP10"), "1234-501.a-FX50_OP10-1A");
+    assert_eq!(named("1234-501.a", 10, "1234-501.a-FX50_OP10"), "1234-501.a-FX50_OP10");
 }
 
 #[test]
 fn an_ending_the_standard_cant_read_is_said_and_a_try_is_kept() {
     let (name, notes) = setup_program("P", 50, "OP50-1AX2", false);
-    assert_eq!(name.to_string(), "P_OP50-1A");
+    assert_eq!(name.to_string(), "P_OP50");
     assert!(notes.iter().any(|n| n.contains("OP50-1AX2")), "{notes:?}");
     // A try is kept; the post marks it (`tries::try_line`).
     let (name, _) = setup_program("P", 50, "OP50-1ar3", false);
-    assert_eq!(name.to_string(), "P_OP50-1AR3");
+    assert_eq!(name.to_string(), "P_OP50R3");
     assert!(setup_program("P", 50, "Setup 1", false).1.is_empty());
 }
 

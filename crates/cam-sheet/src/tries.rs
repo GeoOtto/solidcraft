@@ -6,7 +6,7 @@
 //! the proven program is `OP50-1A`. Plain rules with no file system: the caller lists the folders
 //! and moves the files named here.
 
-use crate::filing::{ProgramName, parse_program_name};
+use crate::filing::{ProgramName, Spelled, parse_program_name};
 
 /// What a post is for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,7 +82,7 @@ fn stem_of(file: &str) -> (&str, Option<u32>) {
         let n = n.chars().all(|c| c.is_ascii_digit()).then(|| n.parse().ok())??;
         Some((s, Some(n)))
     };
-    marked(" O").or_else(|| marked(".").filter(|(s, _)| parse_program_name(s).name.is_some_and(|p| !p.rev.is_empty()))).unwrap_or((stem, None))
+    marked(" O").or_else(|| marked(".").filter(|(s, _)| parse_program_name(s).name.is_some_and(|p| p.spelled != Spelled::default() || p.try_mark.is_some()))).unwrap_or((stem, None))
 }
 
 /// `file` read as a program of the same part, op and stage as `like`, under its full name or a
@@ -95,7 +95,7 @@ fn same_program(file: &str, like: &ProgramName, control: Option<Control<'_>>) ->
     }
     let (stem, piece) = stem_of(file);
     let read = parse_program_name(stem).name?;
-    if read.op != like.op || read.stage.unwrap_or(1) != like.stage.unwrap_or(1) {
+    if read.op != like.op || read.stage_number() != like.stage_number() {
         return None;
     }
     let named = ProgramName { part: like.part.clone(), stage: like.stage, ..read.clone() };
@@ -106,7 +106,7 @@ fn same_program(file: &str, like: &ProgramName, control: Option<Control<'_>>) ->
         control.is_some_and(|c| [c, Control { short_part: None, ..c }].iter().any(|c| control_name(&named, *c, nth).eq_ignore_ascii_case(&filed)));
     (read.part.eq_ignore_ascii_case(&like.part) || short).then(|| Tried {
         file: file.to_string(),
-        name: ProgramName { rev: if read.rev.is_empty() { "A".into() } else { read.rev }, ..named },
+        name: ProgramName { rev: read.revision().into(), ..named },
         piece,
     })
 }
@@ -118,22 +118,36 @@ fn same_program(file: &str, like: &ProgramName, control: Option<Control<'_>>) ->
 /// the revision not proven yet: the next one when this one's program is there already. Its number
 /// is one more than the highest used for that letter, archived tries included, so no two different
 /// tries ever share a name.
-pub fn name_post(post_as: PostAs, own: &ProgramName, folder: &[String], archived: &[String], control: Option<Control<'_>>) -> Result<Named, String> {
+///
+/// `same_toolpaths` are the files this program's last post wrote, when it still holds the same
+/// toolpaths: only those may a new try send to the archive. Any other try in the folder holds
+/// something else and may be running (George posts a rough, runs it, and programs the rest).
+///
+/// A program that is in the folder already keeps the name its file has, `OP50` or `OP50-1A`.
+pub fn name_post(
+    post_as: PostAs,
+    own: &ProgramName,
+    folder: &[String],
+    archived: &[String],
+    control: Option<Control<'_>>,
+    same_toolpaths: &[String],
+) -> Result<Named, String> {
     let read = |files: &[String]| -> Vec<Tried> { files.iter().filter_map(|f| same_program(f, own, control)).collect() };
     let there = read(folder);
     let before = read(archived);
     let newest =
         |tries: bool| there.iter().map(|t| &t.name).filter(|n| n.try_mark.is_some() == tries).map(|n| n.rev.as_str()).max_by_key(|r| rank(r));
     let (mut notes, mut alerts) = (Vec::new(), Vec::new());
-    let mut name = own.clone();
+    let mut name = ProgramName { rev: own.revision().into(), ..own.clone() };
     // A try mark typed in the setup's name is that program's own: posted as typed.
     if post_as == PostAs::Program && own.try_mark.is_some() {
-        return Ok(Named { name, archive: Vec::new(), tries: Vec::new(), notes, alerts });
+        let archive = spell_as_filed(&mut name, own.spelled, &there);
+        return Ok(Named { name, archive, tries: Vec::new(), notes, alerts });
     }
     name.try_mark = None;
     let released = newest(false);
-    if let Some(r) = released.filter(|r| rank(r) > rank(&own.rev)) {
-        notes.push(format!("the newest program in the folder is revision {r}, so this one is too (the setup's name says {})", own.rev));
+    if let Some(r) = released.filter(|r| rank(r) > rank(own.revision())) {
+        notes.push(format!("the newest program in the folder is revision {r}, so this one is too (the setup's name says {})", own.revision()));
         name.rev = r.to_string();
     }
     let has_program = released.is_some_and(|r| r == name.rev);
@@ -148,7 +162,7 @@ pub fn name_post(post_as: PostAs, own: &ProgramName, folder: &[String], archived
         })
     };
     let mut tries = Vec::new();
-    let archive = match post_as {
+    let mut archive: Vec<String> = match post_as {
         PostAs::Program => {
             alerts.extend(being_tried(&name));
             Vec::new()
@@ -170,8 +184,9 @@ pub fn name_post(post_as: PostAs, own: &ProgramName, folder: &[String], archived
                 Some(n) => n,
                 None => used.saturating_add(1),
             };
-            // An earlier try of the same kind goes, so the folder holds only the one to run.
-            let earlier = there.iter().filter(|t| of_letter(&t.name).is_some_and(|n| n != number)).map(|t| t.file.clone()).collect();
+            // An earlier try of the same toolpaths goes, so nobody runs the old one.
+            let its = |t: &&Tried| same_toolpaths.iter().any(|f| f.eq_ignore_ascii_case(&t.file));
+            let earlier = there.iter().filter(its).filter(|t| of_letter(&t.name).is_some_and(|n| n != number)).map(|t| t.file.clone()).collect();
             name.try_mark = Some((letter, number));
             earlier
         }
@@ -193,7 +208,23 @@ pub fn name_post(post_as: PostAs, own: &ProgramName, folder: &[String], archived
             older_programs(&name.rev)
         }
     };
+    for file in spell_as_filed(&mut name, own.spelled, &there) {
+        if !archive.contains(&file) {
+            archive.push(file);
+        }
+    }
     Ok(Named { name, archive, tries, notes, alerts })
+}
+
+/// Writes `name` out as its file in the folder does, unless the person `typed` it one way: the same
+/// program is never put beside itself under another spelling. Returns its files that are spelled
+/// another way still, which go to the archive.
+fn spell_as_filed(name: &mut ProgramName, typed: Spelled, there: &[Tried]) -> Vec<String> {
+    let same: Vec<&Tried> = there.iter().filter(|t| t.name.is(name)).collect();
+    // The mark of a further program needs a written stage, so the first program's file is asked.
+    let filed = same.iter().filter(|t| t.piece.is_none()).map(|t| t.name.spelled);
+    name.spelled = if typed == Spelled::default() { filed.min_by_key(|s| s.stage || s.rev).unwrap_or(typed) } else { typed };
+    same.iter().filter(|t| t.piece.is_none() && t.name.spelled != name.spelled).map(|t| t.file.clone()).collect()
 }
 
 /// The line that marks a try, on its sheet and in the post's answer.
@@ -232,11 +263,14 @@ fn control_text(text: &str) -> String {
 pub fn control_name(name: &ProgramName, control: Control<'_>, piece: Option<usize>) -> String {
     let max = control.max;
     let piece = piece.map_or_else(String::new, |n| format!(".{n}"));
-    let whole = control_text(&name.to_string()) + &piece;
+    // `OP50.2` would read as op 50.2, so the mark of a further program goes after a written `-1`.
+    let mut ending = ProgramName { part: String::new(), ..name.clone() };
+    ending.spelled.stage |= !piece.is_empty() && ending.to_string().ends_with(&ending.op);
+    let whole = control_text(&ProgramName { part: name.part.clone(), ..ending.clone() }.to_string()) + &piece;
     if control.short_part.is_none() && whole.chars().count() <= max {
         return whole;
     }
-    let ending = ProgramName { part: String::new(), ..name.clone() }.to_string() + &piece;
+    let ending = ending.to_string() + &piece;
     let room = max.saturating_sub(ending.chars().count() + 1);
     let part = match control.short_part {
         Some(typed) => {
