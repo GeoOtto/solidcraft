@@ -9641,7 +9641,8 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     // George's comparison part 3 (2026-12-22): a plate with two corner bodies beside it, in one
     // setup with nothing modelled to hold it, and the contour ran through them. Each strategy
     // here would cut through a second part body; it must keep its radius off it, cut the rest and
-    // name the body once or more, in red, as a part and never as a fixture.
+    // name the body once or more, in red, as a part and never as a fixture. A drill makes its hole all
+    // the same.
     use solidcraft_cam_model::CutDirection;
     use solidcraft_cam_toolpath::bore::BoreHole;
     let plate = || region(rect(0.0, 0.0, 100.0, 50.0), vec![]);
@@ -9735,13 +9736,16 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
         geo.other_parts = vec![other_part("Corner", a, b)];
         let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
         let near = nearest_below(&tp, a, b);
-        assert!(near >= r - 0.02, "{what}: {near} from the other body");
         match what {
-            "drill" => assert_eq!(cycles(&tp), 1, "the hole clear of it is drilled"),
-            _ => assert!(near.is_finite(), "{what}: nothing cut"),
+            "drill" => assert_eq!(cycles(&tp), 2),
+            _ => assert!(near >= r - 0.02 && near.is_finite(), "{what}: {near} from the other body"),
         }
-        let named: Vec<&Finding> =
-            tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Corner")).collect();
+        let names = |k: &FindingKind| match k {
+            FindingKind::PartBlocked { body, .. } => what != "drill" && body == "Corner",
+            FindingKind::DrillsIntoPart { body, depth } => what == "drill" && body == "Corner" && (depth - 10.0).abs() < 0.1,
+            _ => false,
+        };
+        let named: Vec<&Finding> = tp.findings.iter().filter(|f| names(&f.kind)).collect();
         assert!(!named.is_empty() && named.iter().all(|f| f.kind.holds_post()), "{what}: {:?}", tp.findings);
         assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{what}: {:?}", tp.findings);
     }
@@ -9769,10 +9773,58 @@ fn a_through_hole_is_drilled_down_to_another_part_body_it_rests_on() {
     let cycles = |t: &Toolpath| t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).count();
     let rests = run(0.0);
     assert_eq!(cycles(&rests), 1, "{:?}", rests.findings);
-    // Into it: kept out of the other part, and the empty toolpath says so first.
+    // Into it: drilled all the same, and how far it goes in is said.
     let into = run(1.0);
-    assert_eq!(cycles(&into), 0, "{:?}", into.findings);
-    assert!(matches!(&into.findings[0].kind, FindingKind::NotMade { why, .. } if why == "Nothing cut: Lower is in the way"), "{:?}", into.findings);
+    assert_eq!(cycles(&into), 1, "{:?}", into.findings);
+    let far = into.findings.iter().find_map(|f| match &f.kind {
+        FindingKind::DrillsIntoPart { body, depth } if body == "Lower" => Some(*depth),
+        _ => None,
+    });
+    assert!(far.is_some_and(|d| (d - 1.0).abs() < 0.1), "{:?}", into.findings);
+}
+
+#[test]
+fn a_tool_far_too_big_for_its_hole_is_said_and_not_the_part_it_meets() {
+    let at = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(8.0), open_depth: drill::OPEN_ALL, standing: None };
+    // A rib standing 8 mm past the second hole.
+    let geo = Geometry {
+        holes: vec![at(20.0), at(80.0)],
+        other_parts: vec![other_part("Rib", [92.0, 0.0, -20.0], [100.0, 50.0, 15.0])],
+        ..Default::default()
+    };
+    let run = |tool: Tool, cycle: DrillCycle, chamfer: Option<HoleChamfer>| {
+        let drill = Strategy::Drill {
+            holes: vec![],
+            cycle,
+            chamfer,
+            tip_through: false,
+            break_through: 0.0,
+            to_stock_bottom: false,
+            bottom_face: None,
+            feed_height: None,
+        };
+        generate(&K, &setup(), &op(drill), &tool, &geo).unwrap()
+    };
+    let plain = DrillCycle::Drill { dwell_s: 0.0 };
+    let cycles = |t: &Toolpath| t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).count();
+    let of = |kind: ToolKind, d: f64| Tool { kind, diameter: d, shaft_diameter: d, tip_angle: Some(PI / 2.0), ..tool() };
+    let wide = |t: &Toolpath| -> Vec<(bool, bool)> {
+        t.findings.iter().filter_map(|f| if let FindingKind::WiderThanHole { drill, cut, .. } = f.kind { Some((drill, cut)) } else { None }).collect()
+    };
+    let part = |t: &Toolpath| t.findings.iter().any(|f| matches!(f.kind, FindingKind::PartBlocked { .. } | FindingKind::DrillsIntoPart { .. }));
+    // The face mill meets the rib over the second hole: that hole is left out, for the tool's size.
+    let mill = run(of(ToolKind::FaceMill, 40.0), plain, None);
+    assert_eq!((cycles(&mill), wide(&mill), part(&mill)), (1, vec![(false, true), (false, false)], false), "{:?}", mill.findings);
+    // The drill that fits, and one opening the hole up a little, make both holes and say nothing.
+    for d in [8.0, 9.5] {
+        let fits = run(of(ToolKind::Drill, d), plain, None);
+        assert_eq!((cycles(&fits), fits.findings.as_slice()), (2, &[][..]), "{d}");
+    }
+    assert_eq!(wide(&run(of(ToolKind::Drill, 20.0), plain, None)), vec![(true, true); 2]);
+    // What belongs in a smaller hole: a tap, a spot drill, a chamfer.
+    assert!(wide(&run(of(ToolKind::Tap, 10.0), DrillCycle::Tap { rigid: true }, None)).is_empty());
+    assert!(wide(&run(of(ToolKind::SpotDrill, 12.0), plain, None)).is_empty());
+    assert!(wide(&run(of(ToolKind::ChamferMill, 12.0), plain, Some(HoleChamfer::Width { width: 0.5 }))).is_empty());
 }
 
 /// A kernel that refuses every boolean.

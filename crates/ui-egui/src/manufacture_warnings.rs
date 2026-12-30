@@ -239,7 +239,8 @@ fn size_of(kind: &FindingKind) -> Option<f64> {
     match kind {
         FindingKind::CornerEngagement { angle, .. } | FindingKind::EngagementOverLimit { angle, .. } => Some(*angle),
         FindingKind::HolderLimited { lift } => Some(*lift),
-        FindingKind::DrillsIntoFixture { depth, .. } => Some(*depth),
+        FindingKind::DrillsIntoFixture { depth, .. } | FindingKind::DrillsIntoPart { depth, .. } => Some(*depth),
+        FindingKind::WiderThanHole { tool, hole, .. } => Some(tool - hole),
         FindingKind::TooNarrow { needs } => Some(*needs),
         FindingKind::EditLeftUncut { length, .. } | FindingKind::FixtureBlocked { length, .. } | FindingKind::PartBlocked { length, .. } => {
             Some(*length)

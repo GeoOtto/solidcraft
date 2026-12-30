@@ -790,10 +790,20 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::DrillsIntoFixture { fixture, depth } => {
             tr!("ui.cam.finding.drills_into_fixture", fixture = fixture, depth = &write(*depth)).to_string()
         }
-        // No length: a hole or a piece of floor.
-        FindingKind::FixtureBlocked { fixture, length } | FindingKind::PartBlocked { body: fixture, length } if *length <= 0.0 => {
-            tr!("ui.cam.finding.fixture_in_the_way", fixture = fixture).to_string()
+        FindingKind::DrillsIntoPart { body, depth } => tr!("ui.cam.finding.drills_into_part", body = body, depth = &write(*depth)).to_string(),
+        FindingKind::WiderThanHole { tool, hole, drill, cut } => {
+            let (tool, hole) = (&write(*tool), &write(*hole));
+            match (cut, drill) {
+                (true, true) => tr!("ui.cam.finding.drill_over_hole", tool = tool, hole = hole),
+                (true, false) => tr!("ui.cam.finding.mill_over_hole", tool = tool, hole = hole),
+                (false, true) => tr!("ui.cam.finding.drill_over_hole_uncut", tool = tool, hole = hole),
+                (false, false) => tr!("ui.cam.finding.mill_over_hole_uncut", tool = tool, hole = hole),
+            }
+            .to_string()
         }
+        // No length: a hole or a piece of floor.
+        FindingKind::PartBlocked { body, length } if *length <= 0.0 => tr!("ui.cam.finding.part_in_the_way", body = body).to_string(),
+        FindingKind::FixtureBlocked { fixture, length } if *length <= 0.0 => tr!("ui.cam.finding.fixture_in_the_way", fixture = fixture).to_string(),
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
         }

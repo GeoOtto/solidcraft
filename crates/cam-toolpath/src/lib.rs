@@ -506,6 +506,9 @@ fn say_nothing_cut(t: &mut Toolpath) {
     names.sort_unstable();
     names.dedup();
     let why = match names.as_slice() {
+        [] if t.findings.iter().any(|f| matches!(f.kind, FindingKind::WiderThanHole { cut: false, .. })) => {
+            "Nothing cut: the tool is too big for what is picked".to_string()
+        }
         [] => "Nothing cut: no moves are left to make".to_string(),
         [one] => format!("Nothing cut: {one} is in the way"),
         [most @ .., last] => format!("Nothing cut: {} and {last} are in the way", most.join(", ")),
@@ -1486,6 +1489,7 @@ fn made<K: Regions>(
             moves
         }
         Strategy::Drill { cycle, chamfer, tip_through, break_through, to_stock_bottom, bottom_face, feed_height, .. } => {
+            let wide = |h: &drill::Hole| drill::too_wide(h, tool, *cycle, chamfer.is_some(), bottom_face.is_some());
             // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
             let chamfered;
             let geometry_holes: &[drill::Hole] = match chamfer {
@@ -1526,11 +1530,31 @@ fn made<K: Regions>(
                     let way = |h: &drill::Hole| {
                         Ok(Some(HoleWay { at: h.at, reach: MIN_HOLE_REACH, start: h.r_plane(above), top: h.top, bottom: h.top - h.depth }))
                     };
-                    let kept = holes_cut_among(kernel, &deep, way, &keep, &parts, &mut findings, stop)?;
+                    let mut met = Vec::new();
+                    let kept = holes_cut_among(kernel, &deep, way, &keep, (&parts, IntoParts::Cut), &mut met, stop)?;
+                    // A tool too big for its hole is why it meets the part beside it: that alone is said.
+                    let left_out = |at: [f64; 3]| {
+                        let here = |h: &drill::Hole| h.at.x == at[0] && h.at.y == at[1];
+                        deep.iter().any(|h| here(h) && wide(h).is_some()) && !kept.iter().any(here)
+                    };
+                    met.retain(|f| match &f.kind {
+                        FindingKind::FixtureBlocked { fixture, .. } if parts.contains(&fixture.as_str()) => !left_out(f.at),
+                        FindingKind::DrillsIntoPart { .. } => !deep.iter().any(|h| h.at.x == f.at[0] && h.at.y == f.at[1] && wide(h).is_some()),
+                        _ => true,
+                    });
+                    findings.extend(met);
+                    findings.extend(deep.iter().filter_map(|h| {
+                        let kind = wide(h)?;
+                        let cut = kept.iter().any(|k| k.at == h.at && k.top == h.top);
+                        Some(Finding { at: [h.at.x, h.at.y, h.top], kind: if cut { kind } else { drill::not_cut(kind) } })
+                    }));
                     if kept.is_empty() && (all_left_out || !deep.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
                 }
                 None if all_left_out => Vec::new(),
-                None => drill(&deep, clearance)?,
+                None => {
+                    findings.extend(deep.iter().filter_map(|h| Some(Finding { at: [h.at.x, h.at.y, h.top], kind: wide(h)? })));
+                    drill(&deep, clearance)?
+                }
             }
         }
         Strategy::Slot { passes, .. } => match fixtures {
@@ -1878,7 +1902,7 @@ fn made<K: Regions>(
                     let clear = |holes: &[thread::ThreadHole], without: &[thread::ThreadHole], findings: &mut Vec<Finding>| {
                         let way = |h: &thread::ThreadHole| Ok(HoleWay::of(&mill(std::slice::from_ref(h), without)?.0, h.at, h.top));
                         if *internal {
-                            holes_cut_among(kernel, holes, way, &keep, &parts, findings, stop)
+                            holes_cut_among(kernel, holes, way, &keep, (&parts, IntoParts::LeftOut), findings, stop)
                         } else {
                             holes_clear_of(kernel, holes, way, &keep, findings, stop)
                         }
@@ -1948,7 +1972,7 @@ fn made<K: Regions>(
                             Ok(HoleWay::of(&cut(std::slice::from_ref(h), comp)?.0, h.at, passes.top))
                         };
                         if *internal {
-                            holes_cut_among(kernel, holes, way, &keep, &parts, findings, stop)
+                            holes_cut_among(kernel, holes, way, &keep, (&parts, IntoParts::LeftOut), findings, stop)
                         } else {
                             holes_clear_of(kernel, holes, way, &keep, findings, stop)
                         }
@@ -2321,6 +2345,13 @@ fn holes_clear_of<K: Regions, H: Clone>(
     Ok(kept)
 }
 
+/// What becomes of a hole whose tool would go into another part body on its way down.
+#[derive(Clone, Copy, PartialEq)]
+enum IntoParts {
+    Cut,
+    LeftOut,
+}
+
 /// The holes of a drilling, boring or thread-milling operation cut among fixtures. In a hole the
 /// tool has nowhere else to go, so one it can start is cut to its bottom (George, 2026-12-24:
 /// through holes over the parallels and close inside the jaws were left out, and with every hole
@@ -2333,13 +2364,14 @@ fn holes_clear_of<K: Regions, H: Clone>(
 ///
 /// Left out is only a hole the tool can't come down to: it would touch a fixture on the rapid way
 /// to [`HoleWay::start`], a clamp on top. And, as every strategy keeps out of them, one that would
-/// go into another part body (`parts`).
+/// go into another part body (`parts`), but a drill, which cuts it and says how far it goes in
+/// ([`FindingKind::DrillsIntoPart`]): a hole left out for a body beside it is easily missed.
 fn holes_cut_among<K: Regions, H: Clone>(
     kernel: &K,
     holes: &[H],
     way: impl Fn(&H) -> Result<Option<HoleWay>, ToolpathError>,
     keep: &fixtures::KeepOut<'_>,
-    parts: &[&str],
+    (parts, into_parts): (&[&str], IntoParts),
     findings: &mut Vec<Finding>,
     stop: Stop,
 ) -> Result<Vec<H>, ToolpathError> {
@@ -2365,7 +2397,7 @@ fn holes_cut_among<K: Regions, H: Clone>(
             continue;
         };
         let mut on_top = touching.blocking(kernel, &disc, start)?;
-        if on_top.is_none() && !parts.is_empty() {
+        if on_top.is_none() && into_parts == IntoParts::LeftOut && !parts.is_empty() {
             on_top = touching.blocking_among(kernel, &disc, bottom + 2.0 * fixtures::FIXTURE_SECTION_TOL, Some(parts))?;
         }
         if let Some(name) = on_top {
@@ -2385,8 +2417,13 @@ fn holes_cut_among<K: Regions, H: Clone>(
             }
         }
         if into - bottom > fixtures::FIXTURE_SECTION_TOL {
-            let fixture = touching.piece(hit, w.at, w.reach, into);
-            findings.push(Finding { at: at(into), kind: FindingKind::DrillsIntoFixture { fixture, depth: into - bottom } });
+            let depth = into - bottom;
+            let kind = if parts.contains(&hit.as_str()) {
+                FindingKind::DrillsIntoPart { body: hit, depth }
+            } else {
+                FindingKind::DrillsIntoFixture { fixture: touching.piece(hit, w.at, w.reach, into), depth }
+            };
+            findings.push(Finding { at: at(into), kind });
         } else if let Some(near) = keep.near_over(kernel, w.at, w.reach, bottom, w.top)? {
             close.push((near, at(w.top)));
         }

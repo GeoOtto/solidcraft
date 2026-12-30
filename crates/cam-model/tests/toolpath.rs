@@ -210,6 +210,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         // Another part body stood in the way: red (Iggy, 2026-12-22).
         FindingKind::PartBlocked { body: "corner".into(), length: 12.0 },
         FindingKind::DrillsIntoFixture { fixture: "parallel".into(), depth: 1.4 },
+        FindingKind::DrillsIntoPart { body: "rib".into(), depth: 1.4 },
+        FindingKind::WiderThanHole { tool: 50.0, hole: 8.0, drill: false, cut: true },
         // Ops before it measure or cut the part unturned (Verify Vera on #330).
         FindingKind::AngleProbeNotFirst { before: "Probe Z".into() },
         FindingKind::Other,

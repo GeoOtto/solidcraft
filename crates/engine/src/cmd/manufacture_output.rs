@@ -1060,6 +1060,18 @@ fn finding_holds_of(
                 FindingKind::ModelBodyLeftOut { why, .. } => format!("{op}: this toolpath's own model: {why}"),
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::DrillsIntoFixture { fixture, depth } => drills_into_line(&op, fixture, *depth, units),
+                FindingKind::DrillsIntoPart { body, depth } => {
+                    format!("{op}: the tool goes {} into {body}, another body of the part", length_in(*depth, units))
+                }
+                FindingKind::WiderThanHole { tool, hole, drill, cut } => {
+                    let (tool, hole) = (length_in(*tool, units), length_in(*hole, units));
+                    let not = if *drill { "" } else { ", not a drill," };
+                    let left = if *cut { "" } else { ", so it is not drilled" };
+                    format!("{op}: the {tool} tool{not} is too big for a {hole} hole{left}")
+                }
+                FindingKind::PartBlocked { body, length } if *length <= 0.0 => {
+                    format!("{op}: a place is left out, the tool would hit {body}, another body of the part")
+                }
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }

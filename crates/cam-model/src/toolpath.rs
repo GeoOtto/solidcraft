@@ -268,6 +268,13 @@ pub enum FindingKind {
     /// (George, 2026-12-24: a drill through the part in a vise made no toolpath at all). `at` is
     /// the hole's middle where the tool first touches it. Red.
     DrillsIntoFixture { fixture: String, depth: f64 },
+    /// As [`FindingKind::DrillsIntoFixture`], into `body`, another part body of the setup than the
+    /// one the hole is in. Red.
+    DrillsIntoPart { body: String, depth: f64 },
+    /// A hole of diameter `hole` drilled with a tool of diameter `tool` (mm), far too big for it.
+    /// `drill`: whether it is a drill at all. `cut` is false where the hole is left out because that
+    /// tool can't get to it past another part body. Red.
+    WiderThanHole { tool: f64, hole: f64, drill: bool, cut: bool },
     /// Cutting near `at` was left out because the tool would cut into `body`, another part body
     /// of the setup than the ones the operation's picks are on (George's comparison part 3,
     /// 2026-12-22: a contour round a plate ran through the corner bodies beside it). `length` is
@@ -439,6 +446,8 @@ impl FindingKind {
             | Self::ModelBodyLeftOut { .. }
             | Self::PartBlocked { .. }
             | Self::DrillsIntoFixture { .. }
+            | Self::DrillsIntoPart { .. }
+            | Self::WiderThanHole { .. }
             | Self::DeepFirstCut { .. }
             | Self::AngleProbeNotFirst { .. }
             | Self::Other => true,

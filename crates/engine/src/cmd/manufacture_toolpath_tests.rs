@@ -1409,6 +1409,45 @@ fn a_drill_reads_the_hole_top_and_depth_from_its_wall() {
 }
 
 #[test]
+fn a_hole_left_out_for_too_big_a_tool_is_drilled_once_the_drill_fits() {
+    // Two holes the same size, the second beside another body of the part that stands over it.
+    let (mut s, setup) = plate();
+    let bore = json!({"radius": 3, "height": 10, "base": [54, 20, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]});
+    run(&mut s, "solid.cylinder", bore);
+    run(&mut s, "solid.box", json!({"length": 10, "width": 40, "height": 32, "corner": [60, 0, 0], "operation": "new", "body_name": "Rib"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Part", "Rib"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "face_mill", 20.0), tool_of("T3", 3, "drill", 6.0)]}));
+    let holes: Vec<String> = [45.0, 54.0]
+        .map(|x| {
+            face_named(
+                &s,
+                |f| matches!(f, FaceSurface::Cylinder { origin, radius, .. } if (origin.x - x).abs() < 1e-6 && (radius - 3.0).abs() < 1e-6),
+            )
+        })
+        .to_vec();
+    let op = add_op_with(
+        &mut s,
+        &setup,
+        "T2",
+        json!({"kind": "three_axis", "strategy": "drill", "holes": holes, "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
+    );
+    let made = |s: &mut Session| {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        (moves_of(s, &op).iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).count(), found)
+    };
+    let part = |f: &Finding| matches!(f.kind, FindingKind::PartBlocked { .. } | FindingKind::DrillsIntoPart { .. });
+    let wide = |found: &[Finding]| found.iter().filter(|f| matches!(f.kind, FindingKind::WiderThanHole { drill: false, .. })).count();
+    let (cut, found) = made(&mut s);
+    assert_eq!((cut, wide(&found), found.iter().any(part)), (1, 2, false), "{found:?}");
+    // The right drill in the same toolpath: both holes, and none of those lines.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "tool": "T3"}));
+    assert!(current_toolpath(&s, &op).is_none(), "the face mill's toolpath is out of date");
+    let (cut, found) = made(&mut s);
+    assert_eq!((cut, wide(&found), found.iter().any(part)), (2, 0, false), "{found:?}");
+}
+
+#[test]
 fn an_outside_contour_follows_the_loop_of_a_picked_edge_a_radius_away() {
     let (mut s, setup) = plate();
     let edge = front_bottom_edge(&s);

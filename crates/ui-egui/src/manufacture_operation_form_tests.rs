@@ -3571,6 +3571,53 @@ fn a_saved_drill_opened_again_has_its_holes_and_their_sizes() {
     }
 }
 
+/// A Drill saved with a face mill that could not get to one of its holes, opened again and given the
+/// right drill: every hole picked is still picked, and all are drilled.
+#[test]
+fn a_hole_the_first_tool_could_not_reach_stays_picked_for_the_next_tool() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.cylinder", json!({"diameter": 8, "height": 20, "base": [32, 15, 0], "operation": "cut", "targets": ["Part"]}));
+    run(&mut app, "solid.box", json!({"length": 10, "width": 30, "height": 32, "corner": [40, 0, 0], "operation": "new", "body_name": "Rib"}));
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Part", "Rib"]}));
+    let mut mill = end_mill();
+    (mill["id"], mill["number"], mill["kind"], mill["diameter"]) = (json!("fm20"), json!(2), json!("face_mill"), json!(20.0));
+    let mut drill = end_mill();
+    (drill["id"], drill["number"], drill["kind"], drill["diameter"]) = (json!("dr8"), json!(3), json!("drill"), json!(8.0));
+    drill["shaft_diameter"] = json!(8.0);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut app, "cam.tools.add", json!({"tools": [mill, drill]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.take_tool(&app.session.doc, &app.session.doc.manufacture.tool("fm20").unwrap().clone());
+    holes_for_tool(&mut app, &mut form);
+    let holes = all_holes(&mut app, &form);
+    form.geometry = vec![holes[0].0.clone()];
+    measure(&mut app, &mut form);
+    add_holes(&mut app, &mut form, |d| (d - 8.0).abs() <= 0.001);
+    let picked = form.geometry.clone();
+    assert_eq!(picked.len(), 2);
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let drilled = |app: &mut SolveApp| {
+        run(app, "cam.operation.generate", json!({"operation": op}));
+        let t = run(app, "cam.toolpath", json!({"operation": op, "moves": false}));
+        t["stats"]["holes"].as_u64().unwrap()
+    };
+    assert_eq!(drilled(&mut app), 1, "the face mill meets the rib at the other");
+    let p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    opened_again(&mut app, &mut edit);
+    live_pick(&mut app, &mut edit, false);
+    edit.take_tool(&app.session.doc, &app.session.doc.manufacture.tool("dr8").unwrap().clone());
+    holes_for_tool(&mut app, &mut edit);
+    drop_covered(&mut app, None, &mut edit);
+    live_pick(&mut app, &mut edit, false);
+    assert_eq!(edit.geometry, picked);
+    let (id, params) = edit.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    assert_eq!(drilled(&mut app), 2);
+}
+
 #[test]
 fn holes_of_the_same_diameter_or_in_a_range_come_in_one_press() {
     let (mut app, setup) = job();

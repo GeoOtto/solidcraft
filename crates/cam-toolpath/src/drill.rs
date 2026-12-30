@@ -71,6 +71,34 @@ pub fn standing_findings(holes: &[Hole]) -> Vec<Finding> {
 /// The point of a drill that gives none, degrees.
 pub const USUAL_POINT: f64 = 118.0;
 
+/// How much bigger than a hole a drill may be before it is taken for the wrong one: a hole drawn at a
+/// thread's inside diameter is opened up for an insert, or a hole is drilled out on purpose.
+const DRILL_OVER: f64 = 1.25;
+
+/// The red finding of `hole` where `tool` is far too big for it: a mill any bigger than the hole, a
+/// drill more than [`DRILL_OVER`] times. Not for what belongs in a smaller hole: a tap, a spot drill, a
+/// countersink, a hole's chamfer (`chamfers`), or a mill that opens its top down to a picked face
+/// (`to_face`).
+pub(crate) fn too_wide(hole: &Hole, tool: &Tool, cycle: DrillCycle, chamfers: bool, to_face: bool) -> Option<FindingKind> {
+    use ToolKind::{BallEndMill, BullNoseEndMill, DovetailMill, Drill, FaceMill, FlatEndMill, LollipopMill, SlotMill, TaperedMill};
+    let across = hole.diameter.filter(|d| d.is_finite() && *d > 0.0)?;
+    let most = match tool.kind {
+        Drill => across * DRILL_OVER,
+        FlatEndMill | BallEndMill | BullNoseEndMill | FaceMill | SlotMill | LollipopMill | TaperedMill | DovetailMill if !to_face => across + 0.01,
+        _ => return None,
+    };
+    let wide = tool.diameter.is_finite() && tool.diameter > most && !chamfers && !matches!(cycle, DrillCycle::Tap { .. });
+    wide.then_some(FindingKind::WiderThanHole { tool: tool.diameter, hole: across, drill: tool.kind == Drill, cut: true })
+}
+
+/// `kind` for a hole that is not cut.
+pub(crate) fn not_cut(kind: FindingKind) -> FindingKind {
+    match kind {
+        FindingKind::WiderThanHole { tool, hole, drill, .. } => FindingKind::WiderThanHole { tool, hole, drill, cut: false },
+        kind => kind,
+    }
+}
+
 /// How much deeper than each hole the cycle goes (mm): the tool's point length
 /// `(diameter / 2) / tan(tip_angle / 2)` when `tip_through` (not for a tap, whose depth is the
 /// thread's), plus `break_through`. A tool that gives no tip angle is flat, and has no point to

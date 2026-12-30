@@ -1,0 +1,66 @@
+{
+  "en": {
+    "ui.cam.finding.drill_over_hole": "The drill is too big for this hole: {tool} in a {hole} hole.",
+    "ui.cam.finding.drill_over_hole_uncut": "Not drilled: the {tool} drill is too big for this {hole} hole, and would hit the part beside it.",
+    "ui.cam.finding.drills_into_part": "The tool goes {depth} into {body}, another body of the part, on its way down this hole.",
+    "ui.cam.finding.mill_over_hole": "The tool is too big for this hole: {tool} in a {hole} hole. It isn't a drill either.",
+    "ui.cam.finding.mill_over_hole_uncut": "Not drilled: the {tool} tool is too big for this {hole} hole, and would hit the part beside it. It isn't a drill either.",
+    "ui.cam.finding.part_in_the_way": "The tool would hit {body}, another body of the part, so this is not cut."
+  },
+  "ar": {
+    "ui.cam.finding.drill_over_hole": "المثقاب أكبر من هذا الثقب: {tool} في ثقب {hole}.",
+    "ui.cam.finding.drill_over_hole_uncut": "لم يُثقب: المثقاب {tool} أكبر من هذا الثقب {hole}، وسيصطدم بالقطعة بجانبه.",
+    "ui.cam.finding.drills_into_part": "تدخل الأداة {depth} في {body}، وهو جسم آخر من القطعة، أثناء نزولها في هذا الثقب.",
+    "ui.cam.finding.mill_over_hole": "الأداة أكبر من هذا الثقب: {tool} في ثقب {hole}. وهي ليست مثقابًا أيضًا.",
+    "ui.cam.finding.mill_over_hole_uncut": "لم يُثقب: الأداة {tool} أكبر من هذا الثقب {hole}، وستصطدم بالقطعة بجانبه. وهي ليست مثقابًا أيضًا.",
+    "ui.cam.finding.part_in_the_way": "ستصطدم الأداة بـ {body}، وهو جسم آخر من القطعة، لذلك لم يُقطع هذا."
+  },
+  "de": {
+    "ui.cam.finding.drill_over_hole": "Der Bohrer ist zu groß für diese Bohrung: {tool} in einer Bohrung von {hole}.",
+    "ui.cam.finding.drill_over_hole_uncut": "Nicht gebohrt: der Bohrer ({tool}) ist zu groß für diese Bohrung ({hole}) und würde das Teil daneben treffen.",
+    "ui.cam.finding.drills_into_part": "Das Werkzeug geht auf dem Weg in diese Bohrung {depth} in {body} hinein, einen anderen Körper des Teils.",
+    "ui.cam.finding.mill_over_hole": "Das Werkzeug ist zu groß für diese Bohrung: {tool} in einer Bohrung von {hole}. Es ist auch kein Bohrer.",
+    "ui.cam.finding.mill_over_hole_uncut": "Nicht gebohrt: das Werkzeug ({tool}) ist zu groß für diese Bohrung ({hole}) und würde das Teil daneben treffen. Es ist auch kein Bohrer.",
+    "ui.cam.finding.part_in_the_way": "Das Werkzeug würde {body} treffen, einen anderen Körper des Teils: dies wird nicht bearbeitet."
+  },
+  "he": {
+    "ui.cam.finding.drill_over_hole": "המקדח גדול מדי לקדח הזה: {tool} בקדח של {hole}.",
+    "ui.cam.finding.drill_over_hole_uncut": "לא נקדח: המקדח ({tool}) גדול מדי לקדח הזה ({hole}) ויפגע בחלק שלידו.",
+    "ui.cam.finding.drills_into_part": "הכלי נכנס {depth} לתוך {body}, גוף אחר של החלק, בדרכו למטה בקדח הזה.",
+    "ui.cam.finding.mill_over_hole": "הכלי גדול מדי לקדח הזה: {tool} בקדח של {hole}. הוא גם אינו מקדח.",
+    "ui.cam.finding.mill_over_hole_uncut": "לא נקדח: הכלי ({tool}) גדול מדי לקדח הזה ({hole}) ויפגע בחלק שלידו. הוא גם אינו מקדח.",
+    "ui.cam.finding.part_in_the_way": "הכלי יפגע ב-{body}, גוף אחר של החלק, ולכן זה לא נחתך."
+  },
+  "ja": {
+    "ui.cam.finding.drill_over_hole": "ドリルがこの穴には大きすぎます: {hole} の穴に {tool}。",
+    "ui.cam.finding.drill_over_hole_uncut": "穴あけされません: {tool} のドリルはこの {hole} の穴には大きすぎ、隣の部品に当たります。",
+    "ui.cam.finding.drills_into_part": "この穴を下りる途中で、工具が部品の別のボディ {body} に {depth} 入り込みます。",
+    "ui.cam.finding.mill_over_hole": "工具がこの穴には大きすぎます: {hole} の穴に {tool}。ドリルでもありません。",
+    "ui.cam.finding.mill_over_hole_uncut": "穴あけされません: {tool} の工具はこの {hole} の穴には大きすぎ、隣の部品に当たります。ドリルでもありません。",
+    "ui.cam.finding.part_in_the_way": "工具が部品の別のボディ {body} に当たるため、ここは切削されません。"
+  },
+  "ko": {
+    "ui.cam.finding.drill_over_hole": "드릴이 이 구멍에 너무 큽니다: {hole} 구멍에 {tool}.",
+    "ui.cam.finding.drill_over_hole_uncut": "드릴링하지 않음: {tool} 드릴은 이 {hole} 구멍에 너무 크고 옆의 부품에 부딪힙니다.",
+    "ui.cam.finding.drills_into_part": "이 구멍으로 내려가는 동안 공구가 부품의 다른 바디 {body} 안으로 {depth} 들어갑니다.",
+    "ui.cam.finding.mill_over_hole": "공구가 이 구멍에 너무 큽니다: {hole} 구멍에 {tool}. 드릴도 아닙니다.",
+    "ui.cam.finding.mill_over_hole_uncut": "드릴링하지 않음: {tool} 공구는 이 {hole} 구멍에 너무 크고 옆의 부품에 부딪힙니다. 드릴도 아닙니다.",
+    "ui.cam.finding.part_in_the_way": "공구가 부품의 다른 바디 {body}에 부딪히므로 여기는 가공하지 않습니다."
+  },
+  "vi": {
+    "ui.cam.finding.drill_over_hole": "Mũi khoan quá to cho lỗ này: {tool} trong lỗ {hole}.",
+    "ui.cam.finding.drill_over_hole_uncut": "Không khoan: mũi khoan {tool} quá to cho lỗ {hole} này và sẽ chạm chi tiết bên cạnh.",
+    "ui.cam.finding.drills_into_part": "Dao đi vào {body}, một khối khác của chi tiết, {depth} khi xuống lỗ này.",
+    "ui.cam.finding.mill_over_hole": "Dao quá to cho lỗ này: {tool} trong lỗ {hole}. Nó cũng không phải mũi khoan.",
+    "ui.cam.finding.mill_over_hole_uncut": "Không khoan: dao {tool} quá to cho lỗ {hole} này và sẽ chạm chi tiết bên cạnh. Nó cũng không phải mũi khoan.",
+    "ui.cam.finding.part_in_the_way": "Dao sẽ chạm {body}, một khối khác của chi tiết, nên chỗ này không được cắt."
+  },
+  "zh": {
+    "ui.cam.finding.drill_over_hole": "钻头对此孔来说太大：{tool} 用于 {hole} 的孔。",
+    "ui.cam.finding.drill_over_hole_uncut": "未钻孔：{tool} 的钻头对此 {hole} 的孔来说太大，会碰到旁边的零件。",
+    "ui.cam.finding.drills_into_part": "刀具在此孔下行途中会切入零件的另一个实体 {body} {depth}。",
+    "ui.cam.finding.mill_over_hole": "刀具对此孔来说太大：{tool} 用于 {hole} 的孔。它也不是钻头。",
+    "ui.cam.finding.mill_over_hole_uncut": "未钻孔：{tool} 的刀具对此 {hole} 的孔来说太大，会碰到旁边的零件。它也不是钻头。",
+    "ui.cam.finding.part_in_the_way": "刀具会碰到零件的另一个实体 {body}，因此此处不切削。"
+  }
+}

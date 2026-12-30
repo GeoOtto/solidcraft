@@ -1283,6 +1283,22 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             "drills_into_fixture",
             format!("The tool goes {} into {fixture} {place}: stop it higher or move the fixture", length(*depth, units, true)),
         ),
+        FindingKind::DrillsIntoPart { body, depth } => {
+            ("drills_into_part", format!("The tool goes {} into {body}, another body of the part, {place}", length(*depth, units, true)))
+        }
+        FindingKind::WiderThanHole { tool, hole, drill, cut } => (
+            "wider_than_hole",
+            format!(
+                "{} {} tool{} is too big for the {} hole {place}",
+                if *cut { "The" } else { "Not drilled: the" },
+                length(*tool, units, true),
+                if *drill { "" } else { ", not a drill," },
+                length(*hole, units, true)
+            ),
+        ),
+        FindingKind::PartBlocked { body, length: run } if *run <= 0.0 => {
+            ("part_blocked", format!("Not cut: the tool would hit {body}, another body of the part, {place}"))
+        }
         FindingKind::FixtureBlocked { fixture, length: run } if *run <= 0.0 => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place}"))
         }
