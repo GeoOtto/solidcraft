@@ -7454,3 +7454,153 @@ fn a_tool_with_no_edge_at_its_middle_goes_down_a_small_pilot_hole() {
         assert!(!run(&end, x + 20.0).is_empty(), "beside it");
     }
 }
+
+// ---- The shortest stick-out ----
+
+/// `t` with a straight holder `d` across on it, sticking out `stick`.
+fn held(t: &Tool, d: f64, stick: f64) -> Tool {
+    let segments = vec![HolderSegment { height: 40.0, lower_diameter: d, upper_diameter: d }];
+    Tool { body_length: stick, holder: Some(Holder { description: "h".into(), product_id: None, segments }), ..t.clone() }
+}
+
+#[test]
+fn the_shortest_stick_out_is_the_deepest_the_holder_would_go_plus_the_clearance() {
+    let short = tool(ToolKind::FlatEndMill, 10.0, 0.0, 8.0, 30.0, 10.0);
+    let ask = |t: &Tool, clearance: f64, moves: Vec<Move>| {
+        let options = SimOptions { shortest: Some(clearance), ..SimOptions::default() };
+        simulate(&path(moves), t, &mut block(), &options).unwrap()
+    };
+    let slot = || vec![rapid([50.0, 20.0, 40.0]), line([50.0, 20.0, 5.0]), line([80.0, 20.0, 5.0])];
+    // The tip is 15 under the top at 20: the holder's face has to stand 15 up, and .508 more with
+    // the clearance. In steps of .254 that is 60 (15.24) and 62 (15.748).
+    assert!(near(ask(&held(&short, 30.0, 30.0), 0.0, slot()).stick_out.unwrap(), 60.0 * 0.254, 1e-9));
+    assert!(near(ask(&held(&short, 30.0, 30.0), 0.508, slot()).stick_out.unwrap(), 62.0 * 0.254, 1e-9));
+    // Whatever it sticks out now, the answer is the same.
+    assert!(near(ask(&held(&short, 30.0, 12.0), 0.508, slot()).stick_out.unwrap(), 62.0 * 0.254, 1e-9));
+    // Over the block all the way: the flutes' own length, 8, is the shortest there is (32 steps).
+    let over = vec![rapid([50.0, 20.0, 40.0]), line([80.0, 20.0, 20.0])];
+    assert!(near(ask(&held(&short, 30.0, 30.0), 0.508, over).stick_out.unwrap(), 32.0 * 0.254, 1e-9));
+    // Beside the block, .1 clear of it with the holder 15 out: too near with .508 asked for, fine with
+    // .05 (the last column's middle is less than the .4 between inside the block's end).
+    let beside = || vec![rapid([115.1, 20.0, 40.0]), rapid([115.1, 20.0, 5.0])];
+    assert!(near(ask(&held(&short, 30.0, 30.0), 0.508, beside()).stick_out.unwrap(), 62.0 * 0.254, 1e-9));
+    assert!(near(ask(&held(&short, 30.0, 30.0), 0.05, beside()).stick_out.unwrap(), 32.0 * 0.254, 1e-9));
+    // No holder, or not asked: nothing said.
+    assert!(ask(&short, 0.508, slot()).stick_out.is_none());
+    assert!(simulate(&path(slot()), &held(&short, 30.0, 30.0), &mut block(), &SimOptions::default()).unwrap().stick_out.is_none());
+}
+
+#[test]
+fn a_run_at_the_shortest_stick_out_is_clean_and_a_step_shorter_is_not_upright_or_leaning() {
+    let short = tool(ToolKind::BallEndMill, 6.0, 3.0, 8.0, 40.0, 6.0);
+    let lean = [0.6, 0.0, 0.8];
+    let to = |m: Move, axis: [f64; 3]| Move { axis, ..m };
+    let paths = [
+        // Upright: down a slot, up a slope, over the end.
+        vec![rapid([20.0, 20.0, 60.0]), line([20.0, 20.0, 9.0]), line([60.0, 12.0, 4.0]), line([95.0, 30.0, 14.0]), rapid([95.0, 30.0, 60.0])],
+        // Leaning all the way.
+        vec![to(rapid([60.0, 20.0, 60.0]), lean), to(line([60.0, 20.0, 9.0]), lean), to(line([30.0, 20.0, 9.0]), lean)],
+        // Turning on the way.
+        vec![rapid([60.0, 20.0, 60.0]), line([60.0, 20.0, 12.0]), to(line([40.0, 20.0, 9.0]), lean)],
+    ];
+    for (i, moves) in paths.into_iter().enumerate() {
+        let run = |stick: f64, shortest: Option<f64>| {
+            // The check looks at poses, close ones here, where the stick-out goes by the whole sweep.
+            let options = SimOptions { shortest, collision_step: 0.02, ..SimOptions::default() };
+            simulate(&path(moves.clone()), &held(&short, 24.0, stick), &mut block(), &options).unwrap()
+        };
+        let hit = |r: &SimReport| {
+            r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Holder } | EventKind::RapidIntoStock { part: ToolPart::Holder })).is_some()
+        };
+        let asked = run(60.0, Some(0.0));
+        let shortest = asked.stick_out.unwrap();
+        assert!(shortest > 8.128, "{i}: the holder is what decides: {shortest}");
+        assert!(!hit(&run(shortest, None)), "{i}: {shortest}");
+        assert!(hit(&run(shortest - 0.254, None)), "{i}: {shortest}");
+        // Asking changes nothing about the cut.
+        assert!(near(asked.removed_volume, run(60.0, None).removed_volume, 0.0));
+    }
+}
+
+/// A slim holder clears at a stick-out where the machine's spindle over it doesn't: the spindle counts.
+#[test]
+fn the_shortest_stick_out_keeps_the_spindle_clear_too() {
+    let t = held(&tool(ToolKind::FlatEndMill, 10.0, 0.0, 8.0, 30.0, 10.0), 12.0, 30.0);
+    let shape = SpindleShape { rings: vec![SpindleRing { from: 0.0, to: 50.0, radius: 40.0 }], boxes: Vec::new() };
+    let straight = path(vec![]);
+    let plane = Toolpath { work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], Z)), ..path(vec![]) };
+    let spindle = crate::head::Head::over(&t, &shape, &straight, &plane).unwrap();
+    // 30 off the block's end, tip at -40: the holder, 12 across, is clear however short the tool is.
+    // The spindle's face is 40 over the holder's, so it needs 60 - 40 = 20 of stick-out: 79 steps (20.066).
+    let moves = vec![rapid([130.0, 20.0, 60.0]), rapid([130.0, 20.0, -40.0])];
+    let options = SimOptions { shortest: Some(0.0), ..SimOptions::default() };
+    let ask = |head| {
+        let no = crate::sim::Erosion::default();
+        crate::sim::simulate_asked(&path(moves.clone()), &t, &mut block(), &options, no, None, None, head, &|| false).unwrap().stick_out.unwrap()
+    };
+    assert!(near(ask(None), 32.0 * 0.254, 1e-9));
+    assert!(near(ask(Some(&spindle)), 79.0 * 0.254, 1e-9), "{}", ask(Some(&spindle)));
+}
+
+/// A ball, `.1` about `.0`, that says what a cylinder misses, whichever way it leans.
+struct Ball(Vec3, f64);
+
+impl Obstacle for Ball {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        Ok(p.dist(self.0) - self.1)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let r = Vec3::new(self.1, self.1, self.1);
+        (self.0 - r, self.0 + r)
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        let h = (self.0 - base).dot(axis);
+        let out = (self.0 - base - axis * h).len();
+        Some(Ok((h0 - h).max(h - h1).max(0.0).hypot((out - radius).max(0.0)) > self.1))
+    }
+}
+
+/// Asked for a yes or no, the holder meets what a look at every pose finds it in, and nothing that is
+/// half a millimeter off it, on straight, sloping, leaning and turning moves and up a tapering holder.
+#[test]
+fn whether_a_holder_meets_a_solid_is_what_every_pose_says() {
+    let mut t = held(&tool(ToolKind::FlatEndMill, 10.0, 0.0, 8.0, 30.0, 10.0), 24.0, 20.0);
+    t.holder.as_mut().unwrap().segments[0].upper_diameter = 44.0;
+    let to = |m: Move, axis: [f64; 3]| Move { axis, ..m };
+    let p = path(vec![
+        rapid([0.0, 0.0, 60.0]),
+        line([0.0, 0.0, 5.0]),
+        line([70.0, 20.0, -5.0]),
+        to(line([90.0, 20.0, 0.0]), [0.6, 0.0, 0.8]),
+        to(line([90.0, 70.0, 0.0]), [0.6, 0.0, 0.8]),
+    ]);
+    let options = PartCheckOptions::default();
+    let asked = |solid: &dyn Obstacle| crate::reach::holder_meets(&p, &t, solid, &options, &|| false).unwrap();
+    let cutter = Cutter::from_tool(&t).unwrap();
+    let (spans, _) = crate::spans_through(&p, None, options.chord_tol).unwrap();
+    let mut places: Vec<(Vec3, Vec3, f64)> = Vec::new();
+    for (_, piece) in cutter.pieces().iter().filter(|(k, _)| *k == ToolPart::Holder) {
+        let (h0, h1) = piece.h_range();
+        for (s, i, k) in spans.iter().flat_map(|s| (0..=100).flat_map(move |i| (0..=40).map(move |k| (s, i, k)))) {
+            let pose = s.at(f64::from(i) / 100.0);
+            let h = h0 + (h1 - h0) * f64::from(k) / 40.0;
+            places.push((pose.tip + pose.axis * h, pose.axis, piece.radius_at(h)));
+        }
+    }
+    let mut met = [0, 0];
+    for (x, y, z) in (0..8).flat_map(|x| (0..8).flat_map(move |y| (0..6).map(move |z| (x, y, z)))) {
+        let ball = Ball(Vec3::new(f64::from(x) * 23.0 - 30.0, f64::from(y) * 17.0 - 40.0, f64::from(z) * 14.0 - 20.0), 4.0);
+        let off = |(foot, axis, radius): &(Vec3, Vec3, f64)| {
+            let h = (ball.0 - *foot).dot(*axis);
+            h.hypot(((ball.0 - *foot - *axis * h).len() - radius).max(0.0)) - ball.1
+        };
+        let gap = places.iter().map(off).fold(f64::INFINITY, f64::min);
+        let says = asked(&ball).unwrap();
+        assert!(says || gap > 0.0, "{:?}: {gap} and not met", ball.0);
+        assert!(!says || gap < 0.5, "{:?}: {gap} off and met", ball.0);
+        met[usize::from(says)] += 1;
+    }
+    assert!(met[0] > 50 && met[1] > 50, "{met:?}");
+    // A solid that can't say what a cylinder misses is left to the full check.
+    assert_eq!(asked(&BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(1.0, 1.0, 1.0) }), None);
+}

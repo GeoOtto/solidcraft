@@ -16,6 +16,7 @@ use solidcraft_doc::manufacture::model::{
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_same_part::same_part;
+use super::manufacture_stick_out::{Around, Found};
 use super::manufacture_toolpath::{Frame, toolpath_frame};
 use crate::{Result, Session};
 
@@ -69,6 +70,9 @@ pub struct PartCheck {
     /// beside a faulty face the kernel's one answer about a point's side is not held against
     /// another. Each named once, whatever the number of operations.
     pub on_exact_faces: Vec<String>,
+    /// What the part and the fixtures say of each operation's stick-out; none where it wasn't asked
+    /// for ([`part_gouges_and_stick_outs`]).
+    pub(crate) stick_outs: Vec<(String, Around)>,
 }
 
 /// A part body with a corner or an edge of a looser tolerance than the check's: the kernel takes a
@@ -399,7 +403,25 @@ pub fn part_gouges_watched(
     every: bool,
 ) -> Result<PartCheck> {
     let base = PartCheckOptions { flutes_on_feeds: every, ..gouges_only() };
-    check_inner(s, setup, toolpaths, cancel, started, &base)
+    check_inner(s, setup, toolpaths, cancel, started, &base, None)
+}
+
+/// [`part_gouges_watched`], and what the part and the fixtures say of each stick-out, given what
+/// the stock check found (`stock`): the fixtures are asked only from the stock's answer up.
+///
+/// # Errors
+/// As [`part_gouges`].
+pub(crate) fn part_gouges_and_stick_outs(
+    s: &Session,
+    setup: &str,
+    toolpaths: &[(String, Arc<Toolpath>)],
+    cancel: &dyn Fn() -> bool,
+    started: &dyn Fn(usize),
+    every: bool,
+    stock: &[(String, Found)],
+) -> Result<PartCheck> {
+    let base = PartCheckOptions { flutes_on_feeds: every, ..gouges_only() };
+    check_inner(s, setup, toolpaths, cancel, started, &base, Some(stock))
 }
 
 /// The check Simulate and Post run: only whether the tool goes into the part or a fixture deeper
@@ -422,7 +444,83 @@ pub(crate) fn check_with(
     cancel: &dyn Fn() -> bool,
     base: &PartCheckOptions,
 ) -> Result<PartCheck> {
-    check_inner(s, setup, toolpaths, cancel, &|_| {}, base)
+    check_inner(s, setup, toolpaths, cancel, &|_| {}, base, None)
+}
+
+/// What `op`'s toolpath is checked with: `base`, with its stock to leave and its own tolerance.
+fn options_of(op: &Operation, base: &PartCheckOptions) -> PartCheckOptions {
+    let (radial, axial) = stock_to_leave(op);
+    // The operation's own toolpath may sit off the part by its tolerance (a chord sags that
+    // far into a curved face), so only a depth past that and the check's own is a gouge:
+    // The big plate's Steep and Shallow at 0.0004 in had a thousand chord sags reported against
+    // 0.01 mm, each one sent to the slow exact search.
+    let allowed = base.tolerance + path_tolerance(op);
+    // `base.flutes_on_feeds` on asks for every operation's flutes; off leaves out only those
+    // of an operation made against the part.
+    let trusted = !base.flutes_on_feeds && made_against_the_part(op);
+    PartCheckOptions {
+        radial_stock_to_leave: radial,
+        axial_stock_to_leave: axial,
+        tolerance: allowed,
+        clearance_limit: base.clearance_limit.max(allowed),
+        flutes_on_feeds: !trusted,
+        whole_tool_on_cuts: trusted && proves_whole_tool(op),
+        ..base.clone()
+    }
+}
+
+/// The fixtures round one toolpath, to be asked again of its tool at other stick-outs.
+struct Fixtures<'a> {
+    s: &'a Session,
+    su: &'a Setup,
+    op: &'a Operation,
+    t: &'a Toolpath,
+    /// The design's fixture bodies, in the toolpath's frame.
+    held: Option<&'a Framed<'a>>,
+    spindle: Option<&'a solidcraft_cam_sim::SpindleShape>,
+    options: &'a PartCheckOptions,
+}
+
+impl Fixtures<'_> {
+    /// The shortest stick-out from `from` up at which the holder and the spindle clear them; `hits`
+    /// says they met one as the tool sticks out now. `None` where it can't be told.
+    fn shortest(&self, tool: &Tool, from: f64, hits: bool, cancel: &dyn Fn() -> bool) -> Option<f64> {
+        // Placed and read once, whatever the number of stick-outs asked about.
+        let library = std::cell::OnceCell::new();
+        let read = || match super::manufacture_toolpath::LibraryFixtures::read(self.s, self.su, self.op, self.t, cancel) {
+            Ok(l) if l.all_read() => Ok(std::cell::RefCell::new(l)),
+            Ok(_) => Err("not every fixture could be read".to_string()),
+            Err(e) => Err(e),
+        };
+        let rings = self.spindle.map(|shape| shape.around());
+        let meets = |asked: &Tool, reached: &dyn Fn((Vec3, Vec3)) -> bool| -> std::result::Result<bool, String> {
+            use solidcraft_cam_sim::ToolPart;
+            let over = rings.as_ref().map(|r| super::manufacture_stock_check::with_spindle(asked, r));
+            let asked = over.as_ref().unwrap_or(asked);
+            if !self.su.workholding.is_empty() {
+                let library = library.get_or_init(read).as_ref().map_err(Clone::clone)?;
+                if library.try_borrow_mut().map_err(|e| e.to_string())?.holder_meets(asked, reached)? {
+                    return Ok(true);
+                }
+            }
+            let Some(held) = self.held.filter(|f| reached(f.bounds())) else { return Ok(false) };
+            // Fixtures that can't say it (bodies whose facets don't close) are checked in full.
+            if let Some(met) = solidcraft_cam_sim::reach::holder_meets(self.t, asked, held, self.options, cancel).map_err(|e| e.to_string())? {
+                return Ok(met);
+            }
+            let r = check_part_on_cores(self.t, asked, None, Some(held), self.options, cancel).map_err(|e| e.to_string())?;
+            let holder = |e: &solidcraft_cam_sim::SimEvent| matches!(e.kind, EventKind::FixtureCollision { part: ToolPart::Holder });
+            if r.events.iter().any(holder) {
+                return Ok(true);
+            }
+            if r.truncated || r.cancelled || !r.left_out.is_empty() || r.unsure.is_some() {
+                Err("not all of it was looked at".into())
+            } else {
+                Ok(false)
+            }
+        };
+        super::manufacture_stick_out::over_fixtures(self.t, tool, from, hits, &meets).ok().flatten()
+    }
 }
 
 fn check_inner(
@@ -432,6 +530,7 @@ fn check_inner(
     cancel: &dyn Fn() -> bool,
     started: &dyn Fn(usize),
     base: &PartCheckOptions,
+    stock: Option<&[(String, Found)]>,
 ) -> Result<PartCheck> {
     const CMD: &str = "cam.post";
     let su = s.doc.manufacture.setup(setup).ok_or_else(|| crate::params::bad(CMD, format!("no setup {setup:?}")))?;
@@ -518,6 +617,8 @@ fn check_inner(
     // The solids are read only when an operation is not kept: Simulate after the background
     // check asks nothing new.
     let mut read: Option<(Solid, Option<Solid>)> = None;
+    // The fixtures alone, for a stick-out asked about an answer that was kept.
+    let mut fixtures_alone: Option<Option<Solid>> = None;
     // Notes every operation carries, though the rest of it is checked.
     let mut notes = Vec::new();
     if !missing.is_empty() {
@@ -585,7 +686,48 @@ fn check_inner(
                 no_spindle,
             })
         });
-        if let Some(found) = key.as_ref().and_then(kept_check) {
+        // The stick-out, where the stock check has something to say of it. A probe's body is no holder.
+        let told = stock.and_then(|all| all.iter().find(|(id, _)| id == op_id)).map(|(_, found)| *found);
+        let told = told.filter(|_| !super::manufacture_stock_check::no_holder(tool) && super::manufacture_toolpath::probed_as_run(op, t).is_none());
+        let from = told.and_then(|found| found.shortest).filter(|_| !su.workholding.is_empty() || !su.fixture_bodies.is_empty());
+        // Finds it over the fixtures from there, into the operation's answer; `false` when stopped.
+        let look = |mine: &mut OpFound, held: Option<&Solid>| -> bool {
+            let Some(from) = from.filter(|from| mine.over_fixtures.is_none_or(|(at, _)| at != *from)) else { return true };
+            let began = web_time::Instant::now();
+            let around = mine.around(false);
+            let frame = toolpath_frame(&wcs, t);
+            let held = held.map(|(f, _)| Framed { inner: f.as_ref(), frame });
+            let asked = Fixtures { s, su, op, t, held: held.as_ref(), spindle: spindle.as_ref(), options: &options_of(op, base) };
+            let shortest = asked.shortest(tool, from, around.hits, cancel);
+            if cancel() {
+                return false;
+            }
+            mine.over_fixtures = Some((from, shortest));
+            let said = format!("part check: {}: the shortest stick-out over the fixtures", op.name);
+            solidcraft_cam_surface::stage_times::print(&said, began.elapsed().as_secs_f64());
+            true
+        };
+        if let Some(mut found) = key.as_ref().and_then(kept_check) {
+            let new = from.is_some_and(|from| found.over_fixtures.is_none_or(|(at, _)| at != from));
+            if new && !su.fixture_bodies.is_empty() && read.is_none() && fixtures_alone.is_none() {
+                // One that can't be read is said by the check already: then there is no answer.
+                fixtures_alone = hearing(cancel, || solid(&su.fixture_bodies)).ok();
+            }
+            let held = read.as_ref().map(|(_, f)| f).or(fixtures_alone.as_ref());
+            if new && (su.fixture_bodies.is_empty() || held.is_some()) {
+                if !look(&mut found, held.and_then(Option::as_ref)) {
+                    found.partly.push((op_id.clone(), "the part check was stopped partway through this toolpath".into()));
+                    found.add_to(&mut out);
+                    out.cancelled = true;
+                    break;
+                }
+                if let Some(key) = key {
+                    keep_check(key, found.clone());
+                }
+            }
+            if told.is_some() {
+                out.stick_outs.push((op_id.clone(), found.around(from.is_some())));
+            }
             found.add_to(&mut out);
             continue;
         }
@@ -648,24 +790,7 @@ fn check_inner(
             Some(l) => l,
             None => &placed,
         };
-        let (radial, axial) = stock_to_leave(op);
-        // The operation's own toolpath may sit off the part by its tolerance (a chord sags that
-        // far into a curved face), so only a depth past that and the check's own is a gouge:
-        // The big plate's Steep and Shallow at 0.0004 in had a thousand chord sags reported against
-        // 0.01 mm, each one sent to the slow exact search.
-        let allowed = base.tolerance + path_tolerance(op);
-        // `base.flutes_on_feeds` on asks for every operation's flutes; off leaves out only those
-        // of an operation made against the part.
-        let trusted = !base.flutes_on_feeds && made_against_the_part(op);
-        let options = PartCheckOptions {
-            radial_stock_to_leave: radial,
-            axial_stock_to_leave: axial,
-            tolerance: allowed,
-            clearance_limit: base.clearance_limit.max(allowed),
-            flutes_on_feeds: !trusted,
-            whole_tool_on_cuts: trusted && proves_whole_tool(op),
-            ..base.clone()
-        };
+        let options = options_of(op, base);
         let began = web_time::Instant::now();
         let asked = solidcraft_cam_part::exact_asked();
         let sides = solidcraft_cam_part::sides_told();
@@ -731,7 +856,7 @@ fn check_inner(
                 exact(),
                 r.events.len(),
                 options.tolerance,
-                if trusted { ", made against the part (flutes on feeds not checked)" } else { "" },
+                if !options.flutes_on_feeds { ", made against the part (flutes on feeds not checked)" } else { "" },
                 if r.cancelled { ", stopped" } else { "" }
             );
             if r.looks_ended > 0 || !r.left_out.is_empty() {
@@ -894,7 +1019,7 @@ fn check_inner(
                 break;
             }
             Ok(report) => {
-                if trusted {
+                if !options.flutes_on_feeds {
                     mine.made_against_part = Some(op_id.clone());
                 }
                 // Why, of as many of its gouges as are ever listed, the deepest.
@@ -915,7 +1040,7 @@ fn check_inner(
                 }
                 let mut why: std::collections::BTreeMap<usize, (f64, f64)> = std::collections::BTreeMap::new();
                 for e in gouges.into_iter().take(super::manufacture_output::MAX_PART_HITS).take_while(|_| !cancel()) {
-                    if let Some(c) = corners_of(part_now, t, tool, (radial, axial), e) {
+                    if let Some(c) = corners_of(part_now, t, tool, stock_to_leave(op), e) {
                         // Of two on one move, the deeper one's.
                         why.entry(e.move_index).or_insert(c);
                     }
@@ -949,6 +1074,17 @@ fn check_inner(
             mine.add_to(&mut out);
             out.cancelled = true;
             break;
+        }
+        // Last, with what the tool met as it sticks out now known. Stopped on the way, what it says
+        // is no answer to keep.
+        if !look(&mut mine, read.as_ref().and_then(|(_, f)| f.as_ref())) {
+            mine.partly.push((op_id.clone(), "the part check was stopped partway through this toolpath".into()));
+            mine.add_to(&mut out);
+            out.cancelled = true;
+            break;
+        }
+        if told.is_some() {
+            out.stick_outs.push((op_id.clone(), mine.around(from.is_some())));
         }
         if let Some(key) = key {
             keep_check(key, mine.clone());
@@ -1051,9 +1187,23 @@ struct OpFound {
     made_against_part: Option<String>,
     spindle_low: Option<String>,
     on_exact_faces: Vec<String>,
+    /// The stick-out the fixtures were asked from, and the shortest from there up that clears them.
+    over_fixtures: Option<(f64, Option<f64>)>,
 }
 
 impl OpFound {
+    /// What the part and the fixtures say of the stick-out.
+    fn around(&self, fixtures: bool) -> Around {
+        use solidcraft_cam_sim::ToolPart::{Holder, Spindle};
+        let met = |k: fn(&EventKind) -> bool| self.hits.iter().any(|h| k(&h.kind));
+        Around {
+            part: met(|k| matches!(k, EventKind::PartCollision { part: Holder | Spindle })),
+            hits: met(|k| matches!(k, EventKind::FixtureCollision { part: Holder | Spindle })),
+            fixtures,
+            shortest: self.over_fixtures.and_then(|(_, s)| s),
+        }
+    }
+
     fn add_to(self, out: &mut PartCheck) {
         out.hits.extend(self.hits);
         out.unchecked.extend(self.unchecked);

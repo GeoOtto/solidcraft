@@ -880,18 +880,51 @@ impl<'a> KeepOut<'a> {
         self.standing_at(kernel, z, None, true)
     }
 
+    /// The fixtures' share of [`KeepOut::at`] with nothing joined: a point is in one of these where it
+    /// is in the joined ones, and joining is nearly all the time it takes beside a vise. Their
+    /// outlines run on inside one another, so no distance to an edge may be read off them.
+    ///
+    /// # Errors
+    /// As [`KeepOut::at`].
+    pub(crate) fn apart_at<K: Regions>(&self, kernel: &K, z: f64) -> Result<Vec<(String, Vec<Region2>)>, ToolpathError> {
+        let f = self.fixtures;
+        if !(f.parts().is_empty() && f.real_part().is_empty() && f.own_part().is_empty()) {
+            return self.at(kernel, z);
+        }
+        let mut out = Vec::new();
+        for (band, low, high) in self.bands_at(z)? {
+            for (name, region) in f.section(low, high, FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
+                for grown in self.grown_sets(kernel, &name, vec![vec![region]], band.radius + self.margin)? {
+                    out.push((name.clone(), grown));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Each band of the tool with the heights the fixtures are read over for it, its tip at `z`.
+    fn bands_at(&self, z: f64) -> Result<Vec<(Band, f64, f64)>, ToolpathError> {
+        self.column
+            .bands
+            .iter()
+            .map(|band| {
+                // The band at the tip reads down to the clearance below it too: a fixture top just
+                // under a floor is kept the same distance off as one beside the tool (Verify Vera,
+                // #209).
+                let below = if band.low <= 0.0 { self.axial } else { 0.0 };
+                let (low, high) = (z + band.low - below, self.retract.max(z) + band.high);
+                if !(low.is_finite() && high.is_finite()) {
+                    return Err(ToolpathError::Parameter { name: "fixture band", value: low });
+                }
+                Ok((*band, low, high))
+            })
+            .collect()
+    }
+
     fn standing_at<K: Regions>(&self, kernel: &K, z: f64, edges: Option<f64>, together: bool) -> Result<Vec<(String, Vec<Region2>)>, ToolpathError> {
         let mut out: Vec<(String, Vec<Region2>)> = Vec::new();
         let began = stage_times::on().then(std::time::Instant::now);
-        for band in &self.column.bands {
-            // The band at the tip reads down to the clearance below it too: a fixture top just
-            // under a floor is kept the same distance off as one beside the tool (Verify Vera,
-            // #209).
-            let below = if band.low <= 0.0 { self.axial } else { 0.0 };
-            let (low, high) = (z + band.low - below, self.retract.max(z) + band.high);
-            if !(low.is_finite() && high.is_finite()) {
-                return Err(ToolpathError::Parameter { name: "fixture band", value: low });
-            }
+        for (band, low, high) in self.bands_at(z)? {
             let found = self.fixtures.section(low, high, FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)?;
             for (name, region) in found {
                 self.add_grown(kernel, &name, vec![vec![region]], band.radius + self.margin, &mut out)?;
@@ -916,6 +949,16 @@ impl<'a> KeepOut<'a> {
         Ok(out)
     }
 
+    /// `sets` of `name`'s material grown by `by`, each by itself.
+    fn grown_sets<K: Regions>(&self, kernel: &K, name: &str, sets: Vec<Vec<Region2>>, by: f64) -> Result<Vec<Vec<Region2>>, ToolpathError> {
+        let sets = sets.into_iter().map(resolve::kept_out).collect();
+        let (grown, lost) = grown_apart(kernel, sets, by)?;
+        if lost && !self.fixtures.not_kept(name) {
+            return Err(ToolpathError::Kernel(format!("the outline of {name} could not be grown")));
+        }
+        Ok(grown)
+    }
+
     /// `sets` of `name`'s material grown by `by` and added to `out`.
     fn add_grown<K: Regions>(
         &self,
@@ -925,11 +968,7 @@ impl<'a> KeepOut<'a> {
         by: f64,
         out: &mut Vec<(String, Vec<Region2>)>,
     ) -> Result<(), ToolpathError> {
-        let sets = sets.into_iter().map(resolve::kept_out).collect();
-        let (grown, lost) = grown_apart(kernel, sets, by)?;
-        if lost && !self.fixtures.not_kept(name) {
-            return Err(ToolpathError::Kernel(format!("the outline of {name} could not be grown")));
-        }
+        let grown = self.grown_sets(kernel, name, sets, by)?;
         let (mut same, others): (Vec<_>, Vec<_>) = std::mem::take(out).into_iter().partition(|(n, _)| n == name);
         *out = others;
         let mut sets: Vec<Vec<Region2>> = same.drain(..).map(|(_, k)| k).collect();

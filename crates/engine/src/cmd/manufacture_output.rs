@@ -307,7 +307,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
 #[cfg(test)]
 pub(crate) fn issues_with(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]) -> (Vec<SimulationIssue>, Vec<String>) {
     let units = SheetUnits::from(solidcraft_cam_sheet::DisplayUnits::Inches);
-    let found = part_issues(s, setup, toolpaths, &Watch { cancel: &|| false, progress: &|_| {} }, false, units);
+    let found = part_issues(s, setup, toolpaths, &Watch { cancel: &|| false, progress: &|_| {} }, false, units, None);
     (found.hits, found.unchecked)
 }
 
@@ -329,6 +329,8 @@ struct PartIssues {
     operations: Vec<(String, String)>,
     /// Something in `unchecked` is no one operation's: the check failed or was stopped.
     whole: bool,
+    /// What the part and the fixtures say of each stick-out, where it was asked for.
+    stick_outs: Vec<(String, super::manufacture_stick_out::Around)>,
 }
 
 /// What a probe operation's moves were and were not checked against: Generate looks at the part
@@ -375,8 +377,17 @@ fn probe_note(setup: &Setup, probes: &[&Operation]) -> Option<String> {
 }
 
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
-/// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06).
-fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool, units: SheetUnits) -> PartIssues {
+/// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06). With what the
+/// `stock` check found of the stick-outs, what the part and the fixtures say of them too.
+fn part_issues(
+    s: &Session,
+    setup: &Setup,
+    toolpaths: &[(String, Arc<Toolpath>)],
+    w: &Watch<'_>,
+    every: bool,
+    units: SheetUnits,
+    stock: Option<&[(String, super::manufacture_stick_out::Found)]>,
+) -> PartIssues {
     // A probe cuts nothing: its operations are checked against the fixtures alone, and what they
     // were checked against is said in one plain line.
     let probing = |op: &str| setup.operations.iter().find(|o| o.id == op && super::manufacture_toolpath::is_probing(o));
@@ -404,7 +415,11 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             (w.progress)(OutputStep::Part { done: k, of: toolpaths.len(), operation });
         }
     };
-    let check = match super::manufacture_part_check::part_gouges_watched(s, &setup.id, toolpaths, w.cancel, &started, every) {
+    let check = match stock {
+        Some(stock) => super::manufacture_part_check::part_gouges_and_stick_outs(s, &setup.id, toolpaths, w.cancel, &started, every, stock),
+        None => super::manufacture_part_check::part_gouges_watched(s, &setup.id, toolpaths, w.cancel, &started, every),
+    };
+    let check = match check {
         Ok(c) => c,
         Err(e) => {
             let unchecked = vec![format!("the part and fixtures could not be checked: {e}")];
@@ -525,7 +540,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             name_of(op)
         ));
     }
-    PartIssues { hits: issues, notes: warnings, unchecked, operations, whole }
+    PartIssues { hits: issues, notes: warnings, unchecked, operations, whole, stick_outs: check.stick_outs }
 }
 
 /// What is said of `bodies` whose model would not make facets
@@ -1360,6 +1375,23 @@ fn stock_found(cmd: &str, setup: &Setup, stock: &StockCheck, hits: &[SimulationI
     on_screen(cmd, found, units).ok()
 }
 
+/// What the stock check, and the part and the fixtures (`around`), say of each toolpath's
+/// stick-out, put together. In a setup with fixtures one they say nothing of is left out.
+fn shortest_stick_outs(
+    s: &Session,
+    setup: &Setup,
+    stock: &[(String, super::manufacture_stick_out::Found)],
+    around: &[(String, super::manufacture_stick_out::Around)],
+) -> Vec<crate::schema::manufacture_output::ShortestStickOut> {
+    let some = holds_something(setup);
+    let of = |(id, found): &(String, super::manufacture_stick_out::Found)| {
+        let tool = s.doc.manufacture.tool(&setup.operations.iter().find(|o| o.id == *id)?.tool)?;
+        let met = around.iter().find(|(o, _)| o == id).map(|(_, a)| *a);
+        (!some || met.is_some()).then(|| super::manufacture_stick_out::shown(id, tool, *found, met.unwrap_or_default()))
+    };
+    stock.iter().filter_map(of).collect()
+}
+
 /// `cam.simulate`, asking `cancel` between pieces of work.
 fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.simulate";
@@ -1380,7 +1412,8 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         (w.progress)(OutputStep::Found(Box::new(found)));
     }
-    let PartIssues { mut hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
+    let PartIssues { mut hits, notes, mut unchecked, mut operations, whole, stick_outs } =
+        part_issues(s, &setup, &shared, w, r.check_every_operation, units, Some(&stock.stick_outs));
     clock.lap("part check, in all");
     let held = fixture_stock_box(s, &setup);
     let setup_own = setup_lines(&setup, held, units);
@@ -1390,6 +1423,8 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let drilling = super::manufacture_drill_tools::said(&s.doc.manufacture, &setup, held, &shared, units);
     holds.extend(drilling.red.into_iter().map(|(op, line)| (Some(op), line)));
     let made = made_hits(&setup, &shared, &hits, units);
+    // Only from checks that ran to their end: a part of the answer would read too short.
+    let stick_outs = if whole { Vec::new() } else { shortest_stick_outs(s, &setup, &stock.stick_outs, &stick_outs) };
     let mut whole = whole || !setup_own.is_empty() || !stock.unchecked.is_empty();
     for (op, line) in holds {
         if !unchecked.contains(&line) {
@@ -1412,6 +1447,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let mut out = report(&setup, &sheet, &toolpaths, stock);
     out.unchecked_operations = operations.into_iter().map(|(operation, why)| UncheckedOperation { operation, why }).collect();
     out.unchecked_whole = whole;
+    out.stick_outs = stick_outs;
     out.unchecked.splice(0..0, unchecked);
     // After the check's own hits and before what was not checked, each in the words Post has for it.
     let said = once_each(made.iter().map(|h| h.message.clone()).chain(left_out).collect());
@@ -1757,7 +1793,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         found_first.clone_from(&found);
         (Vec::new(), Vec::new(), found, glance.into_iter().collect(), Vec::new())
     } else {
-        let PartIssues { hits, notes, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
+        let PartIssues { hits, notes, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation, units, None);
         // The stock check too: a rapid through material, or the shank or holder in it, is said in
         // red like a gouge (Verify Vera, 2026-12-06).
         let stock = stock_issues(s, &setup, &shared, w, units);

@@ -7135,7 +7135,9 @@ pub(crate) fn kept_process(
     let mfg = &s.doc.manufacture;
     let setups: Vec<usize> = made.iter().map(|(k, _)| *k).collect();
     let spindles = super::manufacture_stock_check::spindles(mfg, &setups);
-    let options = ProcessOptions { cell, model: StockModel::Conservative, spindles, ..ProcessOptions::default() };
+    // Every toolpath's shortest stick-out comes with it, at about the price of one holder check.
+    let sim = solidcraft_cam_sim::SimOptions { shortest: Some(super::manufacture_stick_out::CLEARANCE), ..Default::default() };
+    let options = ProcessOptions { cell, model: StockModel::Conservative, spindles, sim, ..ProcessOptions::default() };
     // What this stock is made from, whole, for keeping it. A part of it that cannot be written
     // out keeps nothing.
     let from = simulated_from(mfg, made);
@@ -9188,43 +9190,98 @@ pub(crate) fn library_fixture_hits(
     reached: &dyn Fn((Vec3, Vec3)) -> bool,
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
-    use super::manufacture_fixture_keepout::{Library, fixture_keepout_as_cut, wcs_to_operation};
-    use super::manufacture_soft_jaws as soft_jaws;
-    let to_frame = wcs_to_operation(op).ok_or_else(|| "the toolpath's work plane could not be read".to_string())?;
-    let setup = &*super::manufacture_stock_joint::follow(s, setup);
-    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    // Soft jaws as they are cut: the blank would stand in the pocket the part sits in.
-    let held = if soft_jaws::wanted(&setup.workholding) { s.world_state().ok().map(|st| soft_jaws::held(setup, &st)) } else { None };
-    // The design's fixture bodies are the part check's own, not asked about here: said as not read,
-    // they would be said as not checked, which they are.
-    let library = Setup { fixture_bodies: Vec::new(), ..setup.clone() };
-    let files = stamps_now(s);
-    let mut keepout = fixture_keepout_as_cut(&library, &[], Library::read(folder, files.as_deref()), fixture_stock_box(s, setup), &to_frame, held.as_ref(), cancel);
-    keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
-    let as_drawn = keepout.doubted.iter().filter(|(_, why)| solidcraft_doc::manufacture::model::kept_off_as_drawn(why));
-    let unread = keepout.unchecked.iter().chain(as_drawn).cloned().collect();
-    if !keepout.extent().is_some_and(reached) {
-        return Ok((Vec::new(), false, unread));
+    let mut fixtures = LibraryFixtures::read(s, setup, op, t, cancel)?;
+    let (hits, more) = fixtures.hits(tool, reached)?;
+    Ok((hits, more, fixtures.unread))
+}
+
+/// The library fixtures round one toolpath, read and placed, to be asked of one tool or of the same
+/// one at several stick-outs.
+pub(crate) struct LibraryFixtures {
+    keepout: super::manufacture_fixture_keepout::FixtureKeepout,
+    /// Each that was not read, or is only as drawn, and why.
+    unread: Vec<(String, String)>,
+    /// The toolpath's moves, a probing's down every side it measures, and the move each is of.
+    moves: Vec<Move>,
+    from: Vec<usize>,
+}
+
+impl LibraryFixtures {
+    /// # Errors
+    /// The operation's work plane could not be read.
+    pub(crate) fn read(s: &Session, setup: &Setup, op: &Operation, t: &Toolpath, cancel: &dyn Fn() -> bool) -> std::result::Result<Self, String> {
+        use super::manufacture_fixture_keepout::{Library, fixture_keepout_as_cut, wcs_to_operation};
+        use super::manufacture_soft_jaws as soft_jaws;
+        let to_frame = wcs_to_operation(op).ok_or_else(|| "the toolpath's work plane could not be read".to_string())?;
+        let setup = &*super::manufacture_stock_joint::follow(s, setup);
+        let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+        // Soft jaws as they are cut: the blank would stand in the pocket the part sits in.
+        let held = if soft_jaws::wanted(&setup.workholding) { s.world_state().ok().map(|st| soft_jaws::held(setup, &st)) } else { None };
+        // The design's fixture bodies are the part check's own, not asked about here: said as not read,
+        // they would be said as not checked, which they are.
+        let library = Setup { fixture_bodies: Vec::new(), ..setup.clone() };
+        let files = stamps_now(s);
+        let mut keepout = fixture_keepout_as_cut(&library, &[], Library::read(folder, files.as_deref()), fixture_stock_box(s, setup), &to_frame, held.as_ref(), cancel);
+        keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
+        let as_drawn = keepout.doubted.iter().filter(|(_, why)| solidcraft_doc::manufacture::model::kept_off_as_drawn(why));
+        let unread = keepout.unchecked.iter().chain(as_drawn).cloned().collect();
+        // A probing goes down every side it measures: at each of those places, as Generate looked, so a
+        // jaw moved in since is met here too (Verify Vera, 2026-12-26).
+        let (moves, from) = solidcraft_cam_toolpath::probe::as_run(&t.moves, measures_a_fixture(op));
+        Ok(LibraryFixtures { keepout, unread, moves, from })
     }
-    // A probing goes down every side it measures: at each of those places, as Generate looked, so a
-    // jaw moved in since is met here too (Verify Vera, 2026-12-26).
-    let (moves, from) = solidcraft_cam_toolpath::probe::as_run(&t.moves, measures_a_fixture(op));
-    keepout.near(&moves, solidcraft_cam_toolpath::fixtures::reach_of(tool) + FIXTURE_BESIDE);
-    let (mut hits, more) =
-        solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
-    for h in &mut hits {
-        h.move_index = from.get(h.move_index).copied().unwrap_or(h.move_index);
+
+    /// Whether every fixture was read; one that stands as drawn was.
+    pub(crate) fn all_read(&self) -> bool {
+        self.unread.iter().all(|(_, why)| solidcraft_doc::manufacture::model::kept_off_as_drawn(why))
     }
-    // One cycle that meets a fixture on its way in and out is one hit, the deepest.
-    let mut one: Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit> = Vec::with_capacity(hits.len());
-    for h in hits {
-        match one.iter_mut().rev().take_while(|o| o.move_index == h.move_index).find(|o| o.fixture == h.fixture && o.body == h.body) {
-            Some(o) if o.depth >= h.depth => {}
-            Some(o) => *o = h,
-            None => one.push(h),
+
+    /// Whether `tool`'s holder meets one of them: what [`Self::hits`] says of it, stopping at the first.
+    /// Asked again, no wider tool than the first, as there.
+    ///
+    /// # Errors
+    /// The kernel could not say.
+    pub(crate) fn holder_meets(&mut self, tool: &Tool, reached: &dyn Fn((Vec3, Vec3)) -> bool) -> std::result::Result<bool, String> {
+        if !self.keepout.extent().is_some_and(reached) {
+            return Ok(false);
         }
+        self.keepout.near(&self.moves, solidcraft_cam_toolpath::fixtures::reach_of(tool) + FIXTURE_BESIDE);
+        solidcraft_cam_toolpath::keep_clear::holder_meets(&Solidcore, &self.keepout, tool, &self.moves).map_err(|e| e.to_string())
     }
-    Ok((one, more, unread))
+
+    /// What `tool` meets of them, and whether there is more than is listed. Asked again, no wider
+    /// tool than the first: the fixtures out of that one's reach are let go of.
+    ///
+    /// # Errors
+    /// The kernel could not say.
+    pub(crate) fn hits(
+        &mut self,
+        tool: &Tool,
+        reached: &dyn Fn((Vec3, Vec3)) -> bool,
+    ) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool), String> {
+        if !self.keepout.extent().is_some_and(reached) {
+            return Ok((Vec::new(), false));
+        }
+        let moves = &self.moves;
+        let from = &self.from;
+        self.keepout.near(moves, solidcraft_cam_toolpath::fixtures::reach_of(tool) + FIXTURE_BESIDE);
+        let keepout = &self.keepout;
+        let (mut hits, more) =
+            solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, keepout, tool, moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
+        for h in &mut hits {
+            h.move_index = from.get(h.move_index).copied().unwrap_or(h.move_index);
+        }
+        // One cycle that meets a fixture on its way in and out is one hit, the deepest.
+        let mut one: Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit> = Vec::with_capacity(hits.len());
+        for h in hits {
+            match one.iter_mut().rev().take_while(|o| o.move_index == h.move_index).find(|o| o.fixture == h.fixture && o.body == h.body) {
+                Some(o) if o.depth >= h.depth => {}
+                Some(o) => *o = h,
+                None => one.push(h),
+            }
+        }
+        Ok((one, more))
+    }
 }
 
 /// A key for everything [`library_fixture_hits`] reads of the library fixtures for `op`

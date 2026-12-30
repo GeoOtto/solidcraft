@@ -2358,6 +2358,80 @@ fn a_fixture_hit_is_as_deep_as_the_tool_is_in_that_fixture() {
     assert!(wide.len() == 1 && wide[0].fixture == "tall" && wide[0].body == ToolBody::Holder && (wide[0].depth - 9.0).abs() < 1e-6, "{wide:?}");
 }
 
+/// A vise in three boxes that run into one another, and a clamp beside it.
+struct Pieces;
+
+const PIECES: [(&str, [f64; 3], [f64; 3]); 4] = [
+    ("vise", [0.0, 0.0, 0.0], [60.0, 40.0, 10.0]),
+    ("vise", [0.0, 0.0, 0.0], [60.0, 12.0, 25.0]),
+    ("vise", [50.0, -5.0, 0.0], [70.0, 45.0, 18.0]),
+    ("clamp", [100.0, 10.0, 0.0], [130.0, 30.0, 31.0]),
+];
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Pieces {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        let block = |a: &[f64; 3], b: &[f64; 3]| {
+            let p = [Vec2::new(a[0], a[1]), Vec2::new(b[0], a[1]), Vec2::new(b[0], b[1]), Vec2::new(a[0], b[1])];
+            Region2 { outer: Loop2 { segs: (0..4).map(|i| Seg2::Line { a: p[i], b: p[(i + 1) % 4] }).collect() }, holes: vec![] }
+        };
+        Ok(PIECES.iter().filter(|(_, _, b)| low < b[2]).map(|(n, a, b)| (n.to_string(), block(a, b))).collect())
+    }
+    fn top(&self) -> Option<f64> {
+        Some(31.0)
+    }
+    fn top_near(&self, name: &str, at: Vec2, reach: f64) -> Option<f64> {
+        let off = |v: f64, a: f64, b: f64| (a - v).max(v - b).max(0.0);
+        let near = |a: &[f64; 3], b: &[f64; 3]| off(at.x, a[0], b[0]).hypot(off(at.y, a[1], b[1])) <= reach;
+        PIECES.iter().filter(|(n, a, b)| *n == name && near(a, b)).map(|(_, _, b)| b[2]).reduce(f64::max)
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn names(&self) -> Vec<String> {
+        vec!["vise".into(), "clamp".into()]
+    }
+    fn avoid(&self) -> solidcraft_cam_model::FixtureAvoid {
+        solidcraft_cam_model::FixtureAvoid { radial: 0.0, axial: 0.0 }
+    }
+}
+
+/// Asked only whether the holder meets a fixture, the answer is the one the list of hits gives, at
+/// every stick-out and on level, sloping, upright and round moves.
+#[test]
+fn whether_the_holder_meets_a_fixture_is_what_the_hits_say() {
+    use solidcraft_cam_model::{HolderSegment, Move, MoveKind, MoveRole};
+    use solidcraft_cam_toolpath::fixtures::ToolBody;
+    use solidcraft_cam_toolpath::keep_clear::{fixture_hits, holder_meets};
+    let mut tool = flat_tool(10.0);
+    let seg = |height: f64, d: f64| HolderSegment { height, lower_diameter: d, upper_diameter: d };
+    tool.holder =
+        Some(solidcraft_cam_model::Holder { description: String::new(), product_id: None, segments: vec![seg(6.0, 24.0), seg(30.0, 50.0)] });
+    let cut = |to: [f64; 3]| Move::linear(to, 1000.0, MoveRole::Cut);
+    let mut paths: Vec<Vec<Move>> = Vec::new();
+    for x in [-20.0, -11.0, 30.0, 85.0, 115.0, 150.0] {
+        paths.push(vec![Move::rapid([x, -60.0, 6.0]), cut([x, 90.0, 6.0])]);
+        paths.push(vec![Move::rapid([x, -60.0, 40.0]), cut([x, 90.0, -30.0])]);
+        paths.push(vec![Move::rapid([x, 60.0, 50.0]), cut([x, 60.0, 2.0]), cut([x + 30.0, 20.0, 12.0])]);
+        let mut round = cut([x + 20.0, 60.0, 3.0]);
+        round.kind = MoveKind::Arc { center: [x + 10.0, 60.0, 3.0], normal: [0.0, 0.0, 1.0], ccw: true };
+        paths.push(vec![Move::rapid([x, 60.0, 3.0]), round]);
+    }
+    let mut met = [0, 0];
+    for moves in &paths {
+        let mut before = true;
+        for stick in (12..46).map(|k| f64::from(k) * 0.9) {
+            (tool.body_length, tool.flute_length) = (stick, 8.0);
+            let (hits, _) = fixture_hits(&K, &Pieces, &tool, moves, 100).unwrap_or_else(|e| panic!("{e}"));
+            let now = holder_meets(&K, &Pieces, &tool, moves).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(now, hits.iter().any(|h| h.body == ToolBody::Holder), "{stick} out on {moves:?}: {hits:?}");
+            assert!(before || !now, "met again at {stick} on {moves:?}");
+            before = now;
+            met[usize::from(now)] += 1;
+        }
+    }
+    assert!(met[0] > 200 && met[1] > 200, "{met:?}");
+}
+
 /// Round bar stock (`radius` about the axis) as the simulation leaves it: its section is made of
 /// square columns `cell` wide, so its outline goes round in steps.
 struct SteppedBar {

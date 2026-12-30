@@ -387,6 +387,7 @@ mod manufacture_shop_defaults;
 mod manufacture_silhouette;
 pub mod manufacture_soft_jaw_piece;
 pub mod manufacture_soft_jaws;
+mod manufacture_stick_out;
 mod manufacture_stock_body;
 mod manufacture_stock_check;
 pub mod manufacture_stock_follow;

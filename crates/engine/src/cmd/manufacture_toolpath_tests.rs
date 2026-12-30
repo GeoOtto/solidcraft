@@ -2636,7 +2636,8 @@ fn a_kept_stock_is_gone_on_from_whatever_machine_the_setup_after_has() {
         let all: Vec<usize> = (0..s.doc.manufacture.setups.len()).collect();
         let spindles = crate::cmd::manufacture_stock_check::spindles(&s.doc.manufacture, &all);
         assert_eq!(spindles.len(), 2);
-        let now = ProcessOptions { model: StockModel::Conservative, spindles, ..ProcessOptions::default() };
+        let sim = solidcraft_cam_sim::SimOptions { shortest: Some(crate::cmd::manufacture_stick_out::CLEARANCE), ..Default::default() };
+        let now = ProcessOptions { model: StockModel::Conservative, spindles, sim, ..ProcessOptions::default() };
         let kept = stocks();
         let e = kept.iter().find(|e| e.session == s.uid).unwrap();
         assert_eq!(e.options.spindles.len(), 1);

@@ -45,6 +45,8 @@ struct Fence {
 struct Levels<'a> {
     keep: KeepOut<'a>,
     top: f64,
+    /// Only asked whether a point is inside: not joined ([`KeepOut::apart_at`]).
+    apart: bool,
     read: BTreeMap<i64, Vec<Fence>>,
 }
 
@@ -59,7 +61,8 @@ impl Levels<'_> {
         if !self.read.contains_key(&k) {
             let level = self.top - k as f64 * LEVEL_STEP;
             let mut fences = Vec::new();
-            for (name, regions) in self.keep.at(kernel, level)? {
+            let read = if self.apart { self.keep.apart_at(kernel, level)? } else { self.keep.at(kernel, level)? };
+            for (name, regions) in read {
                 let mut lo = [f64::INFINITY; 2];
                 let mut hi = [f64::NEG_INFINITY; 2];
                 for r in &regions {
@@ -218,9 +221,12 @@ pub fn raise_low_hops<K: Regions>(
     let ignored = fixtures.ignored();
     let unread = !fixtures.unchecked().is_empty() || ignored.is_some_and(|f| !f.unchecked().is_empty());
     let mut levels = match ignored.map(|f| (f, f.top())) {
-        Some((f, Some(top))) if top.is_finite() => {
-            Some(Levels { keep: KeepOut::for_holes(f, tool, link_z), top: top + crate::fixtures::avoid_of(f).axial, read: BTreeMap::new() })
-        }
+        Some((f, Some(top))) if top.is_finite() => Some(Levels {
+            keep: KeepOut::for_holes(f, tool, link_z),
+            top: top + crate::fixtures::avoid_of(f).axial,
+            apart: false,
+            read: BTreeMap::new(),
+        }),
         _ if !unread => return Ok(moves),
         _ => None,
     };
@@ -291,7 +297,7 @@ pub fn keep_moves_clear<K: Regions>(
     };
     let link_z = KeepOut::clearance_over(fixtures, link_z);
     let keep = KeepOut::for_holes(fixtures, tool, link_z);
-    let mut levels = Levels { keep, top: top + crate::fixtures::avoid_of(fixtures).axial, read: BTreeMap::new() };
+    let mut levels = Levels { keep, top: top + crate::fixtures::avoid_of(fixtures).axial, apart: false, read: BTreeMap::new() };
 
     // (fixture, first point taken, cutting length taken)
     let mut taken: Vec<(String, Vec3, f64)> = Vec::new();
@@ -455,6 +461,93 @@ fn to_boundary(regions: &[Region2], p: Vec2) -> f64 {
     best
 }
 
+/// Where along the move `m` from `from` the fixtures are asked about.
+fn looked_at(from: Vec3, m: &Move, tool: &Tool) -> Vec<Vec3> {
+    match m.kind {
+        MoveKind::Rapid | MoveKind::Linear => {
+            let span = (m.to[0] - from[0]).hypot(m.to[1] - from[1]);
+            let n = (span / (0.25 * tool.diameter.max(0.4))).ceil().clamp(1.0, 4096.0) as usize;
+            (0..=n).map(|k| lerp(from, m.to, k as f64 / n as f64)).collect()
+        }
+        MoveKind::Arc { center, normal, ccw } => arc_points(from, m, center, normal, ccw),
+        _ => vec![m.to],
+    }
+}
+
+/// How far under a fixture's top the part `band` of the tool gets at the point `k` of a move's
+/// `points`, inside its keep-out `fence` (mm), and whether that is under what stands there itself
+/// rather than under the tallest of all.
+///
+/// The fences are those at the move's lowest point, `low`. How low this part of the tool is while it
+/// is over the fixture, against the top of what of it is under the tool; as low as the move goes and
+/// the tallest fixture where that top isn't told.
+fn under_top<K: Regions>(
+    kernel: &K,
+    (fixtures, top, top_k): (&dyn Fixtures, f64, f64),
+    fence: &Fence,
+    band: &Band,
+    (points, k, low): (&[Vec3], usize, f64),
+) -> Result<(f64, bool), ToolpathError> {
+    let p = points[k];
+    let beside = [points[k.saturating_sub(1)], points[(k + 1).min(points.len() - 1)]];
+    let step = beside.iter().map(|b| (b[0] - p[0]).det_hypot(b[1] - p[1])).fold(0.0, f64::max);
+    Ok(match fixtures.top_near(&fence.name, Vec2::new(p[0], p[1]), band.radius + step) {
+        Some(own) => {
+            let z = fence.lowest_to(kernel, p, beside[0])?.min(fence.lowest_to(kernel, p, beside[1])?);
+            (own.min(top) + (top_k - top) - (z + band.low), true)
+        }
+        None => ((top_k - (low + band.low)).max(0.0), false),
+    })
+}
+
+/// Whether `tool`'s holder meets `fixtures` anywhere on `moves`: what [`fixture_hits`] says of it,
+/// without how deep and where, so it stops at the first.
+///
+/// # Errors
+/// As [`fixture_hits`].
+pub fn holder_meets<K: Regions>(kernel: &K, fixtures: &dyn Fixtures, tool: &Tool, moves: &[Move]) -> Result<bool, ToolpathError> {
+    let Some(top) = fixtures.top().filter(|t| t.is_finite()) else { return Ok(false) };
+    let keep = KeepOut::for_holes(fixtures, tool, f64::NEG_INFINITY);
+    let top_k = top + crate::fixtures::avoid_of(fixtures).axial;
+    let bands = keep.band_by_band().into_iter().filter(|(body, ..)| *body == ToolBody::Holder);
+    let mut bands: Vec<(Band, Levels<'_>)> =
+        bands.map(|(_, band, keep)| (band, Levels { keep, top: top_k, apart: true, read: BTreeMap::new() })).collect();
+    let mut prev: Option<Vec3> = None;
+    for m in moves {
+        let from = prev.unwrap_or(m.to);
+        prev = Some(m.to);
+        let mut points: Option<(Vec<Vec3>, f64)> = None;
+        for (band, levels) in &mut bands {
+            // An arc can bulge under its ends: only a straight move is told by them.
+            let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
+            if straight && from[2].min(m.to[2]) + band.low >= top_k + LEVEL_STEP {
+                continue;
+            }
+            let (points, low) = &*points.get_or_insert_with(|| {
+                let points = looked_at(from, m, tool);
+                let low = points.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+                (points, low)
+            });
+            if low + band.low >= top_k + LEVEL_STEP {
+                continue;
+            }
+            let Some(fences) = levels.at(kernel, *low)? else { continue };
+            for (k, p) in points.iter().enumerate() {
+                for fence in fences {
+                    if !fence.holds(kernel, Vec2::new(p[0], p[1]))? {
+                        continue;
+                    }
+                    let (under, own) = under_top(kernel, (fixtures, top, top_k), fence, band, (points, k, *low))?;
+                    if under > 0.0 || !own {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The moves of a toolpath whose tool meets `fixtures` (their own avoid distances added: give
 /// zero to find only real contact), each part of the tool that does named once per move where it is
 /// deepest in one, at most `max` of them (the bool: more were found). Read as [`keep_moves_clear`] reads them: each move
@@ -477,23 +570,19 @@ pub fn fixture_hits<K: Regions>(
     let top_k = top + crate::fixtures::avoid_of(fixtures).axial;
     // Which part of the tool it is, asked only of a move that meets a fixture (Bill's vise,
     // 2026-12-25: a wide holder on the jaws' tops was called the flutes, down in the pocket).
-    let mut bands: Vec<(ToolBody, Band, Levels<'_>)> =
-        keep.band_by_band().into_iter().map(|(body, band, keep)| (body, band, Levels { keep, top: top_k, read: BTreeMap::new() })).collect();
-    let mut levels = Levels { keep, top: top_k, read: BTreeMap::new() };
+    let mut bands: Vec<(ToolBody, Band, Levels<'_>)> = keep
+        .band_by_band()
+        .into_iter()
+        .map(|(body, band, keep)| (body, band, Levels { keep, top: top_k, apart: false, read: BTreeMap::new() }))
+        .collect();
+    // (Most moves meet nothing: only the levels of those that do are read joined, for how deep.)
+    let mut levels = Levels { keep, top: top_k, apart: true, read: BTreeMap::new() };
     let mut hits: Vec<FixtureHit> = Vec::new();
     let mut prev: Option<Vec3> = None;
     for (i, m) in moves.iter().enumerate() {
         let from = prev.unwrap_or(m.to);
         prev = Some(m.to);
-        let points: Vec<Vec3> = match m.kind {
-            MoveKind::Rapid | MoveKind::Linear => {
-                let span = (m.to[0] - from[0]).hypot(m.to[1] - from[1]);
-                let n = (span / (0.25 * tool.diameter.max(0.4))).ceil().clamp(1.0, 4096.0) as usize;
-                (0..=n).map(|k| lerp(from, m.to, k as f64 / n as f64)).collect()
-            }
-            MoveKind::Arc { center, normal, ccw } => arc_points(from, m, center, normal, ccw),
-            _ => vec![m.to],
-        };
+        let points = looked_at(from, m, tool);
         let low = points.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
         let Some(fences) = levels.at(kernel, low)? else { continue };
         let mut whole = None;
@@ -519,20 +608,8 @@ pub fn fixture_hits<K: Regions>(
                     if !fence.holds(kernel, q)? {
                         continue;
                     }
-                    let beside = [points[k.saturating_sub(1)], points[(k + 1).min(points.len() - 1)]];
-                    let step = beside.iter().map(|b| (b[0] - p[0]).det_hypot(b[1] - p[1])).fold(0.0, f64::max);
-                    // The fences are those at the move's lowest point. How low this part of the tool is
-                    // while it is over the fixture, against the top of what of it is under the tool; as
-                    // low as the move goes and the tallest fixture where that top isn't told.
-                    let own = fixtures.top_near(&fence.name, q, band.radius + step);
-                    let under = match own {
-                        Some(own) => {
-                            let z = fence.lowest_to(kernel, *p, beside[0])?.min(fence.lowest_to(kernel, *p, beside[1])?);
-                            own.min(top) + (top_k - top) - (z + band.low)
-                        }
-                        None => (top_k - (low + band.low)).max(0.0),
-                    };
-                    if under <= 0.0 && own.is_some() {
+                    let (under, own) = under_top(kernel, (fixtures, top, top_k), fence, band, (&points, k, low))?;
+                    if under <= 0.0 && own {
                         // Over it all the way across: no hit.
                         over = true;
                         continue;

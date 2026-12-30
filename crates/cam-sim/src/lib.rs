@@ -41,6 +41,7 @@ pub mod picture;
 pub mod playback;
 pub mod plunge;
 pub mod process;
+pub mod reach;
 pub mod sim;
 pub mod solid;
 pub mod stock;

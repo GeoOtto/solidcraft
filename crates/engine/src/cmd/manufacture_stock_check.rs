@@ -45,6 +45,8 @@ pub(crate) struct StockCheck {
     pub(crate) unchecked: Vec<String>,
     /// Notes that hold nothing back.
     pub(crate) notes: Vec<String>,
+    /// The shortest stick-out of each operation's tool that clears the stock, for tools with a holder.
+    pub(crate) stick_outs: Vec<(String, super::manufacture_stick_out::Found)>,
 }
 
 impl StockCheck {
@@ -514,6 +516,15 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         // With no holder the spindle was taken to start at the tool's stick-out, lower than it can be:
         // clear there it is clear, and else how low it comes isn't known.
         let bare = made.last().and_then(|(_, ops)| ops.iter().find(|(_, _, o)| o == op)).is_some_and(|(_, tool, _)| no_holder(tool));
+        if !bare {
+            let holder = |e: &cam_sim::SimEvent| {
+                use cam_sim::{EventKind as K, ToolPart as P};
+                matches!(e.kind, K::RapidIntoStock { part: P::Holder | P::Spindle } | K::StockCollision { part: P::Holder | P::Spindle })
+            };
+            // (Moves left out were not looked at: what they need isn't known.)
+            let shortest = report.stick_out.filter(|_| report.left_out.is_empty());
+            out.stick_outs.push((op.clone(), super::manufacture_stick_out::Found { shortest, hits: report.events.iter().any(holder) }));
+        }
         if bare && report.events.iter().any(of_spindle) {
             out.unchecked.push(format!(
                 "{name}: its tool has no holder, so how low the machine's spindle comes is not known, and it is not checked against the stock"

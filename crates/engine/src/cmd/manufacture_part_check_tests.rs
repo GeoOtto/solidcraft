@@ -10,7 +10,7 @@ use solidcraft_kernel::FaceSurface;
 
 use solidcraft_cam_sim::PartCheckOptions;
 
-use super::{FACET_SHARE, FacetSolid, Obstacle, PartCheck, PartSolid, check_with, hearing, part_gouges};
+use super::{Around, FACET_SHARE, FacetSolid, Found, Obstacle, PartCheck, PartSolid, check_with, hearing, part_gouges};
 use crate::cmd::manufacture_toolpath::setup_toolpaths;
 use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, face_named, floor_face, hole_face, mv, passes, plate, run};
 
@@ -212,6 +212,91 @@ fn a_fixture_in_the_way_is_a_collision_and_cancel_stops_the_check() {
     let stopped = part_gouges(&s, &setup, &[(op, t)], &|| true).unwrap();
     assert!(stopped.cancelled && stopped.hits.is_empty());
     assert!(part_gouges(&s, "no such setup", &[], &never).is_err());
+}
+
+/// The tool goes down 10 mm beside a clamp 30 high, its holder 15 out: the holder has to stay over
+/// the clamp. Further off than the holder reaches, only the flutes' own length counts.
+#[test]
+fn the_shortest_stick_out_keeps_the_holder_over_a_fixture_beside_the_tool() {
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 30, "corner": [-30, 15, 0], "operation": "new", "body_name": "Clamp"}));
+    let segments = vec![HolderSegment { height: 40.0, lower_diameter: 30.0, upper_diameter: 30.0 }];
+    let tool = &mut Arc::make_mut(&mut s.doc_mut().manufacture).tools[0];
+    (tool.flute_length, tool.shoulder_length, tool.body_length) = (12.0, 12.0, 60.0);
+    tool.holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let beside = |x: f64| {
+        let moves = [80.0, 5.0, 80.0].map(|z| mv(MoveKind::Rapid, [x, 20.0, z])).to_vec();
+        Arc::new(Toolpath { moves, ..(*through_the_plate(&op, 0.0)).clone() })
+    };
+    // Asked with the stock's answer: the flutes' own 12 mm is 48 steps of .254.
+    let least = 48.0 * 0.254;
+    let options = PartCheckOptions { resolution: 0.5, pose_step: 2.0, tolerance: 0.05, ..PartCheckOptions::default() };
+    let told = |s: &crate::Session, x: f64, from: f64| {
+        let stock = [(op.clone(), Found { shortest: Some(from), hits: false })];
+        let check = super::check_inner(s, &setup, &[(op.clone(), beside(x))], &never, &|_| {}, &options, Some(&stock)).unwrap();
+        let [(id, around)] = &check.stick_outs[..] else { panic!("{:?}", check.stick_outs) };
+        assert_eq!(*id, op);
+        *around
+    };
+    // No fixture: they are not asked.
+    assert_eq!(told(&s, -40.0, least), Around::default());
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    // Not asked for (Post): nothing worked out.
+    assert!(coarse(&s, &setup, &[(op.clone(), beside(-40.0))], &never).stick_outs.is_empty());
+    // 25 up over the tip at 5, and .508 more: 25.654 in steps of .254 (101), within the coarse look.
+    let near = told(&s, -40.0, least);
+    assert!(near.fixtures && !near.hits && near.shortest.is_some_and(|x| (x - 25.654).abs() < 0.3), "{near:?}");
+    // Further off than the holder reaches the stock's own answer stands, and where the stock needs more.
+    assert!(told(&s, -60.0, least).shortest.is_some_and(|x| (x - least).abs() < 1e-9));
+    assert!(told(&s, -40.0, 120.0 * 0.254).shortest.is_some_and(|x| (x - 120.0 * 0.254).abs() < 1e-9));
+    // Asked again it is kept, and says the same.
+    assert_eq!(told(&s, -40.0, least), near);
+    // Sticking out 20 it hits the clamp, and needs as much.
+    let tool = &mut Arc::make_mut(&mut s.doc_mut().manufacture).tools[0];
+    tool.body_length = 20.0;
+    let hit = told(&s, -40.0, least);
+    assert!(hit.hits && !hit.part && hit.shortest == near.shortest, "{hit:?}");
+}
+
+/// The holder comes down on the part where no stock stands round it: the stock check has nothing
+/// against a tool shorter than now, and no length is given.
+#[test]
+fn no_stick_out_is_given_where_the_holder_meets_the_part_outside_the_stock() {
+    use super::super::manufacture_stick_out::shown;
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let segments = vec![HolderSegment { height: 40.0, lower_diameter: 30.0, upper_diameter: 30.0 }];
+    let tool = &mut Arc::make_mut(&mut s.doc_mut().manufacture).tools[0];
+    (tool.flute_length, tool.shoulder_length, tool.body_length) = (12.0, 12.0, 15.0);
+    tool.holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let tool = tool.clone();
+    // 10 off the plate's side, the holder 15 round it: down beside it, below its top.
+    let moves = [80.0, -5.0, 80.0].map(|z| mv(MoveKind::Rapid, [-10.0, 20.0, z])).to_vec();
+    let down = Arc::new(Toolpath { moves, ..(*through_the_plate(&op, 0.0)).clone() });
+    let options = PartCheckOptions { resolution: 0.5, pose_step: 2.0, tolerance: 0.05, ..PartCheckOptions::default() };
+    let clear = Found { shortest: Some(48.0 * 0.254), hits: false };
+    let check = super::check_inner(&s, &setup, &[(op.clone(), down)], &never, &|_| {}, &options, Some(&[(op.clone(), clear)])).unwrap();
+    let [(_, around)] = &check.stick_outs[..] else { panic!("{:?}", check.stick_outs) };
+    let around = *around;
+    assert!(around.part && !around.hits, "{around:?}");
+    let told = shown(&op, &tool, clear, around);
+    assert!(told.too_short && told.shortest.is_none() && told.now == 15.0, "{told:?}");
+    // A hair more for the clearance, with nothing met in the stock, says nothing of the part either.
+    let hair = Found { shortest: Some(15.24), hits: false };
+    assert!(shown(&op, &tool, hair, around).shortest.is_none());
+    // The stock round the part met too: what it needs is the answer, where that is longer than now.
+    let met = |shortest: f64| Found { shortest: Some(shortest), hits: true };
+    assert_eq!(shown(&op, &tool, met(20.32), around).shortest, Some(20.32));
+    assert!(shown(&op, &tool, met(12.7), around).shortest.is_none());
+    // A fixture met needs its own answer longer than now, whatever the stock's is.
+    let fixture = |shortest: Option<f64>| Around { part: false, hits: true, fixtures: true, shortest };
+    assert_eq!(shown(&op, &tool, clear, fixture(Some(25.4))).shortest, Some(25.4));
+    assert!(shown(&op, &tool, clear, fixture(None)).shortest.is_none());
 }
 
 /// George, 2026-12-24: the machine "needs to be part of" the checks. The tool goes down 30 mm beside

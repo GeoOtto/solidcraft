@@ -1436,7 +1436,7 @@ fn a_probes_toolpath_is_checked_against_the_fixtures_as_they_are_now() {
     let toolpaths = [(op, Arc::new(made))];
     let hits = |s: &Session| {
         let watch = Watch { cancel: &|| false, progress: &|_| {} };
-        part_issues(s, &s.doc.manufacture.setups[0], &toolpaths, &watch, false, SheetUnits::from(DisplayUnits::Inches)).hits
+        part_issues(s, &s.doc.manufacture.setups[0], &toolpaths, &watch, false, SheetUnits::from(DisplayUnits::Inches), None).hits
     };
     assert!(hits(&s).is_empty());
     run(&mut s, "solid.box", json!({"length": 10, "width": 40, "height": 19, "corner": [61, 0, 0], "operation": "new_body", "body_name": "Clamp"}));
@@ -1582,6 +1582,43 @@ fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
     // Only 8 mm deep, within the flutes: nothing holds.
     let shallow = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 12.0], 300.0)]);
     assert!(holding(&stock_of(&s, &su, vec![shallow])).is_empty());
+}
+
+/// George asked for the shortest safe stick-out of each tool. A tool 18 mm down in a box stock: its
+/// holder has to stand 18 up, and .508 more.
+#[test]
+fn the_shortest_stick_out_over_the_stock_is_told_and_too_short_is_said() {
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let su = boxed(&mut s, &setup);
+    let segments = vec![HolderSegment { height: 40.0, lower_diameter: 30.0, upper_diameter: 30.0 }];
+    let set = |s: &mut Session, stick: f64, held: bool| {
+        let tool = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0];
+        (tool.flute_length, tool.shoulder_length, tool.body_length) = (12.0, 12.0, stick);
+        tool.holder = held.then(|| Holder { description: "h".into(), product_id: None, segments: segments.clone() });
+    };
+    let down = path_of(&op, "em10", vec![mv(MoveKind::Rapid, [20.0, 15.0, 45.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 2.0], 300.0)]);
+    let told = |s: &Session| {
+        let found = stock_of(s, &su, vec![down.clone()]);
+        shortest_stick_outs(s, &su, &found.stick_outs, &[])
+    };
+    set(&mut s, 40.0, true);
+    let long = told(&s);
+    let [one] = &long[..] else { panic!("{long:?}") };
+    assert_eq!((one.operation.as_str(), one.tool.as_str(), one.now, one.too_short), (op.as_str(), "em10", 40.0, false));
+    // 18.508 in steps of .254: 73 of them.
+    assert!((one.shortest.unwrap() - 73.0 * 0.254).abs() < 0.26, "{one:?}");
+    // Sticking out less than it needs: the same length, and said to be too short.
+    set(&mut s, 15.0, true);
+    let short = told(&s);
+    assert!(short[0].too_short && short[0].shortest == one.shortest && short[0].now == 15.0, "{short:?}");
+    // Clear, but by less than the clearance: never longer than what was just seen to clear.
+    set(&mut s, 18.2, true);
+    let near = told(&s);
+    assert!(!near[0].too_short && near[0].shortest == Some(18.2), "{near:?}");
+    // No holder: nothing to say.
+    set(&mut s, 40.0, false);
+    assert!(told(&s).is_empty());
 }
 
 /// George, 2026-12-24: with a machine picked, its spindle ran into the stock and nothing said so. A

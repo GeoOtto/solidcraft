@@ -121,6 +121,25 @@ pub struct SimulateResult {
     /// Something was left unchecked that is no one operation's (the check failed or stopped, the
     /// stock, the setup's own findings): no operation reads as clear.
     pub unchecked_whole: bool,
+    /// The shortest each toolpath's tool can stick out and still clear, for those whose tool has a
+    /// holder and that were checked against the stock.
+    pub stick_outs: Vec<ShortestStickOut>,
+}
+
+/// How far a toolpath's tool sticks out of its holder, and the shortest it could.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct ShortestStickOut {
+    pub operation: String,
+    pub tool: String,
+    /// What it sticks out now, mm.
+    pub now: f64,
+    /// The shortest at which the holder and the machine's spindle clear the stock left, the part
+    /// in it and the fixtures, mm; `null` where it couldn't be told, or where the holder meets
+    /// something and no longer one is known to clear it. For a tool used by several toolpaths take
+    /// the longest of them, and none where one of them has none.
+    pub shortest: Option<f64>,
+    /// The holder or the spindle meets something as it sticks out now.
+    pub too_short: bool,
 }
 
 /// An operation `cam.simulate` could not wholly check, and the line that says why.

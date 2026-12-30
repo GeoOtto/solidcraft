@@ -260,11 +260,15 @@ pub struct SimOptions {
     pub start: Option<[f64; 3]>,
     /// The most events reported (then the report says it was cut short); the worst are kept.
     pub max_events: usize,
+    /// Work out the shortest stick-out that clears too ([`SimReport::stick_out`]), the holder kept
+    /// this far off the stock, mm. `None`: not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortest: Option<f64>,
 }
 
 impl Default for SimOptions {
     fn default() -> Self {
-        SimOptions { collision_step: 0.25, chord_tol: 0.005, start: None, max_events: 1000 }
+        SimOptions { collision_step: 0.25, chord_tol: 0.005, start: None, max_events: 1000, shortest: None }
     }
 }
 
@@ -318,6 +322,11 @@ pub struct SimReport {
     /// per move, in move order ([`crate::plunge`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plunges: Vec<Plunge>,
+    /// The shortest the tool can stick out of its holder and still clear the stock here, the
+    /// spindle too, mm ([`SimOptions::shortest`]). `None` when it wasn't asked for, the tool has no
+    /// holder, or nothing up to 20 in clears.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stick_out: Option<f64>,
 }
 
 impl SimReport {
@@ -485,6 +494,9 @@ pub(crate) fn simulate_asked(
         .collect();
     // The spindle is wide and high: left out whole where it never comes down to the stock's top.
     let stands = spindle.and_then(|_| stock.bounds());
+    // The shortest stick-out that clears, only of the run that cuts.
+    let shortest = options.shortest.filter(|_| asked.is_none());
+    let reach_out = shortest.and_then(|clearance| crate::reach::Reach::of(tool, clearance.max(0.0), spindle.zip(stands)));
     let spindle = spindle.zip(stands).filter(|(h, stands)| spans.iter().any(|s| h.reaches(s, *stands)));
     // Each strip of the stock follows the whole toolpath over its own columns, the strips on
     // every core at once (`DexelStock::in_strips`): what a cut leaves in a column depends on that
@@ -524,6 +536,7 @@ pub(crate) fn simulate_asked(
         let mut stretches: Vec<(usize, usize)> = Vec::new();
         let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
         let mut plunged: BTreeMap<usize, f64> = BTreeMap::new();
+        let mut rung = reach_out.as_ref().map_or(0, crate::reach::Reach::least);
         let mut own_cuts =
             cut_from.map(|(origin, at_start)| OwnCuts { spans, reach_y: &reach_y, shrunk: shrunk.as_ref(), band, origin, at_start, beside: None });
         for (k, span) in spans.iter().enumerate() {
@@ -545,6 +558,9 @@ pub(crate) fn simulate_asked(
                 && let Some(c) = &shrunk
             {
                 removed += strip.cut_span(c, span);
+            }
+            if let Some(r) = &reach_out {
+                rung = r.climb(strip, span, n, rung);
             }
             // The spindle reaches further out than the tool: it is asked of every strip.
             if let Some((head, _)) = spindle.filter(|(h, stands)| h.reaches(span, *stands)) {
@@ -711,7 +727,7 @@ pub(crate) fn simulate_asked(
                 }
             }
         }
-        (removed * strip.cell() * strip.cell(), found, plunged)
+        (removed * strip.cell() * strip.cell(), found, plunged, rung)
     });
     if stop.load(Ordering::Relaxed) {
         return Err(SimError::Stopped);
@@ -721,8 +737,10 @@ pub(crate) fn simulate_asked(
     let mut removed = 0.0;
     let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
     let mut plunged: BTreeMap<usize, f64> = BTreeMap::new();
-    for (volume, hits, down) in walked {
+    let mut rung = 0;
+    for (volume, hits, down, needed) in walked {
         removed += volume;
+        rung = rung.max(needed);
         for (k, met) in down {
             plunged.entry(k).and_modify(|m| *m = m.max(met)).or_insert(met);
         }
@@ -780,7 +798,8 @@ pub(crate) fn simulate_asked(
     // A skin kept all round lies over an earlier cut's floor too.
     let cone = crate::plunge::cone(stock.cell());
     let plunges = plunged.iter().filter_map(|(k, met)| crate::plunge::found(spans.get(*k)?, *met, floor_skin, cone)).collect();
-    Ok(SimReport { removed_volume: removed, events, truncated: !unlisted.is_none(), unlisted, left_out, skin_brushes, plunges })
+    let stick_out = reach_out.and_then(|_| crate::reach::Reach::length(rung));
+    Ok(SimReport { removed_volume: removed, events, truncated: !unlisted.is_none(), unlisted, left_out, skin_brushes, plunges, stick_out })
 }
 
 /// Whether what a tool met is the skin of a cut this setup made, and of one made since the first
@@ -868,7 +887,7 @@ impl OwnCuts<'_> {
 /// found at and how deep there. Its ends are looked at first, the deepest of a move down or up;
 /// between them the first pose that meets material ends the look, as at a spindle's size each one
 /// asks a great many columns.
-fn spindle_in(strip: &mut Strip<'_>, spindle: &Cutter, span: &Span, n: usize) -> Option<(usize, f64)> {
+pub(crate) fn spindle_in(strip: &mut Strip<'_>, spindle: &Cutter, span: &Span, n: usize) -> Option<(usize, f64)> {
     let at = |i: usize| span.at(i as f64 / n.max(1) as f64);
     let mut look = |i: usize| {
         let pose = at(i);
