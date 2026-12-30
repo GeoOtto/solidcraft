@@ -306,6 +306,7 @@ pub fn save_form(
             TemplateLeaves::StockPlace => ("cam_template_no_stock_place", tr!("ui.cam.template_no_stock_place")),
             TemplateLeaves::DesignFixtures => ("cam_template_no_design_fixtures", tr!("ui.cam.template_no_design_fixtures")),
             TemplateLeaves::Joints => ("cam_template_no_joints", tr!("ui.cam.template_no_joints")),
+            TemplateLeaves::Material => ("cam_template_no_material", tr!("ui.cam.template_no_material")),
             TemplateLeaves::Zero => ("cam_template_no_zero", tr!("ui.cam.template_no_zero")),
         };
         ui_kit::text(ui, line, ui_kit::Text::Note(id));

@@ -540,6 +540,18 @@ fn a_template_keeps_a_zero_on_stock_sides_and_says_what_it_leaves_out() {
     assert_eq!((only_setup(&d).workholding.len(), &only_setup(&d).zero_from), (1, &None));
     assert!(only_setup(&d).findings.iter().any(|f| matches!(f, solidcraft_doc::manufacture::model::SetupFinding::ZeroNotFromTemplate { .. })));
 
+    // So is a material, whether it is one of the shop's or only the job's own words.
+    let id = only_setup(&d).id.clone();
+    let left = |d: &mut Session| {
+        run(d, "cam.setup.save_template", json!({"folder": path(&dir), "setup": id, "name": "Stuff", "replace": true}))["left_out"].clone()
+    };
+    std::sync::Arc::make_mut(&mut d.doc_mut().manufacture).setups[0].material_text = Some("6061".into());
+    assert_eq!(left(&mut d), json!(["material", "zero"]));
+    let setup = &mut std::sync::Arc::make_mut(&mut d.doc_mut().manufacture).setups[0];
+    (setup.material, setup.material_text) = (Some("6061-t6".into()), None);
+    assert_eq!(left(&mut d), json!(["material", "zero"]));
+    std::sync::Arc::make_mut(&mut d.doc_mut().manufacture).setups[0].material = None;
+
     // Zero set another way is one job's: it is answered as left out.
     let id = only_setup(&d).id.clone();
     let saved = run(&mut d, "cam.setup.save_template", json!({"folder": path(&dir), "setup": id, "name": "No zero"}));

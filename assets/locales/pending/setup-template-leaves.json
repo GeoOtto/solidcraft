@@ -2,6 +2,7 @@
   "en": {
     "ui.cam.template_no_design_fixtures": "Fixtures modeled in this design aren't in the template.",
     "ui.cam.template_no_joints": "What a vise is joined to isn't in the template.",
+    "ui.cam.template_no_material": "The material isn't in the template: each job has its own.",
     "ui.cam.template_no_stock": "The stock isn't in the template: it belongs to this design.",
     "ui.cam.template_no_stock_place": "The part couldn't be measured, so the template puts its stock on the middle of the part.",
     "ui.cam.template_no_zero": "Zero isn't in the template. Pick it on a vise or on sides of the stock to keep it."
@@ -9,6 +10,7 @@
   "ar": {
     "ui.cam.template_no_design_fixtures": "التثبيتات المصممة في هذا التصميم ليست في القالب.",
     "ui.cam.template_no_joints": "ما ترتبط به الملزمة ليس في القالب.",
+    "ui.cam.template_no_material": "المادة ليست في القالب: لكل عمل مادته.",
     "ui.cam.template_no_stock": "الخام ليس في القالب: فهو يخص هذا التصميم.",
     "ui.cam.template_no_stock_place": "تعذّر قياس القطعة، لذلك يضع القالب الخام في منتصف القطعة.",
     "ui.cam.template_no_zero": "نقطة الصفر ليست في القالب. اخترها على ملزمة أو على جوانب الخام للاحتفاظ بها."
@@ -16,6 +18,7 @@
   "de": {
     "ui.cam.template_no_design_fixtures": "In dieser Konstruktion modellierte Spannmittel sind nicht in der Vorlage.",
     "ui.cam.template_no_joints": "Woran ein Schraubstock angesetzt ist, steht nicht in der Vorlage.",
+    "ui.cam.template_no_material": "Der Werkstoff steht nicht in der Vorlage: Jeder Auftrag hat seinen eigenen.",
     "ui.cam.template_no_stock": "Das Rohteil ist nicht in der Vorlage: Es gehört zu dieser Konstruktion.",
     "ui.cam.template_no_stock_place": "Das Teil konnte nicht gemessen werden, daher setzt die Vorlage das Rohteil auf die Mitte des Teils.",
     "ui.cam.template_no_zero": "Der Nullpunkt ist nicht in der Vorlage. Auf einem Schraubstock oder auf Seiten des Rohteils gewählt, bleibt er erhalten."
@@ -23,6 +26,7 @@
   "he": {
     "ui.cam.template_no_design_fixtures": "מתקנים שמודלו בתכנון הזה אינם בתבנית.",
     "ui.cam.template_no_joints": "מה שהמלחציים מחוברים אליו אינו בתבנית.",
+    "ui.cam.template_no_material": "החומר אינו בתבנית: לכל עבודה יש חומר משלה.",
     "ui.cam.template_no_stock": "חומר הגלם אינו בתבנית: הוא שייך לתכנון הזה.",
     "ui.cam.template_no_stock_place": "לא ניתן היה למדוד את החלק, ולכן התבנית מציבה את חומר הגלם במרכז החלק.",
     "ui.cam.template_no_zero": "נקודת האפס אינה בתבנית. בחרו אותה על מלחציים או על צדי חומר הגלם כדי לשמור אותה."
@@ -30,6 +34,7 @@
   "ja": {
     "ui.cam.template_no_design_fixtures": "このデザインでモデリングした治具はテンプレートに含まれません。",
     "ui.cam.template_no_joints": "バイスの結合先はテンプレートに含まれません。",
+    "ui.cam.template_no_material": "材料はテンプレートに含まれません。ジョブごとに設定します。",
     "ui.cam.template_no_stock": "素材はテンプレートに含まれません。このデザインのものです。",
     "ui.cam.template_no_stock_place": "部品を測定できなかったため、テンプレートは素材を部品の中央に置きます。",
     "ui.cam.template_no_zero": "原点はテンプレートに含まれません。バイスか素材の側面で選ぶと保存されます。"
@@ -37,6 +42,7 @@
   "ko": {
     "ui.cam.template_no_design_fixtures": "이 디자인에서 모델링한 고정구는 템플릿에 포함되지 않습니다.",
     "ui.cam.template_no_joints": "바이스가 결합된 위치는 템플릿에 포함되지 않습니다.",
+    "ui.cam.template_no_material": "재질은 템플릿에 포함되지 않습니다. 작업마다 따로 정합니다.",
     "ui.cam.template_no_stock": "소재는 템플릿에 포함되지 않습니다. 이 디자인에 속합니다.",
     "ui.cam.template_no_stock_place": "부품을 측정할 수 없어 템플릿은 소재를 부품의 가운데에 놓습니다.",
     "ui.cam.template_no_zero": "원점은 템플릿에 포함되지 않습니다. 바이스나 소재의 측면에서 선택하면 저장됩니다."
@@ -44,6 +50,7 @@
   "vi": {
     "ui.cam.template_no_design_fixtures": "Đồ gá dựng trong thiết kế này không có trong mẫu.",
     "ui.cam.template_no_joints": "Điểm ê tô được ghép vào không có trong mẫu.",
+    "ui.cam.template_no_material": "Vật liệu không có trong mẫu: mỗi công việc có vật liệu riêng.",
     "ui.cam.template_no_stock": "Phôi không có trong mẫu: nó thuộc về thiết kế này.",
     "ui.cam.template_no_stock_place": "Không đo được chi tiết, nên mẫu đặt phôi vào giữa chi tiết.",
     "ui.cam.template_no_zero": "Điểm không không có trong mẫu. Hãy chọn nó trên ê tô hoặc trên các mặt của phôi để giữ lại."
@@ -51,6 +58,7 @@
   "zh": {
     "ui.cam.template_no_design_fixtures": "在此设计中建模的夹具不在模板中。",
     "ui.cam.template_no_joints": "虎钳的连接位置不在模板中。",
+    "ui.cam.template_no_material": "材料不在模板中：每个任务有自己的材料。",
     "ui.cam.template_no_stock": "毛坯不在模板中：它属于此设计。",
     "ui.cam.template_no_stock_place": "无法测量零件，因此模板将毛坯放在零件的中间。",
     "ui.cam.template_no_zero": "零点不在模板中。在虎钳或毛坯的侧面上选取即可保留。"

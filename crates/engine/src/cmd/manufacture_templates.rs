@@ -71,7 +71,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<SetupTemplateSaved>)
         .noundo()
         .doc_only()
-        .params("folder; setup: id; name; id? (from the name); notes?; default?; replace? → template: id, replaced, left_out: [stock | stock_place | design_fixtures | joints | zero] (what the setup has that a template can't keep)"),
+        .params("folder; setup: id; name; id? (from the name); notes?; default?; replace? → template: id, replaced, left_out: [stock | stock_place | design_fixtures | joints | material | zero] (what the setup has that a template can't keep)"),
 ];
 
 fn one() -> u32 {
@@ -450,6 +450,9 @@ pub fn left_out(setup: &Setup) -> Vec<TemplateLeaves> {
     }
     if setup.workholding.iter().any(|u| u.joined.is_some()) {
         out.push(TemplateLeaves::Joints);
+    }
+    if setup.material.is_some() || setup.material_text.is_some() {
+        out.push(TemplateLeaves::Material);
     }
     if kept_zero(setup).is_none() {
         out.push(TemplateLeaves::Zero);

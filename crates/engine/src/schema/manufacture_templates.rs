@@ -112,6 +112,8 @@ pub enum TemplateLeaves {
     DesignFixtures,
     /// What a vise is joined to on the part or the stock.
     Joints,
+    /// The material: each job has its own.
+    Material,
     /// The zero is not on a fixture's named places or sides of the stock or the part.
     Zero,
 }
