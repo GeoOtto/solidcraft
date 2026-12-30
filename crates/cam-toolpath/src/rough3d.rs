@@ -104,6 +104,9 @@ pub struct Rough3d {
     /// faces facing up, the stock to leave on them included; a level is added just above each
     /// one inside the levels' span, so the flat is cleared to its stock.
     pub flats: Vec<f64>,
+    /// Heights to step up at between the levels, whatever `fine_stepdown` says: where a radius is left
+    /// at the foot of a wall, the ones it is cut at.
+    pub foot: Vec<f64>,
     /// Every flat face facing up, whether or not `flats` asks for levels of their own: its
     /// height, and its height with the stock to leave on it. A level that falls on one is lifted
     /// just off it ([`FLAT_ABOVE`]): exactly on it there is no room for the tool, and the whole
@@ -1153,7 +1156,7 @@ fn rough_with<K: Regions + Sync>(
     // Why levels cut nothing, for the note when none cut anything.
     let mut quiet: Vec<Quiet> = Vec::new();
     // With step-up levels, the levels take the first half of the bar.
-    let count = if fine.is_some() || !flats.is_empty() { 2 * zs.len().max(1) } else { zs.len().max(1) };
+    let count = if fine.is_some() || !flats.is_empty() || !s.foot.is_empty() { 2 * zs.len().max(1) } else { zs.len().max(1) };
     // The share last shown: never shown going back when levels are worked out again.
     let mut shown: f64 = 0.0;
     let keep = |o: LevelOut,
@@ -1362,7 +1365,7 @@ fn rough_with<K: Regions + Sync>(
     }
     let mut t = Sums::start();
     let mut steps: Vec<f64> = Vec::new();
-    if fine.is_some() || !flats.is_empty() {
+    if fine.is_some() || !flats.is_empty() || !s.foot.is_empty() {
         job.step_up(
             &zs,
             &areas,
@@ -3185,6 +3188,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                         .filter(|h| !flats.iter().any(|f| (f - h).abs() <= self.s.tolerance))
                         .map(|h| (h, false)),
                 );
+                for &h in &self.s.foot {
+                    if h > z && h < above.unwrap_or(self.s.top) && !heights.iter().any(|(f, _)| (f - h).abs() <= self.s.tolerance) {
+                        heights.push((h, false));
+                    }
+                }
             }
             if heights.is_empty() {
                 continue;
@@ -4057,6 +4065,7 @@ mod tests {
             style: FrontStyle::Sharp,
             fine_stepdown: None,
             flats: Vec::new(),
+            foot: Vec::new(),
             floors: Vec::new(),
             body_over: None,
             foot_cut: None,

@@ -2280,6 +2280,7 @@ pub(super) fn rebuild(
                 flats: r.flats,
                 new_passes: false,
                 between_passes: Default::default(),
+                corner_to_leave: None,
             }
         }
         RebuildKind::Parallel3d | RebuildKind::SteepShallow3d | RebuildKind::Contour3d => {

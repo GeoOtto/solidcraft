@@ -87,7 +87,7 @@ pub fn undrilled(tris: &[[P3; 3]], named: &[[P3; 3]], weld: f64, wider: f64, fil
 }
 
 /// The height of `t` at `at`, seen from above; `None` beside it, or where it stands upright.
-fn height_at(t: &[P3; 3], at: [f64; 2]) -> Option<f64> {
+pub(crate) fn height_at(t: &[P3; 3], at: [f64; 2]) -> Option<f64> {
     let turn = |a: P3, b: P3| (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]);
     let (a, b, c) = (turn(t[1], t[2]), turn(t[2], t[0]), turn(t[0], t[1]));
     let area = a + b + c;

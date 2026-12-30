@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam_op_corner_to_leave": "Corner radius to leave",
+    "ui.cam_op_tip_corner_to_leave": "The radius left where a wall meets a flat floor and the part is drawn sharp there. Starts at the tool's own corner radius. A bigger one is stepped up from the floor. A corner drawn with a radius keeps its own."
+  },
+  "ar": {
+    "ui.cam_op_corner_to_leave": "نصف قطر الزاوية المتروك",
+    "ui.cam_op_tip_corner_to_leave": "نصف القطر المتروك حيث يلتقي الجدار بأرضية مستوية والقطعة مرسومة بزاوية حادة. يبدأ بنصف قطر زاوية الأداة. الأكبر منه يُقطع على درجات من الأرضية إلى أعلى. الزاوية المرسومة بنصف قطر تحتفظ به."
+  },
+  "de": {
+    "ui.cam_op_corner_to_leave": "Verbleibender Eckenradius",
+    "ui.cam_op_tip_corner_to_leave": "Der Radius, der stehen bleibt, wo eine Wand auf einen ebenen Boden trifft und das Teil dort scharf gezeichnet ist. Beginnt mit dem Eckenradius des Werkzeugs. Ein größerer wird vom Boden aus in Stufen gefräst. Eine mit Radius gezeichnete Ecke behält ihren."
+  },
+  "he": {
+    "ui.cam_op_corner_to_leave": "רדיוס פינה להשאיר",
+    "ui.cam_op_tip_corner_to_leave": "הרדיוס שנשאר במקום שבו דופן פוגשת רצפה שטוחה והחלק משורטט שם חד. מתחיל ברדיוס הפינה של הכלי. רדיוס גדול יותר נחתך במדרגות מהרצפה ומעלה. פינה ששורטטה עם רדיוס שומרת על שלה."
+  },
+  "ja": {
+    "ui.cam_op_corner_to_leave": "残すコーナー半径",
+    "ui.cam_op_tip_corner_to_leave": "壁と平らな底面が交わり、部品が角のまま描かれている所に残す半径です。工具のコーナー半径から始まります。それより大きい半径は底面から段を付けて削ります。半径付きで描かれた角はそのままです。"
+  },
+  "ko": {
+    "ui.cam_op_corner_to_leave": "남길 코너 반경",
+    "ui.cam_op_tip_corner_to_leave": "벽과 평평한 바닥이 만나고 부품이 날카롭게 그려진 곳에 남기는 반경입니다. 공구의 코너 반경에서 시작합니다. 더 큰 반경은 바닥에서 위로 단을 지어 가공합니다. 반경으로 그려진 코너는 그대로 유지됩니다."
+  },
+  "vi": {
+    "ui.cam_op_corner_to_leave": "Bán kính góc để lại",
+    "ui.cam_op_tip_corner_to_leave": "Bán kính để lại ở nơi vách gặp đáy phẳng và chi tiết được vẽ sắc cạnh. Bắt đầu bằng bán kính góc của dao. Bán kính lớn hơn được cắt theo bậc từ đáy lên. Góc đã vẽ có bán kính thì giữ nguyên."
+  },
+  "zh": {
+    "ui.cam_op_corner_to_leave": "保留的圆角半径",
+    "ui.cam_op_tip_corner_to_leave": "壁与平底面相交且零件画成尖角处所留的半径。初始为刀具自身的圆角半径。更大的半径从底面向上分级切出。已画有圆角的角保持原样。"
+  }
+}

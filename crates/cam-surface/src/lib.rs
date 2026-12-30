@@ -27,6 +27,7 @@ pub mod cusp;
 mod error;
 pub mod facets;
 pub mod flow;
+pub mod foot_radius;
 pub mod hop;
 pub mod in_place;
 pub mod outline;

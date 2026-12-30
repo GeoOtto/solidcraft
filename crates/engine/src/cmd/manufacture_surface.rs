@@ -113,6 +113,22 @@ pub(super) struct Caps<'a> {
     /// The holes the stock still fills.
     undrilled: Option<Filled<'a>>,
     group: usize,
+    /// The radius to leave at the foot of walls drawn sharp.
+    foot: Option<f64>,
+}
+
+/// How high the ridges may stand on a radius left by 3D Adaptive (mm): .004 in.
+const FOOT_RIDGE: f64 = 0.1016;
+
+/// What was added to a part's facets.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Added {
+    /// Openings capped to ride over.
+    ridden: usize,
+    /// Holes covered until they are drilled, and the widest of them.
+    covered: (usize, f64),
+    /// The floors with a radius at the foot of their walls, lowest first.
+    feet: Vec<f64>,
 }
 
 /// [`generate_3d`] among the setup's fixtures: 3D Adaptive keeps every level clear of them by the
@@ -327,7 +343,12 @@ fn make_3d(
     }
     let surfaces = &with_caps;
     let mut clock = solidcraft_cam_surface::stage_times::Clock::new("3D toolpath");
-    let caps = (cap.is_some() || undrilled.is_some()).then_some(Caps { ride: cap, undrilled, group: surfaces.len() });
+    // The radius to leave where the part is drawn sharp: only one bigger than the tool leaves by itself.
+    let foot = match strategy {
+        Strategy::Adaptive3d { corner_to_leave: Some(r), .. } if *r > tool.round_end() + tolerance => Some(*r),
+        _ => None,
+    };
+    let caps = (cap.is_some() || undrilled.is_some() || foot.is_some()).then_some(Caps { ride: cap, undrilled, group: surfaces.len(), foot });
     let (part, facets, used) = read_part(st, &model.bodies, surfaces, &frame, FACET_SHARE * tolerance, caps)?;
     // Stopped while meshing there are no facets: the exact faces are not the way on.
     if stop.flag().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -398,10 +419,15 @@ fn make_3d(
         }
     };
     let part: &dyn Surface = match &facets {
-        Ok((mixed, bare, named, (capped, (covered, widest)))) => {
+        Ok((mixed, bare, named, Added { ridden, covered: (covered, widest), feet })) => {
+            if let Some(r) = foot
+                && feet.is_empty()
+            {
+                measured.push(("No sharp corner between a wall and a flat floor was found to leave a {} radius in".to_string(), vec![r]));
+            }
             if let Some(w) = cap {
                 measured.push((
-                    match capped {
+                    match ridden {
                         0 => "No closed openings up to {} wide were found to ride over".to_string(),
                         n => format!("Rode over {n} opening(s) up to {{}} wide instead of dropping in"),
                     },
@@ -427,6 +453,9 @@ fn make_3d(
             asked.push(format!("The part could not be turned into facets ({why}): the slower exact method was used for this toolpath"));
             if cap.is_some() {
                 asked.push("Openings could not be capped without facets: the tool drops into them".to_string());
+            }
+            if let Some(r) = foot {
+                measured.push(("The {} corner radius could not be left on this part: the tool's own radius is left".to_string(), vec![r]));
             }
             &exact
         }
@@ -630,6 +659,10 @@ fn make_3d(
                 .collect();
             let every_flat = *flats && surfaces.iter().all(|g| matches!(g.role, SurfaceRole::Cut { .. }));
             let flats = if *flats { floors.iter().map(|f| f[1]).collect() } else { Vec::new() };
+            // Up a radius left at the foot of the walls, in steps that leave next to nothing on it.
+            let left = passes.axial_stock_to_leave.max(0.0);
+            let up = foot.map(|r| solidcraft_cam_surface::foot_radius::steps(r - left, tool.round_end(), FOOT_RIDGE)).unwrap_or_default();
+            let feet: Vec<f64> = facets.iter().flat_map(|(.., added)| &added.feet).flat_map(|z| up.iter().map(move |h| z + left + h)).collect();
             // The setup's own stock seen from above, up to its top.
             let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
             // Within the stock, the tool's edge reaches the stock's edge from outside: its
@@ -675,6 +708,7 @@ fn make_3d(
                 style,
                 fine_stepdown: *fine_stepdown,
                 flats,
+                foot: feet,
                 floors,
                 body_over: tool.stepdown_over_foot(),
                 foot_cut: tool.stepdown_cutting_foot(),
@@ -988,7 +1022,7 @@ fn read_part(
     frame: &Frame,
     bound: f64,
     caps: Option<Caps<'_>>,
-) -> Result<(Part3d, Result<(Mixed, usize, String, (usize, (usize, f64))), String>, Vec<String>), String> {
+) -> Result<(Part3d, Result<(Mixed, usize, String, Added), String>, Vec<String>), String> {
     let mut bodies: Vec<(String, Vec<usize>)> = Vec::new();
     for name in named {
         let b = st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?;
@@ -1283,7 +1317,7 @@ pub(super) fn facets_of(
     frame: &SurfaceFrame,
     bound: f64,
     caps: Option<Caps<'_>>,
-) -> Result<(Facets, Vec<usize>, (usize, (usize, f64))), String> {
+) -> Result<(Facets, Vec<usize>, Added), String> {
     if !(bound.is_finite() && bound > 0.0) {
         return Err(format!("the facet size {bound} is not usable"));
     }
@@ -1318,13 +1352,13 @@ pub(super) fn facets_of(
         bare.extend(seen.iter().enumerate().filter(|(_, s)| !**s).map(|(i, _)| base + i));
         base += faces;
     }
-    let mut capped = (0, (0, 0.0));
-    if let Some(Caps { ride, undrilled, group }) = caps {
+    let mut added = Added::default();
+    if let Some(Caps { ride, undrilled, group, foot }) = caps {
         let part: Vec<[[f64; 3]; 3]> = triangles.iter().map(|(t, _)| *t).collect();
         let weld = 0.05 * bound;
         if let Some(width) = ride {
             let (over, n) = solidcraft_cam_surface::caps::openings_counted(&part, width, weld);
-            capped.0 = n;
+            added.ridden = n;
             triangles.extend(over.into_iter().map(|t| (t, group)));
         }
         if let Some(filled) = undrilled {
@@ -1333,11 +1367,16 @@ pub(super) fn facets_of(
             // A hole that is ridden over anyway is not covered twice.
             let ridden = ride.unwrap_or(0.0);
             let (over, n, widest) = solidcraft_cam_surface::caps::undrilled(&part, &named, weld, ridden, filled);
-            capped.1 = (n, widest);
+            added.covered = (n, widest);
             triangles.extend(over.into_iter().map(|t| (t, group)));
         }
+        if let Some(radius) = foot {
+            let filled = solidcraft_cam_surface::foot_radius::fill(&part, radius, weld, bound).map_err(|e| e.to_string())?;
+            triangles.extend(filled.facets.into_iter().map(|t| (t, 0)));
+            added.feet = filled.floors;
+        }
     }
-    Ok((Facets::new(triangles, bound).map_err(|e| e.to_string())?, bare, capped))
+    Ok((Facets::new(triangles, bound).map_err(|e| e.to_string())?, bare, added))
 }
 
 /// The machine a setup runs on, if one is picked.

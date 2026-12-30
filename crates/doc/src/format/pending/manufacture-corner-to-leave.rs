@@ -1,0 +1,4 @@
+//! A 3D Adaptive operation can have `corner_to_leave` (mm): the radius left where a wall meets a flat
+//! floor and the part is drawn sharp. Written only when set; missing means the tool's own corner
+//! radius, as before. The last release does not know the field: it warns about the newer format, opens
+//! the design, and keeps `manufacture` as it was read when it saves.

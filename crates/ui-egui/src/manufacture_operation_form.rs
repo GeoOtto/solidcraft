@@ -888,6 +888,9 @@ pub struct OperationForm {
     pub step_up: bool,
     pub fine_stepdown: String,
     pub flats: bool,
+    /// 3D Adaptive: the radius left where a wall meets a flat floor and the part is drawn sharp. The
+    /// tool's own corner radius until typed.
+    pub corner_to_leave: String,
     /// 2D and 3D Adaptive: the trial switch, cut by the new passes. Off on every new toolpath.
     pub new_passes: bool,
     /// Steep and Shallow: spiral down the steep walls.
@@ -1070,13 +1073,14 @@ pub struct Filled {
     pub axial_offset: Option<String>,
     /// The Offset of a box, circle, chain or sketch boundary.
     pub limit_offset: Option<String>,
+    pub corner_to_leave: Option<String>,
 }
 
 /// The boxes that follow a source as they stood before the rows were drawn
 /// ([`OperationForm::keep_typed`]).
 struct Followers {
     of: (String, StrategyChoice),
-    held: [Option<String>; 25],
+    held: [Option<String>; 26],
 }
 
 /// What the picked flat faces say of where a pocket or 2D adaptive starts, mm in the form's frame.
@@ -1472,6 +1476,7 @@ impl OperationForm {
             step_up: true,
             fine_stepdown: len(0.508),
             flats: true,
+            corner_to_leave: String::new(),
             new_passes: false,
             spiral: false,
             parallel_angle: "45 deg".into(),
@@ -1933,7 +1938,10 @@ impl OperationForm {
                 rest,
                 new_passes,
                 between_passes,
+                corner_to_leave,
             } => {
+                self.corner_to_leave = corner_to_leave.map_or_else(String::new, len);
+                self.filled.corner_to_leave = None;
                 self.between_passes = *between_passes;
                 self.rough_rest = *rest;
                 self.optimal_load = len(*optimal_load);
@@ -2564,7 +2572,7 @@ impl OperationForm {
     }
 
     /// Every box that follows a source, with what it holds and what the form last put in it.
-    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 25] {
+    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 26] {
         let spacing = if self.is_adaptive() { &self.optimal_load } else { &self.stepover };
         let [rpm, cutting, plunge, stepdown, across] = &mut self.shop_filled;
         let f = &mut self.filled;
@@ -2594,6 +2602,7 @@ impl OperationForm {
             (&self.rough_passes, &mut f.rough_passes),
             (&self.axial_offset, &mut f.axial_offset),
             (&self.limit.offset, &mut f.limit_offset),
+            (&self.corner_to_leave, &mut f.corner_to_leave),
         ]
     }
 
@@ -2672,6 +2681,10 @@ impl OperationForm {
             && self.top.trim().is_empty()
         {
             drive(&mut self.top, &mut self.filled.top, t.clone(), typing);
+        }
+        if self.strategy == StrategyChoice::Adaptive3d {
+            let own = doc.manufacture.tool(&self.tool).map_or(0.0, Tool::round_end);
+            drive(&mut self.corner_to_leave, &mut self.filled.corner_to_leave, shown(own), typing);
         }
         let Some(d) = diameter else { return };
         if self.strategy == StrategyChoice::Bore {
@@ -3477,6 +3490,12 @@ impl OperationForm {
                 } else {
                     None
                 };
+                // The tool's own is not written, so it follows a change of tool.
+                let own = self.corner_to_leave.trim().is_empty() || self.filled.corner_to_leave.as_ref() == Some(&self.corner_to_leave);
+                let corner_to_leave = match own {
+                    true => None,
+                    false => Some(len(&self.corner_to_leave, tr!("ui.cam_op_corner_to_leave").to_string())?),
+                };
                 Strategy::Adaptive3d {
                     faces: geometry,
                     passes,
@@ -3489,6 +3508,7 @@ impl OperationForm {
                     flats: self.flats,
                     new_passes: self.new_passes,
                     between_passes: self.between_passes,
+                    corner_to_leave,
                 }
             }
             StrategyChoice::Parallel => {
@@ -8991,6 +9011,9 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
     }
     if form.strategy == S::Adaptive3d {
         step_up_row(doc, ui, form);
+        tip(ui, tr!("ui.cam_op_tip_corner_to_leave"), |ui| {
+            ui_kit::expr_row(ui, tr!("ui.cam_op_corner_to_leave"), &mut form.corner_to_leave)
+        });
     }
     if form.strategy == S::Face {
         tip(ui, tr!("ui.cam_op_tip_finish_depth"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_depth"), &mut form.face_finish_depth));

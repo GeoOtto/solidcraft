@@ -14,6 +14,7 @@ solidcraft-cam-model = { workspace = true }
 solidcraft-cam-par = { workspace = true }
 solidcraft-cam-smooth = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
+cad-geom = { workspace = true }
 solidcraft-math = { workspace = true }
 thiserror = { workspace = true }
 

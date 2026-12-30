@@ -650,6 +650,18 @@ impl Facets {
         Ok(Facets { tris, bound, grids, bounds })
     }
 
+    /// The highest the facets reach over `at`; `None` beside them all.
+    pub fn top_at(&self, at: [f64; 2]) -> Option<f64> {
+        let mut top: Option<f64> = None;
+        self.scan(at, at, |_| false, |t| {
+            if let Some(z) = crate::caps::height_at(&t.p, at) {
+                top = Some(top.map_or(z, |o| o.max(z)));
+            }
+            true
+        });
+        top
+    }
+
     /// The cells of a level's grid (`n × m` of side `cell` from `origin`, cell `(i, j)` at
     /// `i * m + j`) where `stack` may stand with its tip at `z` anywhere in the cell: see
     /// [`crate::cells`]. `None` when the grid is too large for it.

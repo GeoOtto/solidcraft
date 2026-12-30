@@ -633,6 +633,10 @@ pub enum Strategy {
         /// How the tool goes from one pass to the next at a depth. Saved files without it stay down.
         #[serde(default, skip_serializing_if = "BetweenPasses::stays_down")]
         between_passes: BetweenPasses,
+        /// The radius left where a wall meets a flat floor and the part is drawn sharp (mm). A corner
+        /// drawn with a radius keeps that one. `None` (saved files): the tool's own corner radius.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corner_to_leave: Option<f64>,
     },
     /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
     /// counter-clockwise from +X seen from +Z), followed over the faces.

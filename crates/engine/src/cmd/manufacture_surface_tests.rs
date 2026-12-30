@@ -388,6 +388,45 @@ fn adaptive_roughing_round_a_boss_clears_every_level_and_stays_a_radius_off() {
     assert!(t.findings.iter().all(|f| !matches!(f.kind, FindingKind::Unreached)), "{:?}", t.findings);
 }
 
+/// A radius to leave where the boss stands on the plate and is drawn sharp: no cut goes into it, and it
+/// is stepped up from the floor with nothing more than a small ridge left on it.
+#[test]
+fn adaptive_leaves_the_radius_asked_for_at_the_foot_of_a_sharp_wall() {
+    let radius = 3.0;
+    let (mut s, setup) = boss();
+    let with = |r: Option<f64>| {
+        let mut op = adaptive(json!([]));
+        op["passes"]["bottom"] = json!(10.0);
+        op["corner_to_leave"] = json!(r);
+        op
+    };
+    // How far the wall stands out `h` over the floor.
+    let foot = |h: f64| if h < radius { radius - (radius * radius - (radius - h) * (radius - h)).max(0.0).sqrt() } else { 0.0 };
+    let cuts = |t: &Toolpath| -> Vec<[f64; 3]> {
+        t.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.to[2] <= 20.0).map(|m| m.to).collect()
+    };
+    let op = add_op(&mut s, &setup, with(None));
+    let (plain, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let nearest = |c: &[[f64; 3]], z: f64| c.iter().filter(|p| (p[2] - z).abs() < 0.2).map(|p| off_boss(*p)).fold(f64::INFINITY, f64::min);
+    assert!(nearest(&cuts(&plain), 10.0) < 5.3, "without one the floor is cut up to the wall");
+    let op = add_op(&mut s, &setup, with(Some(radius)));
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let c = cuts(&t);
+    for p in &c {
+        let need = 5.0 + foot((p[2] - 10.0).max(0.0));
+        assert!(off_boss(*p) >= need - 0.05, "{p:?} is {} off the boss, inside {need}", off_boss(*p));
+    }
+    // At each height it was cut, up to the radius's own size, no further off than the next step up.
+    let mut heights: Vec<f64> = c.iter().map(|p| p[2] - 10.0).filter(|h| *h < radius).collect();
+    heights.sort_by(f64::total_cmp);
+    heights.dedup_by(|a, b| (*a - *b).abs() < 0.02);
+    heights.retain(|h| nearest(&c, 10.0 + h) < 5.0 + foot(*h) + 0.3);
+    println!("stepped up at {heights:?}");
+    assert!(heights.len() >= 4, "{heights:?}");
+    assert!(heights.windows(2).all(|w| foot(w[0]) - foot(w[1]) < 1.6), "{heights:?}");
+    assert!(t.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("corner radius"))), "{:?}", t.findings);
+}
+
 #[test]
 fn an_avoided_boss_is_kept_its_clearance_further_off() {
     let (mut s, setup) = boss();
