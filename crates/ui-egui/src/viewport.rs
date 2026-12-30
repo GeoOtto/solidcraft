@@ -10107,6 +10107,7 @@ fn highlight_key_with_projection_and_scene(app: &SolveApp, model_key: u64, route
     app.preferences.origin_axes_across_view.hash(&mut h);
     // The origin squares' size follows Preferences › Design › Origin › Plane size.
     crate::prefs::origin_plane_scale(&app.preferences).to_bits().hash(&mut h);
+    crate::manufacture_setup::hash_lines(app, &mut h);
     // A typed dimension value hides the hovered profile (see `build_highlight`).
     crate::dim_view::preview_solve(app).is_some().hash(&mut h);
     // A construction plane's handle being dragged: its quad is drawn at the live size.
@@ -11755,6 +11756,7 @@ fn build_highlight_with_projection(app: &SolveApp, routes: &[(String, Vec<Vec3>)
         sc.lit_instanced_hidden = lit_instanced_hidden;
         sc.planned = planned;
     }
+    crate::manufacture_setup::add_to_highlight(app, &mut sc);
 
     if solidcraft_engine::geom::env::var_os("PROFILE_FRAMES").is_some() {
         let in_blocks = |f: fn(&crate::gpu::SceneBlock) -> usize| sc.blocks.iter().map(f).sum::<usize>();

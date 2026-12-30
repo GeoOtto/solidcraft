@@ -1512,6 +1512,36 @@ pub(crate) fn draws_stock(app: &crate::SolveApp) -> bool {
     matches!(app.manufacture.as_ref().and_then(|w| w.form.as_ref()), Some(crate::manufacture_window::Form::Setup(f)) if f.drawn().is_some())
 }
 
+/// How wide the edges of an open form's stock are drawn.
+const STOCK_LINE: f32 = 1.5;
+
+/// The edges of an open setup form's stock, and their color.
+fn stock_lines(app: &crate::SolveApp) -> Option<(&[[[f64; 3]; 2]], egui::Color32)> {
+    let Some(crate::manufacture_window::Form::Setup(f)) = app.manufacture.as_ref()?.form.as_ref() else { return None };
+    let (_, p) = f.preview.as_ref()?;
+    Some((p.as_ref()?.stock_edges.as_slice(), crate::prefs::cam_stock_colour(&app.preferences)))
+}
+
+/// What [`add_to_highlight`] draws, for the highlight's key.
+pub(crate) fn hash_lines(app: &crate::SolveApp, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    let lines = stock_lines(app).map(|(edges, colour)| {
+        let bits: Vec<u64> = edges.iter().flatten().flatten().map(|x| x.to_bits()).collect();
+        (bits, colour)
+    });
+    (lines, app.viewport.pixels_per_point().to_bits()).hash(h);
+}
+
+/// The edges of an open setup form's stock, hidden where the part is in front of them.
+pub(crate) fn add_to_highlight(app: &crate::SolveApp, sc: &mut crate::gpu::GpuScene) {
+    let Some((edges, colour)) = stock_lines(app) else { return };
+    let (colour, width) = (sc.color(crate::viewport::c4(colour)), STOCK_LINE * app.viewport.pixels_per_point());
+    let at = |[x, y, z]: [f64; 3]| [x as f32, y as f32, z as f32];
+    for [a, b] in edges {
+        sc.guide_line(at(*a), at(*b), colour, width);
+    }
+}
+
 /// The setup the open form would make, drawn in the view: the stock as a see-through box (or
 /// round bar) and zero as an X/Y/Z triad, updated as the form is typed in or a pick is hovered
 /// (George, 2026-12-07). Display only; the engine works every point out.
@@ -1533,8 +1563,9 @@ pub(crate) fn paint(app: &crate::SolveApp, painter: &egui::Painter, proj: &crate
             painter.add(egui::Shape::convex_polygon(pts, fill, egui::Stroke::NONE));
         }
     }
-    let edge = egui::Stroke::new(1.5, stock);
-    for [a, b] in &p.stock_edges {
+    let edge = egui::Stroke::new(STOCK_LINE, stock);
+    // With a graphics card the part hides those behind it ([`add_to_highlight`]).
+    for [a, b] in p.stock_edges.iter().filter(|_| app.viewport.gpu.is_none()) {
         if let (Some(a), Some(b)) = (proj.to_screen(v(*a)), proj.to_screen(v(*b))) {
             painter.line_segment([a, b], edge);
         }

@@ -981,7 +981,8 @@ pub struct GpuScene {
     /// is behind it (as far as its colors are opaque) and the lines on top follow that depth where
     /// [`GpuScene::behind`] says so.
     pub skin_solid: bool,
-    /// The lines of the skin while it is solid: drawn over it, and hidden by what is in front.
+    /// The lines of the skin that are hidden by what is in front, drawn over it. A tint hides none
+    /// of them, a solid skin those behind it too.
     pub skin_lines: Vec<u8>,
     /// How the lines on top ([`GpuScene::overlay`], [`GpuScene::dashed`], a playback's too) are
     /// drawn where something solid is in front of them.
@@ -1568,7 +1569,7 @@ impl GpuScene {
     pub fn skin_tri(&mut self, p: [f32; 3], n: [f32; 3], c: PaletteIndex) {
         push_tri(&mut self.skin, p, n, c, NO_VALUE);
     }
-    /// A line of a solid skin (see [`GpuScene::skin_lines`]).
+    /// A line of a skin (see [`GpuScene::skin_lines`]).
     pub fn skin_line(&mut self, a: [f32; 3], b: [f32; 3], c: PaletteIndex, width: f32) {
         self.skin_lines.extend_from_slice(&line_record(a, b, c, width.to_bits()));
     }
@@ -6756,9 +6757,13 @@ impl Renderer {
             pass.set_stencil_reference(PLAY_MARK);
         }
         let skins = |pass: &mut wgpu::RenderPass<'static>, b: &Batches| match around {
-            _ if b.skin_solid => lines(pass, &res.guide_line, &b.skin_lines),
+            _ if b.skin_solid => {}
             Some(a) => a.skin.iter().for_each(|p| tris(pass, p, &b.skin)),
             None => tris(pass, &res.skin, &b.skin),
+        };
+        let skins = |pass: &mut wgpu::RenderPass<'static>, b: &Batches| {
+            skins(pass, b);
+            lines(pass, &res.guide_line, &b.skin_lines);
         };
         // The model's scene says how all of them are drawn where something solid is in front.
         let behind = m.behind;
@@ -9214,6 +9219,11 @@ mod glass_tests {
             let line = pixel(None, &[(0.0, YELLOW)], Some(0.5), true);
             assert_ne!(line, yellow, "its line shows (oit {oit})");
             assert_eq!(pixel(None, &[(0.0, YELLOW)], Some(-5.0), true), yellow, "but not one behind it (oit {oit})");
+            // A tint hides none of its lines, a body in front of one does.
+            let tint = pixel(None, &[(0.0, YELLOW)], None, false);
+            assert_ne!(pixel(None, &[(0.0, YELLOW)], Some(-5.0), false), tint, "a tint's line shows through it (oit {oit})");
+            assert_eq!(pixel(Some(10.0), &[], Some(0.0), false), Some(body), "a body hides a tint's line (oit {oit})");
+            assert_ne!(pixel(Some(-10.0), &[], Some(0.0), false), pixel(Some(-10.0), &[], None, false), "but not in front (oit {oit})");
         }
     }
 

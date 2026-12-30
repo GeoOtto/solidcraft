@@ -78,10 +78,24 @@ fn the_stock_goes_to_the_graphics_card_whole_and_see_through() {
     let mut stock = cube();
     stock.edges = vec![[[0.0; 3], [40.0, 0.0, 0.0]]].into();
     let mut sc = crate::gpu::GpuScene::default();
-    scene_stock(&mut sc, &stock, (Color32::from_rgb(222, 172, 0), DEFAULT_OPACITY), 2.4);
+    scene_stock(&mut sc, &stock, (Color32::from_rgb(222, 172, 0), DEFAULT_OPACITY), Behind::Shown, 2.4);
     assert_eq!(sc.skin.len(), 12 * 3 * solidcraft_viewport_gpu::view::TRI_SIZE);
-    assert_eq!(sc.overlay.len(), solidcraft_viewport_gpu::view::LINE_SIZE);
-    assert!(sc.tris.is_empty() && sc.glass.is_empty() && sc.lines.is_empty());
+    assert_eq!(sc.skin_lines.len(), solidcraft_viewport_gpu::view::LINE_SIZE);
+    assert!(sc.tris.is_empty() && sc.glass.is_empty() && sc.lines.is_empty() && sc.overlay.is_empty());
+}
+
+/// George, 2026-12-30: "this stock line is still drawing behind the model. Just makes the whole view
+/// messy, especially if there's a lot of cuts". The part hides them whatever the toolpaths' own
+/// lines do, but for Fade, which was asked for.
+#[test]
+fn the_part_hides_the_stocks_lines_behind_it() {
+    let mut stock = cube();
+    stock.edges = vec![[[0.0; 3], [40.0, 0.0, 0.0]]].into();
+    for (behind, over_the_part) in [(Behind::Shown, false), (Behind::Hidden, false), (Behind::Faint, true)] {
+        let mut sc = crate::gpu::GpuScene::default();
+        scene_stock(&mut sc, &stock, (Color32::from_rgb(222, 172, 0), DEFAULT_OPACITY), behind, 2.4);
+        assert_eq!((sc.overlay.is_empty(), sc.skin_lines.is_empty()), (!over_the_part, over_the_part), "{behind:?}");
+    }
 }
 
 /// George, 2026-12-29: the stock's opacity can be set, up to a solid that hides what is behind it.
@@ -92,15 +106,15 @@ fn a_stock_set_solid_goes_to_the_card_as_a_solid_with_its_lines_at_their_own_dep
     stock.struck = (0..12).map(|k| k == 3).collect();
     let (yellow, red) = (Color32::from_rgb(222, 172, 0), Tokens::get().error);
     let mut sc = crate::gpu::GpuScene::default();
-    scene_stock(&mut sc, &stock, (yellow, 100), 2.4);
+    scene_stock(&mut sc, &stock, (yellow, 100), Behind::Faint, 2.4);
     assert!(sc.skin_solid && sc.overlay.is_empty());
     assert_eq!(sc.skin_lines.len(), solidcraft_viewport_gpu::view::LINE_SIZE);
     assert_eq!(face_color(&stock, 0, yellow, red, face_alpha(100)), [222, 172, 0, 255]);
     assert_eq!(face_color(&stock, 3, yellow, red, face_alpha(100))[3], 255, "what was run into is never fainter than the rest");
     // A tint still lets the toolpath and the edges under it through.
     let mut sc = crate::gpu::GpuScene::default();
-    scene_stock(&mut sc, &stock, (yellow, TINT_MOST), 2.4);
-    assert!(!sc.skin_solid && sc.skin_lines.is_empty() && !sc.overlay.is_empty());
+    scene_stock(&mut sc, &stock, (yellow, TINT_MOST), Behind::Shown, 2.4);
+    assert!(!sc.skin_solid && !sc.skin.is_empty());
 }
 
 /// George, 2026-12-24: where the machine's spindle goes through the stock is seen in the simulation.
