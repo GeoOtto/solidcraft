@@ -107,11 +107,16 @@ pub(crate) fn front_bottom_edge(s: &Session) -> String {
 
 /// The edge along the plate's front at `z`.
 pub(crate) fn front_edge(s: &Session, z: f64) -> String {
+    edge_along(s, 0.0, z)
+}
+
+/// The plate's edge along X at `y` and `z`.
+pub(crate) fn edge_along(s: &Session, y: f64, z: f64) -> String {
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap();
     let names = solidcraft_doc::naming::edge_names(b);
     let edges = b.body.edge_faces_and_points();
-    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - z).abs() < 1e-9 && p.y.abs() < 1e-9)).expect("edge");
+    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - z).abs() < 1e-9 && (p.y - y).abs() < 1e-9)).expect("edge");
     format_geometry_ref("Part", &names[i])
 }
 

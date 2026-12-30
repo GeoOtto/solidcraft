@@ -301,17 +301,17 @@ fn pinned(strategy: &Strategy) -> bool {
         | Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
         | Strategy::Contour3d { .. }
-        | Strategy::SteepShallow3d { .. } => true,
-        // They follow curves or faces picked on a part this plate doesn't have: still to pin.
-        Strategy::Trace { .. }
+        | Strategy::SteepShallow3d { .. }
+        | Strategy::Trace { .. }
         | Strategy::Flow3d { .. }
         | Strategy::Blend3d { .. }
         | Strategy::Engrave(_)
         | Strategy::Probe(_)
-        | Strategy::Scribe { .. }
-        | Strategy::DovetailFlanks { .. } => false,
+        | Strategy::Scribe { .. } => true,
         // Not made yet, or not made here at all.
-        Strategy::Scallop3d { .. } | Strategy::Pencil3d { .. } | Strategy::Locked(_) | Strategy::ManualNc(_) => false,
+        Strategy::DovetailFlanks { .. } | Strategy::Scallop3d { .. } | Strategy::Pencil3d { .. } | Strategy::Locked(_) | Strategy::ManualNc(_) => {
+            false
+        }
     }
 }
 
@@ -321,7 +321,8 @@ fn pinned(strategy: &Strategy) -> bool {
 /// put the new print here.
 #[test]
 fn a_kind_of_toolpath_that_comes_out_different_is_seen_here() {
-    use super::super::manufacture_toolpath::tests::{end_mill, floor_face, front_edge, hole_face};
+    use super::super::manufacture_toolpath::tests::{edge_along, end_mill, face_named, floor_face, front_edge, hole_face, probe_tool};
+    use solidcraft_kernel::FaceSurface;
     let (mut s, setup) = plate();
     let tool = |id: &str, number: u32, kind: &str, diameter: f64| {
         let mut t = end_mill(id);
@@ -332,9 +333,18 @@ fn a_kind_of_toolpath_that_comes_out_different_is_seen_here() {
     threader["thread_pitch"] = json!(1.0);
     let mut chamfer = tool("T5", 5, "chamfer_mill", 6.0);
     chamfer["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
-    let tools = json!([tool("T2", 2, "flat_end_mill", 3.0), tool("T3", 3, "drill", 6.0), threader, chamfer, tool("T6", 6, "ball_end_mill", 6.0)]);
+    let tools = json!([
+        tool("T2", 2, "flat_end_mill", 3.0),
+        tool("T3", 3, "drill", 6.0),
+        threader,
+        chamfer,
+        tool("T6", 6, "ball_end_mill", 6.0),
+        probe_tool("P")
+    ]);
     run(&mut s, "cam.tools.add", json!({"tools": tools}));
     let (floor, edge, hole) = (floor_face(&s), front_edge(&s, 0.0), hole_face(&s));
+    let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
     let kinds: Vec<(&str, serde_json::Value)> = vec![
         ("T1", json!({"strategy": "face", "passes": passes(21.0, 20.0)})),
         ("T1", json!({"strategy": "contour2d", "edges": [edge], "side": "outside", "passes": passes(20.0, 0.0)})),
@@ -349,7 +359,27 @@ fn a_kind_of_toolpath_that_comes_out_different_is_seen_here() {
         ("T6", json!({"strategy": "parallel3d", "faces": [], "angle": 0.0, "tolerance": 0.1, "passes": passes(21.0, 15.0)})),
         ("T6", json!({"strategy": "contour3d", "faces": [], "tolerance": 0.1, "passes": passes(20.0, 15.0)})),
         ("T6", json!({"strategy": "steep_shallow3d", "faces": [], "slope": 45f64.to_radians(), "passes": passes(21.0, 15.0)})),
+        ("T1", json!({"strategy": "trace", "curves": [edge], "passes": passes(20.0, 19.0)})),
+        ("T6", json!({"strategy": "flow3d", "faces": [floor], "tolerance": 0.1, "along": "u", "direction": "both", "passes": passes(21.0, 14.0)})),
+        (
+            "T6",
+            json!({"strategy": "blend3d", "faces": [top], "curves": {"start": [front_edge(&s, 20.0)], "end": [edge_along(&s, 40.0, 20.0)]},
+            "tolerance": 0.1, "direction": "both", "passes": passes(21.0, 0.0)}),
+        ),
+        (
+            "T2",
+            json!({"strategy": "engrave", "content": {"content": "text", "text": "I"}, "start": [5.0, 5.0], "top": 20.0, "face": null,
+            "height": 4.0, "depth": 0.2, "angle": 0.0, "clearance": 2.0, "sharp_corners": false}),
+        ),
+        ("P", json!({"strategy": "probe", "probe": "surface_x", "target": [east]})),
     ];
+    let print = |s: &mut Session, name: String, op: &str| {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        let t = run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
+        let t: Toolpath = serde_json::from_value(t).unwrap();
+        assert!(t.moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid)), "{name} cuts nothing: {:?}", t.findings);
+        (name, super::super::manufacture_shape_print::moves_print(&t).unwrap()[..16].to_string())
+    };
     let mut now = Vec::new();
     for (tool, mut kind) in kinds {
         let name = kind["strategy"].as_str().unwrap().to_string();
@@ -358,13 +388,12 @@ fn a_kind_of_toolpath_that_comes_out_different_is_seen_here() {
         // By itself in the setup, so that no kind goes by what another one leaves.
         let op = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
         let op = run(&mut s, "cam.operation.create", op)["operation"].as_str().unwrap().to_string();
-        run(&mut s, "cam.operation.generate", json!({"operation": op}));
-        let t = run(&mut s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
-        let t: Toolpath = serde_json::from_value(t).unwrap();
-        assert!(t.moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid)), "{name} cuts nothing: {:?}", t.findings);
-        now.push((name, super::super::manufacture_shape_print::moves_print(&t).unwrap()[..16].to_string()));
+        now.push(print(&mut s, name, &op));
         run(&mut s, "cam.operation.delete", json!({"operation": op}));
     }
+    // A drawn line, which this plate doesn't have.
+    let (mut s, _, op) = super::super::manufacture_posted_from::tests::scribed("pin-scribe");
+    now.push(print(&mut s, "scribe".into(), &op));
     let now: Vec<(&str, &str)> = now.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     assert_eq!(now, PINNED);
 }
@@ -383,4 +412,10 @@ const PINNED: &[(&str, &str)] = &[
     ("parallel3d", "346a76ca585a3f56"),
     ("contour3d", "8693b32fbf9e4990"),
     ("steep_shallow3d", "6b7450080af00647"),
+    ("trace", "6a94034f2737afa4"),
+    ("flow3d", "3b2cdc7bfef825b1"),
+    ("blend3d", "c01230fdc0afecea"),
+    ("engrave", "167d6ecb87b829bc"),
+    ("probe", "28b216a20ceb15dc"),
+    ("scribe", "63a20793dff01eff"),
 ];

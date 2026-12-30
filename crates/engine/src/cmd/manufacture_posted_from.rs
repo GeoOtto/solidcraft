@@ -533,4 +533,4 @@ pub(super) fn found(s: &Session, now: bool) -> Option<Arc<Found>> {
 
 #[cfg(test)]
 #[path = "manufacture_posted_from_tests.rs"]
-mod tests;
+pub(in crate::cmd) mod tests;

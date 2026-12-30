@@ -162,11 +162,10 @@ fn reads_only_what_is_listed(s: &mut Session, setup: &str, op: &str, some: bool)
     }
 }
 
-/// The same for a line scribed on the part: with no part picked in the setup it makes nothing and
-/// reads nothing.
-#[test]
-fn every_body_a_scribed_line_reads_is_in_the_list() {
-    let dir = scratch("from-scribe");
+/// A plate with a line drawn over its top face and a clamp beside it, and the line's Scribe:
+/// the setup and the operation.
+pub(in crate::cmd) fn scribed(name: &str) -> (Session, String, String) {
+    let dir = scratch(name);
     let file = dir.join("Plate.step");
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10}));
@@ -196,11 +195,19 @@ fn every_body_a_scribed_line_reads_is_in_the_list() {
     let setup = run(&mut s, "cam.setup.create", setup)["setup"].as_str().unwrap().to_string();
     run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "scribe", "curves": [line], "depth": 0.1, "passes": passes(0.0, 0.0)}));
+    let _ = std::fs::remove_dir_all(dir);
+    (s, setup, op)
+}
+
+/// The same for a line scribed on the part: with no part picked in the setup it makes nothing and
+/// reads nothing.
+#[test]
+fn every_body_a_scribed_line_reads_is_in_the_list() {
+    let (mut s, setup, op) = scribed("from-scribe");
     reads_only_what_is_listed(&mut s, &setup, &op, true);
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].part_bodies.clear();
     assert!(s.execute("cam.operation.generate", &json!({"operation": op})).is_ok());
     reads_only_what_is_listed(&mut s, &setup, &op, false);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A component moved with its shape as it was: what holds the part stands somewhere else.
