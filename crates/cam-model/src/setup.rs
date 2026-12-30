@@ -342,8 +342,26 @@ impl Setup {
             Some(crate::PieceRead::Lost { .. }) => Some((format!("lost:{}", w.use_id()), Vec::new())),
             _ => None,
         };
-        if shape(u, &u.piece) != shape(holder, &holder.piece) || shape(u, &u.jaws) != shape(holder, &holder.jaws) {
+        let (of_u, of_holder) = (shape(u, &u.piece), shape(holder, &holder.piece));
+        if of_u != of_holder {
             return Some(format!("{name} is left out: it or {} was changed in the design, so they are not alike", holder.use_id()));
+        }
+        // Neither changed here, but picked before and after its file in the library was.
+        let from_library = |w: &crate::FixtureUse| match w.piece.as_ref().and_then(|p| p.read.as_ref()) {
+            Some(crate::PieceRead::Read { model, .. }) => model.sha256.clone(),
+            _ => w.def.model.sha256.clone(),
+        };
+        if of_u.is_none() && from_library(u) != from_library(holder) {
+            return Some(format!(
+                "{name} is left out: its model in the library changed after it or {} was picked. Pick that vise again",
+                holder.use_id()
+            ));
+        }
+        if shape(u, &u.jaws) != shape(holder, &holder.jaws) {
+            return Some(format!(
+                "{name} is left out: the soft jaws of it or {} were changed in the design. Press Cut the jaws again to run it in both",
+                holder.use_id()
+            ));
         }
         None
     }

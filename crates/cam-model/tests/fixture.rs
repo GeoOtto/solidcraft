@@ -840,6 +840,15 @@ fn a_setup_runs_once_unless_it_lists_other_vises_and_writes_no_new_keys_then() {
         why(&set).0
     };
     assert_eq!([read(&as_came, &as_came), read(&as_came, &edited), read(&as_came, &lost), read(&edited, &edited)], [3, 2, 2, 3]);
+    // The same vise picked before and after its file in the library changed.
+    let newer = |s: &mut Setup| s.workholding[1].def.model.sha256 = "c".repeat(64);
+    assert!(why(&newer).0 == 2 && why(&newer).1.contains("Pick that vise again"), "{:?}", why(&newer));
+    // Soft jaws changed in the design on the holding vise: every other vise is out, with what to do.
+    let jaws = |s: &mut Setup| {
+        let read = Some(PieceRead::Jaws { edited: true, model: vise().model });
+        s.workholding[0].jaws = Some(DesignPiece { read, ..DesignPiece::of_shapes(9, String::new(), None) });
+    };
+    assert!(why(&jaws).0 == 1 && why(&jaws).1.contains("Cut the jaws again"), "{:?}", why(&jaws));
     // Soft jaws last cut to another shape of the part are cut again as the holding vise's.
     let cut_to = |s: &mut Setup| {
         for (k, u) in s.workholding.iter_mut().enumerate() {
