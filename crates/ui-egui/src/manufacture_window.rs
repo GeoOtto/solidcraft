@@ -1379,7 +1379,10 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui_kit::with_steady_rows(ui, |ui| match w.form.take() {
                 Some(Form::Setup(mut f)) => {
                     let open = setup_form(app, ui, &mut f, &mut run, &mut w.error);
-                    w.to_design = f.workholding.to_design.take().map(|fixture| (f.editing.clone(), fixture));
+                    // A save that waits for a vise to be read keeps where to go after it.
+                    if f.vises_read.is_none() {
+                        w.to_design = f.workholding.to_design.take().map(|fixture| (f.editing.clone(), fixture));
+                    }
                     w.form = open.then_some(Form::Setup(f));
                 }
                 Some(Form::Operation(mut f)) => {

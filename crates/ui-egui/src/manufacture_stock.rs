@@ -1220,7 +1220,7 @@ pub(crate) fn stock_only(app: &SolveApp) -> Vec<&str> {
     let setups = &app.session.doc.manufacture.setups;
     let used = |b: &String| setups.iter().any(|s| s.part_bodies.contains(b) || s.fixture_bodies.contains(b));
     let of = setups.iter().filter_map(|s| match &s.stock {
-        Stock::Body { body, also } => Some(std::iter::once(body).chain(also)),
+        Stock::Body { body, also, .. } => Some(std::iter::once(body).chain(also)),
         _ => None,
     });
     of.flatten().filter(|b| !used(b)).map(String::as_str).collect()
