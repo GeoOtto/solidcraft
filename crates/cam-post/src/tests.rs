@@ -4529,9 +4529,9 @@ fn a_part_file_names_what_runs_first_and_changes_no_code() {
 fn a_restart_stops_before_its_first_tool_and_says_what_is_done() {
     use solidcraft_cam_model::AngleUse;
     let t = probe_tools();
-    let post = |order: &[&str], paths: &[Toolpath], left: &[Toolpath], restart: bool| {
+    let with = |operations: Vec<Operation>, paths: &[Toolpath], left: &[Toolpath], restart: bool| {
         let mut s = setup(54);
-        s.operations = order.iter().map(|id| operation(id, Compensation::Wear)).collect();
+        s.operations = operations;
         let first = ["SAMPLE_OP50".to_string()];
         let (done, not_here) = (["Face A name".to_string()], ["Face C name".to_string()]);
         let restart = restart.then_some(crate::Restart { done: &done, not_here: &not_here });
@@ -4548,6 +4548,8 @@ fn a_restart_stops_before_its_first_tool_and_says_what_is_done() {
         };
         post_programs(&job).unwrap().remove(0).text
     };
+    let operations = |order: &[&str]| -> Vec<Operation> { order.iter().map(|id| operation(id, Compensation::Wear)).collect() };
+    let post = |order: &[&str], paths: &[Toolpath], left: &[Toolpath], restart: bool| with(operations(order), paths, left, restart);
     let order = ["Face A", "Face B", "Face C", "Face D"];
     let (paths, left) = ([face("Face B"), face("Face D")], [face("Face A"), face("Face C")]);
     let text = post(&order, &paths, &left, true);
@@ -4577,17 +4579,25 @@ fn a_restart_stops_before_its_first_tool_and_says_what_is_done() {
     let plain = post(&order, &paths, &left, false);
     let from_first_tool = |t: &str| t[t.find("(FACE B NAME)").unwrap()..].to_string();
     assert_eq!(from_first_tool(&text), from_first_tool(&plain));
-    // A setup with tilted toolpaths, cut already or not: the operator takes the tilt off.
-    let tilted = Toolpath { work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0])), ..face("Face A") };
-    let text = post(&order, &paths, &[tilted], true);
+    // A setup with a tilted toolpath, not generated now: the operator takes the tilt off.
+    let mut its = operations(&order);
+    let strategy = its[0].kind.strategy().unwrap().clone();
+    its[0].kind = OperationKind::Positional { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, -1.0, 0.0], strategy };
+    let text = with(its, &paths, &left[1..], true);
     assert!(at(&text, "(PRESS RESET FIRST, THE TILT MAY STILL BE ON)") < at(&text, "(TOOL CLEAR OF THE PART BEFORE START)"), "{text}");
     // A setup turned by its measured angle: the turn a stopped program left on goes off before
     // anything moves, and the angle it left is asked for.
-    let order = ["Probe angle", "Face A", "Face B"];
-    let text = post(&order, &[face("Face B")], &[angle_probe("Probe angle", 2.0, AngleUse::Rotate), face("Face A")], true);
+    let mut its = operations(&["Probe angle", "Face A", "Face B"]);
+    let probe = r#"{"probe": "angle_x", "target": [], "angle": {"use": "rotate"}}"#;
+    its[0].kind = OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Probe(serde_json::from_str(probe).unwrap()));
+    let probed = angle_probe("Probe angle", 2.0, AngleUse::Rotate);
+    let text = with(its.clone(), &[face("Face B")], &[probed, face("Face A")], true);
     let off = at(&text, "G69");
     assert!(off < at(&text, "M00") && text.lines().take(off).all(|l| !l.contains("G53")), "{text}");
     assert!(at(&text, "M00") < at(&text, "IF[#520EQ#0]#3000=1(PROBE THE ANGLE FIRST)"), "{text}");
+    // Not generated now, it may have turned the stopped program all the same.
+    let text = with(its, &[face("Face B")], &[], true);
+    assert!(at(&text, "G69") < at(&text, "M00") && !text.contains("PRESS RESET"), "{text}");
 }
 
 /// Cuts that turn by the part's measured angle never run in a part file without one: it stops

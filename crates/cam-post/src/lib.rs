@@ -34,7 +34,7 @@ mod tests;
 pub use kinematics::RotaryKinematics;
 pub use solidcraft_cam_model::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 
-use solidcraft_cam_model::{Machine, ManualAction, MoveKind, Setup, Tool, Toolpath};
+use solidcraft_cam_model::{Machine, ManualAction, MoveKind, Operation, OperationKind, Setup, Tool, Toolpath};
 
 /// Everything one program is made from.
 pub struct PostJob<'a> {
@@ -89,8 +89,7 @@ pub(crate) fn part_file_lines(job: &PostJob<'_>) -> Vec<String> {
         part.left_out.iter().filter(|tp| tp.moves.iter().any(|m| matches!(&m.kind, MoveKind::Manual { action: ManualAction::PassThrough { .. } })));
     let mut out = Vec::new();
     if let Some(restart) = part.restart {
-        let own = || job.setups.iter().flat_map(|s| s.toolpaths);
-        let start = own().find(|tp| !tp.moves.is_empty());
+        let start = job.setups.iter().flat_map(|s| s.toolpaths).find(|tp| !tp.moves.is_empty());
         out.extend(start.map(|tp| format!("STARTS AT: {}", op_name(&job.setups, &tp.operation))));
         for (says, which) in [("ALREADY DONE", restart.done), ("NOT IN HERE", restart.not_here)] {
             if !which.is_empty() {
@@ -99,7 +98,9 @@ pub(crate) fn part_file_lines(job: &PostJob<'_>) -> Vec<String> {
         }
         out.push("SAME PART, NOT MOVED SINCE".into());
         // No maker's page says what a `G255` does with no `G254` on, so none is written.
-        if own().chain(part.left_out).any(|tp| tp.work_plane.is_some()) {
+        // The setup's own toolpaths, generated or not: the stopped program may have had them.
+        let tilted = |o: &Operation| !matches!(o.kind, OperationKind::ThreeAxis(_));
+        if job.setups.iter().flat_map(|s| &s.setup.operations).any(tilted) {
             out.push("PRESS RESET FIRST, THE TILT MAY STILL BE ON".into());
         }
         out.push("TOOL CLEAR OF THE PART BEFORE START".into());

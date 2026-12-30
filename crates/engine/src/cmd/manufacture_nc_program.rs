@@ -126,7 +126,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         proven_to: r.proven_to,
     };
     fill(CMD, s, &mut program, typed)?;
-    if let Some(why) = super::manufacture_try_files::no_restart(&s.doc.manufacture, &program) {
+    if let Some(why) = super::manufacture_try_files::no_restart(&s.doc.manufacture, &program, None) {
         return Err(bad(CMD, format!("`restart`: {why}")));
     }
     let id = add(CMD, s, program)?;

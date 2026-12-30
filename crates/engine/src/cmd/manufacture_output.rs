@@ -1681,7 +1681,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let mut setup = the_setup(CMD, s, &r.setup)?;
     let it_had: Vec<String> = setup.operations.iter().map(|o| o.id.clone()).collect();
     let saved = r.program.as_deref().map(|id| super::manufacture_nc_program::as_posted(CMD, s, &mut setup, id)).transpose()?;
-    if let Some(why) = saved.as_ref().and_then(|p| super::manufacture_try_files::no_restart(&s.doc.manufacture, p)) {
+    if let Some(why) = saved.as_ref().and_then(|p| super::manufacture_try_files::no_restart(&s.doc.manufacture, p, r.machine.as_ref())) {
         return Err(bad(CMD, why));
     }
     if let Some(machine) = &r.machine {

@@ -173,10 +173,11 @@ pub fn before(m: &Manufacture, program: &NcProgram) -> Before {
 }
 
 /// Why `program`, which goes on with a part a stopped one left on the machine, can't be posted as
-/// its setup is now; the reason the window's menu gives too.
-pub fn no_restart(m: &Manufacture, program: &NcProgram) -> Option<String> {
+/// its setup is now; the reason the window's menu gives too. `machine`: the one it is posted for
+/// this once, in place of its own or its setup's.
+pub fn no_restart(m: &Manufacture, program: &NcProgram, machine: Option<&String>) -> Option<String> {
     let setup = m.setup(&program.setup).filter(|_| program.restart)?;
-    let machine = program.machine.clone().or_else(|| setup.machine.clone());
+    let machine = machine.or(program.machine.as_ref()).or(setup.machine.as_ref()).cloned();
     let mut cutting = setup.operations.iter().filter(|o| !o.suppressed && !by_hand(o));
     if program.try_as.is_none() {
         Some("a program that goes on with a stopped part is a try: give `try_as`".into())

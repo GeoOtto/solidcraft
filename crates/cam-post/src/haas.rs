@@ -1500,9 +1500,11 @@ impl<'a> Haas<'a> {
     /// program waits. `G69` with nothing to cancel is its group's default (Haas VF-2 Programming
     /// Workbook, G code list); it is only written where the setup turns its program.
     fn restart_stop(&mut self) {
-        let Some(part) = self.job.part_file.filter(|p| p.restart.is_some()) else { return };
-        let own = self.job.setups.iter().flat_map(|s| s.toolpaths);
-        if own.chain(part.left_out).any(|tp| rotate_tolerance(tp).is_some()) {
+        if self.job.part_file.is_none_or(|p| p.restart.is_none()) {
+            return;
+        }
+        // By what the setup has, not by what is generated: the stopped program had its own.
+        if self.job.setups.iter().flat_map(|s| &s.setup.operations).any(turns_by_g68) {
             self.w.block(&["G69"]);
         }
         self.retract_z();
@@ -3284,6 +3286,13 @@ fn turns_c(tp: &Toolpath) -> bool {
 /// Whether the toolpath measures an angle that the ones after it turn by, either way.
 fn turns_by_angle(tp: &Toolpath) -> bool {
     tp.moves.iter().any(|m| matches!(&m.kind, MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } if angle.apply != AngleUse::CheckOnly))
+}
+
+/// Whether `op` is an angle probe that the toolpaths after it turn by with `G68`.
+fn turns_by_g68(op: &solidcraft_cam_model::Operation) -> bool {
+    use solidcraft_cam_model::{ProbeKind, Strategy};
+    let Some(Strategy::Probe(p)) = op.kind.strategy() else { return false };
+    matches!(p.probe, ProbeKind::AngleX | ProbeKind::AngleY) && p.angle.apply == AngleUse::Rotate
 }
 
 /// Where `tp` stands in its setup's order; `None` for one the setup doesn't list.

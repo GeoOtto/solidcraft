@@ -239,6 +239,16 @@ fn the_rest_of_a_setup_is_posted_as_a_try_that_says_what_runs_first() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// Every file under `folder`, with when it was written.
+fn walk(folder: &std::path::Path) -> Vec<(std::path::PathBuf, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    for f in std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()) {
+        if f.is_dir() { out.extend(walk(&f)) } else { out.push((f.clone(), f.metadata().unwrap().modified().unwrap())) }
+    }
+    out.sort();
+    out
+}
+
 /// A posted setup of three toolpaths, stopped at the second one: its folder and the toolpaths.
 fn stopped_at_the_second(name: &str) -> (Session, String, [String; 3], std::path::PathBuf) {
     let (mut s, setup, first) = session_with_setup("OP50");
@@ -385,6 +395,14 @@ fn a_restart_that_would_not_go_on_with_the_part_is_refused() {
     // Tool by tool each vise is as far as the others, but for the one toolpath it starts at.
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].run_order = RunOrder::ByTool;
     run(&mut s, "cam.post", posted.clone());
+    // The Mazak named only for this post is refused as well, and nothing is written.
+    let mut mazak = s.doc.manufacture.machines[0].clone();
+    (mazak.id, mazak.post) = ("mazak".into(), "mazak-smooth".into());
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(mazak);
+    let there = || walk(&gcode);
+    let was = there();
+    assert!(refused(&mut s, "cam.post", json!({"setup": setup, "program": id, "machine": "mazak"})).contains("Only on the Haas machines"));
+    assert!(!was.is_empty() && there() == was);
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].post = "mazak-smooth".into();
     assert!(refused(&mut s, "cam.program.create", on(&ops[1..], "T")).contains("Only on the Haas machines"));
     assert!(refused(&mut s, "cam.post", posted).contains("Only on the Haas machines"));
