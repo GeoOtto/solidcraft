@@ -253,3 +253,54 @@ fn the_tool_they_have_now_is_in_the_list_once() {
     assert_eq!(first, tr!("ui.cam_several_differ").to_string());
     assert!(["em10", "em8", "dr5"].iter().all(|id| rest.iter().any(|r| r == id)), "{rest:?}");
 }
+
+/// With the shop's folder set and nothing known there or in the tool, the toolpaths keep the speeds
+/// and feeds they have: the app's own starting values are not put in their place. A tool with its own
+/// brings those, and the form says where they came from.
+#[test]
+fn a_tool_nothing_is_known_for_leaves_the_toolpaths_own_speeds() {
+    let (mut app, ops) = picked();
+    let mut bare = tool("em6", 6, "flat_end_mill", 6.0, 0.0);
+    bare["presets"] = json!([]);
+    run(&mut app, "cam.tools.add", json!({"tools": [bare]}));
+    let folder = std::env::temp_dir().join(format!("solidcraft-several-none-{}", std::process::id())).to_string_lossy().into_owned();
+    let speeds = |o: &Operation| (o.spindle_rpm, o.cutting_feed, o.plunge_feed);
+    let before = ops_of(&app, &ops);
+    let out = outcome(&app.session, &ops[..2], &typed(|t| t.tool = Some("em6".into())), &folder);
+    assert!(out.after.iter().all(|a| a.op.tool == "em6" && a.old_speeds && a.keeps.is_none()));
+    assert!(out.after.iter().all(|a| source(a, FeedField::SpindleRpm).is_none()));
+    app.run_as_one(&out.steps).unwrap();
+    let after = ops_of(&app, &ops[..2]);
+    assert_eq!(after.iter().map(speeds).collect::<Vec<_>>(), before[..2].iter().map(speeds).collect::<Vec<_>>());
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(ops_of(&app, &ops), before, "one undo");
+    let out = outcome(&app.session, &ops[..2], &typed(|t| t.tool = Some("em8".into())), &folder);
+    let own = ("cam_tool", format!("{}\nStart", tr!("ui.cam_shop_feeds_preset")));
+    for a in &out.after {
+        assert_eq!((a.op.spindle_rpm, a.old_speeds), (12000.0, false));
+        assert_eq!(source(a, FeedField::SpindleRpm).as_ref(), Some(&own));
+        assert_eq!(with_speeds(a, "T5".into()), tr!("ui.cam_several_tool_speeds", tool = "T5").to_string());
+    }
+}
+
+/// Every place a speed can come from has its words, those of the toolpath's own form.
+#[test]
+fn the_form_says_where_the_speeds_came_from() {
+    let (app, ops) = picked();
+    let mut after = read(&app.session.doc, &ops[0], None).unwrap();
+    assert_eq!(source(&after, FeedField::CuttingFeed), None, "typed");
+    for (from, icon, says) in [
+        (json!({"kind": "shop_row", "row": "Steel"}), "library", format!("{}\nSteel", tr!("ui.cam_shop_feeds_table"))),
+        (json!({"kind": "nearest_diameter", "row": "Steel", "row_diameter": 6.0}), "library", format!("{}\nSteel", tr!("ui.cam_shop_feeds_nearest"))),
+        (json!({"kind": "materials_file", "material": "1018"}), "library", format!("{}\n1018", tr!("ui.cam_shop_feeds_materials"))),
+        (json!({"kind": "built_in", "why": "no row"}), "cam_tool", tr!("ui.cam_shop_feeds_built_in").to_owned()),
+    ] {
+        after.op.feeds_filled = serde_json::from_value(json!([{"field": "cutting_feed", "from": from}])).unwrap();
+        assert_eq!(source(&after, FeedField::CuttingFeed), Some((icon, says)));
+        assert_eq!(source(&after, FeedField::SpindleRpm), None);
+    }
+    after.op.feeds_filled = serde_json::from_value(json!([{"field": "spindle_rpm", "from": {"kind": "shop_row", "row": "Steel"}}])).unwrap();
+    assert_eq!(with_speeds(&after, "T5".into()), tr!("ui.cam_several_shop_speeds", tool = "T5").to_string());
+    after.op.feeds_filled.clear();
+    assert_eq!(with_speeds(&after, "T5".into()), "T5", "typed");
+}

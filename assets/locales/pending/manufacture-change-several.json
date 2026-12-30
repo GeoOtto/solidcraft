@@ -5,9 +5,11 @@
     "ui.cam_several_menu": "Change tool, feeds, coolant",
     "ui.cam_several_not_run_with": "{kind} isn't run with {tool}. It keeps its tool, speeds and feeds.",
     "ui.cam_several_old_speeds": "{tool}, its old speeds",
+    "ui.cam_several_shop_speeds": "{tool}, shop speeds",
     "ui.cam_several_tip_speed": "Type the rpm to give every one the same, or the surface speed to work out each one's rpm from its own tool.",
     "ui.cam_several_tip_tool": "A new tool brings its own speeds and feeds. A toolpath it isn't used for keeps its own tool.",
-    "ui.cam_several_title": "Change {count} toolpaths"
+    "ui.cam_several_title": "Change {count} toolpaths",
+    "ui.cam_several_tool_speeds": "{tool}, the tool's speeds"
   },
   "ar": {
     "ui.cam_several_differ": "مختلف",
@@ -15,9 +17,11 @@
     "ui.cam_several_menu": "تغيير الأداة والتغذية والتبريد",
     "ui.cam_several_not_run_with": "لا يُستخدم {tool} مع {kind}. يحتفظ المسار بأداته وسرعاته وتغذيته.",
     "ui.cam_several_old_speeds": "{tool}، بسرعاته السابقة",
+    "ui.cam_several_shop_speeds": "{tool}، بسرعات الورشة",
     "ui.cam_several_tip_speed": "اكتب عدد الدورات ليصبح واحدًا للجميع، أو سرعة القطع ليُحسب عدد دورات كل مسار من أداته.",
     "ui.cam_several_tip_tool": "تأتي الأداة الجديدة بسرعاتها وتغذيتها. المسار الذي لا تُستخدم له يحتفظ بأداته.",
-    "ui.cam_several_title": "تغيير {count} من مسارات الأداة"
+    "ui.cam_several_title": "تغيير {count} من مسارات الأداة",
+    "ui.cam_several_tool_speeds": "{tool}، بسرعات الأداة"
   },
   "de": {
     "ui.cam_several_differ": "Verschieden",
@@ -25,9 +29,11 @@
     "ui.cam_several_menu": "Werkzeug, Vorschub, Kühlung ändern",
     "ui.cam_several_not_run_with": "{kind} läuft nicht mit {tool}. Werkzeug, Drehzahl und Vorschub bleiben.",
     "ui.cam_several_old_speeds": "{tool}, alte Drehzahl",
+    "ui.cam_several_shop_speeds": "{tool}, Werkstattwerte",
     "ui.cam_several_tip_speed": "Drehzahl eingeben gilt für alle gleich; bei der Schnittgeschwindigkeit wird jede Drehzahl aus dem eigenen Werkzeug berechnet.",
     "ui.cam_several_tip_tool": "Ein neues Werkzeug bringt seine Drehzahl und Vorschübe mit. Ein Werkzeugweg, zu dem es nicht passt, behält sein Werkzeug.",
-    "ui.cam_several_title": "{count} Werkzeugwege ändern"
+    "ui.cam_several_title": "{count} Werkzeugwege ändern",
+    "ui.cam_several_tool_speeds": "{tool}, Werkzeugwerte"
   },
   "he": {
     "ui.cam_several_differ": "שונה",
@@ -35,9 +41,11 @@
     "ui.cam_several_menu": "שינוי כלי, הזנה וקירור",
     "ui.cam_several_not_run_with": "{kind} לא רץ עם {tool}. הוא שומר על הכלי, המהירות וההזנה שלו.",
     "ui.cam_several_old_speeds": "{tool}, במהירויות הקודמות",
+    "ui.cam_several_shop_speeds": "{tool}, במהירויות הסדנה",
     "ui.cam_several_tip_speed": "הקלידו סל\"ד כדי לתת לכולם אותו ערך, או מהירות חיתוך כדי לחשב את הסל\"ד של כל אחד מהכלי שלו.",
     "ui.cam_several_tip_tool": "כלי חדש מביא את המהירויות וההזנות שלו. מסלול שהכלי לא מתאים לו שומר על הכלי שלו.",
-    "ui.cam_several_title": "שינוי {count} מסלולי כלי"
+    "ui.cam_several_title": "שינוי {count} מסלולי כלי",
+    "ui.cam_several_tool_speeds": "{tool}, במהירויות הכלי"
   },
   "ja": {
     "ui.cam_several_differ": "異なる",
@@ -45,9 +53,11 @@
     "ui.cam_several_menu": "工具・送り・クーラントを変更",
     "ui.cam_several_not_run_with": "{kind} に {tool} は使いません。工具、回転数、送りはそのままです。",
     "ui.cam_several_old_speeds": "{tool}、回転数と送りは元のまま",
+    "ui.cam_several_shop_speeds": "{tool}、工場の値",
     "ui.cam_several_tip_speed": "回転数を入力すると全部が同じ値になり、周速を入力すると各工具の径から回転数を計算します。",
     "ui.cam_several_tip_tool": "新しい工具はその回転数と送りを持ってきます。その工具を使わないツールパスは元の工具のままです。",
-    "ui.cam_several_title": "{count} 個のツールパスを変更"
+    "ui.cam_several_title": "{count} 個のツールパスを変更",
+    "ui.cam_several_tool_speeds": "{tool}、工具の値"
   },
   "ko": {
     "ui.cam_several_differ": "서로 다름",
@@ -55,9 +65,11 @@
     "ui.cam_several_menu": "공구, 이송, 절삭유 변경",
     "ui.cam_several_not_run_with": "{kind}에는 {tool}을(를) 쓰지 않습니다. 공구, 회전수, 이송이 그대로 유지됩니다.",
     "ui.cam_several_old_speeds": "{tool}, 기존 회전수와 이송",
+    "ui.cam_several_shop_speeds": "{tool}, 작업장 값",
     "ui.cam_several_tip_speed": "회전수를 입력하면 모두 같은 값이 되고, 절삭 속도를 입력하면 각 공구에서 회전수를 계산합니다.",
     "ui.cam_several_tip_tool": "새 공구는 자체 회전수와 이송을 가져옵니다. 맞지 않는 툴패스는 원래 공구를 유지합니다.",
-    "ui.cam_several_title": "툴패스 {count}개 변경"
+    "ui.cam_several_title": "툴패스 {count}개 변경",
+    "ui.cam_several_tool_speeds": "{tool}, 공구 값"
   },
   "vi": {
     "ui.cam_several_differ": "Khác nhau",
@@ -65,9 +77,11 @@
     "ui.cam_several_menu": "Đổi dao, lượng chạy dao, tưới nguội",
     "ui.cam_several_not_run_with": "{kind} không chạy với {tool}. Đường chạy dao này giữ dao, tốc độ và lượng chạy dao của nó.",
     "ui.cam_several_old_speeds": "{tool}, tốc độ cũ",
+    "ui.cam_several_shop_speeds": "{tool}, tốc độ của xưởng",
     "ui.cam_several_tip_speed": "Nhập số vòng quay để tất cả giống nhau, hoặc tốc độ cắt để tính số vòng quay của từng cái theo dao của nó.",
     "ui.cam_several_tip_tool": "Dao mới mang theo tốc độ và lượng chạy dao của nó. Đường chạy dao không dùng dao đó giữ dao của mình.",
-    "ui.cam_several_title": "Đổi {count} đường chạy dao"
+    "ui.cam_several_title": "Đổi {count} đường chạy dao",
+    "ui.cam_several_tool_speeds": "{tool}, tốc độ của dao"
   },
   "zh": {
     "ui.cam_several_differ": "不同",
@@ -75,8 +89,10 @@
     "ui.cam_several_menu": "更改刀具、进给、冷却",
     "ui.cam_several_not_run_with": "{kind} 不使用 {tool}。它保留自己的刀具、转速和进给。",
     "ui.cam_several_old_speeds": "{tool}，沿用原转速和进给",
+    "ui.cam_several_shop_speeds": "{tool}，车间参数",
     "ui.cam_several_tip_speed": "输入转速则全部相同；输入线速度则按各自的刀具算出转速。",
     "ui.cam_several_tip_tool": "新刀具带来自己的转速和进给。不适用该刀具的刀路保留原来的刀具。",
-    "ui.cam_several_title": "更改 {count} 条刀路"
+    "ui.cam_several_title": "更改 {count} 条刀路",
+    "ui.cam_several_tool_speeds": "{tool}，刀具参数"
   }
 }

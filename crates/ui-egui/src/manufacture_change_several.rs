@@ -12,7 +12,7 @@ use solidcraft_engine::Session;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::is_manual_nc;
-use solidcraft_engine::doc::manufacture::model::{Operation, Tool, ToolKind};
+use solidcraft_engine::doc::manufacture::model::{FeedField, FeedFrom, Operation, Tool, ToolKind};
 
 use crate::SolveApp;
 use crate::length_input;
@@ -164,6 +164,27 @@ fn renamed(copy: &mut Session, program: &mut Option<Value>, op: &Operation, tool
     Some(form.name)
 }
 
+/// Whether all three of the toolpath's speeds and feeds are the app's own starting values: the shop
+/// has no numbers for its tool and the tool none of its own. Not a tap's, whose feed goes by its pitch.
+fn nothing_known(copy: &Session, id: &str) -> bool {
+    let Some(now) = read(&copy.doc, id, None).filter(|now| now.tool.as_ref().is_some_and(|t| t.kind != ToolKind::Tap)) else { return false };
+    let built_in = |field: FeedField| now.op.feeds_filled.iter().any(|f| f.field == field && matches!(f.from, FeedFrom::BuiltIn { .. }));
+    [FeedField::SpindleRpm, FeedField::CuttingFeed, FeedField::PlungeFeed].into_iter().all(built_in)
+}
+
+/// Where the toolpath's `field` came from, as its own form says it: the picture of its mark, and the
+/// words. `None` for a number somebody typed.
+fn source(after: &After, field: FeedField) -> Option<(&'static str, String)> {
+    let (icon, from, more) = match &after.op.feeds_filled.iter().find(|f| f.field == field)?.from {
+        FeedFrom::ShopRow { row } => ("library", tr!("ui.cam_shop_feeds_table"), row.as_str()),
+        FeedFrom::NearestDiameter { row, .. } => ("library", tr!("ui.cam_shop_feeds_nearest"), row.as_str()),
+        FeedFrom::MaterialsFile { material } => ("library", tr!("ui.cam_shop_feeds_materials"), material.as_str()),
+        FeedFrom::ToolPreset { name } => ("cam_tool", tr!("ui.cam_shop_feeds_preset"), name.as_str()),
+        FeedFrom::BuiltIn { .. } => ("cam_tool", tr!("ui.cam_shop_feeds_built_in"), ""),
+    };
+    Some((icon, if more.trim().is_empty() { from.to_owned() } else { format!("{from}\n{more}") }))
+}
+
 fn outcome(session: &Session, ops: &[String], typed: &Typed, folder: &str) -> Outcome {
     let mut copy = session.scratch();
     let mut out = Outcome::default();
@@ -215,6 +236,13 @@ fn one(
                 p["fill"] = json!(["spindle_rpm", "cutting_feed", "plunge_feed"]);
             }
             keeps = step(copy, steps, p).err();
+            if keeps.is_none() && nothing_known(copy, id) {
+                // A guess for the new tool is no better than what the toolpath was given.
+                let own = json!({
+                    "operation": id, "spindle_rpm": was.op.spindle_rpm, "cutting_feed": was.op.cutting_feed, "plunge_feed": was.op.plunge_feed,
+                });
+                step(copy, steps, own)?;
+            }
         } else {
             let kind = was.strategy.map(StrategyChoice::label).unwrap_or_default();
             keeps = Some(tr!("ui.cam_several_not_run_with", kind = kind, tool = &tool_label(&copy.doc, &new)).to_string());
@@ -277,11 +305,12 @@ fn shared(mut values: impl Iterator<Item = String>) -> String {
 }
 
 /// A box: what was typed in it, else what the toolpaths share. Typing in it sets `typed`; emptied, it
-/// goes back to each one's own. Whether it was changed now.
-fn value_box(ui: &mut egui::Ui, label: &str, shares: String, typed: &mut Option<String>) -> bool {
+/// goes back to each one's own. `from` marks where its number came from. Whether it was changed now.
+fn value_box(ui: &mut egui::Ui, label: &str, shares: String, typed: &mut Option<String>, from: Option<&(&'static str, String)>) -> bool {
     let shown = typed.clone().unwrap_or(shares);
     let mut text = shown.clone();
-    ui_kit::marked_expr_row(ui, label, &mut text, tr!("ui.cam_several_differ"), None);
+    let mark = from.map(|(icon, tip)| ui_kit::RowMark { icon, tip, button: false });
+    ui_kit::marked_expr_row(ui, label, &mut text, tr!("ui.cam_several_differ"), mark);
     if text == shown {
         return false;
     }
@@ -348,6 +377,17 @@ fn speed_rows(ui: &mut egui::Ui, doc: &Document, f: &mut ChangeForm) {
         _ => None,
     };
     let feeds = !fed.is_empty();
+    // Beside a box, where its number came from, once that is the same for all of them.
+    let from = |of: &[&After], field: &dyn Fn(&After) -> FeedField| {
+        let mut all = of.iter().map(|a| source(a, field(a)));
+        let first = all.next().flatten()?;
+        all.all(|other| other.as_ref() == Some(&first)).then_some(first)
+    };
+    let drill_or = |a: &After, field: FeedField| if a.strategy == Some(StrategyChoice::Drill) { FeedField::PlungeFeed } else { field };
+    let rpm_from = from(&with, &|_| FeedField::SpindleRpm);
+    let feed_from = from(&fed, &|a| drill_or(a, FeedField::CuttingFeed));
+    let not_drills: Vec<&After> = with.iter().copied().filter(|a| a.strategy != Some(StrategyChoice::Drill)).collect();
+    let plunge_from = from(&not_drills, &|_| FeedField::PlungeFeed);
     let minute = if inch { tr!("ui.cam_op_unit_ipm") } else { tr!("ui.cam_op_unit_mm_min") };
     let around = if inch { tr!("ui.cam_op_unit_sfm") } else { tr!("ui.cam_op_unit_m_min") };
     let typed = &mut f.typed;
@@ -355,10 +395,10 @@ fn speed_rows(ui: &mut egui::Ui, doc: &Document, f: &mut ChangeForm) {
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam_several_tip_speed"), |ui| {
         ui_kit::boxes_row(ui, tr!("ui.cam_op_row_speed"), &[tr!("ui.cam_op_unit_rpm"), around], |ui, i| {
             if i == 0 {
-                if value_box(ui, tr!("ui.cam_op_spindle"), rpm.clone(), &mut typed.rpm) {
+                if value_box(ui, tr!("ui.cam_op_spindle"), rpm.clone(), &mut typed.rpm, rpm_from.as_ref()) {
                     typed.surface = None;
                 }
-            } else if value_box(ui, around, surface.clone(), &mut typed.surface) {
+            } else if value_box(ui, around, surface.clone(), &mut typed.surface, None) {
                 typed.rpm = None;
             }
         });
@@ -367,17 +407,17 @@ fn speed_rows(ui: &mut egui::Ui, doc: &Document, f: &mut ChangeForm) {
         let units: Vec<&str> = std::iter::once(minute).chain(chip_unit).collect();
         ui_kit::boxes_row(ui, tr!("ui.cam_op_row_feed"), &units, |ui, i| {
             if i == 0 {
-                if value_box(ui, tr!("ui.cam_op_row_feed"), feed.clone(), &mut typed.feed) {
+                if value_box(ui, tr!("ui.cam_op_row_feed"), feed.clone(), &mut typed.feed, feed_from.as_ref()) {
                     typed.chip = None;
                 }
-            } else if value_box(ui, chip_unit.unwrap_or_default(), chip.clone(), &mut typed.chip) {
+            } else if value_box(ui, chip_unit.unwrap_or_default(), chip.clone(), &mut typed.chip, None) {
                 typed.feed = None;
             }
         });
     }
     if plunges {
         ui_kit::boxes_row(ui, tr!("ui.cam_op_row_plunge"), &[minute], |ui, _| {
-            value_box(ui, tr!("ui.cam_op_row_plunge"), plunge.clone(), &mut typed.plunge);
+            value_box(ui, tr!("ui.cam_op_row_plunge"), plunge.clone(), &mut typed.plunge, plunge_from.as_ref());
         });
     }
 }
@@ -398,6 +438,21 @@ fn coolant_row(ui: &mut egui::Ui, f: &mut ChangeForm) {
     }
 }
 
+/// `tools`, the change of a toolpath's tool, with whose speeds and feeds it then has: its own old ones,
+/// the shop's or the new tool's. Nothing more where they were typed.
+fn with_speeds(a: &After, tools: String) -> String {
+    if a.old_speeds {
+        return tr!("ui.cam_several_old_speeds", tool = &tools).to_string();
+    }
+    match a.op.feeds_filled.iter().find(|f| f.field == FeedField::SpindleRpm).map(|f| &f.from) {
+        Some(FeedFrom::ShopRow { .. } | FeedFrom::NearestDiameter { .. } | FeedFrom::MaterialsFile { .. }) => {
+            tr!("ui.cam_several_shop_speeds", tool = &tools).to_string()
+        }
+        Some(FeedFrom::ToolPreset { .. }) => tr!("ui.cam_several_tool_speeds", tool = &tools).to_string(),
+        Some(FeedFrom::BuiltIn { .. }) | None => tools,
+    }
+}
+
 /// The picked toolpaths, each with the tool it ends up with.
 fn list(ui: &mut egui::Ui, doc: &Document, f: &ChangeForm) {
     use egui::{FontId, Rect, Sense, pos2, vec2};
@@ -413,7 +468,7 @@ fn list(ui: &mut egui::Ui, doc: &Document, f: &ChangeForm) {
             (Some(_), ..) => (tr!("ui.cam_several_keeps", tool = &number).to_string(), t.error),
             (None, Some(was), Some(now)) if was != now.number => {
                 let tools = format!("T{was} \u{2192} {number}");
-                (if a.old_speeds { tr!("ui.cam_several_old_speeds", tool = &tools).to_string() } else { tools }, t.form_ink)
+                (with_speeds(a, tools), t.form_ink)
             }
             _ => (number, t.form_dim),
         };
@@ -423,6 +478,10 @@ fn list(ui: &mut egui::Ui, doc: &Document, f: &ChangeForm) {
         let name = crate::manufacture_rows::words(ui, &a.op.name, FontId::proportional(t.font_label), t.form_ink, start - left - t.space_8);
         ui.painter().galley(pos2(left, rect.center().y - name.size().y / 2.0), name, t.form_ink);
         ui.painter().galley(pos2(start, rect.center().y - end.size().y / 2.0), end, ink);
+        // What each toolpath has, where the boxes can't say it for all of them.
+        if let Some((_, tip)) = source(a, FeedField::SpindleRpm) {
+            crate::manufacture_tools::list::tip(row.clone(), &tip);
+        }
         row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{} {said}", a.op.name)));
     }
     for a in &f.outcome.after {
