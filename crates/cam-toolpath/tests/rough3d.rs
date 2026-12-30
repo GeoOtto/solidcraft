@@ -124,6 +124,8 @@ fn settings() -> Rough3d {
 fn levels_step_down_from_the_top_and_end_on_the_bottom() {
     assert_eq!(levels(16.0, 4.0, 4.0).unwrap(), vec![12.0, 8.0, 4.0]);
     assert_eq!(levels(10.0, 3.0, 4.0).unwrap(), vec![6.0, 3.0]);
+    // 1.0 in down to .7 in by .1: three levels, though the millimeters come out a hair over them.
+    assert_eq!(levels(25.4, 0.7 * 25.4, 0.1 * 25.4).unwrap().len(), 3);
     for (t, b, s) in [(1.0, 2.0, 1.0), (2.0, 1.0, 0.0), (f64::NAN, 1.0, 1.0), (1e12, 0.0, 1e-6)] {
         assert!(levels(t, b, s).is_err(), "{t} {b} {s} should be refused");
     }
@@ -3811,4 +3813,95 @@ fn a_pocket_floor_left_under_the_last_level_with_room_is_said() {
         // A bottom height over the floor asks for no more.
         assert_eq!(said(None, 10.0, area), None);
     }
+}
+
+/// A loop drawn inside another is a place to stay out of, whichever way round either runs; one inside that
+/// is an area again, and one beside them stands alone.
+#[test]
+fn a_loop_inside_another_is_kept_out_of() {
+    let sq = |c: f64, h: f64| vec![[c - h, -h], [c + h, -h], [c + h, h], [c - h, h]];
+    for turned in 0..16 {
+        let mut loops = [sq(0.0, 5.0), sq(0.0, 30.0), sq(50.0, 8.0), sq(0.0, 10.0)];
+        for (k, l) in loops.iter_mut().enumerate() {
+            if turned >> k & 1 == 1 {
+                l.reverse();
+            }
+        }
+        let got = solidcraft_cam_toolpath::remaining::nested_loops(&loops);
+        let mut holes: Vec<usize> = got.iter().map(|r| r.holes.len()).collect();
+        holes.sort_unstable();
+        assert_eq!(holes, [0, 0, 1], "{turned}");
+        let area = |l: &Loop2| 0.5 * l.segs.iter().map(|s| s.start().x * s.end().y - s.end().x * s.start().y).sum::<f64>();
+        let all: f64 = got.iter().flat_map(Region2::loops).map(area).sum();
+        assert!((all - (3600.0 - 400.0 + 100.0 + 256.0)).abs() < 1e-9, "{turned}: {all}");
+    }
+}
+
+/// Round bar stock, its outline one arc.
+struct Bar {
+    radius: f64,
+    top: f64,
+}
+
+impl Remaining for Bar {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        let round = Seg2::Arc { center: Vec2::new(0.0, 0.0), radius: self.radius, start: 0.0, sweep: std::f64::consts::TAU };
+        Ok(if low < self.top { vec![Region2 { outer: Loop2 { segs: vec![round] }, holes: Vec::new() }] } else { Vec::new() })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.top)
+    }
+}
+
+/// A boss with a bore in it, turned out of bar stock with less round it than the load: one lap a level. The
+/// bore was cut too, though the boundary's inner loop keeps the tool out of it, the lap went in little
+/// circles, and then half way round again for a hundredth of a mm or so of wall.
+#[test]
+fn a_boss_in_a_little_more_bar_takes_one_lap_a_level() {
+    use std::f64::consts::TAU;
+    let (boss, bar, n) = (142.0, Bar { radius: 161.3, top: 20.0 }, 120_u32);
+    let at = |r: f64, k: u32, z: f64| {
+        let (y, x) = (TAU * f64::from(k % n) / f64::from(n)).det_sin_cos();
+        [r * x, r * y, z]
+    };
+    let mut facets: Vec<([[f64; 3]; 3], usize)> = Vec::new();
+    for k in 0..n {
+        let mut four = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| facets.extend([([a, b, c], 0), ([a, c, d], 0)]);
+        four(at(boss, k, 0.0), at(boss, k + 1, 0.0), at(boss, k + 1, 20.0), at(boss, k, 20.0));
+        four(at(100.0, k, 20.0), at(boss, k, 20.0), at(boss, k + 1, 20.0), at(100.0, k + 1, 20.0));
+        four(at(100.0, k + 1, 0.0), at(100.0, k, 0.0), at(100.0, k, 20.0), at(100.0, k + 1, 20.0));
+        four(at(1.0, k, 0.0), at(230.0, k, 0.0), at(230.0, k + 1, 0.0), at(1.0, k + 1, 0.0));
+    }
+    let part = solidcraft_cam_surface::facets::Facets::new(facets, 0.01).unwrap();
+    let tool = flat_tool(50.8);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let round = |r: f64| (0..180).map(|k| (TAU * f64::from(k) / 180.0).det_sin_cos()).map(|(y, x)| [r * x, r * y]).collect::<Vec<_>>();
+    let ring = solidcraft_cam_toolpath::remaining::nested_loops(&[round(248.0), round(boss + 24.1)]);
+    let s = Rough3d {
+        top: 20.0,
+        bottom: 18.75,
+        stepdown: 1.25,
+        ae: 38.1,
+        style: FrontStyle::Sharp,
+        retract_height: 30.0,
+        clearance_height: 35.0,
+        ..settings()
+    };
+    let outside = Outside { stock: &bar, standing: None, past_boundary: false };
+    let got = rough_outside(&K, &part, &stack, cutter, &ring, &s, &feeds(), Some(&bar), None, Stop::NEVER, None, Some(outside)).unwrap();
+    let (mut went, mut last) = (0.0, None::<[f64; 3]>);
+    for m in &got.moves {
+        if let Some(a) = last
+            && m.kind != MoveKind::Rapid
+            && !m.kind.is_marker()
+            && m.to[2] < 18.8
+        {
+            assert!(m.to[0].det_hypot(m.to[1]) > boss + 24.0, "it goes into the bore at {:?}", m.to);
+            went += (m.to[0] - a[0]).det_hypot(m.to[1] - a[1]);
+        }
+        last = Some(m.to);
+    }
+    let lap = TAU * (boss + 25.4);
+    assert!(went > lap && went < 1.1 * lap, "{went:.0} mm, one lap is {lap:.0}");
+    verify(&part, &stack, None, &got.moves, None, 0.1, Stop::NEVER).unwrap();
 }

@@ -10110,6 +10110,8 @@ fn an_adaptive_goes_round_a_wall_its_passes_ran_along_no_second_time() {
 
 /// A point of the way round `picked`'s walls, for the middle of a tool of radius `r`, that no cut
 /// runs along, looked for every .5 mm: on the picked side of the walls, or outside when `outside`.
+/// One between two cuts so close together that no more than .0025 mm (.0001 in) stands at the wall
+/// there is no miss.
 fn wall_missed(cuts: &[Seg2], picked: &Region2, outside: bool, r: f64) -> Option<Vec2> {
     let edge: Vec<Seg2> = picked.loops().flat_map(|l| l.segs.iter().copied()).collect();
     let mut looked = 0;
@@ -10132,7 +10134,8 @@ fn wall_missed(cuts: &[Seg2], picked: &Region2, outside: bool, r: f64) -> Option
                     continue;
                 }
                 looked += 1;
-                if cuts.iter().all(|q| q.distance_to(c) >= 1e-6) {
+                let stands = || cuts.iter().map(|q| q.distance_to(p)).fold(f64::INFINITY, f64::min) - r;
+                if cuts.iter().all(|q| q.distance_to(c) >= 1e-6) && stands() > 0.0025 {
                     return Some(c);
                 }
             }
