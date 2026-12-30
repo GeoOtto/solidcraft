@@ -1532,16 +1532,27 @@ fn made<K: Regions>(
                     };
                     let mut met = Vec::new();
                     let kept = holes_cut_among(kernel, &deep, way, &keep, (&parts, IntoParts::Cut), &mut met, stop)?;
-                    // A tool too big for its hole is why it meets the part beside it: that alone is said.
-                    let left_out = |at: [f64; 3]| {
-                        let here = |h: &drill::Hole| h.at.x == at[0] && h.at.y == at[1];
-                        deep.iter().any(|h| here(h) && wide(h).is_some()) && !kept.iter().any(here)
+                    // A tool too big for its hole is why it meets the part beside it: that alone is said,
+                    // but where a tool of the hole's own size would meet the part too.
+                    let in_the_part = |f: &Finding| match &f.kind {
+                        FindingKind::FixtureBlocked { fixture, .. } => parts.contains(&fixture.as_str()),
+                        kind => matches!(kind, FindingKind::DrillsIntoPart { .. }),
                     };
-                    met.retain(|f| match &f.kind {
-                        FindingKind::FixtureBlocked { fixture, .. } if parts.contains(&fixture.as_str()) => !left_out(f.at),
-                        FindingKind::DrillsIntoPart { .. } => !deep.iter().any(|h| h.at.x == f.at[0] && h.at.y == f.at[1] && wide(h).is_some()),
-                        _ => true,
-                    });
+                    let mut said = Vec::with_capacity(met.len());
+                    for f in met {
+                        let too_wide = deep.iter().find(|h| h.at.x == f.at[0] && h.at.y == f.at[1] && wide(h).is_some());
+                        if let (true, Some(h), Some(across)) = (in_the_part(&f), too_wide, too_wide.and_then(|h| h.diameter)) {
+                            let fits = Tool { diameter: across, shaft_diameter: tool.shaft_diameter.min(across), holder: None, ..tool.clone() };
+                            let keep = fixtures::KeepOut::for_holes(fx, &fits, clearance);
+                            let mut own_size = Vec::new();
+                            holes_cut_among(kernel, std::slice::from_ref(h), way, &keep, (&parts, IntoParts::Cut), &mut own_size, stop)?;
+                            if !own_size.iter().any(in_the_part) {
+                                continue;
+                            }
+                        }
+                        said.push(f);
+                    }
+                    let met = said;
                     findings.extend(met);
                     findings.extend(deep.iter().filter_map(|h| {
                         let kind = wide(h)?;

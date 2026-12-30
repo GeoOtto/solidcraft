@@ -9821,6 +9821,23 @@ fn a_tool_far_too_big_for_its_hole_is_said_and_not_the_part_it_meets() {
         assert_eq!((cycles(&fits), fits.findings.as_slice()), (2, &[][..]), "{d}");
     }
     assert_eq!(wide(&run(of(ToolKind::Drill, 20.0), plain, None)), vec![(true, true); 2]);
+    // A body under the hole is met by a tool of the hole's own size too: both are said.
+    let under =
+        Geometry { holes: vec![at(20.0)], other_parts: vec![other_part("Base", [0.0, 0.0, -20.0], [100.0, 50.0, -7.0])], ..Default::default() };
+    let drill = Strategy::Drill {
+        holes: vec![],
+        cycle: plain,
+        chamfer: None,
+        tip_through: false,
+        break_through: 0.0,
+        to_stock_bottom: false,
+        bottom_face: None,
+        feed_height: None,
+    };
+    let deep = generate(&K, &setup(), &op(drill), &of(ToolKind::FlatEndMill, 8.03), &under).unwrap();
+    let into =
+        deep.findings.iter().any(|f| matches!(&f.kind, FindingKind::DrillsIntoPart { body, depth } if body == "Base" && (depth - 3.0).abs() < 0.1));
+    assert_eq!((cycles(&deep), wide(&deep), into), (1, vec![(false, true)], true), "{:?}", deep.findings);
     // What belongs in a smaller hole: a tap, a spot drill, a chamfer.
     assert!(wide(&run(of(ToolKind::Tap, 10.0), DrillCycle::Tap { rigid: true }, None)).is_empty());
     assert!(wide(&run(of(ToolKind::SpotDrill, 12.0), plain, None)).is_empty());
