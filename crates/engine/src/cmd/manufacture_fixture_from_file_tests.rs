@@ -4,11 +4,11 @@
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{
-    DatumKind, FixtureConfig, FixtureDatum, FixtureDef, FixtureLibrary, Frame, JawSet, Opening, Setup, SetupFinding, ZeroPick,
+    DatumKind, FixtureConfig, FixtureDatum, FixtureDef, FixtureLibrary, Frame, JawSet, ModelRef, Opening, Setup, SetupFinding, ZeroPick,
 };
 
 use super::super::manufacture_fixture_solids::tests::{plain, vise, vise_with_housing, write_vise};
-use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, workholding_key};
+use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, sha256_hex, workholding_key};
 use super::super::manufacture_stock_joint;
 use super::*;
 
@@ -797,7 +797,23 @@ fn a_vise_in_the_design_is_checked_drawn_and_current_with_the_shops_folder_away(
 #[test]
 fn a_job_opened_with_the_shops_folder_away_has_its_saved_toolpaths() {
     use crate::cmd::manufacture_saved_toolpaths::saved;
-    let (dir, mut s, def) = job();
+    let (dir, mut s, mut def) = job();
+    // The vise has other jaws too, in a file of their own, and they aren't on it: the design doesn't
+    // hold that file, and nothing is read from it.
+    let step = std::fs::read_to_string(dir.path().join("vise.step")).unwrap() + "\n";
+    std::fs::write(dir.path().join("others.step"), &step).unwrap();
+    let others = ModelRef { path: "others.step".into(), sha256: sha256_hex(step.as_bytes()) };
+    def.jaw_sets.push(JawSet {
+        name: "Others".into(),
+        fixed_bodies: vec!["Fixed".into()],
+        moving_bodies: vec!["Moving".into()],
+        seat: None,
+        grips: Default::default(),
+        model: Some(others),
+        frame: None,
+        replaces: vec!["Fixed".into(), "Moving".into()],
+        grip_inset: None,
+    });
     let setup = create(&mut s, &[held("v", &def, plain())]);
     let library = FixtureLibrary { name: "Shop".into(), fixtures: vec![def.clone()], default_fixture: None };
     std::fs::write(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::write(&library).unwrap()).unwrap();

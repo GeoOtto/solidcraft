@@ -27,7 +27,7 @@ use solidcraft_cam_toolpath::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use solidcraft_cam_toolpath::resolve::{frame_plane, section_regions};
 use solidcraft_cam_toolpath::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_doc::manufacture::model::{
-    Finding, FindingKind, FixtureAvoid, FixtureUse, Move, MoveKind, Operation, PartRole, STOCK_STANDS_IN, Setup, SetupFinding,
+    Finding, FindingKind, FixtureAvoid, FixtureUse, ModelRef, Move, MoveKind, Operation, PartRole, STOCK_STANDS_IN, Setup, SetupFinding,
 };
 use solidcraft_kernel::{Body, Solidcore};
 use solidcraft_kernel_api::BoolOp;
@@ -662,6 +662,23 @@ fn files_now(setup: &Setup, folder: Option<&Path>) -> Option<Stamps> {
     folder.filter(|_| !setup.workholding.is_empty()).map(|f| Stamps::read(f, models))
 }
 
+/// The model files the fixtures of `setup` are read from: each one's own, and that of a jaw set that
+/// is on (one can have a file of its own; Verify Vera, 2026-12-23). Which set is on is the
+/// placement's to say; when it can't, every set the fixture has counts.
+pub(crate) fn models_used(setup: &Setup, stock_box: Option<StockBox>) -> Vec<&ModelRef> {
+    let own_file = |u: &FixtureUse| u.def.jaw_sets.iter().any(|j| j.model.is_some());
+    let placed = setup.workholding.iter().any(own_file).then(|| solidcraft_cam_fixture::place_setup(setup, stock_box).ok()).flatten();
+    let mut used = Vec::new();
+    for u in &setup.workholding {
+        used.push(&u.def.model);
+        used.extend(u.def.jaw_sets.iter().filter_map(|j| j.model.as_ref()).filter(|m| {
+            let on = |p: &solidcraft_cam_fixture::Placement| p.bodies.iter().any(|b| b.fixture == u.use_id() && b.model.as_ref() == Some(*m));
+            placed.as_ref().is_none_or(on)
+        }));
+    }
+    used
+}
+
 /// [`fixture_keepout_key`] with the folder's files as already read.
 pub(crate) fn fixture_keepout_key_from(
     setup: &Setup,
@@ -688,19 +705,8 @@ pub(crate) fn fixture_keepout_key_from(
             let says = stamps.fixtures.as_deref().and_then(|library| library_says(library, &setup.workholding, u));
             text.extend(format!("{says:?}").as_bytes());
         }
-        // A fitted jaw set can have a file of its own (Verify Vera, 2026-12-23). Which set is fitted
-        // is the placement's to say; when it can't, every set the fixture has counts.
-        let own_file = |u: &FixtureUse| u.def.jaw_sets.iter().any(|j| j.model.is_some());
-        let placed = setup.workholding.iter().any(own_file).then(|| solidcraft_cam_fixture::place_setup(setup, stock_box).ok());
-        let placed = placed.flatten();
-        for u in &setup.workholding {
-            text.extend(stamps.model(&u.def.model.path).as_bytes());
-            for m in u.def.jaw_sets.iter().filter_map(|j| j.model.as_ref()) {
-                let fitted = |p: &solidcraft_cam_fixture::Placement| p.bodies.iter().any(|b| b.fixture == u.use_id() && b.model.as_ref() == Some(m));
-                if placed.as_ref().is_none_or(fitted) {
-                    text.extend(stamps.model(&m.path).as_bytes());
-                }
-            }
+        for m in models_used(setup, stock_box) {
+            text.extend(stamps.model(&m.path).as_bytes());
         }
     }
     sha256_hex(&text)
