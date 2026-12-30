@@ -289,6 +289,7 @@ mod manufacture_tool_figure;
 mod manufacture_tool_offsets;
 mod manufacture_tool_picker;
 mod manufacture_tool_shelf;
+mod manufacture_tool_shown;
 mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;

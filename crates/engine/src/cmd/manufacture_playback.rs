@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 pub use solidcraft_cam_sim::machine::{MachineAt, PlacedBody};
 use solidcraft_cam_sim::machine::{machine_at, nominal_offset, tool_lengths};
 use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
-use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
-use solidcraft_doc::manufacture::model::{BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, TableTop, Toolpath, Vec3};
+use solidcraft_cam_sim::{Cutter, Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
+use solidcraft_doc::manufacture::model::{BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, TableTop, Tool, Toolpath, Vec3};
 use solidcraft_math::Rigid3;
 
 use super::manufacture_play_program::{PlayedText, ProgramLine, ProgramRuns};
@@ -70,6 +70,45 @@ pub struct ToolOutline {
     pub flutes: Vec<[f64; 2]>,
     pub shank: Vec<[f64; 2]>,
     pub holder: Vec<[f64; 2]>,
+}
+
+fn outline(cutter: &Cutter) -> ToolOutline {
+    let mut out = ToolOutline::default();
+    for (part, piece) in cutter.pieces() {
+        let into = match part {
+            ToolPart::Flutes => &mut out.flutes,
+            ToolPart::Shank => &mut out.shank,
+            ToolPart::Holder => &mut out.holder,
+            // No part of the tool: the machine around it is drawn by itself.
+            ToolPart::Spindle => continue,
+        };
+        let (h0, h1) = piece.h_range();
+        let steps = if matches!(piece, Piece::Sphere { .. }) { BALL_STEPS } else { 1 };
+        for k in 0..=steps {
+            let h = h0 + (h1 - h0) * k as f64 / steps as f64;
+            let p = [h, piece.radius_at(h)];
+            if into.last() != Some(&p) {
+                into.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// The shape of a tool to draw, on its own; `None` for one no shape can be made of (sizes missing).
+#[must_use]
+pub fn tool_outline(tool: &Tool) -> Option<ToolOutline> {
+    Cutter::from_tool(tool).ok().map(|c| outline(&c))
+}
+
+/// Where a tool can be shown over `setup`'s work while it has no toolpath: its tip `gap` mm over the
+/// middle of the stock, and its axis, in design coordinates. `None` when the stock has no size yet.
+#[must_use]
+pub fn over_the_work(s: &Session, setup: &str, gap: f64) -> Option<(Vec3, Vec3)> {
+    let setup = s.doc.manufacture.setup(setup)?;
+    let (min, max) = super::manufacture::stock_box("cam.simulate", s, &setup.wcs, &setup.stock, 0).ok()?;
+    let at = super::manufacture::from_wcs(&setup.wcs, [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, max[2] + gap]);
+    at.iter().all(|v| v.is_finite()).then_some((at, setup.wcs.z_axis))
 }
 
 /// Moves of one kind just behind the tool ([`Player::tail`]), in design coordinates.
@@ -541,26 +580,7 @@ impl Player {
     pub fn tool(&self, t: f64) -> Option<ToolOutline> {
         let playback = self.playback();
         let cutter = playback.tool_at(t)?;
-        let mut out = ToolOutline::default();
-        for (part, piece) in cutter.pieces() {
-            let into = match part {
-                ToolPart::Flutes => &mut out.flutes,
-                ToolPart::Shank => &mut out.shank,
-                ToolPart::Holder => &mut out.holder,
-                // No part of the tool: the machine around it is drawn by itself.
-                ToolPart::Spindle => continue,
-            };
-            let (h0, h1) = piece.h_range();
-            let steps = if matches!(piece, Piece::Sphere { .. }) { BALL_STEPS } else { 1 };
-            for k in 0..=steps {
-                let h = h0 + (h1 - h0) * k as f64 / steps as f64;
-                let p = [h, piece.radius_at(h)];
-                if into.last() != Some(&p) {
-                    into.push(p);
-                }
-            }
-        }
-        Some(out)
+        Some(outline(cutter))
     }
 
     /// The setup's machine around the part at `t` (design coordinates), placed the way the

@@ -165,6 +165,20 @@ fn draft_shown(app: &SolveApp) -> Option<(ShownToolpath, bool)> {
     w.live.shown().map(|(t, current)| (t.clone(), current))
 }
 
+/// Where the tool starts and its axis (tip to shank) in the toolpath of `operation`: the open
+/// form's as made while it is typed, else the one drawn or kept for the operation.
+pub(crate) fn start_of(
+    app: &SolveApp,
+    ctx: &egui::Context,
+    operation: Option<&str>,
+) -> Option<(solidcraft_kernel::api::Vec3, solidcraft_kernel::api::Vec3)> {
+    if let Some((live, _)) = draft_shown(app) {
+        return live.axis;
+    }
+    let operation = operation?;
+    drawn_toolpaths(app, ctx).iter().find(|tp| tp.operation == operation)?.axis
+}
+
 /// Whether the open design's toolpaths are drawn coloured by feed: the Manufacture window's tick
 /// box, on that design's window (off when the window is closed or on another design).
 pub(crate) fn feed_colours(app: &SolveApp) -> bool {

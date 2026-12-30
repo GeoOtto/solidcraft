@@ -158,13 +158,24 @@ impl PlayScenes {
     }
 }
 
+/// The colours of a tool's flutes, shank and holder.
+pub(crate) fn tool_colours() -> [Color32; 3] {
+    let t = Tokens::get();
+    [t.warning, t.text, t.border]
+}
+
+/// A tool into a scene, in its flutes', shank's and holder's `colours`.
+pub(crate) fn tool_into(sc: &mut GpuScene, tool: &Tool, [flutes, shank, holder]: [Color32; 3]) {
+    for (profile, colour) in [(&tool.outline.flutes, flutes), (&tool.outline.shank, shank), (&tool.outline.holder, holder)] {
+        turned(sc, tool, profile, colour);
+    }
+}
+
 fn tool_scene(of: &ToolOf) -> GpuScene {
     let mut sc = GpuScene { behind: of.behind, ..Default::default() };
     let [flutes, shank, holder, machine] = of.colours;
     if let Some(tool) = &of.tool {
-        for (profile, colour) in [(&tool.outline.flutes, flutes), (&tool.outline.shank, shank), (&tool.outline.holder, holder)] {
-            turned(&mut sc, tool, profile, colour);
-        }
+        tool_into(&mut sc, tool, [flutes, shank, holder]);
     }
     for line in &of.tail {
         let colour = sc.color(c4(line.colour));

@@ -27,6 +27,16 @@ pub enum Pick {
     Operation(String),
 }
 
+impl ManufactureWindow {
+    /// The open toolpath form.
+    pub(crate) fn operation_form(&self) -> Option<&crate::manufacture_operation_form::OperationForm> {
+        match &self.form {
+            Some(Form::Operation(f)) => Some(f),
+            _ => None,
+        }
+    }
+}
+
 /// The setup form's fields, as typed.
 #[derive(Clone, Debug, Default)]
 pub struct SetupForm {

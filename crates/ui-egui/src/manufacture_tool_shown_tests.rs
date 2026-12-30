@@ -1,0 +1,40 @@
+use serde_json::json;
+
+use super::{add_to_scene, placed, scene_key};
+use crate::manufacture_window::Pick;
+use crate::manufacture_window::tests::two_faces;
+
+/// George, 2026-12-29: a picked toolpath's tool stands in the view where the toolpath starts, and
+/// goes away with its eye, with the pick and in Simulate.
+#[test]
+fn a_picked_toolpaths_tool_is_shown_where_the_toolpath_starts() {
+    let mut h = two_faces();
+    let op = h.app.session.doc.manufacture.setups[0].operations[0].clone();
+    h.app.run("cam.operation.generate", json!({"operation": op.id})).unwrap();
+    h.app.manufacture.as_mut().unwrap().pick = None;
+    h.frames(2);
+    assert!(placed(&h.app, &h.ctx).is_none(), "nothing picked, no tool");
+    h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Operation(op.id.clone()));
+    h.frames(3);
+    let start = crate::manufacture_toolpath_view::start_of(&h.app, &h.ctx, Some(&op.id)).expect("a generated toolpath");
+    let tool = placed(&h.app, &h.ctx).expect("its tool");
+    assert_eq!((tool.tip, tool.axis), start);
+    assert!(!tool.outline.flutes.is_empty() && scene_key(&h.app) != 0);
+    let mut sc = crate::gpu::GpuScene::default();
+    add_to_scene(&h.app, &mut sc);
+    assert!(!sc.tris.is_empty(), "a solid tool, at its own depth");
+    crate::manufacture_toolpath_view::set_ops_shown(&h.ctx, &[&op.id], false);
+    h.frames(2);
+    assert!(placed(&h.app, &h.ctx).is_none() && scene_key(&h.app) == 0, "its eye is off");
+}
+
+/// Where the tool of a toolpath not made yet stands: over the middle of the stock, upright.
+#[test]
+fn a_tool_with_no_toolpath_stands_over_the_stock() {
+    let h = two_faces();
+    let setup = h.app.session.doc.manufacture.setups[0].clone();
+    let (tip, axis) = solidcraft_engine::cmd::manufacture_playback::over_the_work(&h.app.session, &setup.id, 5.0).unwrap();
+    let (lower, _) = solidcraft_engine::cmd::manufacture_playback::over_the_work(&h.app.session, &setup.id, 0.0).unwrap();
+    let risen: f64 = (0..3).map(|i| (tip[i] - lower[i]) * axis[i]).sum();
+    assert!((risen - 5.0).abs() < 1e-9);
+}

@@ -1500,6 +1500,7 @@ fn base_scene_key_with_names(
     crate::manufacture_stock_view::scene_key(app).hash(&mut h);
     crate::manufacture_rev_compare::scene_key(app).hash(&mut h);
     crate::manufacture_toolpath_view::scene_key(app).hash(&mut h);
+    crate::manufacture_tool_shown::scene_key(app).hash(&mut h);
     // A reset palette arena (another design) invalidates every cached block's indices.
     app.viewport.palette.lock().map_or(0, |a| a.generation()).hash(&mut h);
     // Continuity seams are model-scene lines but are not part of the document or world state.
@@ -4055,6 +4056,8 @@ fn build_scene_published(app: &SolveApp) -> (GpuScene, PublishedBlocks) {
         crate::manufacture_stock_view::add_to_scene(app, &mut sc);
         // The shown toolpaths' moves, kept on the card while the camera moves (2026-12-17).
         crate::manufacture_toolpath_view::add_to_scene(app, &mut sc);
+        // The picked toolpath's tool (George, 2026-12-29).
+        crate::manufacture_tool_shown::add_to_scene(app, &mut sc);
     }
     let mut block_of = std::collections::HashMap::with_capacity(sc.blocks.len() * 8);
     for (i, block) in draws.iter().enumerate() {
@@ -12378,6 +12381,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::frame_watch::step(app, "display refinement");
     crate::manufacture_stock_view::prepare(app, ui.ctx());
     crate::manufacture_toolpath_view::prepare(app, ui.ctx());
+    crate::manufacture_tool_shown::prepare(app, ui.ctx());
     let key = scene_key(app);
     let t0 = crate::now_ms();
     // Drawn on the GPU; without one (the headless harness, tests) the model is not drawn.
