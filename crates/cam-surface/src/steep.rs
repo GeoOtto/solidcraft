@@ -265,7 +265,9 @@ pub fn steep_shallow(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>]
     let mut out = Planned::default();
     let mut at: Option<[f64; 3]> = None;
     let from = out.moves.len();
-    steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    let apart = steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    let first = out.moves.iter().skip(from).find(|m| m.kind != MoveKind::Rapid);
+    out.stepped = apart.zip(first.map(|m| m.to));
     named(&mut out, from, "Steep contours");
     shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
     if let Some(end) = at
@@ -647,12 +649,12 @@ fn steep_passes(
     out: &mut Planned,
     at: &mut Option<[f64; 3]>,
     stop: Stop,
-) -> Result<(), SurfaceError> {
-    let Some((zlo, zhi)) = sp.steep_z else { return Ok(()) };
+) -> Result<Option<f64>, SurfaceError> {
+    let Some((zlo, zhi)) = sp.steep_z else { return Ok(None) };
     let zhi = zhi.min(s.top);
     let zlo = zlo.max(s.floor);
     if !(zhi > zlo) {
-        return Ok(());
+        return Ok(None);
     }
     // Heights a stepdown apart at most, from one below the top (the top itself only touches an
     // edge) down to the bottom of the steep part.
@@ -899,7 +901,7 @@ fn steep_passes(
         groups.push(left);
     }
     keep_all(part, stack, region, s, link_z, groups, &[2.0 * room, 4.0 * resolve], true, out, at, stop)?;
-    Ok(())
+    Ok(Some(dz))
 }
 
 /// The findings with every "holder or shank kept the tool up" folded into one, at the worst
