@@ -1,5 +1,3 @@
-use solidcraft_doc::manufacture::model::{Move, MoveKind, MoveRole};
-
 use super::{SectionOf, matched, section_operations};
 
 /// What each section is of, as one word: an operation's id, `?` for one of several, `-` for none.

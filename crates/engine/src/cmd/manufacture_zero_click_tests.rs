@@ -67,7 +67,7 @@ fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_flat_face_itself() {
     on_the_face["wcs"] = json!({"x_axis": [0, 1, 0], "z_axis": [0, 0, 1], "origin_at": {"at": "picks", "picks": picks}});
     let made = s.execute("cam.setup.create", &on_the_face).unwrap();
     let keep = json!({"folder": dir.path().to_string_lossy(), "setup": made["setup"], "name": "On the side"});
-    assert_eq!(s.execute("cam.setup.save_template", &keep).unwrap()["left_out"], json!([]));
+    assert_eq!(s.execute("cam.setup.save_template", &keep).unwrap()["left_out"], json!(["stock_place"]), "a typed stock with no part to stand off");
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("templates/on-the-side.json")).unwrap()).unwrap();
     assert_eq!(saved["zero_from"][0]["pick"], serde_json::to_value(&on_side).unwrap());
     // The window's thread looks at no file (Verify Vera, 2026-12-29): with the shop's folder gone
