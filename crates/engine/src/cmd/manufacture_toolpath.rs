@@ -1865,6 +1865,39 @@ fn open_to_the_bottom(st: &ModelState, bodies: &[String], frame: &Frame, h: &Hol
     }
 }
 
+/// How high in `frame` the flat face `reference` lies, and the body it is on.
+fn picked_face_level(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str) -> std::result::Result<(f64, String), String> {
+    let (b, face) = locate(st, bodies, reference, RefKind::Face)?;
+    match true_shape::face_surface(&b.body, face) {
+        Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => Ok((frame.height(point), b.name.clone())),
+        _ => Err(format!("`{reference}` is not a flat face square to the tool")),
+    }
+}
+
+/// Drills `h` down to the height `z` of the face picked for its bottom, whatever its own depth,
+/// and reads the air under it anew (as [`open_to_the_bottom`], whose arguments these are). Says
+/// where it then goes on through the part, or that the face is not under it at all.
+fn drilled_to(st: &ModelState, bodies: &[String], frame: &Frame, h: &mut Hole, z: f64) -> Option<Finding> {
+    use solidcraft_cam_toolpath::drill::{OPEN_ALL, THROUGH_TOL};
+    if z >= h.top - THROUGH_TOL {
+        let text = "The face picked for the bottom is not under this hole, so it is drilled to its own depth";
+        return Some(Finding { at: [h.at.x, h.at.y, h.top], kind: FindingKind::note(text, &[]) });
+    }
+    let floor = h.top - h.depth;
+    let open = open_to_the_bottom(st, bodies, frame, h);
+    h.depth = h.top - z;
+    if z >= floor - THROUGH_TOL {
+        // Short of its own floor: the rest of the hole is open under it.
+        h.open_depth = (z - floor).max(0.0) + open;
+        return None;
+    }
+    h.open_depth = OPEN_ALL;
+    h.open_depth = open_to_the_bottom(st, bodies, frame, h);
+    let through = floor - open - z;
+    let text = "Drills on through the part under this hole, down to the face picked for its bottom: up to {} of it";
+    (through > THROUGH_TOL).then(|| Finding { at: [h.at.x, h.at.y, floor - open], kind: FindingKind::note(text, &[through]) })
+}
+
 /// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`: within
 /// [`resolve::TRUE_SHAPE`], since a free-form hole's centre is fitted.
 fn round_about(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> Option<bool> {
@@ -1903,18 +1936,16 @@ fn countersink_top(frame: &Frame, b: &ModelBody, wall: usize, at: Vec2, top: f64
 /// "Hole depth", nothing typed past the bottom, no chamfer, no tap. 118 degrees when the tool
 /// gives no angle. `None` for anything else, which goes as deep as it says.
 fn adds_its_point(strategy: &Strategy, tool: &Tool) -> Option<f64> {
+    use solidcraft_cam_toolpath::drill::USUAL_POINT;
     use solidcraft_doc::manufacture::model::{DrillCycle, ToolKind};
     use solidcraft_math::prelude::*;
-    let Strategy::Drill { cycle, chamfer: None, tip_through: false, break_through, .. } = strategy else { return None };
+    let Strategy::Drill { cycle, chamfer: None, tip_through: false, break_through, bottom_face: None, .. } = strategy else { return None };
     if *break_through != 0.0 || matches!(cycle, DrillCycle::Tap { .. }) || tool.kind != ToolKind::Drill {
         return None;
     }
     let angle = tool.tip_angle.filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::PI).unwrap_or(USUAL_POINT.to_radians());
     Some(tool.diameter / 2.0 / (angle / 2.0).det_tan()).filter(|p| p.is_finite() && *p > 0.0)
 }
-
-/// The point of a drill that gives none, degrees.
-const USUAL_POINT: f64 = 118.0;
 
 /// The smallest drill, in pitches under the tap's own size, whose hole counts as the tap's: a full
 /// 60 degree thread takes 1.08, and a smaller pilot is opened by a later drill.
@@ -3397,12 +3428,27 @@ fn geometry(
                 }
             }
         }
-        Strategy::Drill { holes, chamfer, to_stock_bottom, .. } => {
+        Strategy::Drill { holes, chamfer, to_stock_bottom, bottom_face, .. } => {
+            // A hole chamfer's depth is the chamfer's own.
+            let bottom_face = bottom_face.as_deref().filter(|_| chamfer.is_none());
+            let bottom = bottom_face.and_then(|reference| match picked_face_level(st, bodies, frame, reference) {
+                Ok((z, body)) => {
+                    used.push(body);
+                    Some(z)
+                }
+                Err(why) => {
+                    leave_out(reference, format!("{why}: each hole is drilled to its own depth"));
+                    None
+                }
+            });
             let point = tool.and_then(|t| adds_its_point(strategy, t));
             for reference in holes {
                 match drill_hole(st, bodies, frame, reference, chamfer.is_some()) {
                     Ok((mut h, diameter, body)) => {
-                        if *to_stock_bottom {
+                        if let Some(z) = bottom {
+                            read_notes.extend(drilled_to(st, bodies, frame, &mut h, z));
+                            used.extend(bodies.iter().cloned());
+                        } else if *to_stock_bottom {
                             h.open_depth = open_to_the_bottom(st, bodies, frame, &h);
                             used.extend(bodies.iter().cloned());
                         }
@@ -4462,7 +4508,7 @@ fn holes_made(
         let Some(tool) = program.tool(&earlier.tool) else { continue };
         let pointed;
         let tool = if usual && tool.tip_angle.is_none() {
-            pointed = Tool { tip_angle: Some(USUAL_POINT.to_radians()), ..tool.clone() };
+            pointed = Tool { tip_angle: Some(solidcraft_cam_toolpath::drill::USUAL_POINT.to_radians()), ..tool.clone() };
             &pointed
         } else {
             tool
@@ -4776,7 +4822,7 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
 #[must_use]
 pub fn drill_depths(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<(f64, f64)> {
     let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return None };
-    let Strategy::Drill { cycle, chamfer: None, tip_through, break_through, to_stock_bottom, .. } = strategy else { return None };
+    let Strategy::Drill { cycle, chamfer: None, tip_through, break_through, to_stock_bottom, bottom_face, .. } = strategy else { return None };
     let program = &s.doc.manufacture;
     let tool = program.tool(tool)?;
     let mut setup = match editing {
@@ -4796,7 +4842,7 @@ pub fn drill_depths(s: &Session, setup: &str, editing: Option<&str>, tool: &str,
     if !tap_stops(s, &st, &setup, oi, &frame, (strategy, Some(tool)), false, (&mut g, &mut Vec::new()), None) {
         return None;
     }
-    if *to_stock_bottom {
+    if *to_stock_bottom && bottom_face.is_none() {
         let plane = match kind {
             OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
             _ => None,
@@ -7579,6 +7625,13 @@ pub(crate) fn asked_hole_cuts(
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return None,
     };
+    // Down to a picked face a drill goes on through the part under its hole: only as deep as the
+    // hole itself is metal asked for, so the rest still reads as cutting into the part.
+    let mut own_depth = strategy.clone();
+    if let Strategy::Drill { bottom_face, .. } = &mut own_depth {
+        *bottom_face = None;
+    }
+    let strategy = &own_depth;
     let (tap, chamfer) = match strategy {
         Strategy::Drill { cycle: DrillCycle::Tap { .. }, chamfer: None, .. } => (true, None),
         Strategy::Drill { chamfer: Some(c), .. } => (false, Some(*c)),

@@ -4422,6 +4422,13 @@ fn a_drills_feed_height_is_its_r_plane_in_the_program() {
     assert_eq!((again.drill_feed_height.as_str(), again.drill_depth, again.tip_through), ("0.25 in", 1, true));
     let (_, same) = again.command(&app.session.doc).unwrap();
     assert!((same["kind"]["break_through"].as_f64().unwrap() - 1.27).abs() < 1e-6, "{same}");
+    // A saved face to drill to stays until another depth is picked.
+    let mut faced = again.clone();
+    faced.drill_bottom_face = Some("Part/f1".into());
+    faced.pick_drill_depth(1);
+    assert_eq!(faced.command(&app.session.doc).unwrap().1["kind"]["bottom_face"], "Part/f1");
+    faced.pick_drill_depth(0);
+    assert!(faced.command(&app.session.doc).unwrap().1["kind"]["bottom_face"].is_null());
 
     // An older drilling has no feed height: shown as what it does, saved as it was.
     let mut kind = same["kind"].clone();

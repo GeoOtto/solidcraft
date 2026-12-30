@@ -608,6 +608,8 @@ pub struct OperationForm {
     /// Drilling: how deep a through hole goes (0 the hole's own depth, 1 the stock's bottom),
     /// then the point and this much past it.
     pub drill_depth: usize,
+    /// The flat face a saved drilling goes down to; kept as it was read until another depth is picked.
+    pub drill_bottom_face: Option<String>,
     pub tip_through: bool,
     pub break_through: String,
     pub chamfer_width: String,
@@ -1041,6 +1043,14 @@ pub(crate) fn eval_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, ki
 }
 
 impl OperationForm {
+    /// How deep a through hole goes, picked in its row: another choice lets go of the saved face.
+    fn pick_drill_depth(&mut self, depth: usize) {
+        if depth != self.drill_depth {
+            self.drill_depth = depth;
+            self.drill_bottom_face = None;
+        }
+    }
+
     /// A new operation in `setup`: the strategy's defaults, the first tool, heights from the stock.
     pub(crate) fn new(doc: &Document, program: &Value, setup: &str, strategy: StrategyChoice) -> OperationForm {
         let p = program_of(program);
@@ -1147,6 +1157,7 @@ impl OperationForm {
             drill_feed_height: len(ShopDefaults::default().drill_feed_above),
             drill_feed_height_unset: false,
             drill_depth: 0,
+            drill_bottom_face: None,
             tip_through: false,
             break_through: len(0.0),
             chamfer_width: len(small_chamfer(doc)),
@@ -1536,11 +1547,12 @@ impl OperationForm {
                 self.chamfer_profile = *profile;
                 self.chamfer_cusp = *cusp;
             }
-            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom, feed_height } => {
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom, bottom_face, feed_height } => {
                 self.geometry = holes.clone();
                 self.drill_feed_height = len(feed_height.unwrap_or(DEFAULT_DRILL_FEED_HEIGHT));
                 self.drill_feed_height_unset = feed_height.is_none();
                 self.drill_depth = usize::from(*to_stock_bottom);
+                self.drill_bottom_face.clone_from(bottom_face);
                 self.tip_through = *tip_through;
                 self.break_through = len(*break_through);
                 self.hole_chamfer = chamfer.is_some();
@@ -2777,6 +2789,7 @@ impl OperationForm {
                     tip_through: self.tip_through,
                     break_through: len(&self.break_through, tr!("ui.cam_op_break_through").to_string())?,
                     to_stock_bottom: self.drill_depth == 1,
+                    bottom_face: self.drill_bottom_face.clone(),
                     feed_height: (!as_saved).then_some(above),
                 }
             }
@@ -6292,7 +6305,9 @@ fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm
             .to_string();
         }
         let to = to.each_ref().map(String::as_str);
-        tip(ui, tr!("ui.cam_op_tip_drill_to"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_drill_to"), "cam_op_drill_to", &mut form.drill_depth, &to));
+        let mut depth = form.drill_depth;
+        tip(ui, tr!("ui.cam_op_tip_drill_to"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_drill_to"), "cam_op_drill_to", &mut depth, &to));
+        form.pick_drill_depth(depth);
         if CYCLES.get(form.cycle) != Some(&"tap") {
             tip(ui, tr!("ui.cam_op_tip_tip_through"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tip_through"), &mut form.tip_through));
         }
