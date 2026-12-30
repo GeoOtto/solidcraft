@@ -1,7 +1,8 @@
 //! The playback on the graphics card: the tool, the machine and the stock as cut so far, drawn at
 //! their own depth beside the model, so the part and the fixtures hide the tool and the
 //! see-through stock tints it only where it is in front (George, 2026-12-23: "in the simulation
-//! the tool draws infront of everything").
+//! the tool draws infront of everything"). With no playback open, a picked toolpath's tool
+//! ([`crate::manufacture_tool_shown`]) is drawn the same way.
 //!
 //! They are scenes of their own ([`PlayLayer`]): a frame of the playback uploads the tool, a new
 //! stock comes ten times a second at most, and neither builds the model's scene again.
@@ -165,24 +166,13 @@ impl PlayScenes {
     }
 }
 
-/// The colours of a tool's flutes, shank and holder.
-pub(crate) fn tool_colours() -> [Color32; 3] {
-    let t = Tokens::get();
-    [t.warning, t.text, t.border]
-}
-
-/// A tool into a scene, in its flutes', shank's and holder's `colours`.
-pub(crate) fn tool_into(sc: &mut GpuScene, tool: &Tool, [flutes, shank, holder]: [Color32; 3]) {
-    for (profile, colour) in [(&tool.outline.flutes, flutes), (&tool.outline.shank, shank), (&tool.outline.holder, holder)] {
-        turned(sc, tool, profile, colour);
-    }
-}
-
 fn tool_scene(of: &ToolOf) -> GpuScene {
     let mut sc = GpuScene { behind: of.behind, ..Default::default() };
     let [flutes, shank, holder, machine] = of.colours;
     if let Some(tool) = &of.tool {
-        tool_into(&mut sc, tool, [flutes, shank, holder]);
+        for (profile, colour) in [(&tool.outline.flutes, flutes), (&tool.outline.shank, shank), (&tool.outline.holder, holder)] {
+            turned(&mut sc, tool, profile, colour);
+        }
     }
     for line in &of.tail {
         let colour = sc.color(c4(line.colour));

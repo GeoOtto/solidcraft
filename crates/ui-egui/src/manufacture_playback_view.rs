@@ -938,9 +938,11 @@ pub(crate) fn at(ctx: &egui::Context) -> Option<f64> {
     state(ctx).lock().ok().filter(|st| st.on).map(|st| st.at)
 }
 
-/// The layer that draws an open playback on the graphics card, beside the model.
+/// The layer that draws an open playback on the graphics card, beside the model, or the picked
+/// toolpath's tool while none is open.
 pub(crate) fn layer(app: &mut SolveApp, ctx: &egui::Context) -> Option<crate::gpu::PlayLayer> {
-    let Some(shown) = shown(app, ctx) else {
+    let alone = |tool| scene::Shown { tool: Some(tool), machine: None, stock: None, tail: Vec::new() };
+    let Some(shown) = shown(app, ctx).or_else(|| crate::manufacture_tool_shown::shown(app, ctx).map(alone)) else {
         app.viewport.play = scene::PlayScenes::default();
         return None;
     };

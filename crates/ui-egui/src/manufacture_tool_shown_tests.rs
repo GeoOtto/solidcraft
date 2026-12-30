@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{add_to_scene, placed, scene_key};
+use super::{placed, shown};
 use crate::manufacture_window::Pick;
 use crate::manufacture_window::tests::two_faces;
 
@@ -19,17 +19,19 @@ fn a_picked_toolpaths_tool_is_shown_where_the_toolpath_starts() {
     let start = crate::manufacture_toolpath_view::start_of(&h.app, &h.ctx, Some(&op.id)).expect("a generated toolpath");
     let tool = placed(&h.app, &h.ctx).expect("its tool");
     assert_eq!((tool.tip, tool.axis), start);
-    assert!(!tool.outline.flutes.is_empty() && scene_key(&h.app) != 0);
+    assert!(!tool.outline.flutes.is_empty());
     crate::manufacture_toolpath_view::hide_while_picking(&h.ctx);
     assert!(placed(&h.app, &h.ctx).is_none(), "out of the way of a click the form waits for");
     h.frames(3);
     assert!(placed(&h.app, &h.ctx).is_some(), "and back after it");
-    let mut sc = crate::gpu::GpuScene::default();
-    add_to_scene(&h.app, &mut sc);
-    assert!(!sc.tris.is_empty(), "a solid tool, at its own depth");
+    // In the playback's layer: there it covers the toolpath's lines behind it.
+    let layer = crate::manufacture_playback_view::layer(&mut h.app, &h.ctx).expect("drawn beside the model");
+    assert!(layer.tool_slot.lock().unwrap().as_ref().is_some_and(|sc| !sc.tris.is_empty()), "a solid tool, at its own depth");
+    assert!(layer.stock_slot.lock().unwrap().as_ref().is_some_and(|sc| sc.skin.is_empty() && sc.lines.is_empty()), "and no stock but the still one");
     crate::manufacture_toolpath_view::set_ops_shown(&h.ctx, &[&op.id], false);
     h.frames(2);
-    assert!(placed(&h.app, &h.ctx).is_none() && scene_key(&h.app) == 0, "its eye is off");
+    assert!(shown(&h.app, &h.ctx).is_none(), "its eye is off");
+    assert!(crate::manufacture_playback_view::layer(&mut h.app, &h.ctx).is_none());
 }
 
 /// Where the tool of a toolpath not made yet stands: over the middle of the stock, upright.
