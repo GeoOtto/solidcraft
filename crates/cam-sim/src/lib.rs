@@ -62,7 +62,7 @@ pub use plunge::{Plunge, no_center_edge};
 pub use process::{
     ConservativeSkin, Earlier, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock, SetupEnd,
     SetupNotRun, SetupRun, SetupStock, StockModel, StockView, SureHits, conservative_erosion, conservative_skin, run_ends, run_from, snapshot_growth,
-    spindle_comes_below, sure_hits, sure_hits_closer,
+    spindle_comes_below, spindle_comes_down_to, sure_hits, sure_hits_closer,
 };
 pub use sim::{
     Aside, EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, Unlisted, Unsure, check_part, check_part_cancellable,

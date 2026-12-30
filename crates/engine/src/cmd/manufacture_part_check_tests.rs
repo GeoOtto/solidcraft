@@ -151,6 +151,137 @@ fn a_fixture_in_the_way_is_a_collision_and_cancel_stops_the_check() {
     assert!(part_gouges(&s, "no such setup", &[], &never).is_err());
 }
 
+/// The tool goes down 30 mm beside
+/// a clamp 30 high: clear of it, and with the VF-2SS picked its spindle is not.
+#[test]
+fn the_machines_spindle_in_a_fixture_is_said_as_the_spindle() {
+    use solidcraft_cam_sim::{Cutter, SpindleRing, ToolPart};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 30, "corner": [-30, 15, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    use solidcraft_doc::manufacture::model::{BodyRole, BodyShape, Holder, HolderSegment, Primitive};
+    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 12.0, upper_diameter: 12.0 }];
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let tool = s.doc.manufacture.tools[0].clone();
+    // The spindle's face 10 mm under the clamp's top.
+    let low = 20.0 - Cutter::from_tool(&tool).unwrap().length();
+    let t = Arc::new(Toolpath {
+        moves: vec![mv(MoveKind::Rapid, [-60.0, 20.0, 80.0]), mv(MoveKind::Rapid, [-60.0, 20.0, low]), mv(MoveKind::Rapid, [-60.0, 20.0, 80.0])],
+        ..(*through_the_plate(&op, 0.0)).clone()
+    });
+    let on_fixture = |s: &crate::Session| {
+        let check = coarse(s, &setup, &[(op.clone(), t.clone())], &never);
+        check.hits.into_iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).collect::<Vec<_>>()
+    };
+    assert!(on_fixture(&s).is_empty(), "with no machine there is no spindle, and the tool is clear");
+    // But the clamp stands higher than a spindle would come: said once, and not where it stays over it.
+    let none_said = |s: &crate::Session, z: f64| {
+        let moves = [80.0, z, 80.0].map(|z| mv(MoveKind::Rapid, [-60.0, 20.0, z])).to_vec();
+        coarse(s, &setup, &[(op.clone(), Arc::new(Toolpath { moves, ..(*t).clone() }))], &never).spindle_low
+    };
+    assert_eq!((none_said(&s, low), none_said(&s, low + 11.0)), (vec![op.clone()], Vec::new()));
+    let vf2 = solidcraft_cam_kinematics::vf_2ss();
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    m.setups[0].machine = Some(vf2.id.clone());
+    m.machines.push(vf2);
+    let hits = on_fixture(&s);
+    assert!(none_said(&s, low).is_empty());
+    assert!(hits.iter().any(|h| h.move_index == 1), "{hits:?}");
+    assert!(hits.iter().all(|h| h.kind == EventKind::FixtureCollision { part: ToolPart::Spindle } && h.depth > 1.0), "{hits:?}");
+    // A square head, 30 out each way (sizes made up), 25 mm off the clamp's side: it runs over it. 40
+    // off, only a corner may, if the head is turned that way: said, not counted as a hit.
+    let square = BodyShape::Primitives { shapes: vec![Primitive::Box { min: [-30.0, -30.0, 0.0], max: [30.0, 30.0, 200.0] }] };
+    let models = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].models;
+    models.retain(|b| b.role == BodyRole::SpindleNose);
+    models[0].shape = square;
+    let at = |x: f64| {
+        let moves = [80.0, low, 80.0].map(|z| mv(MoveKind::Rapid, [x, 20.0, z])).to_vec();
+        coarse(&s, &setup, &[(op.clone(), Arc::new(Toolpath { moves, ..(*through_the_plate(&op, 0.0)).clone() }))], &never)
+    };
+    let of_spindle = |c: &PartCheck| c.hits.iter().any(|h| h.kind == EventKind::FixtureCollision { part: ToolPart::Spindle });
+    let (over, corner, off) = (at(-55.0), at(-70.0), at(-80.0));
+    let said = |c: &PartCheck| c.partly.iter().any(|(_, why)| why.contains("corner"));
+    assert!(of_spindle(&over) && !said(&over), "{over:?}");
+    assert!(!of_spindle(&corner) && said(&corner), "{corner:?}");
+    assert!(!of_spindle(&off) && !said(&off), "{off:?}");
+    // With no holder how low the spindle comes isn't known: said, not measured.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].holder = None;
+    let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
+    assert!(!check.hits.iter().any(|h| matches!(h.kind, EventKind::FixtureCollision { .. })), "{check:?}");
+    assert!(check.partly.iter().any(|(_, why)| why.contains("no holder")), "{check:?}");
+    // The spindle over the tool, as wide as each ring at its height, and next to nothing between two.
+    let rings = [SpindleRing { from: 0.0, to: 10.0, radius: 30.0 }, SpindleRing { from: 20.0, to: 50.0, radius: 60.0 }];
+    let over = crate::cmd::manufacture_stock_check::with_spindle(&tool, &rings);
+    let heights: Vec<(f64, f64)> = over.holder.unwrap().segments.iter().map(|x| (x.height, x.lower_diameter)).collect();
+    assert_eq!(heights[heights.len() - 3..], [(10.0, 60.0), (10.0, 0.02), (30.0, 120.0)]);
+}
+
+/// The same beside a vise of the library, 90 high: a spindle that comes 10 under its top is in it, one
+/// that stays 5 over it is not, and nor is one looked for.
+#[test]
+fn the_machines_spindle_in_a_library_vise_is_said_only_where_it_comes_down_to_it() {
+    use crate::cmd::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
+    use solidcraft_cam_sim::{Cutter, ToolPart};
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let dir = folder();
+    let def = vise(&write_vise(dir.path()));
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 12.0, upper_diameter: 12.0 }];
+    m.tools[0].holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let length = Cutter::from_tool(&m.tools[0]).unwrap().length();
+    let at = Some(Frame::IDENTITY);
+    m.setups[0].workholding = vec![FixtureUse { id: String::new(), def, config: plain(), at, offset: None }];
+    let checked = |s: &crate::Session, face: f64| {
+        let moves = [200.0, face - length, 200.0].map(|z| mv(MoveKind::Rapid, [-90.0, 20.0, z])).to_vec();
+        let check = coarse(s, &setup, &[(op.clone(), Arc::new(Toolpath { moves, ..(*through_the_plate(&op, 0.0)).clone() }))], &never);
+        let hits: Vec<_> =
+            check.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).map(|h| (h.move_index, h.kind)).collect();
+        (hits, check.spindle_low)
+    };
+    // No machine: only that a spindle would come down to it.
+    assert_eq!((checked(&s, 80.0), checked(&s, 95.0)), ((vec![], vec![op.clone()]), (vec![], vec![])));
+    let vf2 = solidcraft_cam_kinematics::vf_2ss();
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    m.setups[0].machine = Some(vf2.id.clone());
+    m.machines.push(vf2);
+    let (hits, _) = checked(&s, 80.0);
+    assert!(hits.contains(&(1, EventKind::FixtureCollision { part: ToolPart::Spindle })), "{hits:?}");
+    assert_eq!(checked(&s, 95.0), (vec![], vec![]));
+}
+
+/// The same in a setup cut in several vises: beside the first copy's jaws the spindle comes down into
+/// them, and the run it happens in is named; the tool alone is clear of every one.
+#[test]
+fn the_machines_spindle_is_looked_for_in_every_vise_of_a_setup() {
+    use solidcraft_cam_sim::{Cutter, ToolPart};
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, setup, op, jaw) = plate_in_three_vises(library.path());
+    let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 12.0, upper_diameter: 12.0 }];
+    m.tools[0].holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let length = Cutter::from_tool(&m.tools[0]).unwrap().length();
+    let vf2 = solidcraft_cam_kinematics::vf_2ss();
+    m.setups[0].machine = Some(vf2.id.clone());
+    m.machines.push(vf2);
+    let checked = |face: f64| {
+        let moves = [300.0, face - length, 300.0].map(|z| mv(MoveKind::Rapid, [jaw.min.x - 30.0, 0.5 * (jaw.min.y + jaw.max.y), z])).to_vec();
+        let check = coarse(&s, &setup, &[(op.clone(), Arc::new(Toolpath { moves, ..(*through_the_plate(&op, 0.0)).clone() }))], &never);
+        let spindle = check.hits.into_iter().filter(|h| h.kind == EventKind::FixtureCollision { part: ToolPart::Spindle });
+        spindle.map(|h| (h.move_index, h.run)).collect::<Vec<_>>()
+    };
+    let hits = checked(jaw.max.z - 10.0);
+    let runs: std::collections::BTreeSet<_> = hits.iter().filter(|h| h.0 == 1).filter_map(|h| h.1.as_deref()).collect();
+    assert_eq!(runs.into_iter().collect::<Vec<_>>(), ["in vise (G54)", "in vise-2 (G55)", "in vise-3 (G56)"], "{hits:?}");
+    assert_eq!(checked(jaw.max.z + 10.0), vec![]);
+}
+
 /// A finishing cut along the plate's front wall (y = 0), 0.5 mm into it: tool centre at
 /// y = -4.5, tip 1 mm below the plate (only the side cuts), in from y = -10 then x 20 to 24.
 fn into_the_wall(op: &str) -> Arc<Toolpath> {
@@ -1608,7 +1739,10 @@ fn a_tilted_tool_meets_the_same_things_however_the_setups_zero_is_turned() {
 /// What a tilted 2D chamfer was asked to cut is no gouge, and past it still is. A plane that is only
 /// moved, not turned, puts the tool where the plane is.
 #[test]
-fn a_tilted_chamfer_and_a_plane_only_moved_are_looked_for_where_the_tool_is() {
+fn a_tilted_chamfer_the_spindle_and_a_plane_only_moved_are_looked_for_where_the_tool_is() {
+    use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
+    use solidcraft_cam_sim::{Cutter, ToolPart};
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
     let zero = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
     let clamp = ([-60.0, -20.0, 0.0], [60.0, 0.0, 90.0]);
     let gouges = |c: &PartCheck| c.hits.iter().filter(|h| h.kind == EventKind::Gouge).count();
@@ -1659,4 +1793,39 @@ fn a_tilted_chamfer_and_a_plane_only_moved_are_looked_for_where_the_tool_is() {
     let at = axes.point_in([gouge.at.x, gouge.at.y, gouge.at.z]);
     assert!((at[0] - 10.0).abs() < 1e-6 && (at[1] - 50.0).abs() < 1e-6 && at[2] < 40.0 && at[2] > 34.0, "{at:?}");
     assert!(beside.hits.is_empty() && beside.unchecked.is_empty(), "{beside:?}");
+
+    // Along X, 20 over a clamp or a vise's jaws 60 out each way: with the spindle's face over them it
+    // is in them, and with it a hand's width past their end it is not.
+    let dir = folder();
+    let def = vise(&write_vise(dir.path()));
+    let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 12.0, upper_diameter: 12.0 }];
+    m.tools[0].holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let length = Cutter::from_tool(&m.tools[0]).unwrap().length();
+    for library in [false, true] {
+        if library {
+            s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+            let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+            m.setups[0].fixture_bodies.clear();
+            m.setups[0].workholding = vec![FixtureUse {
+                id: String::new(),
+                def: def.clone(),
+                config: plain(),
+                at: Some(Frame::IDENTITY),
+                offset: None,
+            }];
+        }
+        // `face`: the setup's X the spindle's face comes down to.
+        let on_fixture = |face: f64| {
+            let moves = [400.0, face - length - 20.0, 400.0].map(|out| mv(MoveKind::Rapid, [-40.0, 90.0, out])).to_vec();
+            let work_plane = Some(([20.0, 30.0, 20.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+            let t = Arc::new(Toolpath { moves, work_plane, ..(*through_the_plate(&op, 0.0)).clone() });
+            let check = coarse(&s, &setup, &[(op.clone(), t)], &never);
+            check.hits.into_iter().map(|h| (h.move_index, h.kind)).collect::<Vec<_>>()
+        };
+        let (over, past) = (on_fixture(30.0), on_fixture(160.0));
+        let spindle = EventKind::FixtureCollision { part: ToolPart::Spindle };
+        assert!(over.contains(&(1, spindle)) && over.iter().all(|h| h.1 == spindle), "library {library}: {over:?}");
+        assert!(past.is_empty(), "library {library}: {past:?}");
+    }
 }
