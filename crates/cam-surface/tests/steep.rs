@@ -1457,6 +1457,32 @@ fn a_ramp_goes_down_a_wall_that_does_not_close() {
     }
 }
 
+/// A wall that doesn't close and is shorter than four steps is cut flat with Ramp on: down it in one
+/// step's length the tool would plunge.
+#[test]
+fn a_short_open_wall_is_not_ramped() {
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, 12.0)));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let part = Part3d::read(&[block.record(), plate.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let set = SteepShallow { stepdown: 2.0, stepover: 2.0, spiral: true, direction: CutDirection::Climb, ..settings() };
+    for (half, ramps) in [(2.5, false), (8.0, true)] {
+        let region = vec![vec![[-half, 5.0], [half, 5.0], [half, 20.0], [-half, 20.0]]];
+        let made = contours(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+        // Passes along the wall that go down as they go.
+        let (mut along, mut down) = (0, 0);
+        for w in made.moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Linear | MoveKind::Arc { .. })) {
+            let (a, b) = (w[0].to, w[1].to);
+            if [a, b].iter().all(|p| p[2] > 3.5 && p[2] < 9.5 && (p[1] - 13.0).abs() < 0.05) && (a[0] - b[0]).abs() > 0.01 {
+                along += 1;
+                down += usize::from(a[2] - b[2] > 1e-6);
+            }
+        }
+        assert!(along >= 2, "{half}: {along} moves along the wall");
+        assert_eq!(down > 0, ramps, "{half}: {down} of {along} moves go down along the wall");
+    }
+}
+
 /// A ramp round a wall that closes goes once round flat at its first height before it goes down, in a
 /// 3D Contour: no height of the wall is left more than a stepdown from a pass anywhere round it.
 #[test]

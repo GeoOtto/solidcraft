@@ -1809,11 +1809,15 @@ fn open_shares(line: &[[f64; 3]]) -> Vec<f64> {
     at
 }
 
+/// How many times as long as it is deep a ramp down an open wall is at least: about 14 degrees.
+const RAMP_LEAST: f64 = 4.0;
+
 /// The open contours of `groups` (one group a height, top down) ramped down a wall that doesn't
 /// close: where one has a single one below it that starts and ends beside it, the pass goes down
 /// from the one to the other along its length, kept on the wall. The first of a run is cut flat
 /// before and the last after, so nothing deeper than a stepdown is left at either end. A ramp that
-/// can't be made or proved leaves the flat passes. Closed contours stay as they were.
+/// can't be made or proved leaves the flat passes, and so does a wall too short to go down gently
+/// ([`RAMP_LEAST`]). Closed contours stay as they were.
 #[allow(clippy::too_many_arguments)]
 fn ramped(
     part: &dyn Surface,
@@ -1849,7 +1853,9 @@ fn ramped(
             g.extend(rings);
         }
         let below = |a: &[[f64; 3]], b: &[[f64; 3]]| {
-            gap(a.first(), b.first()) <= ends && gap(a.last(), b.last()) <= ends && apart(a, b) <= near && apart(b, a) <= near
+            let drop = a.first().zip(b.first()).map_or(f64::INFINITY, |(a, b)| a[2] - b[2]);
+            let long = |line: &[[f64; 3]]| line.windows(2).map(|w| gap(w.first(), w.last())).sum::<f64>() >= RAMP_LEAST * drop;
+            long(a) && long(b) && gap(a.first(), b.first()) <= ends && gap(a.last(), b.last()) <= ends && apart(a, b) <= near && apart(b, a) <= near
         };
         let reach: Vec<Vec<usize>> =
             going.iter().map(|(a, _)| open.iter().enumerate().filter(|(_, b)| below(a, b)).map(|(j, _)| j).collect()).collect();
