@@ -1073,6 +1073,50 @@ fn stock_far_past_the_boundary_is_come_into_down_a_lane_from_its_edge() {
     }
 }
 
+/// A body narrower than its stock, with a block nearly as wide as the stock at its end: once the holder
+/// is down beside the stock, the tool still comes in from outside and never down on the stock's edge. The
+/// air starts farther out there, by as much as the holder is wider, and wasn't joined to what is cut.
+#[test]
+fn below_the_holder_the_tool_still_comes_in_from_outside_the_stock() {
+    let block = |a: [f64; 3], b: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2])));
+    let (body, end) = (block([-30.0, -8.0, 6.0], [10.0, 8.0, 30.0]), block([10.0, -28.0, 0.0], [30.0, 28.0, 28.0]));
+    let part = facets_of(&[&body, &end], 0.02);
+    let tool = flat_tool(20.0);
+    let cutter = Cutter::of(&tool).unwrap();
+    let mut stack = Stack::of(&tool, 0.0).unwrap();
+    // Down beside the stock from height 15 on.
+    stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(18.0, 15.0, solidcraft_cam_surface::Part::Holder));
+    let stock = BoxStock { half: 30.0, top: 30.0 };
+    let s = Rough3d { top: 30.0, bottom: 0.0, stepdown: 5.0, ae: 8.0, retract_height: 35.0, clearance_height: 40.0, ramp_angle: None, ..settings() };
+    for steered in [false, true] {
+        let s = Rough3d { steered, ..s.clone() };
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+        let got =
+            rough_outside(&K, &part, &stack, cutter, &[square(50.0)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+        // The lowest cut over each place of the stock, millimeter by millimeter.
+        let mut high = vec![30.0f64; 60 * 60];
+        let under = |p: [f64; 3]| {
+            let over = move |k: &usize| (((k % 60) as f64) - 29.5 - p[0]).hypot(((k / 60) as f64) - 29.5 - p[1]) < 9.5;
+            (0..60 * 60).filter(over).collect::<Vec<usize>>()
+        };
+        let (mut last, mut deep) = (None::<[f64; 3]>, 0);
+        for m in got.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+            if let Some(from) = last {
+                if m.to[2] < from[2] && m.to[2] < 30.0 {
+                    let on = under(m.to).iter().filter(|k| high[**k] > m.to[2] + 0.05).count();
+                    assert_eq!(on, 0, "down on the stock at {:?}, new passes {steered}", m.to);
+                    deep += usize::from(m.to[2] < 14.0);
+                }
+                if m.to[2] < 30.0 {
+                    samples(from, m, 1.0).into_iter().for_each(|p| under(p).into_iter().for_each(|k| high[k] = high[k].min(p[2])));
+                }
+            }
+            last = Some(m.to);
+        }
+        assert!(deep > 0, "nothing is cut below the holder, new passes {steered}");
+    }
+}
+
 /// Clamps on three sides: the lane is on the fourth, clear of them. On all four: no lane, a helix, and
 /// nothing said of one. With one side of the stock cut away before, the tool comes in there.
 #[test]
@@ -4776,7 +4820,21 @@ fn wide_stock_beside_a_part_held_to_its_lower_edge_is_cut_or_told_of() {
             let part = TouchedWithin { whole: &facets, region: None, slopes: None, past };
             let s = Rough3d { top: 16.0, bottom: -4.0, foot, ..settings() };
             let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
-            rough_outside(&K, &part, &stack, Cutter::of(&tool).unwrap(), &[square(half + 3.5)], &s, &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap()
+            rough_outside(
+                &K,
+                &part,
+                &stack,
+                Cutter::of(&tool).unwrap(),
+                &[square(half + 3.5)],
+                &s,
+                &feeds(),
+                None,
+                Stop::NEVER,
+                None,
+                None,
+                Some(outside),
+            )
+            .unwrap()
         };
         let past = PastPart { part: &facets, past: 0.0, off: 0.0 };
         // Both with the same levels, the part's own ends among them.

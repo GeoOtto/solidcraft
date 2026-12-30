@@ -705,7 +705,9 @@ fn full_width_share(text: &str) -> Option<u32> {
 fn said_once(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     for f in found {
-        let the_most = |t: &str| [LANE_NOTE, FARTHER_OUT_NOTE, SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, STEERED_LEVELS_NOTE, STEERED_FAULT_NOTE].contains(&t);
+        let the_most = |t: &str| {
+            [LANE_NOTE, FARTHER_OUT_NOTE, SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, STEERED_LEVELS_NOTE, STEERED_FAULT_NOTE].contains(&t)
+        };
         let one_line = |t: &str| the_most(t) || t.ends_with(UNDER_FIXTURE_NOTE);
         let FindingKind::Note { text, lengths } = &f.kind else {
             out.push(f);
@@ -1645,6 +1647,9 @@ struct Beside {
     near: Vec<Region2>,
     /// Whether fixtures were there to check.
     checked: bool,
+    /// How much wider than the cutter the tool is where it comes down beside the stock (mm): the shank,
+    /// or the holder once the level lies that deep in it.
+    wider: f64,
 }
 
 /// The area of `regions` (mm2).
@@ -2224,14 +2229,21 @@ impl<K: Regions + Sync> Job<'_, K> {
 
     /// A place where the tool could take stock in `bounds` at a level and doesn't, held `beside` the
     /// part: `here` is where its center may stand. `None`: nowhere more than a scrap.
-    fn stands_farther_out(&self, here: &[Region2], bounds: &[Region2], beside: &[Region2], material: Option<&[Region2]>) -> Result<Option<solidcraft_math::Vec2>, ToolpathError> {
+    fn stands_farther_out(
+        &self,
+        here: &[Region2],
+        bounds: &[Region2],
+        beside: &[Region2],
+        material: Option<&[Region2]>,
+    ) -> Result<Option<solidcraft_math::Vec2>, ToolpathError> {
         let reached = crate::remaining::grown(self.kernel, beside, self.cutter.radius)?;
         let mut left = crate::remaining::meet(self.kernel, here, bounds)?;
         if let Some(m) = material {
             left = crate::remaining::meet(self.kernel, &left, m)?;
         }
         let left = crate::remaining::combine(self.kernel, &left, &reached, BoolOp::Cut)?;
-        let most = (area_of(&left) > HELD_LEAST).then(|| left.iter().max_by(|a, b| a.outer.signed_area().total_cmp(&b.outer.signed_area()))).flatten();
+        let most =
+            (area_of(&left) > HELD_LEAST).then(|| left.iter().max_by(|a, b| a.outer.signed_area().total_cmp(&b.outer.signed_area()))).flatten();
         Ok(most.and_then(|r| r.outer.segs.first()).map(Seg2::start))
     }
 
@@ -3372,10 +3384,10 @@ impl<K: Regions + Sync> Job<'_, K> {
         stop: Stop<'_>,
         findings: &mut Vec<Finding>,
     ) -> Result<Option<(Vec<Region2>, Vec<Region2>)>, ToolpathError> {
-        let Beside { cover, fixture_cover, near, checked } = beside;
+        let Beside { cover, fixture_cover, near, checked, wider } = beside;
         let from = [area, here, cover.as_slice(), fixture_cover.as_slice(), near.as_slice()];
-        let same = |k: &[Vec<Region2>; 5]| k.iter().zip(from).all(|(a, b)| a == b);
-        let got = self.kept.airs.get(same, || from.map(<[Region2]>::to_vec), || self.joined_air(beside, area, here, stop))?;
+        let same = |k: &([Vec<Region2>; 5], u64)| k.1 == wider.to_bits() && k.0.iter().zip(from).all(|(a, b)| a == b);
+        let got = self.kept.airs.get(same, || (from.map(<[Region2]>::to_vec), wider.to_bits()), || self.joined_air(beside, area, here, stop))?;
         let Some((_, air)) = &*got else { return Ok(None) };
         if let Some(f) = o.fixtures {
             findings.extend(crate::fixtures::unchecked_findings(f, [0.0, 0.0, z]));
@@ -3621,7 +3633,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         stop: Stop<'_>,
     ) -> Result<Option<(Vec<Region2>, Vec<Region2>)>, ToolpathError> {
         let kernel = self.kernel;
-        let Beside { cover, fixture_cover, near, .. } = beside;
+        let Beside { cover, fixture_cover, near, wider, .. } = beside;
         // The air within reach of the boundary, clear of the part at this height.
         let mut near = crate::remaining::meet(kernel, near, here)?;
         // Rest roughing joins the air beside what is cut, with room to come down there, not all of
@@ -3629,13 +3641,17 @@ impl<K: Regions + Sync> Job<'_, K> {
         // stock in one place (George, 2026-12-24).
         let gaps = self.remaining.map(|r| {
             let flutes = self.stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius).fold(0.0, f64::max);
+            // Below the height where the holder is down beside the stock too, the air starts that much
+            // farther out. Not counted, area and air didn't meet: the tool found no way in from outside
+            // at any level from there on, and went down on the stock's edge.
+            let wider = wider.max(flutes - self.cutter.radius).max(0.0);
             let (own, spread) = (r.wall_skin(), r.section_spread(self.s.tolerance));
             // The area read closer than the air ends short of it by all this one shows too much.
             let allowed = match r.closer() {
                 Some(c) => wall_skin_allowed(c.wall_skin(), c.section_spread(self.s.tolerance)) + own + spread,
                 None => wall_skin_allowed(own, spread),
             };
-            (allowed + (flutes - self.cutter.radius).max(0.0) + TOL_LINK + self.s.tolerance + ENTRY_JOIN, own + spread, allowed)
+            (allowed + wider + TOL_LINK + self.s.tolerance + ENTRY_JOIN, own + spread, allowed)
         });
         if let Some((gap, skin, _)) = gaps {
             let by = (gap + skin + self.cutter.radius).max(AIR_BESIDE * self.cutter.radius);
@@ -3855,12 +3871,17 @@ impl<K: Regions + Sync> Job<'_, K> {
             Ok(())
         };
         let mut parts: Vec<(Vec<Region2>, f64)> = Vec::new();
+        let mut wider = 0.0f64;
         for p in &self.stack.pieces {
             // The end of the cutter may come down onto a floor cut before at this very height.
             let onto = if p.part == solidcraft_cam_surface::Part::Flutes { tol } else { 0.0 };
             let low = z + p.lift + onto;
             if low < top {
-                parts.push((section_of(o.stock, low, top, tol)?, p.radius + TOL_LINK + 2.0 * SMOOTH_SAG));
+                let section = section_of(o.stock, low, top, tol)?;
+                if !section.is_empty() {
+                    wider = wider.max(p.radius - self.cutter.radius);
+                }
+                parts.push((section, p.radius + TOL_LINK + 2.0 * SMOOTH_SAG));
             }
         }
         // What the tool must stay out of on its way down: each part grown by its own radius.
@@ -3897,7 +3918,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         } else {
             bounds.to_vec()
         };
-        Ok(Some(Beside { cover, fixture_cover, near, checked }))
+        Ok(Some(Beside { cover, fixture_cover, near, checked, wider }))
     }
 }
 
