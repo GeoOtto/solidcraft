@@ -1800,7 +1800,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
     let rest = saved.as_ref().filter(|_| !holds_all(s, &setup)).map(|p| super::manufacture_try_files::rest_of(s, p));
-    let part_file = rest.as_ref().map(|(run_first, left_out)| cam_post::PartFile { run_first, left_out });
+    let part_file =
+        rest.as_ref().map(|(run_first, left_out)| cam_post::PartFile { run_first, left_out, restart: saved.as_ref().is_some_and(|p| p.restart) });
     // What it leaves out is judged by where it stands in the whole setup.
     let whole = Setup { operations: part_file.and(s.doc.manufacture.setup(&setup.id)).unwrap_or(&setup).operations.clone(), ..setup.clone() };
     let (mut programs, refused) =

@@ -3049,6 +3049,10 @@ fn toolpath_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, (si, oi)
         let one = std::slice::from_ref(&oid);
         let only = RowAction::PostPart { setup: id.clone(), part: crate::manufacture_post_rest::Part::Only(one.to_vec()) };
         menu.insert(3, (crate::manufacture_post_rest::only_item(app, ui.ctx(), &id, one), only));
+        if let Some(item) = crate::manufacture_post_rest::from_item(app, ui.ctx(), &id, &oid) {
+            let from = crate::manufacture_post_rest::Part::From(oid.clone());
+            menu.insert(4, (item, RowAction::PostPart { setup: id.clone(), part: from }));
+        }
         menu
     }) {
         out.asked = Some(a);

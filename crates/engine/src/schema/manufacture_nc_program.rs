@@ -30,6 +30,11 @@ pub struct ProgramCreateParams {
     /// `R` rough, `S` semi-finish, `F` finish, `D` drill, `T` anything else.
     #[serde(default)]
     pub try_as: Option<String>,
+    /// It goes on with the part a stopped program left on the machine: `operations` are the toolpath
+    /// it starts at and every one below it. The file starts with a stop, and says what is done
+    /// already.
+    #[serde(default)]
+    pub restart: bool,
     /// Where it is posted until it is proven: `machine` (its machine's own folder), `part` (the op's
     /// folder) or `both`. Without it: the machine's.
     #[serde(default)]

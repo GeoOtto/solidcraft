@@ -66,6 +66,9 @@ pub struct PartFile<'a> {
     pub run_first: &'a [String],
     /// The setup's toolpaths that aren't in it and stand above its last one, in the setup's order.
     pub left_out: &'a [Toolpath],
+    /// It goes on with a part a stopped program left on the machine: from its first toolpath to the
+    /// setup's end, with nothing run before it. It starts with a stop.
+    pub restart: bool,
 }
 
 /// The lines at the top of a part file: what has to run before it, and any lines typed by hand
@@ -74,8 +77,30 @@ pub(crate) fn part_file_lines(job: &PostJob<'_>) -> Vec<String> {
     let Some(part) = &job.part_file else { return Vec::new() };
     let typed =
         part.left_out.iter().filter(|tp| tp.moves.iter().any(|m| matches!(&m.kind, MoveKind::Manual { action: ManualAction::PassThrough { .. } })));
-    let first = part.run_first.iter().map(|name| format!("RUN {name} FIRST"));
-    first.chain(typed.map(|tp| format!("TYPED LINES NOT IN HERE: {}", op_name(&job.setups, &tp.operation)))).collect()
+    let mut out = Vec::new();
+    if part.restart {
+        let name = |tp: &Toolpath| op_name(&job.setups, &tp.operation).to_string();
+        let place = |tp: &Toolpath| job.setups.iter().find_map(|s| s.setup.operations.iter().position(|o| o.id == tp.operation));
+        let start = job.setups.iter().flat_map(|s| s.toolpaths).find(|tp| !tp.moves.is_empty());
+        out.extend(start.map(|tp| format!("STARTS AT: {}", name(tp))));
+        // One taken out of it further down is not cut yet.
+        let (done, not_here): (Vec<&Toolpath>, Vec<&Toolpath>) = part
+            .left_out
+            .iter()
+            .filter(|tp| tp.moves.iter().any(|m| !matches!(m.kind, MoveKind::Manual { .. })))
+            .partition(|tp| place(tp) <= start.and_then(place));
+        for (says, which) in [("ALREADY DONE", done), ("NOT IN HERE", not_here)] {
+            if !which.is_empty() {
+                out.push(format!("{says}: {}", which.into_iter().map(name).collect::<Vec<_>>().join(", ")));
+            }
+        }
+        out.push("SAME PART, NOT MOVED SINCE".into());
+        out.push("TOOL CLEAR OF THE PART BEFORE START".into());
+        out.push("A TOOL CHANGED SINCE NEEDS ITS LENGTH AND DIAMETER SET".into());
+    } else {
+        out.extend(part.run_first.iter().map(|name| format!("RUN {name} FIRST")));
+    }
+    out.into_iter().chain(typed.map(|tp| format!("TYPED LINES NOT IN HERE: {}", op_name(&job.setups, &tp.operation)))).collect()
 }
 
 /// The name an operation is shown by in the program (its comment, the left-out lines): the

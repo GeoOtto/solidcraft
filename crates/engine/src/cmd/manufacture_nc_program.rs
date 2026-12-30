@@ -36,7 +36,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("cam_program")
         .contract(&CREATE)
         .output(output_schema_for::<ProgramId>)
-        .params("setup: id; name?, number?, machine?, folder? (as in cam.program.update; default the setup's and the shop's standard); operations?: [ids] (default all of the setup's, also those added until it is first posted); try_as?: R|S|F|D|T, a try of a part of the setup, under the setup's name and number with the try's mark → program: id. The setup's first posts under its own name; a later one that is no try takes the next stage (OP50-2) and its number"),
+        .params("setup: id; name?, number?, machine?, folder? (as in cam.program.update; default the setup's and the shop's standard); operations?: [ids] (default all of the setup's, also those added until it is first posted); try_as?: R|S|F|D|T, a try of a part of the setup, under the setup's name and number with the try's mark; restart?: true, its toolpaths go on with the part a stopped program left on the machine → program: id. The setup's first posts under its own name; a later one that is no try takes the next stage (OP50-2) and its number"),
     CommandSpec::new("cam.program.update", "Edit NC Program", crate::checked!("cam.program.update", update))
         .icon("cam_program")
         .contract(&UPDATE)
@@ -113,7 +113,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let r: ProgramCreateParams = crate::schema::read(CMD, p)?;
     let setup = s.doc.manufacture.setup(&r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?;
     let stage = next_stage(s, setup).filter(|_| r.try_as.as_deref().is_none_or(str::is_empty));
-    let mut program = NcProgram { setup: setup.id.clone(), stage, ..NcProgram::default() };
+    let mut program = NcProgram { setup: setup.id.clone(), stage, restart: r.restart, ..NcProgram::default() };
     let typed = ProgramUpdateParams {
         program: String::new(),
         name: r.name,
@@ -499,7 +499,10 @@ fn row(s: &Session, p: &NcProgram, now: &Made<'_>, found: Option<&posted_from::F
     let files_away = state == ProgramState::NotChecked && found.is_some_and(|f| f.iter().any(|(id, told)| *id == p.id && told.files_away));
     let (name, folder) = (p.name.clone(), p.folder.clone());
     let mut row = ProgramRow { id: p.id.clone(), state, since, files_away, name, number: 0, folder, run_first: Vec::new() };
-    row.run_first = super::manufacture_try_files::before(&s.doc.manufacture, p).programs.iter().map(|x| x.short()).collect();
+    // A restart goes on where a stopped program left off: nothing runs before it.
+    if !p.restart {
+        row.run_first = super::manufacture_try_files::before(&s.doc.manufacture, p).programs.iter().map(|x| x.short()).collect();
+    }
     let Some(setup) = s.doc.manufacture.setup(&p.setup) else { return row };
     if let Ok(names) = super::manufacture_program_names::program_names(s, setup, Some(p.id.as_str()).filter(|id| !id.is_empty()), p.number) {
         row.name = row.name.or(names.name.map(|n| n.to_string()));

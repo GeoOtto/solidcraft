@@ -4487,7 +4487,7 @@ fn part_of(s: &Setup, machine: &Machine, t: &[Tool], paths: &[Toolpath], run_fir
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
-        part_file: Some(crate::PartFile { run_first: &run_first, left_out }),
+        part_file: Some(crate::PartFile { run_first: &run_first, left_out, restart: false }),
     };
     post_programs(&job).unwrap_or_default()
 }
@@ -4521,6 +4521,64 @@ fn a_part_file_names_what_runs_first_and_changes_no_code() {
         part_file: None,
     };
     assert_eq!(post(&job).unwrap(), whole[0].text);
+}
+
+/// Going on with a part a stopped program left on the machine: the file says where it starts and
+/// what is done, stops before its first tool change, and cuts what a program of only those does.
+#[test]
+fn a_restart_stops_before_its_first_tool_and_says_what_is_done() {
+    use solidcraft_cam_model::AngleUse;
+    let t = probe_tools();
+    let post = |order: &[&str], paths: &[Toolpath], left: &[Toolpath], restart: bool| {
+        let mut s = setup(54);
+        s.operations = order.iter().map(|id| operation(id, Compensation::Wear)).collect();
+        let first = ["SAMPLE_OP50".to_string()];
+        let job = PostJob {
+            program_number: 5001,
+            comment: "SAMPLE_OP50T1".into(),
+            machine: &vf2(),
+            tools: &t,
+            setups: vec![PostSetup { setup: &s, toolpaths: paths }],
+            kinematics: None,
+            options: PostOptions { optional_stop: true, ..PostOptions::default() },
+            program_names: Vec::new(),
+            part_file: Some(crate::PartFile { run_first: &first, left_out: left, restart }),
+        };
+        post_programs(&job).unwrap().remove(0).text
+    };
+    let order = ["Face A", "Face B", "Face C", "Face D"];
+    let (paths, left) = ([face("Face B"), face("Face D")], [face("Face A"), face("Face C")]);
+    let text = post(&order, &paths, &left, true);
+    let at = |text: &str, l: &str| text.lines().position(|x| x == l).unwrap_or_else(|| panic!("no {l}: {text}"));
+    for says in [
+        "(STARTS AT: FACE B NAME)",
+        "(ALREADY DONE: FACE A NAME)",
+        "(NOT IN HERE: FACE C NAME)",
+        "(SAME PART, NOT MOVED SINCE)",
+        "(TOOL CLEAR OF THE PART BEFORE START)",
+    ] {
+        assert!(at(&text, says) < at(&text, "M00"), "{text}");
+    }
+    // What was stopped isn't run again, and nothing turns this setup.
+    assert!(!text.contains("RUN SAMPLE_OP50 FIRST") && !text.contains("G69") && text.matches("M00").count() == 1, "{text}");
+    // Up to Z home before the stop and again after it, then everything a tool needs, once more.
+    let lines: Vec<&str> = text.lines().collect();
+    let stop = at(&text, "M00");
+    assert_eq!(lines[stop - 1], "G00 G53 Z0.", "{text}");
+    let after = |has: &str| stop + lines[stop..].iter().position(|l| l.contains(has)).unwrap_or_else(|| panic!("no {has}: {text}"));
+    let moves = stop + lines[stop..].iter().position(|l| !l.starts_with('(') && !l.contains("G53") && l.contains('X')).unwrap();
+    assert!(after("G53 Z0.") < after("M06") && after("M06") < after("G54") && after("G54") <= moves && moves <= after("G43"), "{text}");
+    // Otherwise it is the program with only those toolpaths, letter for letter.
+    let plain = post(&order, &paths, &left, false);
+    let from_first_tool = |t: &str| t[t.find("(FACE B NAME)").unwrap()..].to_string();
+    assert_eq!(from_first_tool(&text), from_first_tool(&plain));
+    // A setup turned by its measured angle: the turn a stopped program left on goes off before
+    // anything moves, and the angle it left is asked for.
+    let order = ["Probe angle", "Face A", "Face B"];
+    let text = post(&order, &[face("Face B")], &[angle_probe("Probe angle", 2.0, AngleUse::Rotate), face("Face A")], true);
+    let off = at(&text, "G69");
+    assert!(off < at(&text, "M00") && text.lines().take(off).all(|l| !l.contains("G53")), "{text}");
+    assert!(at(&text, "M00") < at(&text, "IF[#520EQ#0]#3000=1(PROBE THE ANGLE FIRST)"), "{text}");
 }
 
 /// Cuts that turn by the part's measured angle never run in a part file without one: it stops

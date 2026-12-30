@@ -25,6 +25,9 @@ pub(crate) enum Part {
     Whole,
     /// Only these, by id, as a try.
     Only(Vec<String>),
+    /// This one, by id, and every one below it, as a try: the part a stopped program left on the
+    /// machine goes on there.
+    From(String),
 }
 
 /// What a press of Post does.
@@ -124,6 +127,23 @@ pub(crate) fn only_item(app: &mut SolveApp, ctx: &egui::Context, setup: &str, op
     Item::action("cam:post_only", &label, "cam_program").on(can).key(&name).off_because(not_here(app, setup).or_else(no_folder))
 }
 
+/// The item on a toolpath's menu that goes on from it with a part a stopped program left on the
+/// machine. None on the first one: that is the whole setup.
+pub(crate) fn from_item(app: &mut SolveApp, ctx: &egui::Context, setup: &str, operation: &str) -> Option<Item> {
+    let from = from_here(app, setup, operation);
+    if from.is_empty() || from.len() == cutting(app, setup).count() {
+        return None;
+    }
+    let can = crate::manufacture_actions::can_post(app, setup) && can_have_tries(app, setup);
+    let name = if can { next_short(app, ctx, setup, Some(letter_of(app, setup, &from))) } else { String::new() };
+    Some(Item::action("cam:post_from", tr!("ui.cam.nc.post_from"), "cam_program").on(can).key(&name).off_because(not_here(app, setup)))
+}
+
+/// `operation` and the toolpaths of `setup` below it, those that cut; none when it doesn't.
+fn from_here(app: &SolveApp, setup: &str, operation: &str) -> Vec<String> {
+    cutting(app, setup).skip_while(|o| o.id != operation).map(|o| o.id.clone()).collect()
+}
+
 /// Why a part of `setup` can't be posted by itself on its machine: the Mazak post doesn't say yet
 /// what has to run before it, or turn by an angle probed in another program.
 fn not_here(app: &SolveApp, setup: &str) -> Option<String> {
@@ -155,7 +175,9 @@ fn save(app: &mut SolveApp, setup: &str, part: &Part) -> Result<String, String> 
         Part::Whole => None,
         Part::Rest => Some(new_toolpaths(app, setup)),
         Part::Only(ids) => Some(ids.clone()),
+        Part::From(id) => Some(from_here(app, setup, id)),
     };
+    let restart = matches!(part, Part::From(_));
     let (command, params) = match ids {
         None => {
             // The first of them that is no try is the setup's own; it takes what was made since.
@@ -168,12 +190,13 @@ fn save(app: &mut SolveApp, setup: &str, part: &Part) -> Result<String, String> 
             }
         }
         Some(ids) => {
-            let same = |p: &&NcProgram| p.try_as.is_some() && cutting(app, setup).all(|o| p.takes(&o.id) == ids.contains(&o.id));
+            let same =
+                |p: &&NcProgram| p.try_as.is_some() && p.restart == restart && cutting(app, setup).all(|o| p.takes(&o.id) == ids.contains(&o.id));
             if let Some(p) = its(app, setup).find(same) {
                 return Ok(p.id.clone());
             }
             let letter = letter_of(app, setup, &ids).to_string();
-            ("cam.program.create", json!({ "setup": setup, "operations": ids, "try_as": letter }))
+            ("cam.program.create", json!({ "setup": setup, "operations": ids, "try_as": letter, "restart": restart }))
         }
     };
     let mut params = params;

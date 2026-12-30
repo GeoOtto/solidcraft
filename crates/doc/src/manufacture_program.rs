@@ -43,6 +43,10 @@ pub struct NcProgram {
     /// setup's own name and number, with the try's mark. `None`: the setup's program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub try_as: Option<char>,
+    /// It goes on with the part a stopped program left on the machine, from its first toolpath to
+    /// the setup's end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restart: bool,
     /// Where it goes until it is proven. `None`: the machine's own folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub try_to: Option<PostTo>,
@@ -221,5 +225,9 @@ mod tests {
         let json = serde_json::to_string(&rough).unwrap();
         assert_eq!(json, r#"{"id":"nc-1","setup":"setup-1","try_as":"R"}"#);
         assert_eq!(serde_json::from_str::<NcProgram>(&json).unwrap(), rough);
+        let goes_on = NcProgram { restart: true, ..rough };
+        let json = serde_json::to_string(&goes_on).unwrap();
+        assert_eq!(json, r#"{"id":"nc-1","setup":"setup-1","try_as":"R","restart":true}"#);
+        assert_eq!(serde_json::from_str::<NcProgram>(&json).unwrap(), goes_on);
     }
 }

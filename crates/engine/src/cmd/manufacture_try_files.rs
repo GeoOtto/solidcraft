@@ -204,7 +204,13 @@ pub(super) fn red_lines(m: &Manufacture, program: &NcProgram, changed: impl Fn(&
     for p in &b.programs {
         if m.nc_programs.iter().any(|x| x.id == p.id && changed(x)) {
             let file = p.short();
-            out.push(format!("{file} was changed after it was posted, and this program counts on the new cut: post {file} again and run it first"));
+            out.push(if program.restart {
+                format!(
+                    "{file} was changed after it was posted: what is on the machine was cut by the old one, and this program counts on the new cut"
+                )
+            } else {
+                format!("{file} was changed after it was posted, and this program counts on the new cut: post {file} again and run it first")
+            });
         }
     }
     let unmade: Vec<String> = b.programs.iter().flat_map(|p| &p.operations).filter(|o| !made(o)).map(name).collect();

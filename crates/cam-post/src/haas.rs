@@ -1232,6 +1232,7 @@ impl<'a> Haas<'a> {
             }
         }
         self.safe_start();
+        self.restart_stop();
 
         let mut index = 0usize;
         for (si, s) in job.setups.iter().enumerate() {
@@ -1492,6 +1493,23 @@ impl<'a> Haas<'a> {
         self.w.block(&["G00", "G17", "G40", "G49", "G80", "G90", "G94", "G98"]);
         self.motion = Some("G00");
         self.plane_code = "G17";
+    }
+
+    /// A program that goes on with a part a stopped one left on the machine: a turn of the
+    /// coordinates that one may have left on goes off, the tool goes up to machine Z home and the
+    /// program waits. `G69` with nothing to cancel is its group's default (Haas VF-2 Programming
+    /// Workbook, G code list); it is only written where the setup turns its program.
+    fn restart_stop(&mut self) {
+        let Some(part) = self.job.part_file.filter(|p| p.restart) else { return };
+        let own = self.job.setups.iter().flat_map(|s| s.toolpaths);
+        if own.chain(part.left_out).any(|tp| rotate_tolerance(tp).is_some()) {
+            self.w.block(&["G69"]);
+        }
+        self.retract_z();
+        self.w.block(&["M00"]);
+        // The operator may jog during the stop: Z home and `G00` are written again after it.
+        self.retracted = false;
+        self.motion = None;
     }
 
     /// Back to `G17` when an upright arc left `G18` or `G19` on. Every operation starts in it, and

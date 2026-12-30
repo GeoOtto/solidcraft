@@ -239,6 +239,35 @@ fn the_rest_of_a_setup_is_posted_as_a_try_that_says_what_runs_first() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// A run stopped partway goes on from a toolpath on: the file says where it starts and what is done,
+/// and asks for no program first, not even the one that was stopped.
+#[test]
+fn a_restart_says_what_is_done_and_runs_nothing_first() {
+    let (mut s, setup, op) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-restart");
+    let p = json!({"setup": setup, "tool": "em10", "name": "Finish", "kind": face(), "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    let second = run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
+    let whole = run(&mut s, "cam.program.create", json!({"setup": setup}))["program"].as_str().unwrap().to_string();
+    let r = post(&mut s, &setup, Some(&whole));
+    let folder = std::path::PathBuf::from(r["folder"].as_str().unwrap());
+    let part = json!({"setup": setup, "operations": [second], "try_as": "T", "restart": true});
+    let id = run(&mut s, "cam.program.create", part)["program"].as_str().unwrap().to_string();
+    let r = post(&mut s, &setup, Some(&id));
+    let text = std::fs::read_to_string(folder.join(file_of(&r))).unwrap();
+    assert!(text.contains("(STARTS AT: FINISH)") && text.contains("(ALREADY DONE: ") && text.lines().any(|l| l == "M00"), "{text}");
+    assert!(!text.contains(" FIRST)"), "{text}");
+    let rows = program_rows(&s);
+    let row = rows.iter().find(|r| r.id == id).unwrap();
+    assert!(row.run_first.is_empty() && row.number == 5001, "{row:?}");
+    // What is on the machine was cut before this change.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1234.0}));
+    let r = post(&mut s, &setup, Some(&id));
+    let said = r["alerts"].as_array().unwrap().iter().filter(|a| a.as_str().unwrap().contains("was cut by the old one")).count();
+    assert_eq!(said, 1, "{r}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
 /// The post judges a left-out angle probe by where it stands in the whole setup: a try with a cut from
 /// above it and one from below can't turn both, so it stops; with only the one below it asks for the angle.
 #[test]

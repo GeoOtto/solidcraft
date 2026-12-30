@@ -240,3 +240,24 @@ fn save_as_never_offers_a_program_posted_before_and_asks_when_it_is_picked() {
     let kept = programs(&h)[2].last_post.clone().unwrap();
     assert_eq!(kept.files[0], folder.join("OP50.nc").to_string_lossy());
 }
+
+/// A run stopped partway: the setup goes on from the toolpath picked, in a file that says so.
+#[test]
+fn a_stopped_part_goes_on_from_the_toolpath_picked() {
+    let (mut h, setup) = in_a_jobs_folder();
+    let ops = ops(&h);
+    let ctx = h.ctx.clone();
+    // From the first one it is the whole setup, which has its own way.
+    assert!(from_item(&mut h.app, &ctx, &setup, &ops[0]).is_none());
+    assert!(from_item(&mut h.app, &ctx, &setup, &ops[1]).is_some());
+    assert!(post(&mut h.app, &setup, &Part::From(ops[1].clone())).is_none());
+    let made = programs(&h)[0].clone();
+    assert!(made.restart && made.operations.as_deref() == Some(&ops[1..]) && made.try_as.is_some(), "{made:?}");
+    wait_for_post(&mut h, &made.id, None);
+    let row = solidcraft_engine::cmd::manufacture_nc_program::program_rows(&h.app.session)[0].clone();
+    assert!(row.run_first.is_empty(), "{row:?}");
+    // Picked once more it is the same one, and the same toolpaths posted by themselves are another.
+    assert_eq!(save(&mut h.app, &setup, &Part::From(ops[1].clone())).unwrap(), made.id);
+    let alone = save(&mut h.app, &setup, &Part::Only(ops[1..].to_vec())).unwrap();
+    assert!(alone != made.id && !programs(&h).iter().find(|p| p.id == alone).unwrap().restart);
+}
