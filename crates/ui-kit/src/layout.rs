@@ -38,6 +38,8 @@ pub(super) struct Room {
     pub control: f32,
     /// The width kept free beside the row's label, for a mark.
     pub beside_label: f32,
+    /// The label is read whole where the control still has its width, however wide a column is.
+    pub whole_label: bool,
 }
 
 /// The room the row drawn here wants for its control.
@@ -68,7 +70,7 @@ pub(super) fn tight_box(ui: &Ui) -> bool {
 /// narrow panel, the control starts nearer to its own label. Wide enough, the row lines up with the
 /// others. Tokens: the enclosed row's tokens.
 pub fn with_control_room<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    with_room(ui, Room { control: width, beside_label: 0.0 }, add)
+    with_room(ui, Room { control: width, beside_label: 0.0, whole_label: false }, add)
 }
 
 fn with_room<R>(ui: &mut Ui, room: Room, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -263,7 +265,7 @@ fn boxes_with_marks(ui: &mut Ui, text: &str, units: &[&str], marks: usize, add: 
         false => (control, beside),
     };
     let boxes = Boxes { units, side, marks, clip: ui.clip_rect(), tight, icon: icon.filter(|_| tight) };
-    with_room(ui, Room { control, beside_label }, |ui| boxes_in_row(ui, text, &boxes, add));
+    with_room(ui, Room { control, beside_label, whole_label: marks == 0 }, |ui| boxes_in_row(ui, text, &boxes, add));
 }
 
 /// How a [`boxes_row`] draws its boxes.
