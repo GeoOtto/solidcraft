@@ -2353,3 +2353,24 @@ fn a_pass_just_past_a_sharp_edge_that_climbs_stays() {
         assert!(cut.iter().all(|c| *c), "edge at {o}, climb {climb}: {cut:?}");
     }
 }
+
+/// Round an outside corner the pass down the wall swings out of the boundary and back in: it is cut up
+/// to the boundary on both sides, and the corner is no place the tool can't reach.
+#[test]
+fn a_wall_pass_that_swings_out_of_the_boundary_round_a_corner_is_no_fault() {
+    for x in [2.7, 2.8, 2.9, 3.0] {
+        let at = [[x, 0.0], [x - 40.0, 40.0], [x - 80.0, 0.0], [x - 40.0, -40.0]];
+        let p = |i: usize, z: f64| [at[i % 4][0], at[i % 4][1], z];
+        let sides = (0..4).flat_map(|i| [[p(i, 0.0), p(i, -14.0), p(i + 1, 0.0)], [p(i + 1, 0.0), p(i, -14.0), p(i + 1, -14.0)]]);
+        let top = [[p(0, 0.0), p(1, 0.0), p(2, 0.0)], [p(0, 0.0), p(2, 0.0), p(3, 0.0)]];
+        let part = solidcraft_cam_surface::facets::Facets::new(sides.chain(top).map(|f| (f, 0usize)), 0.125 * TOL).unwrap();
+        let s = SteepShallow { slope: 30f64.to_radians(), stepover: 0.762, shallow_angle: 0.0, floor: -13.0, link_z: 45.0, ..settings() };
+        let plan = steep_shallow(&part, &ball(12.7), &square(9.0), &s, Stop::NEVER).unwrap();
+        assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "corner at {x}: {:?}", plan.findings);
+        let low: Vec<[f64; 3]> = densely(&plan.moves).into_iter().filter(|p| p[2] < -7.0 && p[2] > -12.9).collect();
+        for side in [1.0, -1.0] {
+            let far = low.iter().filter(|p| side * p[1] > 0.2).map(|p| p[0]).fold(f64::MIN, f64::max);
+            assert!((8.95..9.001).contains(&far), "corner at {x}, side {side}: cut to {far}");
+        }
+    }
+}

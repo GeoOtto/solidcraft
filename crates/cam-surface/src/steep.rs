@@ -1363,9 +1363,34 @@ fn steep_passes(
         let z = *z;
         let Some(piece) = pieces.get(pi) else { return Ok(steps) };
         let (Some(&w0), Some(&w1)) = (piece.get(i), piece.get(i + 1)) else { return Ok(steps) };
-        let mut work = vec![(w0, w1, 0u32)];
-        while let Some((a, b, depth)) = work.pop() {
+        // The last point of the wall's pass from `a`, inside the region, towards `m`, outside it.
+        let last_in = |a: Pushed, m: Pushed| -> Result<Pushed, SurfaceError> {
+            let (mut last, mut out) = (a, m);
+            for _ in 0..MAX_SPLIT {
+                let (dx, dy) = (out.p[0] - last.p[0], out.p[1] - last.p[1]);
+                let len = dx.det_hypot(dy);
+                if len <= s.tolerance {
+                    break;
+                }
+                let at = [0.5 * (last.p[0] + out.p[0]), 0.5 * (last.p[1] + out.p[1])];
+                // The way off the wall, as at `a`.
+                let side = if dy * a.n[0] - dx * a.n[1] < 0.0 { -1.0 } else { 1.0 };
+                let n = [side * dy / len, -side * dx / len];
+                match push(part, &wide, at, n, z, 0.05 * len, reach, step, fits_tol, stop)? {
+                    Some(q) if inside(q) => last = Pushed { p: q, n },
+                    Some(q) => out = Pushed { p: q, n },
+                    None => break,
+                }
+            }
+            Ok(last)
+        };
+        let mut work = vec![(w0, w1, 0u32, false)];
+        while let Some((a, b, depth, outside)) = work.pop() {
             let (pa, pb) = ([a.p[0], a.p[1], z], [b.p[0], b.p[1], z]);
+            if outside {
+                steps.push(Err((pa, pb, false)));
+                continue;
+            }
             let len = (pb[0] - pa[0]).det_hypot(pb[1] - pa[1]);
             // Proved at the coarser resolution where the contact is upright, else at the
             // finer one a sloped contact needs.
@@ -1400,8 +1425,8 @@ fn steep_passes(
                     && sp.steep_at(m.p)
                     && inside(m.p)
                 {
-                    work.push((m, b, depth + 1));
-                    work.push((a, m, depth + 1));
+                    work.push((m, b, depth + 1, false));
+                    work.push((a, m, depth + 1, false));
                     continue;
                 }
                 steps.push(Ok(pb));
@@ -1412,8 +1437,25 @@ fn steep_passes(
                 && let Some(m) = mid()?
                 && inside(m.p)
             {
-                work.push((m, b, depth + 1));
-                work.push((a, m, depth + 1));
+                work.push((m, b, depth + 1, false));
+                work.push((a, m, depth + 1, false));
+                continue;
+            }
+            // Round an outside corner the wall's pass can swing out of the region between two points
+            // inside it: it goes to the region's edge and on from there, and nothing is named.
+            if held
+                && depth < MAX_SPLIT
+                && let Some(m) = mid()?
+                && !inside(m.p)
+            {
+                let (p, q) = (last_in(a, m)?, last_in(b, m)?);
+                if q.p != b.p {
+                    work.push((q, b, depth + 1, false));
+                }
+                work.push((p, q, depth, true));
+                if p.p != a.p {
+                    work.push((a, p, depth + 1, false));
+                }
                 continue;
             }
             // Not proved: the pass ends here, named, and starts again at `b`. Across a corner of
