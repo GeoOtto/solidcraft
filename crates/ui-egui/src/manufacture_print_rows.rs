@@ -209,7 +209,7 @@ pub(crate) fn working() -> bool {
 /// Stop pressed: the work is told, and its answer is not waited for (a folder on the server that
 /// never answers must not hold the panel). A tagged copy is waited for, since its file may be
 /// written already.
-fn stop_work(app: &mut SolveApp) {
+pub(crate) fn stop_work(app: &mut SolveApp) {
     WORK.with(|w| {
         if let Some(work) = w.borrow().as_ref() {
             work.progress.stop();
@@ -430,7 +430,13 @@ fn finish_read(app: &mut SolveApp, ctx: &egui::Context) {
         Some((of, _)) if of.document != app.session.document_id => {
             READ_IN.with(|r| r.borrow_mut().take());
         }
-        Some((of, Ok(()))) => read_print(app, &of.path, of.spans.as_deref()),
+        Some((of, Ok(()))) => {
+            let known: Vec<u64> = app.session.doc.manufacture.prints.iter().map(|p| p.plane).collect();
+            // Read again, one a person took off the part stays off.
+            if let Some(plane) = read_print(app, &of.path, of.spans.as_deref()).filter(|plane| !known.contains(plane)) {
+                crate::manufacture_print_on_part::just_read(app, plane);
+            }
+        }
         Some((of, Err(e))) => {
             JUST_READ.with(|r| *r.borrow_mut() = Some((of.path, None)));
             // The unit asked for was for this reading only.
@@ -1190,7 +1196,7 @@ fn point_at(app: &mut SolveApp, card: &mut Card, plane: u64, number: u64, (body,
 
 /// Reads the print at `path` onto the model (a scan with its `spans` file) and says what came of
 /// it in the status line; the card reads the list again on the next frame (the design changed).
-fn read_print(app: &mut SolveApp, path: &str, spans: Option<&str>) {
+fn read_print(app: &mut SolveApp, path: &str, spans: Option<&str>) -> Option<u64> {
     let mut params = json!({ "path": path });
     if let Some(spans) = spans {
         params["scan_spans"] = json!(spans);
@@ -1223,6 +1229,7 @@ fn read_print(app: &mut SolveApp, path: &str, spans: Option<&str>) {
             app.set_localized_status(text, false);
         }
     }
+    plane
 }
 
 #[cfg(not(target_arch = "wasm32"))]

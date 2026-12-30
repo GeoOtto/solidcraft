@@ -158,6 +158,8 @@ fn scan_print() -> Vec<u8> {
 /// file in its place shows no picture.
 #[test]
 fn a_scanned_prints_rows_show_their_piece_of_the_picture() {
+    // What is read goes on the part, one test at a time.
+    let _one = crate::manufacture_print_on_part::tests::one_at_a_time();
     let mut h = crate::scenario::Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
@@ -183,6 +185,7 @@ fn a_scanned_prints_rows_show_their_piece_of_the_picture() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(!reading(), "the worker never answered");
+    crate::manufacture_print_on_part::tests::settle(&mut h);
     assert!(h.app.session.revision > revision, "put on the model once read");
     let _ = std::fs::remove_file(&spans);
     assert!(h.app.status.as_ref().is_some_and(|(_, _, error)| !*error), "{:?}", h.app.status);
@@ -953,6 +956,8 @@ fn a_tagged_copy_starts_outside_the_approved_prints_and_is_written_on_a_worker()
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_print_says_the_unit_it_was_read_in_and_is_read_in_the_other_when_asked() {
+    // What is read goes on the part, one test at a time.
+    let _one = crate::manufacture_print_on_part::tests::one_at_a_time();
     let folder = std::env::temp_dir().join(format!("print-units-{}", std::process::id()));
     let (mut h, plane, _) = read_lines_on_a_block(&folder, &[(200.0, 500.0, "60.0"), (400.0, 400.0, "40.0"), (600.0, 300.0, "20.0")]);
     let read = |h: &mut crate::scenario::Harness| h.app.run(PRINT_ROWS, json!({})).unwrap()["prints"][0].clone();
@@ -966,6 +971,7 @@ fn a_print_says_the_unit_it_was_read_in_and_is_read_in_the_other_when_asked() {
             !reading()
         });
         assert!(done, "read again");
+        assert!(!working(), "what isn't on the part, taken off say, stays off when it is read again");
         h.frames(1);
         let prints = h.app.run(PRINT_ROWS, json!({})).unwrap()["prints"].clone();
         assert_eq!(prints.as_array().map(Vec::len), Some(1), "the same print, not a second one");
@@ -986,6 +992,8 @@ fn a_print_says_the_unit_it_was_read_in_and_is_read_in_the_other_when_asked() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_newer_print_may_be_there_goes_with_the_print_it_was_said_of() {
+    // What is read goes on the part, one test at a time.
+    let _one = crate::manufacture_print_on_part::tests::one_at_a_time();
     let folder = std::env::temp_dir().join(format!("print-unsure-{}", std::process::id()));
     let (mut h, plane, path) = read_print_on_a_block(&folder);
     let other = folder.join("2-99995_Rev_B.pdf").to_string_lossy().into_owned();
@@ -1006,6 +1014,7 @@ fn a_newer_print_may_be_there_goes_with_the_print_it_was_said_of() {
             !reading()
         });
         assert!(done, "{read} is done with");
+        crate::manufacture_print_on_part::tests::settle(&mut h);
         h.frames(1);
         CARD.with(|c| c.borrow().as_ref().map(|card| (card.unsure.is_some(), card.pages.contains_key(&(plane, 1))))).unwrap()
     };
