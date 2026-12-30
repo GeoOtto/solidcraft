@@ -83,14 +83,15 @@ pub struct BoundaryRead {
     frame: Frame,
 }
 
-/// What a boundary of a toolpath in `setup` is made from.
+/// What a boundary of a toolpath in `setup` is made from. `editing`: the operation being changed, for
+/// the bodies it machines.
 ///
 /// # Errors
 /// No such setup, or a design or work plane that can't be read.
-pub fn boundary_read(s: &Session, setup: &str, work_plane: Option<Plane>) -> Result<BoundaryRead, String> {
+pub fn boundary_read(s: &Session, setup: &str, editing: Option<&str>, work_plane: Option<Plane>) -> Result<BoundaryRead, String> {
     let setup = s.doc.manufacture.setup(setup).ok_or_else(|| format!("no setup {setup:?}"))?;
     let st = s.world_state().map_err(|e| e.to_string())?;
-    let machined = setup.part_bodies.clone();
+    let machined = super::manufacture_own_model::machined_by(&st, setup, editing);
     let frame = frame_of(setup, work_plane.as_ref()).ok_or("the work plane could not be read")?;
     Ok(BoundaryRead { st, machined, frame })
 }
@@ -495,9 +496,9 @@ mod tests {
         assert!(rect.min[2].abs() < 1e-6 && (rect.max[2] - 10.0).abs() < 1e-6, "{rect:?}");
         let zero = Frame::of_wcs(&s.doc.manufacture.setup(&setup).unwrap().wcs).unwrap();
         let block = BoundaryAround::Bodies { bodies: names(&["Block"]) };
-        let read = boundary_read(&s, &setup, None).unwrap();
+        let read = boundary_read(&s, &setup, None, None).unwrap();
         assert_eq!(read.picked_box(&block), around(block.clone(), &zero));
-        assert!(boundary_read(&s, "none", None).is_err());
+        assert!(boundary_read(&s, "none", None, None).is_err());
         near(around(BoundaryAround::Bodies { bodies: names(&["Block", "Pin"]) }, &flat).unwrap(), [100.0, 204.0, 0.0, 54.0]);
         assert!(around(BoundaryAround::Bodies { bodies: names(&["Gone"]) }, &flat).unwrap_err().contains("Gone"));
         // A round wall by itself, and one end face of the block: as wide as they are, no wider.
@@ -543,7 +544,7 @@ mod tests {
         let (mut s, setup) = plate();
         run(&mut s, "solid.box", json!({"length": 30, "width": 40, "height": 10, "corner": [100, 0, 0], "operation": "new", "body_name": "Block"}));
         run(&mut s, "solid.cylinder", json!({"radius": 4, "height": 6, "base": [200, 50, 0], "operation": "new", "body_name": "Pin"}));
-        let read = boundary_read(&s, &setup, None).unwrap();
+        let read = boundary_read(&s, &setup, None, None).unwrap();
         let round = |body: &str| BoundaryAround::Bodies { bodies: vec![body.to_string()] };
         let block = read.picked_circle(&round("Block"), &GOING).unwrap();
         assert!((block.radius - 25.0).abs() < 1e-6 && (block.z[1] - block.z[0] - 10.0).abs() < 1e-6, "{block:?}");
@@ -567,7 +568,7 @@ mod tests {
         let (mut s, setup) = plate();
         run(&mut s, "solid.box", json!({"length": 30, "width": 20, "height": 10, "corner": [100, 0, 0], "operation": "new", "body_name": "Block"}));
         run(&mut s, "solid.cylinder", json!({"radius": 4, "height": 30, "base": [110, 10, -5], "operation": "cut", "targets": ["Block"]}));
-        let read = boundary_read(&s, &setup, None).unwrap();
+        let read = boundary_read(&s, &setup, None, None).unwrap();
         let edges = |on: &dyn Fn(&Vec3) -> bool| -> Vec<String> {
             let st = s.model.state();
             let b = st.body("Block").unwrap();
@@ -622,7 +623,7 @@ mod tests {
         let sketch = s.world_state().unwrap().sketches.last().unwrap().feature;
         let picks = |curves: Vec<String>| vec![SketchCurves { sketch, curves }];
         let cut = |s: &Session, curves: Vec<String>, offset: f64| {
-            boundary_read(s, &setup, None).unwrap().as_cut(&Boundary3d::Sketch { sketch_curves: picks(curves), offset }, &GOING)
+            boundary_read(s, &setup, None, None).unwrap().as_cut(&Boundary3d::Sketch { sketch_curves: picks(curves), offset }, &GOING)
         };
         let made = cut(&s, Vec::new(), 1.0).unwrap();
         assert_eq!(made.loops.len(), 2);
@@ -644,12 +645,12 @@ mod tests {
             (found.feature, found.sketch.curves.iter().find_map(|c| c.link.clone()).unwrap())
         };
         let ring = Boundary3d::Sketch { sketch_curves: vec![SketchCurves { sketch: letter, curves: vec![link] }], offset: 0.0 };
-        assert_eq!(boundary_read(&s, &setup, None).unwrap().as_cut(&ring, &GOING).unwrap().loops.len(), 2);
+        assert_eq!(boundary_read(&s, &setup, None, None).unwrap().as_cut(&ring, &GOING).unwrap().loops.len(), 2);
         run(&mut s, "sketch.create", json!({"plane": "XZ", "name": "Up"}));
         run(&mut s, "sketch.circle.center", json!({"center": [15, 10], "radius": 5}));
         run(&mut s, "sketch.finish", json!({}));
         let up = s.world_state().unwrap().sketches.last().unwrap().feature;
         let standing = Boundary3d::Sketch { sketch_curves: vec![SketchCurves { sketch: up, curves: Vec::new() }], offset: 0.0 };
-        assert!(boundary_read(&s, &setup, None).unwrap().as_cut(&standing, &GOING).unwrap_err().why.contains("right angles"));
+        assert!(boundary_read(&s, &setup, None, None).unwrap().as_cut(&standing, &GOING).unwrap_err().why.contains("right angles"));
     }
 }

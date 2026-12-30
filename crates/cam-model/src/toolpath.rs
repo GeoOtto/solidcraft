@@ -221,6 +221,10 @@ pub enum FindingKind {
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
     /// origin. Red: nothing else would catch it (Verify Vera on #539).
     PartNotKept { body: String, why: String },
+    /// The toolpath names bodies of its own to machine (`Operation::model`) and `body` of them can't
+    /// be used, or, `body` empty, none is read for its kind yet. `why` says what it is made from
+    /// instead; `at` is the frame's origin. Red: it is not made from what was asked.
+    ModelBodyLeftOut { body: String, why: String },
     /// A 2D chamfer saved before its Width meant the extra cut past a chamfer already modelled
     /// in the part (George, 2026-12-22): it is cut as it was, `width` (mm) from the sharp edge,
     /// over the model's own `modelled` (mm), never twice as wide. Red until the operation is
@@ -401,6 +405,7 @@ impl FindingKind {
             | Self::DeeperThanFlutes { .. }
             | Self::StraightIntoStock { .. }
             | Self::PartNotKept { .. }
+            | Self::ModelBodyLeftOut { .. }
             | Self::PartBlocked { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }

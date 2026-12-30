@@ -15,6 +15,7 @@ use solidcraft_kernel::Body;
 use super::manufacture_ceiling::{part_top, raw_stock_top};
 use super::manufacture_fixture_keepout::{FixtureKeepout, SAME_FRAME, fixture_keepout, wcs_to_work_plane};
 use super::manufacture_height_levels::{HeightLevelsNow, height_levels};
+use super::manufacture_heights::span_of;
 use super::manufacture_toolpath::{Frame, fixture_stock_box, stock_left_top};
 use crate::Session;
 use crate::schema::manufacture_toolpath::{ClearHeights, Highest, NotRead, StandsHighest, StockRead};
@@ -113,6 +114,9 @@ pub fn clear_heights(
     };
 
     let thing = |by: StandsHighest, top: Option<f64>| top.map(|top| Highest { top, by, fixture: None, fixture_name: None, at_least: None });
+    // The bodies the operation machines in place of the part, or beside it, are gone over as well.
+    let machined = span_of(&st, &super::manufacture_own_model::machined_by(&st, setup, before), &frame).map(|(_, hi)| hi);
+    let part = part.into_iter().chain(machined).reduce(f64::max);
     let clearance = highest([thing(StandsHighest::Part, part), thing(StandsHighest::Stock, raw), every.clone()]);
     let retract = highest([thing(StandsHighest::Part, part), thing(StandsHighest::Stock, left), kept_off]);
     let over_retract = |f: &Highest| retract.as_ref().is_none_or(|r| f.top > r.top + SAME);
@@ -146,7 +150,7 @@ impl ClearJob {
     #[must_use]
     pub fn levels(&self, stop: &AtomicBool) -> Option<HeightLevelsNow> {
         let cancel = || stop.load(std::sync::atomic::Ordering::Relaxed);
-        height_levels(&self.session, &self.ask.setup, self.ask.work_plane.as_ref(), &cancel)
+        height_levels(&self.session, &self.ask.setup, self.ask.before.as_deref(), self.ask.work_plane.as_ref(), &cancel)
     }
 
     /// # Errors

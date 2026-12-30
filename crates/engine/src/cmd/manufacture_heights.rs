@@ -175,7 +175,11 @@ fn read_refs(
     let frame = Frame::of_operation(&setup.wcs, op)?;
     let froms = [&refs.top.from, &refs.bottom.from, &refs.clearance.from, &refs.retract.from];
     let needs = |f: fn(&HeightFrom) -> bool| froms.iter().any(|from| f(from));
-    let model = if needs(|f| matches!(f, HeightFrom::ModelTop | HeightFrom::ModelBottom)) { span_of(st, &setup.part_bodies, &frame) } else { None };
+    let model = if needs(|f| matches!(f, HeightFrom::ModelTop | HeightFrom::ModelBottom)) {
+        span_of(st, &super::manufacture_own_model::machined(st, setup, op), &frame)
+    } else {
+        None
+    };
     let stock = if needs(|f| matches!(f, HeightFrom::StockTop | HeightFrom::StockBottom)) {
         stock_span(st, setup, plane_of(op).as_ref(), &frame)
     } else {

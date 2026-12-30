@@ -7735,3 +7735,53 @@ fn a_bore_faced_open_to_the_very_height_it_ended_at_is_not_covered() {
     add_op_with(&mut s, &second, "F", json!({"kind": "three_axis", "strategy": "face", "passes": heights(10.16, 0.0)}));
     assert!(!covered(&mut s));
 }
+
+#[test]
+fn a_toolpath_s_own_model_is_saved_and_a_body_of_it_that_is_gone_is_a_red_line() {
+    // A 4 mm foot along the plate's front, a body of its own, added to the part for one contour.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 4, "height": 4, "corner": [0, -4, 0], "operation": "new", "body_name": "Foot"}));
+    let edge = front_bottom_edge(&s);
+    let contour = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"});
+    let op = add_op(&mut s, &setup, contour);
+    let said = |s: &mut Session| {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        found.into_iter().filter_map(|f| if let FindingKind::ModelBodyLeftOut { body, why } = f.kind { Some((body, why)) } else { None }).collect::<Vec<_>>()
+    };
+    assert!(said(&mut s).is_empty(), "none named, nothing said");
+    let before = moves_of(&mut s, &op);
+
+    // Named, it is kept with the operation, and one line says the part is still what is machined.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "model": {"set": {"bodies": ["Foot"]}}}));
+    let kept = |s: &Session| s.doc.manufacture.setups[0].operations[0].model.clone();
+    assert_eq!(kept(&s).map(|m| (m.bodies, m.in_place)), Some((vec!["Foot".to_string()], false)));
+    assert_eq!(said(&mut s).iter().map(|(b, _)| b.as_str()).collect::<Vec<_>>(), [""]);
+    assert_eq!(moves_of(&mut s, &op), before);
+    // Any other edit keeps it.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "name": "Front"}));
+    assert!(kept(&s).is_some());
+
+    // Renamed, it is still the one.
+    run(&mut s, "body.rename", json!({"body": "Foot", "name": "Toe"}));
+    assert_eq!(kept(&s).map(|m| m.bodies), Some(vec!["Toe".to_string()]));
+    run(&mut s, "edit.undo", json!({}));
+
+    // Its body gone: named in red. Back again: the toolpath kept meanwhile is not taken for current.
+    let foot = s.doc.features.last().unwrap().id;
+    run(&mut s, "timeline.suppress", json!({"feature": foot, "suppressed": true}));
+    let lost = said(&mut s);
+    assert!(lost.iter().any(|(b, why)| b == "Foot" && why.contains("made without it")), "{lost:?}");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(!said(&mut s).iter().any(|(b, _)| b == "Foot"));
+
+    // What can't be one is refused where it is set: no such body, a fixture, none, and a probe's.
+    for bodies in [json!(["Nothing"]), json!([]), json!(["Foot", "Foot"])] {
+        refused(&mut s, "cam.operation.update", json!({"operation": op, "model": {"set": {"bodies": bodies}}}));
+    }
+    run(&mut s, "cam.operation.update", json!({"operation": op, "model": {"set": null}}));
+    assert_eq!(kept(&s), None);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Foot"]}));
+    let why = refused(&mut s, "cam.operation.update", json!({"operation": op, "model": {"set": {"bodies": ["Foot"]}}}));
+    assert!(why.contains("fixtures"), "{why}");
+}

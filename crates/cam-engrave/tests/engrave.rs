@@ -253,6 +253,7 @@ fn operation(kind: OperationKind) -> Operation {
         fixture_avoid: None,
         free_feed: None,
         fixtures_ignored: Vec::new(),
+        model: None,
     }
 }
 

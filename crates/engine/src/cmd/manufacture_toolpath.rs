@@ -4759,6 +4759,7 @@ fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) -> Operatio
         suppressed: false,
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
+        model: None,
         edits: Vec::new(),
         feeds_source: Default::default(),
         feeds_filled: Vec::new(),
@@ -6436,11 +6437,14 @@ fn make_and_keep(
     };
     // Made just now (not kept from before): what the heights and the stock read go with it.
     let raw = if bodies_read.is_none() {
+        let model = super::manufacture_own_model::model_of(st, setup, op);
+        let model_said = super::manufacture_own_model::findings(op, &model);
+        used.extend(model.bodies);
         used.extend(super::manufacture_heights::bodies_read(op));
         used.extend(super::manufacture_boundary::bodies_read(op));
         used.extend(setup.stock.bodies());
         let gone = bodies_gone(st, setup, op, &raw);
-        if unresolved.is_empty() && gone.is_empty() {
+        if unresolved.is_empty() && gone.is_empty() && model_said.is_empty() {
             raw
         } else {
             let mut raw = (*raw).clone();
@@ -6448,6 +6452,7 @@ fn make_and_keep(
             let said = |u: super::manufacture_heights::Unresolved| FindingKind::HeightUnresolved { height: u.height.to_string(), why: u.why };
             raw.findings.extend(unresolved.into_iter().map(|u| Finding { at, kind: said(u) }));
             raw.findings.extend(gone);
+            raw.findings.extend(model_said);
             Arc::new(raw)
         }
     } else {
@@ -6805,6 +6810,8 @@ fn chain_bodies(mfg: &solidcraft_doc::manufacture::Manufacture, chain: &[usize])
     for su in chain.iter().filter_map(|k| mfg.setups.get(*k)) {
         used.extend(su.part_bodies.iter().cloned());
         used.extend(su.stock.bodies());
+        // And on the bodies the toolpaths in them are made from in place of, or besides, the part.
+        used.extend(su.operations.iter().filter_map(|o| o.model.as_ref()).flat_map(|m| m.bodies.iter().cloned()));
     }
     used
 }
