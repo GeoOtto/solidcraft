@@ -76,7 +76,10 @@ use solidcraft_cam_model::{
 };
 
 pub use files::{BundleFiles, FolderBundle, MemoryBundle, file_in};
-pub use rebuild::{MAX_FACE_SAMPLES, MAX_GAPS, MAX_PICKS, PickCurve, PickHole, Rebuild, RebuildHeights, RebuildKind};
+pub use rebuild::{
+    Boundary, BoundaryTool, HeightLevel, HeightSource, HeightSources, MAX_CURVE_POINTS, MAX_FACE_SAMPLES, MAX_GAPS, MAX_PICKS, PickCurve, PickHole,
+    Rebuild, RebuildHeights, RebuildKind, SurfaceMode, SurfacePick,
+};
 
 /// The format tag `job.json` must carry.
 pub const FORMAT: &str = "solidcraft-cam-job/1";
@@ -927,6 +930,7 @@ fn operation(
         feeds_filled: Vec::new(),
         imported: None,
     };
+    let on_setup_part = op.settings.get("own_model").and_then(serde_json::Value::as_str) == Some("none");
     let rebuild = match op.rebuild.map(|r| rebuild::read(r, k)) {
         None => {
             if let Some(l) = locked_mut(&mut operation.kind) {
@@ -939,7 +943,7 @@ fn operation(
             }
             None
         }
-        Some(Ok(r)) => Some(r),
+        Some(Ok(r)) => Some(Rebuild { on_setup_part, ..r }),
         Some(Err(why)) => {
             if let Some(l) = locked_mut(&mut operation.kind) {
                 l.why = one_line(&why);
