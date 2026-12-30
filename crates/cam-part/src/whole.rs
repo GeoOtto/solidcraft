@@ -354,6 +354,15 @@ impl Seam {
     }
 }
 
+/// How far along the unit `dir` from `p` the ray stays more than `r` from the boxes of `seams`.
+fn ray_off(seams: &[Seam], p: Vec3, dir: Vec3, r: f64) -> f64 {
+    let off = |e: &Seam| {
+        let by = Vec3::new(e.allow + r, e.allow + r, e.allow + r);
+        crate::bound::ray_to_box(p, dir, e.lo - by, e.hi + by)
+    };
+    seams.iter().map(off).fold(f64::INFINITY, f64::min)
+}
+
 /// How far `p` is from the line from `a` to `b`.
 fn off_line(p: Vec3, a: Vec3, b: Vec3) -> f64 {
     let (d, w) = (b - a, p - a);
@@ -405,17 +414,17 @@ impl Seams {
         }
     }
 
-    /// How far along the unit `dir` from `p` the ray stays more than `r` from every edge (each
-    /// edge's box, grown by how far a face's boundary may be from its line): 0 when it starts
+    /// How far along the unit `dir` from `p` the ray stays more than `r` from every edge and loose
+    /// corner (each one's box, grown by how far a face's boundary may be from it): 0 when it starts
     /// that near one.
     pub(crate) fn ray_clear(&self, p: Vec3, dir: Vec3, r: f64) -> f64 {
-        self.edges
-            .iter()
-            .map(|e| {
-                let by = Vec3::new(e.allow + r, e.allow + r, e.allow + r);
-                crate::bound::ray_to_box(p, dir, e.lo - by, e.hi + by)
-            })
-            .fold(f64::INFINITY, f64::min)
+        ray_off(&self.edges, p, dir, r).min(self.ray_clear_of_corners(p, dir, r))
+    }
+
+    /// [`Seams::ray_clear`] of the loose corners alone. The faces may go on past their edges' ends
+    /// there, and so out of the boxes the kernel gives them.
+    pub(crate) fn ray_clear_of_corners(&self, p: Vec3, dir: Vec3, r: f64) -> f64 {
+        ray_off(&self.corners, p, dir, r)
     }
 
     /// Whether no boundary of a face can be within `r` of `p`.

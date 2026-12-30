@@ -1043,8 +1043,9 @@ impl Obstacle for PartSolid {
     fn clear_along(&self, points: &[Vec3], dir: Vec3, level: f64, margin: f64) -> Result<Vec<f64>, ObstacleError> {
         // A face lies inside its box and within the body's tolerance of its surface: the ray
         // keeps clear of the distance `level` from the face while it is short of the box (grown
-        // by that much) or while its surface says so, whichever is longer. The least over the
-        // faces holds for the body's whole surface.
+        // by that much) or while its surface says so, whichever is longer, but never past a loose
+        // corner: a face may go on there out of its box. The least over the faces holds for the
+        // body's whole surface.
         if !(dir.is_finite() && margin.is_finite() && margin >= 0.0 && level.is_finite() && level >= 0.0) {
             return Ok(vec![0.0; points.len()]);
         }
@@ -1056,6 +1057,7 @@ impl Obstacle for PartSolid {
                 }
                 let mut least = f64::INFINITY;
                 for m in &self.members {
+                    least = least.min(m.seams.as_ref().map_or(f64::INFINITY, |s| s.ray_clear_of_corners(p, dir, level + margin)));
                     let grow = level + margin + m.tolerance;
                     let by = Vec3::new(grow, grow, grow);
                     if bound::ray_to_box(p, dir, m.lo - by, m.hi + by) >= least {

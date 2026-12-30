@@ -2545,6 +2545,26 @@ fn a_cylinder_beside_a_loose_corner_is_not_said_to_miss_the_body() {
     assert!(apart.member_misses_cylinder(0, &beside(-0.6, -0.6)).is_ok());
 }
 
+/// The faces may go on past their edges' ends at a loose corner, and out of the boxes the kernel gives
+/// them, so a ray past one stops short of it; one further off, or past a corner stated tight, runs on.
+#[test]
+fn a_ray_past_a_loose_corner_stops_short_of_it() {
+    let notched = block_with_a_round_notch();
+    let loose = with_record(&notched, |b| {
+        let v = b.vertices.iter_mut().find(|v| v.point.iter().zip([20.0, 15.0, 20.0]).all(|(x, a)| (x - a).abs() < 1e-9)).unwrap();
+        v.tolerance = 0.5;
+    });
+    let (plain, loose) = (PartSolid::new(vec![notched]).unwrap(), PartSolid::new(vec![loose]).unwrap());
+    let down = Vec3::new(0.0, 0.0, -1.0);
+    let along = |part: &PartSolid, p: Vec3| part.clear_along(&[p], down, 0.0, 0.001).unwrap()[0];
+    // Down beside the corner, .3 off the wall x = 20: past the end of the notch's arc.
+    let beside = Vec3::new(20.3, 14.9, 30.0);
+    assert_eq!(along(&plain, beside), f64::INFINITY);
+    let l = along(&loose, beside);
+    assert!((9.0..=9.5).contains(&l), "{l}");
+    assert_eq!(along(&loose, Vec3::new(20.9, 14.9, 30.0)), f64::INFINITY);
+}
+
 /// A point on a facet allowed to stand further off than the rest is not surely off the part, though
 /// it is further from the mesh than the body's own slack.
 #[test]
