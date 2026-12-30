@@ -99,6 +99,7 @@ fn take(app: &mut SolveApp, form: &mut OperationForm, new: Tops) {
     }
     let count = if form.geometry.len() == before { 0 } else { new.taken };
     let mut said = tr!("ui.cam_op_holes_added", count = &count.to_string()).to_string();
+    form.plain_note = (count > 0).then(|| said.clone());
     if let Some(size) = new.modelled.filter(|_| count > 0) {
         take_chamfer_size(app, form, size);
         if let Some(modelled) = form.note.take() {

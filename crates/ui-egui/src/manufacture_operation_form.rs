@@ -979,6 +979,8 @@ pub struct OperationForm {
     pub(crate) measured_for: Option<f64>,
     /// Why the last Use Selection or OK did not go through.
     pub note: Option<String>,
+    /// The `note` that only says what was done, with nothing to look at: it is no warning.
+    pub(crate) plain_note: Option<String>,
     /// The name the form last filled in by itself, and the tool and type it was made for: while
     /// the name box still holds it, a new tool or type names the operation again; once typed
     /// over, the name is the person's and stays.
@@ -1491,6 +1493,7 @@ impl OperationForm {
             measured: false,
             measured_for: None,
             note: None,
+            plain_note: None,
             auto_name: String::new(),
             named_for: None,
             filled: Filled::default(),
@@ -2687,6 +2690,11 @@ impl OperationForm {
         } else {
             tr!("ui.cam_op_flute_passes", count = &count, depth = &depth, flutes = &length_input::shown(doc, tool.flute_length)).to_string()
         })
+    }
+
+    /// How the note is written: as a warning, unless it only says what was done.
+    pub(crate) fn note_tone(&self) -> ui_kit::StatusTone {
+        if self.note.is_some() && self.note == self.plain_note { ui_kit::StatusTone::Dim } else { ui_kit::StatusTone::Warning }
     }
 
     /// What to check when a contour's top and bottom are the same height: it is made, but cuts no depth.
@@ -7557,6 +7565,7 @@ fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) ->
     let mut note =
         if on_bosses(form) { tr!("ui.cam_op_bosses_added", count = &count) } else { tr!("ui.cam_op_holes_added", count = &count) }.to_string();
     measure(app, form);
+    form.plain_note = (added > 0).then(|| note.clone());
     // A drill bigger than a hole opens it up: said, since a range typed too wide takes such holes.
     let doc = &app.session.doc;
     if let Some(tool) = doc.manufacture.tool(&form.tool).filter(|t| t.kind == ToolKind::Drill) {
@@ -8423,7 +8432,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             ui_kit::status_line(ui, &line, tone);
         }
         if let Some(note) = &form.note {
-            ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
+            ui_kit::status_line(ui, note, form.note_tone());
         }
     }
 
