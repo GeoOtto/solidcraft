@@ -69,8 +69,11 @@ fn the_button_lays_the_views_and_the_slider_moves_them_before_it_lets_go() {
     let (mut h, plane, folder) = plate_with_print("slide");
     manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
     h.frames(2);
+    let says_to_lay = |h: &Harness| manufacture_print_rows::tests::said(h).contains("To see the dims on the part, press \"Lay print on part\".");
+    assert!(says_to_lay(&h));
     ask(Ask::Lay { plane });
     settle(&mut h);
+    assert!(!says_to_lay(&h));
     let sides: Vec<String> = laid(&h.app, plane).iter().map(|(s, _, _)| (*s).to_owned()).collect();
     assert_eq!(sides.len(), 2, "{sides:?} {:?}", h.app.status);
     assert!(sides.contains(&"top".to_owned()) && sides.contains(&"front".to_owned()), "{sides:?}");
@@ -92,7 +95,7 @@ fn the_button_lays_the_views_and_the_slider_moves_them_before_it_lets_go() {
     // Taken off, the button is back.
     ask(Ask::Edit { params: json!({"plane": plane, "remove": true}) });
     h.frames(2);
-    assert!(laid(&h.app, plane).is_empty());
+    assert!(laid(&h.app, plane).is_empty() && says_to_lay(&h));
     let _ = std::fs::remove_dir_all(folder);
     manufacture_print_rows::close(&mut h.app);
 }

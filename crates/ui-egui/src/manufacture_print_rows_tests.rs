@@ -588,7 +588,7 @@ fn the_list_shows_what_is_left_to_check_and_a_row_outside_its_limits_opens_first
 }
 
 /// Every text and label on the screen, one a line.
-fn said(h: &crate::scenario::Harness) -> String {
+pub(crate) fn said(h: &crate::scenario::Harness) -> String {
     let nodes = &h.output.accesskit_update.as_ref().unwrap().nodes;
     nodes.iter().flat_map(|(_, n)| [n.label(), n.value()]).flatten().map(|t| format!("{t}\n")).collect()
 }

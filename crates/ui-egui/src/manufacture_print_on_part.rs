@@ -101,13 +101,18 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
     // One piece of print work at a time: they share one step box and its Stop.
     let busy = manufacture_print_rows::working();
     let when_free = |text| if busy { tr!("ui.print_on_part.wait") } else { text };
-    if record(app, plane).is_some_and(|r| !r.rows.is_empty()) {
+    let read = record(app, plane).is_some_and(|r| !r.rows.is_empty());
+    if read {
         crate::manufacture_print_labels::choice(ui);
     }
     if views.is_empty() {
         let label = if laying { tr!("ui.print_on_part.laying") } else { tr!("ui.print_on_part.lay") };
         if tip(ui_kit::icon_label_action(ui, label, Some("canvas"), !busy, false), when_free(tr!("ui.print_on_part.lay_tip"))).clicked() {
             ask(Ask::Lay { plane });
+        }
+        if read && !laying {
+            let words = tr!("ui.print_on_part.lay_first", button = tr!("ui.print_on_part.lay"));
+            ui_kit::text(ui, &words, ui_kit::Text::Note("print_on_part_lay_first"));
         }
         return;
     }

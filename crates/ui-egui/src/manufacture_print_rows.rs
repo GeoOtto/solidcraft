@@ -1300,4 +1300,4 @@ fn row_picture(
 
 #[cfg(test)]
 #[path = "manufacture_print_rows_tests.rs"]
-mod tests;
+pub(crate) mod tests;
