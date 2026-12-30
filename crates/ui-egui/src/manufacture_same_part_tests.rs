@@ -92,8 +92,10 @@ fn the_form_lists_the_vises_by_their_offsets_and_a_tick_brings_the_order_up() {
     h.app.manufacture.as_mut().unwrap().form = Some(form);
     let ctx = crate::fonts::test_context();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 2400.0));
-    let paint = |h: &mut crate::scenario::Harness, name: &str| {
-        let (mut textures, mut words) = (Default::default(), Vec::new());
+    // Kept with `ctx`: a later frame brings only the part of the font's picture that is new.
+    let mut textures = Default::default();
+    let mut paint = |h: &mut crate::scenario::Harness, name: &str| {
+        let mut words = Vec::new();
         for last in [false, false, false, false, true] {
             let mut frame = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                 ui.painter().rect_filled(screen, 0.0, solidcraft_theme::Tokens::get().panel);
