@@ -44,9 +44,7 @@ fn toolpaths_of_one_name_are_told_apart_only_where_their_order_is_certain() {
 /// never carries the ones after it to a later pass over the same place.
 #[test]
 fn a_move_the_program_left_out_does_not_carry_the_next_ones_to_a_later_pass() {
-    let path = |xs: &[f64]| -> Vec<Move> {
-        xs.iter().map(|x| Move { role: MoveRole::Auto, kind: MoveKind::Linear, to: [*x, 0.0, 0.0], axis: [0.0, 0.0, 1.0], feed: 100.0 }).collect()
-    };
+    let path = |xs: &[f64]| -> Vec<[f64; 3]> { xs.iter().map(|x| [*x, 0.0, 0.0]).collect() };
     let own = path(&[0.0, 10.0, 10.02, 20.0, 30.0]);
     assert_eq!(matched(&own, &own), [0, 1, 2, 3, 4]);
     // 10.02 is left out here, and comes again on the way back.

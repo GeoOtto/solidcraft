@@ -4,7 +4,7 @@
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::{DrillCycle, Move, NcReadBack, RapidMode, Toolpath, WorkOffset};
-use solidcraft_cam_sim::machine::program_moves;
+use solidcraft_cam_sim::machine::{program_moves, program_moves_on};
 use solidcraft_cam_sim::{DexelStock, EventKind, SimEvent, SimOptions, simulate};
 
 use super::{IN, UP, arc, cycle, line, p, path, rapid, tools, vf2};
@@ -260,4 +260,111 @@ fn a_name_with_the_vises_offset_after_it_is_that_toolpath() {
     for other in ["FACE - NO MOVES", "FACE 2", "FACE - GROOVE", "FACE - G54 AGAIN", "FACES - G54", "FACE - G154 P"] {
         assert_eq!(section(other), None, "{other}");
     }
+}
+
+/// Under `G254` the program is written square to the machine with the part turned under it: played
+/// back, the tool is where its toolpath had it, however the table is turned, and the toolpath after
+/// it at B0 C0 is followed too.
+#[test]
+fn a_program_with_the_table_turned_cuts_the_stock_its_toolpaths_cut() {
+    let mut machine = solidcraft_cam_kinematics::umc_750();
+    machine.post = "haas-ngc".into();
+    let kin = solidcraft_cam_kinematics::TableTable::new(&machine, solidcraft_cam_kinematics::WorkOffset::default()).unwrap();
+    // Leaned over `lean` from +Z towards `turn` about it, on the block's top at (1.5, 2).
+    let leaned = |name: &str, lean: f64, turn: f64| {
+        let ((sl, cl), (st, ct)) = (lean.to_radians().det_sin_cos(), turn.to_radians().det_sin_cos());
+        let mut tp = path(
+            name,
+            "em",
+            6000.0,
+            vec![
+                rapid(p(-0.6, -0.2, 1.0)),
+                line(p(-0.6, -0.2, -0.3), 10.0),
+                line(p(0.4, -0.2, -0.3), 30.0),
+                arc(p(0.6, 0.0, -0.3), p(0.4, 0.0, -0.3), UP, true, 20.0),
+                line(p(0.6, 0.5, -0.1), 30.0),
+                rapid(p(0.6, 0.5, 1.0)),
+            ],
+        );
+        tp.work_plane = Some((p(1.5, 2.0, 0.0), [cl * ct, cl * st, -sl], [sl * ct, sl * st, cl]));
+        tp
+    };
+    let straight = |name: &str, y: f64| {
+        path(name, "em", 6000.0, vec![rapid(p(0.0, y, 1.0)), line(p(0.0, y, -0.1), 5.0), line(p(3.0, y, -0.1), 30.0), rapid(p(3.0, y, 1.0))])
+    };
+    let paths =
+        [straight("First", 0.5), leaned("Slope", 30.0, 0.0), leaned("Turned", 45.0, 130.0), leaned("Other way", 20.0, -70.0), straight("Last", 3.5)];
+    let text = super::run_with(&machine, 54, &paths, PostOptions::default(), Some(&kin)).unwrap();
+    assert_eq!(text.lines().filter(|l| l.split(' ').any(|w| w == "G254")).count(), 3, "{text}");
+    let read = read_back(&text, &machine, &["First", "Slope", "Turned", "Other way", "Last"]);
+    let m = program_moves_on(&read, &machine);
+    assert!(m.not_followed.is_empty(), "{:?}\n{text}", m.not_followed);
+    let runs: Vec<(Toolpath, u32)> = m
+        .runs
+        .into_iter()
+        .map(|r| {
+            let mut tp = path("played", "", 0.0, r.moves);
+            tp.work_plane = r.plane;
+            (tp, r.tool)
+        })
+        .collect();
+    assert_eq!(runs.iter().filter(|(tp, _)| tp.work_plane.is_some()).count(), 3);
+    let (own, _) = cut(paths.iter().map(|t| (t, 1)));
+    let (played, _) = cut(runs.iter().map(|(t, n)| (t, *n)));
+    // Each cut ends where its toolpath's does, in the setup, to the words' rounding.
+    let ends = |tp: &Toolpath| -> Vec<[f64; 3]> {
+        let (o, x, z) = tp.work_plane.unwrap_or(([0.0; 3], [1.0, 0.0, 0.0], UP));
+        let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+        let feeds = tp.moves.iter().filter(|m| !matches!(m.kind, solidcraft_cam_model::MoveKind::Rapid));
+        feeds.map(|m| std::array::from_fn(|i| o[i] + x[i] * m.to[0] + y[i] * m.to[1] + z[i] * m.to[2])).collect()
+    };
+    let (a, b): (Vec<_>, Vec<_>) = (paths.iter().flat_map(ends).collect(), runs.iter().flat_map(|(tp, _)| ends(tp)).collect());
+    assert_eq!(a.len(), b.len(), "{text}");
+    for (a, b) in a.iter().zip(&b) {
+        assert!((0..3).all(|i| (a[i] - b[i]).abs() < 0.004), "{a:?} {b:?}");
+    }
+    let taken = block().volume() - own.volume();
+    assert!(taken > 1.0 && (own.volume() - played.volume()).abs() < 0.002 * taken, "{taken} {} {}", own.volume(), played.volume());
+}
+
+/// Under `G234` the words are the tip in the part however the table turns as it cuts: played back,
+/// the tool goes where its toolpath had it and leans as it did.
+#[test]
+fn a_program_that_turns_the_table_as_it_cuts_cuts_the_stock_its_toolpath_cuts() {
+    let mut machine = solidcraft_cam_kinematics::umc_750();
+    machine.post = "haas-ngc".into();
+    let kin = solidcraft_cam_kinematics::TableTable::new(&machine, solidcraft_cam_kinematics::WorkOffset::default()).unwrap();
+    let leaned = |lean: f64, turn: f64, m: Move| {
+        let ((sl, cl), (st, ct)) = (lean.to_radians().det_sin_cos(), turn.to_radians().det_sin_cos());
+        Move { axis: [sl * ct, sl * st, cl], ..m }
+    };
+    let own = path(
+        "Swarf",
+        "em",
+        6000.0,
+        vec![
+            rapid(p(0.5, 1.0, 1.0)),
+            leaned(20.0, 40.0, line(p(0.5, 1.0, 0.5), 30.0)),
+            leaned(20.0, 40.0, line(p(0.5, 1.0, -0.2), 10.0)),
+            leaned(20.0, 40.0, line(p(1.0, 1.0, -0.2), 30.0)),
+            leaned(35.0, 60.0, line(p(1.5, 1.2, -0.25), 30.0)),
+            leaned(30.0, 95.0, line(p(1.8, 1.6, -0.2), 30.0)),
+            leaned(30.0, 95.0, line(p(1.8, 1.6, 1.0), 30.0)),
+        ],
+    );
+    let text = super::run_with(&machine, 54, std::slice::from_ref(&own), PostOptions::default(), Some(&kin)).unwrap();
+    assert!(text.contains("G234"), "{text}");
+    let m = program_moves_on(&read_back(&text, &machine, &["Swarf"]), &machine);
+    assert!(m.not_followed.is_empty(), "{:?}\n{text}", m.not_followed);
+    let runs: Vec<(Toolpath, u32)> = m.runs.into_iter().map(|r| (path("played", "", 0.0, r.moves), r.tool)).collect();
+    // The post breaks a turning move into shorter ones; each corner of the toolpath is still there.
+    for a in own.moves.iter().skip(1) {
+        let near = |v: [f64; 3], w: [f64; 3], by: f64| (0..3).all(|i| (v[i] - w[i]).abs() < by);
+        let there = runs.iter().flat_map(|(tp, _)| &tp.moves).any(|b| near(a.to, b.to, 0.003) && near(a.axis, b.axis, 1e-4));
+        assert!(there, "{a:?} is not in\n{text}");
+    }
+    let (stock, _) = cut([(&own, 1)]);
+    let (played, _) = cut(runs.iter().map(|(t, n)| (t, *n)));
+    let taken = block().volume() - stock.volume();
+    assert!(taken > 1.0 && (stock.volume() - played.volume()).abs() < 0.01 * taken, "{taken} {} {}\n{text}", stock.volume(), played.volume());
 }

@@ -208,6 +208,12 @@ impl Axes {
         self.rotary.iter().zip(angles).rev().fold(p, |q, ((_, _, pivot, k), a)| turn(q, *pivot, *k, *a))
     }
 
+    /// The direction `d` of the machine as the part has it with the table at `angles`: turned back
+    /// by each, the axis nearest the base first.
+    pub(super) fn way_in_part(&self, d: Vec3, angles: &[f64]) -> Vec3 {
+        self.rotary.iter().zip(angles).fold(d, |q, ((_, _, _, k), a)| turn(q, [0.0; 3], *k, -a))
+    }
+
     fn letter_joint(&self, l: char) -> Option<usize> {
         self.linear.iter().find(|(_, a, _)| *a == l).map(|(i, ..)| *i).or_else(|| self.rotary.iter().find(|(_, a, ..)| *a == l).map(|(i, ..)| *i))
     }

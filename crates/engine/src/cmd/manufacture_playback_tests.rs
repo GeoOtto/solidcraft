@@ -315,6 +315,52 @@ fn what_the_program_cannot_be_followed_in_is_played_from_its_toolpath_and_a_prob
     assert!((volume(&a) - volume(&b)).abs() < 1.0, "{} vs {}", volume(&a), volume(&b));
 }
 
+/// George, 2026-12-29: "Gcode simulation didn't work when tilted". On a machine that turns the table
+/// the program is followed on a side and a slope as on the top, and cuts the same stock.
+#[test]
+fn a_program_is_followed_with_the_table_turned() {
+    let mut s = crate::Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 60, "height": 40, "corner": [0, 0, 0], "body_name": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [crate::cmd::manufacture_toolpath::tests::end_mill("em")]}));
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 2.0}}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    {
+        let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        mfg.machines.push(solidcraft_cam_kinematics::umc_750());
+        mfg.setup_mut(&setup).unwrap().machine = Some("haas-umc-750".into());
+    }
+    let h = 0.5_f64.sqrt();
+    let face = |from: f64, to: f64| json!({"strategy": "face", "passes": passes(from, to)});
+    let on = |origin: [f64; 3], z: [f64; 3]| json!({"kind": "positional", "origin": origin, "x_axis": [0.0, 1.0, 0.0], "z_axis": z, "strategy": face(2.0, 0.0)});
+    let mut top = face(42.0, 40.0);
+    top["kind"] = json!("three_axis");
+    for (name, kind) in [("Top", top), ("Side", on([100.0, 0.0, 40.0], [1.0, 0.0, 0.0])), ("Slope", on([100.0, 0.0, 34.0], [h, 0.0, h]))] {
+        run(
+            &mut s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em", "name": name, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0, "kind": kind}),
+        );
+    }
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let go = AtomicBool::new(false);
+    let own = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    let player = begin_playback(&s, &setup).unwrap().from_program().build(&go).unwrap();
+    assert!(!player.notes().iter().any(|n| n.contains("played")), "{:?}", player.notes());
+    assert!(player.programs()[0].text.contains("G254"), "{}", player.programs()[0].text);
+    for (a, b) in own.operations().iter().zip(player.operations()) {
+        assert!(a.name == b.name && player.line((b.start + b.end) / 2.0).is_some(), "{} {}", a.name, b.name);
+        let (x, y) = (own.stock(a.end, &go).unwrap(), player.stock(b.end, &go).unwrap());
+        assert!((volume(&x) - volume(&y)).abs() < 5.0, "{}: {} vs {}", a.name, volume(&x), volume(&y));
+        // A move found on the toolpath is the same place on the program's clock, leaned the same.
+        let st = s.world_state().unwrap();
+        let (tp, _, _) = crate::cmd::manufacture_toolpath::toolpath_of(&s, &st, &a.id).unwrap();
+        let k = tp.moves.len() / 2;
+        let (p, q) = (own.pose(own.time_of(&a.id, k).unwrap()).unwrap().pose, player.pose(player.time_of(&a.id, k).unwrap()).unwrap().pose);
+        let off = [p.tip.x - q.tip.x, p.tip.y - q.tip.y, p.tip.z - q.tip.z, p.axis.x - q.axis.x, p.axis.y - q.axis.y, p.axis.z - q.axis.z];
+        assert!(off.iter().all(|d| d.abs() < 0.01), "{}: {off:?}", a.name);
+    }
+}
+
 /// A toolpath is never played with another one's moves for having its name.
 #[test]
 fn toolpaths_of_one_name_are_never_played_with_each_others_moves() {

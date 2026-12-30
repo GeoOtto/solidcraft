@@ -3,11 +3,11 @@
 //! place of its toolpath's. Nothing is written to disk.
 //!
 //! An operation is played from the program whole or not at all. One with a line that can't be
-//! followed (a table turned, compensation in the control, a probing cycle, engraved text) is
+//! followed (an arc cut as the table turns, compensation in the control, a probing cycle, engraved text) is
 //! played from its toolpath, and said: with only some of its moves the stock after it would be
 //! wrong.
 
-use solidcraft_cam_sim::machine::{NotChecked, ProgramMoves, ProgramRun, program_moves};
+use solidcraft_cam_sim::machine::{NotChecked, ProgramMoves, ProgramRun, program_moves_on};
 use solidcraft_doc::manufacture::model::{Machine, Move, Operation, Setup, Toolpath, Vec3};
 
 use super::manufacture_stock_view::STOPPED;
@@ -131,7 +131,7 @@ impl ProgramRuns {
                 return Err(STOPPED.into());
             }
             let back = solidcraft_cam_post::haas::read_back_posted(&p.text, machine, &compensated);
-            moves.push(program_moves(&back, machine.rapid));
+            moves.push(program_moves_on(&back, machine));
             names.push(back.sections.into_iter().map(|s| (s.line, s.name)).collect::<Vec<_>>());
             out.texts.push(PlayedText::new(p.number, p.text));
         }
@@ -272,13 +272,13 @@ impl ProgramOp {
             id: own.operation.clone(),
             program,
             lines: run.lines.clone(),
-            moves: matched(&own.moves, &run.moves),
+            moves: matched(&in_setup(&own.moves, own.work_plane), &in_setup(&run.moves, run.plane)),
             toolpath: Toolpath {
                 operation: own.operation.clone(),
                 tool: own.tool.clone(),
                 spindle_rpm: own.spindle_rpm,
                 coolant: own.coolant,
-                work_plane: None,
+                work_plane: run.plane,
                 moves: run.moves.clone(),
                 findings: Vec::new(),
                 control_profile: None,
@@ -287,13 +287,20 @@ impl ProgramOp {
     }
 }
 
-/// For each move of a toolpath, the program's move that ends where it does, going forward only. A
+/// The ends of `moves`, written in `plane` (a toolpath's), in the setup's coordinates.
+fn in_setup(moves: &[Move], plane: Option<(Vec3, Vec3, Vec3)>) -> Vec<Vec3> {
+    let Some((o, x, z)) = plane else { return moves.iter().map(|m| m.to).collect() };
+    let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    moves.iter().map(|m| std::array::from_fn(|i| o[i] + x[i] * m.to[0] + y[i] * m.to[1] + z[i] * m.to[2])).collect()
+}
+
+/// For each move of a toolpath (by its end), the program's move that ends where it does, going forward only. A
 /// move with none (left out as too short, or a cycle the control runs in strokes) is where the one
 /// before it was, and so is one whose place comes only after the next move's: that is another pass
 /// over it, and every move after it would be looked for too late.
-fn matched(own: &[Move], program: &[Move]) -> Vec<usize> {
+fn matched(own: &[Vec3], program: &[Vec3]) -> Vec<usize> {
     let same = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= SAME_PLACE);
-    let find = |from: usize, m: &Move, within: usize| program.iter().skip(from).take(within).position(|p| same(p.to, m.to));
+    let find = |from: usize, m: &Vec3, within: usize| program.iter().skip(from).take(within).position(|p| same(*p, *m));
     let mut at = 0;
     own.iter()
         .enumerate()

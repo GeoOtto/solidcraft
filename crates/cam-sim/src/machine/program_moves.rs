@@ -4,9 +4,14 @@
 //! program does: drilling cycles peck by peck, rapids the way the control runs them, and every
 //! position as it was rounded in the program.
 //!
-//! Only blocks in a work offset are followed, with no rotary turned (a vertical, or a five-axis at
-//! B0 C0): the words are then the tool's tip in the setup's own coordinates, which are those of a
-//! three-axis toolpath. A block under `G254`/`G234`, or with a rotary turned, is not followed yet.
+//! Blocks in a work offset with no rotary turned are followed (a vertical, or a five-axis at B0
+//! C0): the words are then the tool's tip in the setup's own coordinates, which are those of a
+//! three-axis toolpath. So are blocks under `G254` with the table at rest ([`program_moves_on`],
+//! which knows the machine): the origin has turned with the table and the words stay square to the
+//! machine, so they are the tip in a work plane through the setup's zero ([`ProgramRun::plane`]).
+//! Under `G234` the words are the tip in the setup's own coordinates, and each move's tool axis is
+//! the machine's Z with the table turned back. A block that cuts with a rotary turned and neither
+//! on is not followed yet.
 //!
 //! The moves come in stretches ([`ProgramRun`]). Where the tool's place stops being known (a `G53`
 //! or `G28` move, engraved text, a block the reader could not read) a stretch ends, and nothing is
@@ -19,10 +24,10 @@
 
 use std::collections::BTreeMap;
 
-use solidcraft_cam_model::{Move, MoveKind, MoveRole, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, RapidMode, Vec3, WorkOffset};
+use solidcraft_cam_model::{Machine, Move, MoveKind, MoveRole, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, RapidMode, Vec3, WorkOffset};
 use solidcraft_math::Vec3Geom;
 
-use super::replay::NotChecked;
+use super::replay::{Axes, NotChecked, axes};
 
 /// Moves run one after the other with one tool, in one work offset.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,8 +40,11 @@ pub struct ProgramRun {
     pub offset: WorkOffset,
     /// The length offset in force.
     pub h: u32,
-    /// The tip in the setup's coordinates (mm). The first is where the stretch starts: how the tool
-    /// got there is not known.
+    /// The work plane the moves are written in, as a toolpath has one (its origin, X and Z in the
+    /// setup's coordinates); `None` for the setup's own.
+    pub plane: Option<(Vec3, Vec3, Vec3)>,
+    /// The tip in the setup's coordinates, or in `plane` (mm). The first is where the stretch
+    /// starts: how the tool got there is not known.
     pub moves: Vec<Move>,
     /// The program line each move comes from, one for one with `moves`.
     pub lines: Vec<usize>,
@@ -54,11 +62,30 @@ pub struct ProgramMoves {
 }
 
 /// What a stretch holds the same from its first move to its last.
-type Held = (Option<usize>, u32, WorkOffset, u32);
+type Held = (Option<usize>, u32, WorkOffset, u32, Option<Plane>);
 
-/// The moves `program` makes, with its rapids run as `rapid` says.
+/// The tool's axis with nothing turned.
+const UP: Vec3 = [0.0, 0.0, 1.0];
+
+/// The X and Z of a work plane through the setup's zero.
+type Plane = (Vec3, Vec3);
+
+/// The moves `program` makes, with its rapids run as `rapid` says; nothing cut with the table
+/// turned is followed ([`program_moves_on`]).
 #[must_use]
 pub fn program_moves(program: &NcReadBack, rapid: RapidMode) -> ProgramMoves {
+    moves_of(program, rapid, None)
+}
+
+/// The moves `program` makes on `machine`, those under `G254` in the plane the table is turned to,
+/// those under `G234` each with its own tool axis.
+#[must_use]
+pub fn program_moves_on(program: &NcReadBack, machine: &Machine) -> ProgramMoves {
+    // (A machine whose axes can't be worked with is one whose turned table isn't followed.)
+    moves_of(program, machine.rapid, axes(machine).ok().as_ref())
+}
+
+fn moves_of(program: &NcReadBack, rapid: RapidMode, table: Option<&Axes>) -> ProgramMoves {
     let mut out = ProgramMoves::default();
     // The stretch being added to is the last of `out.runs` while this is set.
     let mut open: Option<Held> = None;
@@ -99,7 +126,9 @@ pub fn program_moves(program: &NcReadBack, rapid: RapidMode) -> ProgramMoves {
             now.section = Some(k);
         }
         now.rotaries(m);
-        match step(&now, m, open.as_ref()) {
+        let did = step(&now, m, open.as_ref(), table);
+        (now.words, now.turn) = (m.target.xyz(), [m.target.b, m.target.c]);
+        match did {
             Step::Stays => {}
             Step::Breaks => open = None,
             Step::Skipped { why, stays } => {
@@ -114,26 +143,37 @@ pub fn program_moves(program: &NcReadBack, rapid: RapidMode) -> ProgramMoves {
                 }
                 listed = m.line;
             }
-            Step::Moves(held, to, kind) => {
+            Step::Moves(held, to, kind, axis) => {
+                let held = *held;
                 if open.as_ref() != Some(&held) {
-                    let (section, tool, offset, h) = held;
+                    let (section, tool, offset, h, plane) = held;
                     // The next operation with the same tool goes on from where the last one ended.
-                    let on = open.filter(|o| (o.1, o.2, o.3) == (tool, offset, h)).and_then(|_| run_end(&out.runs));
+                    let on = open.filter(|o| (o.1, o.2, o.3, o.4) == (tool, offset, h, plane)).and_then(|_| run_end(&out.runs));
                     if on.is_none() && !matches!(kind, MoveKind::Rapid) {
                         not_followed(&mut out.not_followed, m.line, "a cut that starts at a place that is not known: only its end is".into());
                     }
-                    out.runs.push(ProgramRun { section, tool, offset, h, moves: Vec::new(), lines: Vec::new() });
+                    out.runs.push(ProgramRun {
+                        section,
+                        tool,
+                        offset,
+                        h,
+                        plane: plane.map(|(x, z)| ([0.0; 3], x, z)),
+                        moves: Vec::new(),
+                        lines: Vec::new(),
+                    });
                     if let (Some(at), Some(run)) = (on, out.runs.last_mut()) {
-                        run.put(MoveKind::Rapid, at, 0.0, m.line);
+                        run.put(MoveKind::Rapid, at, axis, 0.0, m.line);
                     }
                 }
+                // (Under G234 every axis arrives together.)
+                let rapid = if matches!(m.mode, NcMode::Tcpc { .. }) { RapidMode::Linear } else { rapid };
                 open = Some(held);
                 if let Some(run) = out.runs.last_mut() {
                     if let Some(end) = run.end_on_circle(&kind, to, program.resolution) {
-                        run.add(m, end, kind, rapid);
-                        run.add(m, to, MoveKind::Linear, rapid);
+                        run.add(m, end, kind, axis, rapid);
+                        run.add(m, to, MoveKind::Linear, axis, rapid);
                     } else {
-                        run.add(m, to, kind, rapid);
+                        run.add(m, to, kind, axis, rapid);
                     }
                 }
             }
@@ -151,6 +191,10 @@ struct Now {
     /// B and C: last moved in machine coordinates (`G53`), so where they are in the work offset's
     /// is not known.
     in_machine: [bool; 2],
+    /// X Y Z as the block before had them.
+    words: Option<Vec3>,
+    /// B and C as the block before left them.
+    turn: [Option<f64>; 2],
 }
 
 impl Now {
@@ -173,11 +217,9 @@ enum Step {
     Breaks,
     /// A line that should be played and can't be. `stays` when the tool is back where it was after
     /// it, so the stretch goes on.
-    Skipped {
-        why: String,
-        stays: bool,
-    },
-    Moves(Held, Vec3, MoveKind),
+    Skipped { why: String, stays: bool },
+    /// (To where, how, and the tool's axis there.)
+    Moves(Box<Held>, Vec3, MoveKind, Vec3),
 }
 
 impl Step {
@@ -186,7 +228,7 @@ impl Step {
     }
 }
 
-fn step(now: &Now, m: &NcMotion, open: Option<&Held>) -> Step {
+fn step(now: &Now, m: &NcMotion, open: Option<&Held>, table: Option<&Axes>) -> Step {
     let kind = match &m.kind {
         NcMotionKind::Rapid => MoveKind::Rapid,
         NcMotionKind::Linear => MoveKind::Linear,
@@ -199,19 +241,38 @@ fn step(now: &Now, m: &NcMotion, open: Option<&Held>) -> Step {
         }
     };
     let offset = match m.mode {
-        NcMode::Work { offset } => offset,
+        NcMode::Work { offset } | NcMode::Dwo { offset } | NcMode::Tcpc { offset } => offset,
         NcMode::Machine => return Step::Breaks,
-        NcMode::Dwo { .. } | NcMode::Tcpc { .. } => {
-            return Step::skipped("the table is turned (G254 or G234): not played from the program yet");
-        }
     };
     if now.in_machine != [false; 2] || m.unknown.iter().any(|a| matches!(a, 'B' | 'C')) {
         return Step::skipped("how a rotary is turned is not known: it last moved in machine coordinates (G53) or on a line that was not read");
     }
-    if [m.target.b, m.target.c].into_iter().flatten().any(|a| a.abs() > 1e-9) {
-        return Step::skipped("a rotary is turned: not played from the program yet");
-    }
     let feeds = !matches!(kind, MoveKind::Rapid);
+    let turned = [m.target.b, m.target.c].into_iter().flatten().any(|a| a.abs() > 1e-9);
+    let turns = now.turn != [m.target.b, m.target.c];
+    let mut axis = UP;
+    let plane = match m.mode {
+        NcMode::Tcpc { .. } if turns && matches!(kind, MoveKind::Arc { .. }) => {
+            return Step::skipped("an arc with the table turning (G234): not played from the program yet");
+        }
+        NcMode::Tcpc { .. } if turned => match table.and_then(|t| turned_to(t, m)) {
+            Some((_, z)) => {
+                axis = z;
+                None
+            }
+            None => return Step::skipped("the table is turned (G234), and how this machine's turns is not known"),
+        },
+        NcMode::Tcpc { .. } => None,
+        _ if feeds && turns => return Step::skipped("the table turns as it cuts: not played from the program yet"),
+        _ if !turned => None,
+        NcMode::Dwo { .. } => match table.and_then(|t| turned_to(t, m)) {
+            Some(plane) => Some(plane),
+            None => return Step::skipped("the table is turned (G254), and how this machine's turns is not known"),
+        },
+        // The table going round to where it is wanted, before G254: X Y Z stay where they were.
+        _ if !feeds && now.words == m.target.xyz() => return Step::Breaks,
+        _ => return Step::skipped("a rotary is turned with no G254: not played from the program yet"),
+    };
     let known = m.unknown.iter().all(|a| !matches!(a, 'X' | 'Y' | 'Z'));
     match (m.target.xyz().filter(|_| known), m.tool, m.h) {
         (Some(to), Some(tool), Some(h)) if to.iter().all(|v| v.is_finite()) => {
@@ -219,7 +280,7 @@ fn step(now: &Now, m: &NcMotion, open: Option<&Held>) -> Step {
             if matches!(kind, MoveKind::Arc { .. }) && open.is_none() {
                 return Step::skipped("an arc from a place that is not known");
             }
-            Step::Moves((now.section, tool, offset, h), to, kind)
+            Step::Moves(Box::new((now.section, tool, offset, h, plane)), to, kind, axis)
         }
         // A rapid on the way there (X and Y with Z still home, before the tool's length is on).
         _ if !feeds => Step::Breaks,
@@ -227,6 +288,17 @@ fn step(now: &Now, m: &NcMotion, open: Option<&Held>) -> Step {
         (_, None, _) => Step::skipped("no tool is in the spindle yet"),
         _ => Step::skipped("no tool length is on (G43), so how low the tool is is not known"),
     }
+}
+
+/// The machine's X and Z in the part, with the table turned as `m` leaves it: the way the part has
+/// turned under them, back. `None` for a rotary the machine doesn't have, or one not said.
+fn turned_to(table: &Axes, m: &NcMotion) -> Option<Plane> {
+    let has = |l: char| table.rotary.iter().any(|(_, a, ..)| *a == l);
+    if (m.target.b.is_some_and(|b| b != 0.0) && !has('B')) || (m.target.c.is_some_and(|c| c != 0.0) && !has('C')) {
+        return None;
+    }
+    let angles: Vec<f64> = table.rotary.iter().map(|(_, l, ..)| if *l == 'B' { m.target.b } else { m.target.c }).collect::<Option<_>>()?;
+    Some((table.way_in_part([1.0, 0.0, 0.0], &angles), table.way_in_part([0.0, 0.0, 1.0], &angles)))
 }
 
 /// Where the last of `runs` ends.
@@ -247,14 +319,14 @@ fn not_followed(list: &mut Vec<NotChecked>, line: usize, why: String) {
 }
 
 impl ProgramRun {
-    fn put(&mut self, kind: MoveKind, to: Vec3, feed: f64, line: usize) {
-        self.moves.push(Move { kind, to, axis: [0.0, 0.0, 1.0], feed, role: MoveRole::Auto });
+    fn put(&mut self, kind: MoveKind, to: Vec3, axis: Vec3, feed: f64, line: usize) {
+        self.moves.push(Move { kind, to, axis, feed, role: MoveRole::Auto });
         self.lines.push(line);
     }
 
     /// `kind` to `to` at the end; a rapid as the control runs it, with a move to where each axis
     /// arrives first when every axis runs at its own rate.
-    fn add(&mut self, m: &NcMotion, to: Vec3, kind: MoveKind, rapid: RapidMode) {
+    fn add(&mut self, m: &NcMotion, to: Vec3, kind: MoveKind, axis: Vec3, rapid: RapidMode) {
         let feed = if matches!(kind, MoveKind::Rapid) { 0.0 } else { m.feed };
         if let (Some(from), MoveKind::Rapid, RapidMode::PerAxis) = (self.moves.last().map(|m| m.to), &kind, rapid) {
             // Every axis at the same rapid rate: after a way `d` each has gone `min(d, its whole way)`.
@@ -264,10 +336,10 @@ impl ProgramRun {
             ways.pop();
             for d in ways {
                 let at = std::array::from_fn(|i| from[i] + (to[i] - from[i]).signum() * d.min((to[i] - from[i]).abs()));
-                self.put(MoveKind::Rapid, at, 0.0, m.line);
+                self.put(MoveKind::Rapid, at, axis, 0.0, m.line);
             }
         }
-        self.put(kind, to, feed, m.line);
+        self.put(kind, to, axis, feed, m.line);
     }
 
     /// Where an arc to `to` ends on the circle it starts on, when `to` is off that circle by more
@@ -408,7 +480,7 @@ mod tests {
     fn a_line_not_read_and_a_turned_table_are_said() {
         use NcMotionKind::{Linear, Rapid};
         let mut turned = to(12, Linear, [1.0, 0.0, 0.0]);
-        turned.mode = NcMode::Dwo { offset: G54 };
+        (turned.mode, turned.target.b) = (NcMode::Dwo { offset: G54 }, Some(0.5));
         let mut tipped = to(13, Linear, [2.0, 0.0, 0.0]);
         tipped.target.b = Some(0.5);
         let mut p = read(vec![to(8, Rapid, [0.0, 0.0, 5.0]), to(10, Rapid, [5.0, 0.0, 5.0]), turned, tipped]);
