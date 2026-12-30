@@ -2108,3 +2108,37 @@ fn a_wall_pass_that_swings_out_of_the_boundary_round_a_corner_is_no_fault() {
         }
     }
 }
+
+/// Where a level just meets a sloping floor by the foot of a small wall, its pass turns back in a gap
+/// far narrower than the passes stand apart: nothing is left there, and it is not named.
+#[test]
+fn a_gap_narrower_than_the_passes_stand_apart_is_not_named() {
+    let at = |x: f64, y: f64, z: f64| [0.684 + x - 0.925 * y, -1.453 + y, z];
+    for (sx, sy) in [(0.015, 0.035), (0.015, 0.045), (0.02, 0.04), (0.02, 0.05)] {
+        // A sloping top, a wall 3.1 deep to a sloping floor 5.2 wide round it, and a deep drop.
+        let (top, floor) = (|x: f64, y: f64| 0.147 * x + 0.091 * y, |x: f64, y: f64| -3.089 + sx * x + sy * y);
+        let round = |e: f64| [[e, e], [-40.0, e], [-40.0, -40.0], [e, -40.0]];
+        let mut faces = Vec::new();
+        let mut tier = |e: f64, up: &dyn Fn(f64, f64) -> f64, down: f64| {
+            let p = round(e).map(|[x, y]| at(x, y, up(x, y)));
+            let q = round(e).map(|[x, y]| at(x, y, down));
+            faces.extend([[p[0], p[1], p[2]], [p[0], p[2], p[3]]]);
+            faces.extend((0..4).flat_map(|i| [[p[i], q[i], p[(i + 1) % 4]], [p[(i + 1) % 4], q[i], q[(i + 1) % 4]]]));
+        };
+        tier(0.0, &top, -8.0);
+        tier(5.24, &floor, -23.0);
+        let part = solidcraft_cam_surface::facets::Facets::new(faces.into_iter().map(|f| (f, 0usize)), 0.125 * TOL).unwrap();
+        let s = SteepShallow {
+            slope: 30f64.to_radians(),
+            stepdown: 0.762,
+            stepover: 0.762,
+            shallow_angle: 0.0,
+            floor: -11.089,
+            link_z: 45.0,
+            edge_band: Some(EdgeBand { width: 0.15, tool_diameter: 12.7 }),
+            ..settings()
+        };
+        let plan = steep_shallow(&part, &ball(12.7), &square(16.0), &s, Stop::NEVER).unwrap();
+        assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "floor {sx} {sy}: {:?}", plan.findings);
+    }
+}
