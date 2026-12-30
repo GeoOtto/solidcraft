@@ -2956,6 +2956,68 @@ fn change_in_design_saves_the_setup_and_opens_the_fixtures_component() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// "Change in Design" on a vise just picked: the save waits while the vise is read beside the window,
+/// and then goes to its component all the same.
+#[test]
+fn change_in_design_on_a_vise_still_to_be_read_goes_there_once_it_is() {
+    crate::i18n::install();
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-change-new-vise-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut h = crate::scenario::Harness::new();
+    h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
+    h.app.run("solid.box", json!({"length": 41, "width": 31, "height": 21, "body_name": "Bed"})).unwrap();
+    h.app.run("file.export", json!({"path": root.join("vise.step")})).unwrap();
+    h.app.run("body.rename", json!({"body": "Bed", "name": "Part"})).unwrap();
+    let sha = solidcraft_engine::cmd::manufacture_fixture_solids::sha256_hex(&std::fs::read(root.join("vise.step")).unwrap());
+    let vise = json!({
+        "id": "v", "at": {"origin": [0, 0, -100], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}, "config": {"name": ""},
+        "def": {"id": "vise", "name": "Vise", "kind": "custom", "source": "test", "model": {"path": "vise.step", "sha256": sha},
+            "parts": [{"name": "Bed", "bodies": ["Bed"], "role": "base"}], "slide": null, "jaw_sets": [], "seat": null, "mounts": [],
+            "stations": [], "min_grip": null, "dovetail": null, "configs": [], "datums": []}
+    });
+    let made = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "workholding": [vise]})).unwrap();
+    let setup = made["setup"].as_str().unwrap().to_string();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.program");
+    let program = program(&mut h.app);
+    let mut w = h.app.manufacture.take().unwrap();
+    row_action(&mut h.app, &program, &mut w, RowAction::EditSetup(setup.clone()), &mut None);
+    // The saved setup has no vise: the form's is one just picked.
+    h.app.run("cam.setup.update", json!({"setup": setup, "workholding": []})).unwrap();
+    assert!(h.app.session.model.state().body("Bed").is_none());
+    match &mut w.form {
+        Some(Form::Setup(f)) => {
+            f.workholding.uses[0].piece = None;
+            (f.workholding.loaded, f.workholding.to_design) = (None, Some("v".into()));
+        }
+        other => panic!("a setup form: {other:?}"),
+    }
+    h.app.manufacture = Some(w);
+    h.app.session.cam_fixture_files_beside = true;
+    let ctx = egui::Context::default();
+    let mut frame = |app: &mut SolveApp| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2400.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| form_content_in_unit(app, ui));
+        out.textures_delta.clear();
+    };
+    frame(&mut h.app);
+    let waits = |app: &SolveApp| matches!(&app.manufacture.as_ref().unwrap().form, Some(Form::Setup(f)) if f.vises_read.is_some());
+    assert!(waits(&h.app), "{:?}", h.app.manufacture.as_ref().unwrap().error);
+    for _ in 0..5000 {
+        if h.app.manufacture.as_ref().unwrap().form.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        frame(&mut h.app);
+    }
+    let w = h.app.manufacture.as_ref().unwrap();
+    assert!(w.form.is_none() && w.error.is_none(), "{:?}", w.error);
+    let component = h.app.session.doc.manufacture.setup(&setup).unwrap().workholding[0].piece.as_ref().unwrap().component;
+    assert_eq!((h.app.session.active_component, h.app.ui.tab.as_str()), (component, "MODEL"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The setup's form knows a stock changed in Design, and has one button back to what was typed; the
 /// button undoes in one step.
 #[test]

@@ -1678,7 +1678,7 @@ fn an_import_held_for_its_feature_is_not_read_ahead() {
 /// once between them, also when nothing is kept of it, as in the first evaluation after an update.
 #[test]
 fn components_with_the_same_file_read_it_once_between_them() {
-    let solids: Vec<Body> = (0..5)
+    let solids: Vec<kernel::Body> = (0..5)
         .map(|i| kernel::box_solid(Vec3::new(20.0 * f64::from(i), 0.0, 0.0), Vec3::new(20.0 * f64::from(i) + 10.0, 10.0, 10.0)).unwrap())
         .collect();
     let step: Arc<str> = kernel::step_export(&solids.iter().collect::<Vec<_>>(), "Vise").unwrap().into();

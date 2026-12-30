@@ -198,6 +198,13 @@ impl ToBringIn {
     }
 }
 
+/// Lets go of what [`ToBringIn::run`] read for a save that is given up.
+pub fn give_up() {
+    if let Ok(mut ahead) = READ_AHEAD.lock() {
+        ahead.clear();
+    }
+}
+
 /// One group to bring in: what its component is called, where it stands, and in which component.
 struct Coming<'a> {
     group: &'a Group,

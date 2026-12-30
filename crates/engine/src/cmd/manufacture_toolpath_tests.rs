@@ -9700,14 +9700,20 @@ fn a_contour_goes_round_the_body_it_machines() {
     assert!(!inside, "cut into the part");
 }
 
+/// Splits a body, and answers with its halves alone: the design has the setup's stock in it too.
+fn halves_of(s: &mut Session, split: Value) -> Vec<String> {
+    let of = split["body"].as_str().unwrap().to_string();
+    let created: Vec<String> = serde_json::from_value(run(s, "solid.split_body", split)["created_bodies"].clone()).unwrap();
+    std::iter::once(of).chain(created).collect()
+}
+
 /// Two halves of one block have like-named edges: a pick on the one that isn't machined is left out, not
 /// read as the other's.
 #[test]
 fn a_pick_on_a_body_out_of_the_model_is_never_a_like_named_edge_of_one_in_it() {
     let (mut s, setup) = boxes(&[("Part", [100.0, 40.0, 20.0])]);
     let half = json!({"body": "Part", "plane": {"origin": [60, 0, 0], "normal": [1, 0, 0]}});
-    let halves = run(&mut s, "solid.split_body", half)["bodies"].clone();
-    let halves: Vec<String> = serde_json::from_value(halves).unwrap();
+    let halves = halves_of(&mut s, half);
     let edge = edges_at(&s, &halves[0], 0.0).into_iter().find(|e| edges_at(&s, &halves[1], 0.0).contains(e)).expect("a like-named edge");
     let on = |body: &str| json!({"kind": "three_axis", "strategy": "contour2d", "edges": on_body(body, &[edge.clone()]), "side": "outside", "passes": passes(21.0, 0.0)});
     let op = add_op(&mut s, &setup, on(&halves[1]));
@@ -9802,8 +9808,7 @@ fn a_contour_of_climbing_edges_follows_the_walls_under_them() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     let low = |s: &mut Session, body: &str, normal: [f64; 3]| -> String {
-        let halves = run(s, "solid.split_body", json!({"body": body, "plane": {"origin": [30, 20, 14], "normal": normal}}))["bodies"].clone();
-        let halves: Vec<String> = serde_json::from_value(halves).unwrap();
+        let halves = halves_of(s, json!({"body": body, "plane": {"origin": [30, 20, 14], "normal": normal}}));
         halves.into_iter().find(|n| !edges_at(s, n, 0.0).is_empty()).unwrap()
     };
     let part = low(&mut s, "Part", [0.2, 0.0, 1.0]);

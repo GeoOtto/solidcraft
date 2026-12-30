@@ -2,11 +2,11 @@
 //! to read. Save pressed before its picture is up waits here while it is read beside the window, and
 //! then goes on by itself.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use serde_json::Value;
-use solidcraft_engine::cmd::manufacture_fixture_from_file::to_bring_in;
+use solidcraft_engine::cmd::manufacture_fixture_from_file::{give_up, to_bring_in};
 use solidcraft_engine::doc::manufacture::model::FixtureUse;
 
 use crate::{SolveApp, ui_kit};
@@ -17,6 +17,22 @@ pub(crate) struct Reading {
     done: Arc<AtomicBool>,
     /// When Save was pressed (egui's clock, s).
     from: f64,
+    waits: Arc<Waits>,
+}
+
+/// The Save that waits. Where it goes before it went on (Cancel, another form), what was read for it
+/// goes too.
+#[derive(Debug, Default)]
+struct Waits {
+    went_on: AtomicBool,
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        if !*self.went_on.get_mut() {
+            give_up();
+        }
+    }
 }
 
 /// Says it is done when it goes, also where the read broke off.
@@ -56,6 +72,7 @@ pub(crate) fn hold(
     if let Some(r) = reading {
         let done = r.done.load(Ordering::Acquire);
         if done {
+            r.waits.went_on.store(true, Ordering::Release);
             *reading = None;
         } else if saves(run) {
             *run = None;
@@ -70,12 +87,17 @@ pub(crate) fn hold(
     let Some(read) = uses.and_then(|uses| to_bring_in(&app.session, editing, &uses)) else { return false };
     let done = Arc::new(AtomicBool::new(false));
     let end = Done(done.clone(), ctx.clone());
+    let waits = Arc::new(Waits::default());
+    let asked: Weak<Waits> = Arc::downgrade(&waits);
     let started = crate::worker::spawn("fixture models", move || {
         let _end = end;
         read.run();
+        if asked.strong_count() == 0 {
+            give_up();
+        }
     });
     if started.is_ok() {
-        *reading = Some(Reading { done, from: ctx.input(|i| i.time) });
+        *reading = Some(Reading { done, from: ctx.input(|i| i.time), waits });
         *run = None;
     }
     false
