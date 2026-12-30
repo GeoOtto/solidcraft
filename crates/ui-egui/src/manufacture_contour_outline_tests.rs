@@ -4,8 +4,8 @@ use serde_json::json;
 use solidcraft_engine::Sel;
 
 use super::*;
-use crate::manufacture_operation_form::{live_pick, refresh_shown};
 use crate::manufacture_operation_form::tests::{job, program, run};
+use crate::manufacture_operation_form::{live_pick, refresh_shown};
 
 /// A form on [`job`]'s part, 20 mm high from Z0.
 fn contour() -> (SolveApp, OperationForm) {
@@ -64,6 +64,93 @@ fn a_faces_outline_goes_down_to_the_lowest_point_of_what_is_picked() {
     // Clicked again it is out.
     click_face(&mut app, &mut form, |p| (p[2] - 20.0).abs() < 1e-9);
     assert!(form.limit.faces.is_empty() && form.nothing_picked());
+}
+
+/// A part 6 by 4 in, its left half 1 in tall and its right half 2 in. Only the flat top of the tall
+/// half is picked: it goes down to the shelf beside it and not through it, whatever the outline was
+/// of before.
+#[test]
+fn the_top_of_a_taller_half_is_cut_down_to_the_shelf_beside_it() {
+    const IN: f64 = 25.4;
+    let (mut app, setup) = job();
+    let join = |app: &mut SolveApp, size: [f64; 3], x: f64| {
+        let corner = [x * IN, 0.0, 0.0];
+        let [length, width, height] = size.map(|v| v * IN);
+        run(
+            app,
+            "solid.box",
+            json!({"length": length, "width": width, "height": height, "corner": corner, "operation": "join", "targets": ["Part"]}),
+        );
+    };
+    join(&mut app, [6.0, 4.0, 1.0], 0.0);
+    join(&mut app, [3.0, 4.0, 2.0], 3.0);
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    let tall = |p: [f64; 3]| (p[2] - 2.0 * IN).abs() < 1e-6;
+    let shelf = |p: [f64; 3]| (p[2] - IN).abs() < 1e-6;
+    let heights = |form: &OperationForm| [form.top.clone(), form.bottom.clone()];
+
+    let mut fresh = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    measure(&mut app, &mut fresh);
+    choose(&mut fresh, 2);
+    follow(&mut app, &mut fresh);
+    click_face(&mut app, &mut fresh, tall);
+    assert_eq!(heights(&fresh), ["2 in", "1 in"]);
+    assert_eq!(fresh.no_depth(&app.session.doc), None);
+
+    // The whole part and its body tried first: each has its own bottom.
+    run(&mut app, "select.set", json!({"items": []}));
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    measure(&mut app, &mut form);
+    choose(&mut form, 1);
+    follow(&mut app, &mut form);
+    assert_eq!(heights(&form), ["2 in", "0 in"]);
+    choose(&mut form, 3);
+    follow(&mut app, &mut form);
+    run(&mut app, "select.set", json!({"items": [Sel::Body { name: "Part".into() }]}));
+    live_pick(&mut app, &mut form, false);
+    follow(&mut app, &mut form);
+    assert_eq!((form.limit.bodies.len(), heights(&form)), (1, ["2 in".into(), "0 in".into()]));
+    choose(&mut form, 2);
+    follow(&mut app, &mut form);
+    click_face(&mut app, &mut form, tall);
+    assert_eq!(heights(&form), ["2 in", "1 in"]);
+    // The shelf with it: the lowest of the two, which is the shelf.
+    click_face(&mut app, &mut form, shelf);
+    assert_eq!((form.limit.faces.len(), form.bottom.as_str()), (2, "1 in"));
+    // Back to the whole part and to the faces, and a bottom typed is kept through all of it.
+    choose(&mut form, 1);
+    follow(&mut app, &mut form);
+    assert_eq!(form.bottom, "0 in");
+    form.bottom = "1.5 in".into();
+    choose(&mut form, 2);
+    follow(&mut app, &mut form);
+    assert_eq!(form.bottom, "1.5 in");
+}
+
+/// What lies inside the picked top is covered over, so its floor doesn't hold the bottom up. A top
+/// with a chamfer round it has no wall under its edges: the bottom stays at the pick, and the form
+/// says that it cuts no depth.
+#[test]
+fn a_pocket_inside_the_picked_top_does_not_count_and_a_chamfer_round_it_leaves_no_depth() {
+    let (mut app, mut form) = contour();
+    run(&mut app, "solid.box", json!({"length": 6, "width": 6, "height": 10, "corner": [30, 5, 10], "operation": "cut", "targets": ["Part"]}));
+    choose(&mut form, 2);
+    follow(&mut app, &mut form);
+    let top = |p: [f64; 3]| (p[2] - 20.0).abs() < 1e-9;
+    click_face(&mut app, &mut form, top);
+    assert_eq!((form.bottom.as_str(), form.no_depth(&app.session.doc)), ("0 mm", None));
+
+    let round = [[20, 0, 20], [20, 30, 20], [0, 15, 20], [40, 15, 20]];
+    run(&mut app, "solid.chamfer", json!({"body": "Part", "edges": round, "distance": 1}));
+    run(&mut app, "select.set", json!({"items": []}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &form.setup, StrategyChoice::Contour);
+    choose(&mut form, 2);
+    follow(&mut app, &mut form);
+    click_face(&mut app, &mut form, top);
+    assert_eq!(form.bottom, "20 mm");
+    assert_eq!(form.no_depth(&app.session.doc), Some(tr!("ui.cam_op_no_depth")));
 }
 
 #[test]

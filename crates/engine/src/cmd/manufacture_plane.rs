@@ -781,14 +781,52 @@ fn loop_inside(q: &BodyQuery<'_>, chain: &Chain, b: &ModelBody, edge: usize, f: 
 /// beside them. `None` unless every one of `edges` is level and is the top of such a wall.
 pub fn walls_foot(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, edges: &[String]) -> Option<f64> {
     let su = s.doc.manufacture.setup(setup)?;
+    let picks = edges.iter().map(|reference| locate(st, &su.part_bodies, reference, RefKind::Edge).ok()).collect::<Option<Vec<_>>>()?;
+    feet(&picks, &frame_of(su, plane)?)
+}
+
+/// [`walls_foot`] of the walls that hang round `faces` together, as an outline of them is cut: an
+/// edge two of them share is not on it, nor is the rim of a hole or a pocket inside it. `None` where
+/// one of the edges it does go along has no such wall.
+pub fn faces_foot(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, faces: &[String]) -> Option<f64> {
+    let su = s.doc.manufacture.setup(setup)?;
     let f = frame_of(su, plane)?;
+    let mut on: std::collections::BTreeMap<&str, (&ModelBody, Vec<usize>)> = std::collections::BTreeMap::new();
+    for reference in faces {
+        let (b, face) = locate(st, &su.part_bodies, reference, RefKind::Face).ok()?;
+        on.entry(b.name.as_str()).or_insert_with(|| (b, Vec::new())).1.push(face);
+    }
+    let mut picks = Vec::new();
+    for (b, faces) in on.into_values() {
+        let q = BodyQuery::of(&b.body);
+        let picked = |face: &u32| faces.contains(&(*face as usize));
+        let all = b.edge_points();
+        let edges = all.iter().enumerate().filter(|(_, (beside, _))| beside.iter().any(picked) && !beside.iter().all(picked));
+        // A loop is walked once, for all its edges.
+        let mut inside: std::collections::HashMap<usize, bool> = std::collections::HashMap::new();
+        for (e, _) in edges {
+            let within = inside.get(&e).copied().unwrap_or_else(|| {
+                let chain = chain_by(&q, st, s, setup, plane, b, e, true);
+                let within = loop_inside(&q, &chain, b, e, &f) == Some(true);
+                inside.extend(chain.edges.iter().map(|e| (*e, within)));
+                within
+            });
+            if !within {
+                picks.push((b, e));
+            }
+        }
+    }
+    feet(&picks, &f)
+}
+
+/// [`walls_foot`] of edges already found, each by its body.
+fn feet(edges: &[(&ModelBody, usize)], f: &Frame) -> Option<f64> {
     let mut foot = None;
     // Each body's queries, and its edges by the faces they bound, made once: an outline can have
     // hundreds of edges.
     type Round = std::collections::HashMap<usize, Vec<usize>>;
     let mut asked: std::collections::HashMap<&str, (solidcraft_kernel::query::Query, Round)> = std::collections::HashMap::new();
-    for reference in edges {
-        let (b, e) = locate(st, &su.part_bodies, reference, RefKind::Edge).ok()?;
+    for (b, e) in edges.iter().copied() {
         let all = b.edge_points();
         let (q, round) = asked.entry(b.name.as_str()).or_insert_with(|| {
             let mut round = Round::new();
@@ -799,7 +837,7 @@ pub fn walls_foot(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
             }
             (solidcraft_kernel::query::Query::of(&b.body), round)
         });
-        let [low, high] = edge_height_range(&b.body, e, &f)?;
+        let [low, high] = edge_height_range(&b.body, e, f)?;
         if high - low > LEVEL_MM {
             return None;
         }

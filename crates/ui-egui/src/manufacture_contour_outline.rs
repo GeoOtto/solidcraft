@@ -115,6 +115,11 @@ pub(crate) fn follow(app: &mut SolveApp, form: &mut OperationForm) {
     }
 }
 
+/// The faces its outline is of; none where it is of the part or of bodies, or follows edges.
+pub(crate) fn picked_faces(form: &OperationForm) -> &[String] {
+    if on(form) && !form.limit.of_part() && !form.limit.of_bodies() { &form.limit.faces } else { &[] }
+}
+
 /// The faces its heights are measured on: none for the whole part, whose bottom is known.
 pub(crate) fn measured_faces(app: &SolveApp, form: &OperationForm) -> Vec<String> {
     match saved(form) {

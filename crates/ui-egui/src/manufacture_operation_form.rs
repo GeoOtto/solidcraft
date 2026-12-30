@@ -685,7 +685,7 @@ pub struct OperationForm {
     pub(crate) open_under: PartRead<Vec<f64>>,
     /// Which of the holes picked by itself the part is over ([`drop_covered`]).
     pub(crate) under_metal: PartRead<Vec<bool>>,
-    /// Where the walls that hang from a contour's picked edges end (`walls_foot`), mm.
+    /// Where the walls that hang from a contour's picked edges or faces end (`walls_foot`), mm.
     pub(crate) walls_foot: Option<f64>,
     /// What it was read for.
     walls_read: Option<ReadKey>,
@@ -2692,7 +2692,7 @@ impl OperationForm {
     /// What to check when a contour's top and bottom are the same height: it is made, but cuts no depth.
     pub(crate) fn no_depth(&self, doc: &Document) -> Option<&'static str> {
         let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
-        let flat = self.strategy == StrategyChoice::Contour && !self.geometry.is_empty() && (at(&self.top)? - at(&self.bottom)?).abs() < 1e-6;
+        let flat = self.strategy == StrategyChoice::Contour && !self.nothing_picked() && (at(&self.top)? - at(&self.bottom)?).abs() < 1e-6;
         flat.then(|| tr!("ui.cam_op_no_depth"))
     }
 
@@ -3001,14 +3001,13 @@ impl OperationForm {
                 (z("stock_top").or(self.unsized_stock_top(doc)).or(z("part_top")), tips.zip(under).map(|(tip, under)| tip.max(under)))
             }
             s if s.is_3d() => (z("stock_top").or(self.unsized_stock_top(doc)).or(z("part_top")), lowest.or(z("part_bottom")).or(z("stock_bottom"))),
-            // Round an outline it goes down to the lowest point of what that is of; round a flat face
-            // on the part's top, or the whole part, to the part's bottom.
-            StrategyChoice::Contour if crate::manufacture_contour_outline::on(self) => {
-                let under_top = |low: &f64| z("part_top").is_none_or(|top| *low < top - 1e-6);
-                (self.stock_over_picks().or(z("part_top")), lowest.filter(under_top).or(z("part_bottom")))
+            // Round the whole part it goes down to the part's bottom.
+            StrategyChoice::Contour if crate::manufacture_contour_outline::on(self) && lowest.is_none() => {
+                (self.stock_over_picks().or(z("part_top")), z("part_bottom"))
             }
-            // Picked by the edges its walls hang from on the part's top, as a click from straight above
-            // does, a contour goes down to their foot; at the edges themselves it would cut nothing.
+            // Otherwise to the lowest point of what is picked. Picked by the edges its walls hang from
+            // on the part's top, as a click from straight above does, or by the flat face there, a
+            // contour goes down to their foot; at the picks themselves it would cut nothing.
             StrategyChoice::Contour if lowest.zip(z("part_top")).is_some_and(|(low, top)| low >= top - 1e-6) => {
                 (self.stock_over_picks().or(z("part_top")), self.walls_foot.or(lowest))
             }
@@ -7218,19 +7217,24 @@ pub(crate) fn tip_radius(p: &Manufacture, form: &OperationForm) -> Option<f64> {
     p.tool(&form.tool).map(|t| solidcraft_cam_library::cusp::round_end(t, 0.0).unwrap_or(0.0))
 }
 
-/// Read how low the walls under a contour's picked edges go, once for the picks, the plane and the
-/// design: a long outline has hundreds of edges, and its other rows measure the picks again.
+/// Read how low the walls under a contour's picked edges or faces go, once for the picks, the plane
+/// and the design: a long outline has hundreds of edges, and its other rows measure the picks again.
 fn read_walls_foot(app: &SolveApp, form: &mut OperationForm) {
-    if form.strategy != StrategyChoice::Contour || form.geometry.is_empty() {
+    let faces = crate::manufacture_contour_outline::picked_faces(form);
+    if form.strategy != StrategyChoice::Contour || (form.geometry.is_empty() && faces.is_empty()) {
         (form.walls_foot, form.walls_read) = (None, None);
         return;
     }
-    let by = json!({"setup": form.setup, "plane": form.plane(), "edges": form.geometry});
+    let by = json!({"setup": form.setup, "plane": form.plane(), "edges": form.geometry, "faces": faces});
     let key = (app.session.uid, app.session.revision, String::new(), by);
     if form.walls_read.as_ref() == Some(&key) {
         return;
     }
-    let foot = |st: Arc<_>| solidcraft_engine::cmd::manufacture_plane::walls_foot(&st, &app.session, &form.setup, form.plane(), &form.geometry);
+    let foot = |st: Arc<_>| {
+        use solidcraft_engine::cmd::manufacture_plane::{faces_foot, walls_foot};
+        let (s, setup, plane) = (&app.session, &form.setup, form.plane());
+        if faces.is_empty() { walls_foot(&st, s, setup, plane, &form.geometry) } else { faces_foot(&st, s, setup, plane, faces) }
+    };
     form.walls_foot = app.session.world_state().ok().and_then(foot);
     form.walls_read = Some(key);
 }
