@@ -2155,6 +2155,39 @@ fn a_drill_into_a_fixture_is_a_hit_and_not_left_unchecked() {
     assert!(!into(&r["unchecked"]) && !into(&r["unchecked_operations"]), "{r}");
 }
 
+/// A vise's file can give a knob or a cover as a bare surface, with no metal behind it: Simulate
+/// finds a drill that goes down on it all the same.
+#[test]
+fn a_drill_into_a_fixture_that_is_only_a_surface_is_a_hit() {
+    let (mut s, setup, op) = session_with_part("OP20");
+    let through = json!({"radius": 2, "height": 20, "base": [20, 15, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]});
+    run(&mut s, "solid.cylinder", through);
+    let wall = crate::cmd::manufacture_toolpath::tests::face_named(
+        &s,
+        |f| matches!(f, solidcraft_kernel::FaceSurface::Cylinder { radius, .. } if (radius - 2.0).abs() < 1e-9),
+    );
+    // A tube's skin, from 10 under the part to 5 up in the hole, whose wall runs under the drill.
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "S"}));
+    run(&mut s, "sketch.circle.center", json!({"sketch": "S", "center": [20, 15], "radius": 1}));
+    run(&mut s, "surface.extrude", json!({"sketch": "S", "distance": 5, "body_name": "Knob"}));
+    assert!(s.model.state().bodies.iter().any(|b| b.name == "Knob" && b.body.is_surface()));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Knob"]}));
+    run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    let mut drill = end_mill();
+    for (key, value) in
+        [("id", json!("d4")), ("number", json!(2)), ("kind", json!("drill")), ("diameter", json!(4.0)), ("shaft_diameter", json!(4.0))]
+    {
+        drill[key] = value;
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [drill]}));
+    let kind = json!({"kind": "three_axis", "strategy": "drill", "holes": [wall], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let made = json!({"setup": setup, "tool": "d4", "spindle_rpm": 3000.0, "cutting_feed": 200.0, "plunge_feed": 100.0, "kind": kind});
+    let op = run(&mut s, "cam.operation.create", made)["operation"].as_str().unwrap().to_string();
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let hit = |i: &Value| i["operation"] == json!(op) && i["kind"] == json!("fixture") && i["depth"].as_f64().is_some_and(|d| d > 4.9);
+    assert!(r["issues"].as_array().unwrap().iter().any(hit) && r["unchecked"] == json!([]), "{r}");
+}
+
 #[test]
 fn a_toolpath_made_without_an_unchecked_fixture_is_said_in_red() {
     use solidcraft_doc::manufacture::model::{Finding, FindingKind};

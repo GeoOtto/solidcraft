@@ -955,7 +955,16 @@ pub(crate) fn status_at<'a>(app: &SolveApp, index: usize, result: impl FnOnce() 
         return None;
     }
     let result = result()?;
-    if result.error.is_some() { Some(Status::Error) } else { result.warning.as_ref().map(|_| Status::Warning) }
+    if result.error.is_some() { Some(Status::Error) } else { result.warning.as_ref().filter(|_| !only_mended(app, result)).map(|_| Status::Warning) }
+}
+
+/// Whether all a feature warns of is a fixture's model that came in with small flaws mended. It is
+/// the maker's file, nothing is missing of it, and nobody has anything to do about it: its tooltip
+/// says it, with no mark on every jaw of the vise.
+pub(crate) fn only_mended(app: &SolveApp, result: &FeatureResult) -> bool {
+    let doc = &app.session.doc;
+    result.import_report.as_deref().is_some_and(|r| !r.issues.is_empty() && r.issues.iter().all(|i| i.kind == IssueKind::Repaired))
+        && doc.feature(result.id).is_some_and(|f| solidcraft_engine::cmd::manufacture_fixture_left_out::is_workholding(doc, f.component))
 }
 
 /// The worst mark among `ids`, with the message of the first feature that has it.
@@ -1155,7 +1164,8 @@ pub(crate) fn tick_import_checks(app: &mut SolveApp, ctx: &egui::Context) {
     // Parts the checks healed: the import is its healed bodies from now on.
     app.session.settle_import_checks();
     for id in app.session.model.take_import_notices() {
-        if let Some(summary) = app.session.model.result(id).and_then(|r| r.import_report.as_deref()).map(import_summary) {
+        let told = app.session.model.result(id).filter(|r| !only_mended(app, r));
+        if let Some(summary) = told.and_then(|r| r.import_report.as_deref()).map(import_summary) {
             app.set_status(summary, false);
         }
     }

@@ -27,6 +27,11 @@ pub(super) fn workholding_components(doc: &Document) -> BTreeSet<u64> {
     &reached_from(doc, fixtures, &BTreeSet::new()) - &outside
 }
 
+/// Whether `component` is a setup's fixture or stands inside one.
+pub fn is_workholding(doc: &Document, component: u64) -> bool {
+    component != 0 && workholding_components(doc).contains(&component)
+}
+
 /// The components the design places, the design itself (0) included.
 fn placed(doc: &Document) -> BTreeSet<u64> {
     reached_from(doc, [0], &BTreeSet::new())

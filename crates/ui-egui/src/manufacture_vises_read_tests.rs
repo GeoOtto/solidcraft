@@ -1,6 +1,8 @@
 use serde_json::json;
+use solidcraft_engine::doc::kernel::{ImportIssue, ImportReport, IssueKind};
 
 use super::*;
+use crate::ui_kit::Status;
 
 /// Save pressed before a new vise was read waits for it, and then nothing more is to be read for it.
 #[test]
@@ -51,6 +53,15 @@ fn a_save_waits_for_a_new_vise_to_be_read() {
     let (id, p) = run.take().unwrap();
     let made = app.session.execute(id, &p).unwrap();
     assert!(made.get("not_in_design").is_none(), "{made}");
+    // Small flaws mended in the maker's file put no mark on its step; anything missing does.
+    let step = app.session.doc.features.last().unwrap().id;
+    for (kind, mark) in [(IssueKind::Repaired, None), (IssueKind::FaceLeftOut, Some(Status::Warning))] {
+        let issue = ImportIssue { kind, item: Some(1), part: "Bed".into(), paths: Vec::new(), faces: 0, times: 1, detail: "solid 'Bed'".into() };
+        let report = ImportReport { parts: 1, solids: 1, issues: vec![issue], single_root: true, ..Default::default() };
+        let result = app.session.model.results.iter_mut().find(|r| r.id == step).unwrap();
+        (result.warning, result.import_report) = (Some("mended".into()), Some(Arc::new(report)));
+        assert_eq!(crate::timeline::feature_status(&app, step), mark, "{kind:?}");
+    }
     // Saved again as it is, or with no vise, there is nothing to wait for.
     let setup = made["setup"].as_str().unwrap().to_string();
     for workholding in [json!([vise]), json!([])] {

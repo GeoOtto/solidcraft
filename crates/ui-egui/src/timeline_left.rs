@@ -1217,7 +1217,7 @@ fn feature_row_body(
         .get(&id)
         .and_then(|at| app.session.model.results.get(*at).filter(|result| result.id == id).or_else(|| app.session.model.result(id)));
     let error = result.and_then(|result| result.error.clone());
-    let warning = result.and_then(crate::timeline::warning_text);
+    let warning = result.filter(|r| !crate::timeline::only_mended(app, r)).and_then(crate::timeline::warning_text);
     let rolled = match row_kind {
         RowKind::Reference { parent } => parent >= marker,
         RowKind::Own | RowKind::Nested => index >= marker,
