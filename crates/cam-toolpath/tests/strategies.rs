@@ -4228,6 +4228,7 @@ fn op(strategy: Strategy) -> Operation {
         fixture_avoid: None,
         free_feed: None,
         fixtures_ignored: Vec::new(),
+        model: None,
         id: "op1".into(),
         name: "op".into(),
         tool: "t1".into(),

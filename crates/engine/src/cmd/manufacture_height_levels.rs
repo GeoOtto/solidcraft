@@ -41,9 +41,16 @@ impl HeightLevelsNow {
     }
 }
 
-/// The levels of setup `setup_id` for an operation cut in `plane`, or the WCS. Reads the fixture
+/// The levels of setup `setup_id` for an operation cut in `plane`, or the WCS; `editing`: that operation,
+/// where it is saved, for the bodies it machines. Reads the fixture
 /// library, so a window asks it on a thread of its own; once `cancel` says so there is no answer.
-pub(super) fn height_levels(s: &Session, setup_id: &str, plane: Option<&WorkPlane>, cancel: &dyn Fn() -> bool) -> Option<HeightLevelsNow> {
+pub(super) fn height_levels(
+    s: &Session,
+    setup_id: &str,
+    editing: Option<&str>,
+    plane: Option<&WorkPlane>,
+    cancel: &dyn Fn() -> bool,
+) -> Option<HeightLevelsNow> {
     let setup = s.doc.manufacture.setup(setup_id)?;
     let st = s.world_state().ok()?;
     let frame = frame_in(setup, plane)?;
@@ -51,7 +58,7 @@ pub(super) fn height_levels(s: &Session, setup_id: &str, plane: Option<&WorkPlan
         Some((origin, x, z)) => wcs_to_work_plane(*origin, *x, *z)?,
         None => SAME_FRAME,
     };
-    let model = span_of(&st, &setup.part_bodies, &frame);
+    let model = span_of(&st, &super::manufacture_own_model::machined_by(&st, setup, editing), &frame);
     let stock = stock_span(&st, &measurable(s, setup), plane, &frame);
     let fixture_top = fixture_top(s, &st, setup, &to_frame, cancel);
     (!cancel()).then_some(HeightLevelsNow {
@@ -71,7 +78,8 @@ pub fn face_level(s: &Session, setup_id: &str, plane: Option<&WorkPlane>, face: 
     measure_one(&st, setup, &frame_in(setup, plane)?, face).ok().map(|m| m.z_max)
 }
 
-fn frame_in(setup: &Setup, plane: Option<&WorkPlane>) -> Option<Frame> {
+/// The frame of an operation of `setup` cut in `plane`, or the WCS.
+pub(super) fn frame_in(setup: &Setup, plane: Option<&WorkPlane>) -> Option<Frame> {
     let wcs = Frame::of_wcs(&setup.wcs).ok()?;
     match plane {
         Some((origin, x, z)) => Frame::new(wcs.point_out(*origin), wcs.dir_out(*x), wcs.dir_out(*z)).ok(),

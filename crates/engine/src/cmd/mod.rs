@@ -352,6 +352,7 @@ mod manufacture_materials;
 pub mod manufacture_memory;
 pub mod manufacture_output;
 mod manufacture_over_stock;
+mod manufacture_own_model;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;
 mod manufacture_pictures;

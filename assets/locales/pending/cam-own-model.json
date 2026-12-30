@@ -1,0 +1,26 @@
+{
+  "ar": {
+    "ui.cam.finding.model_body_left_out": "نموذج مسار الأداة هذا الخاص به: {why}."
+  },
+  "de": {
+    "ui.cam.finding.model_body_left_out": "Eigenes Modell dieser Werkzeugbahn: {why}."
+  },
+  "en": {
+    "ui.cam.finding.model_body_left_out": "This toolpath's own model: {why}."
+  },
+  "he": {
+    "ui.cam.finding.model_body_left_out": "המודל של מסלול הכלי הזה: {why}."
+  },
+  "ja": {
+    "ui.cam.finding.model_body_left_out": "このツールパス専用のモデル: {why}。"
+  },
+  "ko": {
+    "ui.cam.finding.model_body_left_out": "이 툴패스의 자체 모델: {why}."
+  },
+  "vi": {
+    "ui.cam.finding.model_body_left_out": "Mô hình riêng của đường chạy dao này: {why}."
+  },
+  "zh": {
+    "ui.cam.finding.model_body_left_out": "此刀路自己的模型：{why}。"
+  }
+}

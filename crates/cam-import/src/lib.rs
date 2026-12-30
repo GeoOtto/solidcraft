@@ -914,6 +914,7 @@ fn operation(
         fixture_avoid: None,
         free_feed: None,
         fixtures_ignored: Vec::new(),
+        model: None,
         id: op.id,
         name: op.name,
         tool: tool.id.clone(),

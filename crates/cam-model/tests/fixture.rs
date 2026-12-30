@@ -874,11 +874,11 @@ fn fixture_avoid_is_left_out_of_older_files_and_read_back() {
 }
 
 #[test]
-fn an_operation_keeps_its_own_fixture_avoid_and_the_fixtures_it_ignores() {
+fn an_operation_keeps_its_own_fixture_avoid_the_fixtures_it_ignores_and_its_model() {
     let op: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
         "id": "op1", "name": "Face", "tool": "em", "preset": null, "spindle_rpm": 1000.0, "cutting_feed": 500.0, "plunge_feed": 200.0,
         "coolant": "flood", "compensation": "computer", "suppressed": false,
-        "fixture_avoid": {"radial": 0.5, "axial": 1.0}, "fixtures_ignored": ["vise-2"],
+        "fixture_avoid": {"radial": 0.5, "axial": 1.0}, "fixtures_ignored": ["vise-2"], "model": {"bodies": ["Foot"], "in_place": true},
         "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::F1"], "passes": {
             "top": 0.0, "bottom": -5.08, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
             "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}}
@@ -886,11 +886,13 @@ fn an_operation_keeps_its_own_fixture_avoid_and_the_fixtures_it_ignores() {
     .unwrap();
     assert_eq!(op.fixture_avoid, Some(solidcraft_cam_model::FixtureAvoid { radial: 0.5, axial: 1.0 }));
     assert_eq!(op.fixtures_ignored, vec!["vise-2".to_string()]);
+    assert_eq!(op.model, Some(solidcraft_cam_model::OwnModel { bodies: vec!["Foot".to_string()], in_place: true }));
     let mut plain = op.clone();
     plain.fixture_avoid = None;
     plain.fixtures_ignored.clear();
+    plain.model = None;
     let text = serde_json::to_string(&plain).unwrap();
-    assert!(!text.contains("fixture_avoid") && !text.contains("fixtures_ignored"), "{text}");
+    assert!(!text.contains("fixture_avoid") && !text.contains("fixtures_ignored") && !text.contains("model"), "{text}");
     let back: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::to_value(&op).unwrap()).unwrap();
     assert_eq!(back, op);
 }
