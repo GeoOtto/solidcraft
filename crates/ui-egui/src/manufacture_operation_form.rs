@@ -882,6 +882,10 @@ pub struct OperationForm {
     /// 3D finishing: ride over openings in the part's top no wider than `cap_width`.
     pub cap_holes: bool,
     pub cap_width: String,
+    /// 3D Adaptive, Steep and Shallow and 3D Contour: stop at the part's own lower edge at each place, or
+    /// `past_part` past it, in place of the bottom height everywhere.
+    pub stop_at_part: bool,
+    pub past_part: String,
     /// Parallel, Steep and Shallow: pass over holes the stock still fills.
     pub cover_undrilled: bool,
     /// 3D Adaptive: step up between levels by at most `fine_stepdown`, and a level at each flat.
@@ -1472,6 +1476,8 @@ impl OperationForm {
             blend_curves: Default::default(),
             cap_holes: false,
             cap_width: len(25.4),
+            stop_at_part: false,
+            past_part: len(0.0),
             cover_undrilled: true,
             // A new 3D Adaptive steps up and finds flats (George, 2026-12-10: "Our 3d adaptive
             // lacks the step up", "I also want it to detect where flats are").
@@ -1943,7 +1949,10 @@ impl OperationForm {
                 new_passes,
                 between_passes,
                 corner_to_leave,
+                past_part,
             } => {
+                self.stop_at_part = past_part.is_some();
+                self.past_part = len(past_part.unwrap_or(0.0));
                 self.corner_to_leave = corner_to_leave.map_or_else(String::new, len);
                 self.filled.corner_to_leave = None;
                 self.between_passes = *between_passes;
@@ -2015,8 +2024,11 @@ impl OperationForm {
                 slope_from,
                 slope_to,
                 shallow_passes,
+                past_part,
                 ..
             } => {
+                self.stop_at_part = past_part.is_some();
+                self.past_part = len(past_part.unwrap_or(0.0));
                 self.boundary_by = *boundary_by;
                 self.read_slopes(Some(*slope_from), *slope_to);
                 self.shallow_passes = *shallow_passes;
@@ -2027,7 +2039,9 @@ impl OperationForm {
                 self.cover_undrilled = *cover_undrilled;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, direction, slope, spiral, boundary_by, slope_to, .. } => {
+            Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, direction, slope, spiral, boundary_by, slope_to, past_part, .. } => {
+                self.stop_at_part = past_part.is_some();
+                self.past_part = len(past_part.unwrap_or(0.0));
                 self.boundary_by = *boundary_by;
                 self.read_slopes(None, *slope_to);
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
@@ -3513,6 +3527,7 @@ impl OperationForm {
                     new_passes: self.new_passes,
                     between_passes: self.between_passes,
                     corner_to_leave,
+                    past_part: self.past_part(doc)?,
                 }
             }
             StrategyChoice::Parallel => {
@@ -3611,6 +3626,7 @@ impl OperationForm {
                     cap_openings: self.cap(doc)?,
                     cover_undrilled: self.cover_undrilled,
                     spiral: self.spiral,
+                    past_part: self.past_part(doc)?,
                 }
             }
             StrategyChoice::Contour3d => {
@@ -3635,6 +3651,7 @@ impl OperationForm {
                     slope,
                     cusp: None,
                     spiral: self.spiral,
+                    past_part: self.past_part(doc)?,
                 }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
@@ -3773,6 +3790,20 @@ impl OperationForm {
         if let Some(w) = cap {
             self.cap_width = length_input::shown(doc, w);
         }
+    }
+
+    /// How far past the part's own lower edge to go, when the box is ticked.
+    fn past_part(&self, doc: &Document) -> Result<Option<f64>, String> {
+        if !self.stop_at_part {
+            return Ok(None);
+        }
+        let past = self
+            .eval(doc, &self.past_part, ValueKind::Length)
+            .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_past_part"), reason = &e.to_string()))?;
+        if !(past.is_finite() && past >= 0.0) {
+            return Err(tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_past_part"), reason = &trim_number(past)).to_string());
+        }
+        Ok(Some(past))
     }
 
     /// The widest opening to ride over, when the box is ticked.
@@ -8985,6 +9016,12 @@ fn draw_heights(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot
             press = p;
         }
         crate::manufacture_height_from::lost_line(ui, form, which.height());
+    }
+    if matches!(form.strategy, StrategyChoice::SteepShallow | StrategyChoice::Contour3d | StrategyChoice::Adaptive3d) {
+        tip(ui, tr!("ui.cam_op_tip_stop_at_part"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_stop_at_part"), &mut form.stop_at_part));
+        if form.stop_at_part {
+            tip(ui, tr!("ui.cam_op_tip_past_part"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_past_part"), &mut form.past_part));
+        }
     }
     press
 }

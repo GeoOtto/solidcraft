@@ -167,6 +167,8 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_stepdown", "thicken"),
     ("ui.cam_op_fine_stepdown", "thicken"),
     ("ui.cam_op_corner_to_leave", "fillet"),
+    ("ui.cam_op_past_part", "offset"),
+    ("ui.cam_op_stop_at_part", "plane"),
     ("ui.cam_op_drill_feed_height", "plane_midplane"),
     ("ui.cam_op_break_through", "cam_drill"),
     ("ui.cam_op_blend_band", "cam_steep_shallow"),

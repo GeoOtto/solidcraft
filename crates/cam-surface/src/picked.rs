@@ -50,6 +50,8 @@ pub struct TouchedWithin<'a> {
     /// The flattest and the steepest surface to finish, both included: radians from flat, an upright
     /// wall a right angle.
     pub slopes: Option<[f64; 2]>,
+    /// No lower than the part's own lower edge at each place, or a distance under it.
+    pub past: Option<crate::past::PastPart<'a>>,
 }
 
 impl Surface for TouchedWithin<'_> {
@@ -83,11 +85,19 @@ impl Surface for TouchedWithin<'_> {
     fn touched_slopes(&self) -> Option<[f64; 2]> {
         self.slopes.or_else(|| self.whole.touched_slopes())
     }
+    fn past_part(&self) -> Option<crate::past::PastPart<'_>> {
+        self.past.or_else(|| self.whole.past_part())
+    }
 }
 
 /// Whether passes over `part` are cut only in places, by the face or by where the tool touches.
 pub(crate) fn only_some(part: &dyn Surface) -> bool {
-    part.picked().is_some() || part.touched_within().is_some() || part.touched_slopes().is_some()
+    part.picked().is_some() || some_touches(part)
+}
+
+/// Whether passes over `part` are cut only where the tool touches a place, a slope or a height asked for.
+fn some_touches(part: &dyn Surface) -> bool {
+    part.touched_within().is_some() || part.touched_slopes().is_some() || part.past_part().is_some()
 }
 
 /// Within this many tolerances of where the tool would rest, it touches what it would rest on: a
@@ -157,8 +167,17 @@ fn tool_slope(stack: &Stack, off: [f64; 2]) -> Option<f64> {
 }
 
 /// Whether the tool with its tip at `p` touches the part inside the loops it must touch in, on a
-/// slope to be finished.
+/// slope to be finished, and stands no lower than it may beside the part.
 fn touches_asked(part: &dyn Surface, stack: &Stack, p: [f64; 3], tolerance: f64, stop: Stop) -> Result<bool, SurfaceError> {
+    if let Some(past) = part.past_part() {
+        let radius = stack.pieces.iter().filter(|q| q.part == crate::Part::Flutes).map(|q| q.radius).fold(0.0, f64::max);
+        if !past.allows(p, radius + 2.0 * TOUCH * tolerance, tolerance) {
+            return Ok(false);
+        }
+    }
+    if part.touched_within().is_none() && part.touched_slopes().is_none() {
+        return Ok(true);
+    }
     let t = touch(part, stack, p, tolerance, stop)?;
     let inside = part.touched_within().is_none_or(|region| region.iter().filter(|lp| crate::outline::inside(lp, t.at)).count() % 2 == 1);
     let slope = part.touched_slopes().is_none_or(|[from, to]| t.slope.is_some_and(|s| s >= from - SLOPE_SLACK && s <= to + SLOPE_SLACK));
@@ -166,7 +185,8 @@ fn touches_asked(part: &dyn Surface, stack: &Stack, p: [f64; 3], tolerance: f64,
 }
 
 /// The stretches of `passes` cut where the tool touches inside the loops it must touch in and on the
-/// slopes asked for, where any were ([`Surface::touched_within`], [`Surface::touched_slopes`]).
+/// slopes asked for, and no lower than asked, where any were ([`Surface::touched_within`],
+/// [`Surface::touched_slopes`], [`Surface::past_part`]).
 fn within(
     part: &dyn Surface,
     stack: &Stack,
@@ -174,7 +194,7 @@ fn within(
     tolerance: f64,
     stop: Stop,
 ) -> Result<Vec<Vec<Vec<[f64; 3]>>>, SurfaceError> {
-    if part.touched_within().is_none() && part.touched_slopes().is_none() {
+    if !some_touches(part) {
         return Ok(passes);
     }
     let radius = stack.pieces.iter().filter(|p| p.part == crate::Part::Flutes).map(|p| p.radius).fold(0.0, f64::max);
@@ -214,8 +234,7 @@ pub(crate) fn on_picked(part: &dyn Surface, stack: &Stack, p: [f64; 3], toleranc
         Some(faces) => meets(faces, &grown(stack, tolerance), p, tolerance, stop)?,
         None => true,
     };
-    let asked = part.touched_within().is_some() || part.touched_slopes().is_some();
-    Ok(on && (!asked || touches_asked(part, stack, p, tolerance, stop)?))
+    Ok(on && (!some_touches(part) || touches_asked(part, stack, p, tolerance, stop)?))
 }
 
 /// For each of `passes` (each a run of points joined by straight moves), its stretches where the

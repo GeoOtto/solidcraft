@@ -5621,6 +5621,8 @@ pub struct Kept {
     pub(crate) reaches: Held<[Vec<Region2>; 2], Vec<Region2>>,
     /// The area joined to the air beside it, and that air, by what they were worked out from.
     pub(crate) airs: Held<[Vec<Region2>; 5], Option<(Vec<Region2>, Vec<Region2>)>>,
+    /// Where the tool goes at a height when it is held to the part's own lower edge, by the height.
+    pub(crate) beside_part: Held<u64, Vec<Region2>>,
 }
 
 /// What a level's passes come from: its area, the stock and the air beside it.
@@ -5630,7 +5632,7 @@ type SteeredOf = (PassesOf, [Option<f64>; 2]);
 
 impl Default for Kept {
     fn default() -> Kept {
-        Kept { passes: Held::new(true), steered: Held::new(true), covers: Held::new(true), reaches: Held::new(true), airs: Held::new(true) }
+        Kept { passes: Held::new(true), steered: Held::new(true), covers: Held::new(true), reaches: Held::new(true), airs: Held::new(true), beside_part: Held::new(true) }
     }
 }
 
@@ -5638,7 +5640,7 @@ impl Kept {
     /// Shares nothing: what a test compares the shared passes with.
     #[cfg(test)]
     pub(crate) fn alone() -> Kept {
-        Kept { passes: Held::new(false), steered: Held::new(false), covers: Held::new(false), reaches: Held::new(false), airs: Held::new(false) }
+        Kept { passes: Held::new(false), steered: Held::new(false), covers: Held::new(false), reaches: Held::new(false), airs: Held::new(false), beside_part: Held::new(false) }
     }
     /// How many sets of passes, and of areas joined to their air, are held.
     #[cfg(test)]

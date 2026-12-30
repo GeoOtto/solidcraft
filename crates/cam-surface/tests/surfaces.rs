@@ -1903,7 +1903,7 @@ fn a_contact_boundary_is_judged_where_the_tool_touches() {
         let cut = moves.iter().filter(|m| m.kind == MoveKind::Linear && m.feed == set.feed).map(|m| [m.to[0] + off, m.to[1]]);
         cut.fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, p| [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[1]), b[3].max(p[1])])
     };
-    let by_touch = touched(&parallel(&TouchedWithin { whole: &part, region: Some(&drawn), slopes: None }, &stack, &grown, &set, Stop::NEVER).unwrap().moves);
+    let by_touch = touched(&parallel(&TouchedWithin { whole: &part, region: Some(&drawn), slopes: None, past: None }, &stack, &grown, &set, Stop::NEVER).unwrap().moves);
     for (got, want, slack) in [(by_touch[0], -10.0, 0.03), (by_touch[1], 10.0, 0.03), (by_touch[2], -10.0, 0.5), (by_touch[3], 10.0, 0.5)] {
         assert!((got - want).abs() < slack && got.abs() < 10.03, "{by_touch:?}");
     }

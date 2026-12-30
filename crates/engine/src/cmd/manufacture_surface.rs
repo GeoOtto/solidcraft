@@ -510,8 +510,26 @@ fn make_3d(
         _ => [0.0, std::f64::consts::FRAC_PI_2],
     };
     let slopes = (slopes[0] > 0.0 || slopes[1] < std::f64::consts::FRAC_PI_2).then_some(slopes);
-    let touched =
-        (within.is_some() || slopes.is_some()).then_some(solidcraft_cam_surface::picked::TouchedWithin { whole: part, region: within, slopes });
+    // No lower than the part's own lower edge at each place, or the distance typed past it.
+    let past = match strategy {
+        Strategy::SteepShallow3d { past_part, .. } | Strategy::Contour3d { past_part, .. } | Strategy::Adaptive3d { past_part, .. } => *past_part,
+        _ => None,
+    };
+    let off = surfaces.iter().map(|g| offset_of(g).radial).fold(passes.radial_stock_to_leave, f64::max).max(0.0);
+    let past = match (past, &facets) {
+        (Some(past), Ok((mixed, ..))) => Some(solidcraft_cam_surface::past::PastPart { part: &mixed.facets, past, off }),
+        (Some(_), Err(_)) => {
+            asked.push("The part's own lower edge could not be read: the passes go down to the bottom height everywhere".to_string());
+            None
+        }
+        (None, _) => None,
+    };
+    let touched = (within.is_some() || slopes.is_some() || past.is_some()).then_some(solidcraft_cam_surface::picked::TouchedWithin {
+        whole: part,
+        region: within,
+        slopes,
+        past,
+    });
     let part: &dyn Surface = match &touched {
         Some(t) => t,
         None => part,
@@ -662,7 +680,12 @@ fn make_3d(
             // Up a radius left at the foot of the walls, in steps that leave next to nothing on it.
             let left = passes.axial_stock_to_leave.max(0.0);
             let up = foot.map(|r| solidcraft_cam_surface::foot_radius::steps(r - left, tool.round_end(), FOOT_RIDGE)).unwrap_or_default();
-            let feet: Vec<f64> = facets.iter().flat_map(|(.., added)| &added.feet).flat_map(|z| up.iter().map(move |h| z + left + h)).collect();
+            let feet: Vec<f64> = facets
+                .iter()
+                .flat_map(|(.., added)| &added.feet)
+                .flat_map(|z| up.iter().map(move |h| z + left + h))
+                .chain(past.iter().flat_map(|p| p.stops()))
+                .collect();
             // The setup's own stock seen from above, up to its top.
             let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
             // Within the stock, the tool's edge reaches the stock's edge from outside: its

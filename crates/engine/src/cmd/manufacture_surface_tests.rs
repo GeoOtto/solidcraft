@@ -2815,6 +2815,50 @@ fn a_finish_held_to_steep_or_to_flat_slopes_leaves_the_rest_alone() {
     assert!(s.execute("cam.operation.create", &op).is_err());
 }
 
+/// A part that ends higher on one side: its walls are cut down to the bottom height all round, or,
+/// held to the part, to its own lower edge on each side and the distance typed past it, roughing too,
+/// whose own levels are further apart. A file says so only where it is asked for.
+#[test]
+fn a_cut_held_to_the_part_stops_at_its_lower_edge_on_each_side() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 40, "height": 8, "corner": [20, 0, 0], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 5.0}});
+    let setup = run(&mut s, "cam.setup.create", setup)["setup"].as_str().unwrap().to_string();
+    for strategy in ["steep_shallow3d", "contour3d", "adaptive3d"] {
+        for past in [None, Some(0.0), Some(2.0)] {
+            let rough = strategy == "adaptive3d";
+            let mut kind = if rough { adaptive(json!([])) } else { steep_shallow() };
+            kind["strategy"] = json!(strategy);
+            kind["boundary"] = json!({"kind": "part"});
+            (kind["passes"]["bottom"], kind["passes"]["stepdown"]) = (json!(-4.0), json!(if rough { 5.0 } else { 1.0 }));
+            if let Some(past) = past {
+                kind["past_part"] = json!(past);
+            }
+            let op = add_op(&mut s, &setup, kind);
+            let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+            let saved = serde_json::to_value(&s.doc.manufacture.setups[si].operations[oi]).unwrap().to_string();
+            assert_eq!(saved.contains("past_part"), past.is_some(), "{saved}");
+            let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+            // The lowest cut along the middle of each end.
+            let lowest = |side: &dyn Fn(f64) -> bool| {
+                let near = |p: [f64; 3]| side(p[0]) && p[2] < 19.0;
+                let ways = t.moves.windows(2).filter(|w| w[1].kind == MoveKind::Linear && near(w[0].to) && near(w[1].to));
+                ways.filter(|w| (w[0].to[2] - w[1].to[2]).abs() < 1e-6).map(|w| w[1].to[2]).fold(f64::INFINITY, f64::min)
+            };
+            let (low, high) = (lowest(&|x| x < -4.0), lowest(&|x| x > 44.0));
+            let want = past.map_or([-4.0; 2], |past| [-past, 8.0 - past]);
+            let what = format!("{strategy}, {past:?} past: {low} and {high}, not {want:?}");
+            assert!(low >= want[0] - 0.05 && low < want[0] + 1.05 && high >= want[1] - 0.05 && high < want[1] + 1.05, "{what}");
+        }
+    }
+    let mut kind = steep_shallow();
+    kind["past_part"] = json!(-1.0);
+    let op = json!({"setup": setup, "tool": "T1", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    assert!(s.execute("cam.operation.create", &op).is_err(), "a distance above the edge is refused");
+}
+
 /// Shallow passes that follow the edge go round the boss in loops, not in straight rows across.
 #[test]
 fn shallow_passes_that_follow_the_edge_go_round_the_boss() {

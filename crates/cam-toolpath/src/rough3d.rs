@@ -237,6 +237,10 @@ fn nothing_cut(quiet: &[Quiet], levels: usize) -> String {
     if clamped > 0 {
         why.push(format!("at {clamped} of {levels} levels a fixture stands in the way of all there is to cut"));
     }
+    let past = count(Quiet::PastPart);
+    if past > 0 {
+        why.push(format!("{past} of {levels} levels are lower than the cut may go past the part's lower edge"));
+    }
     if why.is_empty() {
         why.push("no level between the top and the bottom had anything to cut".to_string());
     }
@@ -862,6 +866,8 @@ enum Quiet {
     OutsideBoundary,
     /// Everything there was to cut stands within a fixture's avoid distance.
     UnderFixture,
+    /// Under the part's own lower edge, as far as the cut is asked to go past it.
+    PastPart,
 }
 
 /// Runs `job(0..n)` and gives the answers in order (`None` for a job that was lost), perhaps on
@@ -1170,7 +1176,7 @@ fn rough_with<K: Regions + Sync>(
                 no_room: &mut Vec<f64>,
                 open: &mut Vec<f64>,
                 quiet: &mut Vec<Quiet>| {
-        if matches!(o.quiet, Some(Quiet::NoRoom | Quiet::OutsideBoundary)) {
+        if matches!(o.quiet, Some(Quiet::NoRoom | Quiet::OutsideBoundary | Quiet::PastPart)) {
             no_room.push(z);
         }
         // Rest roughing, the part's own walls are all that shows where there is room beside them.
@@ -2195,6 +2201,19 @@ impl<K: Regions + Sync> Job<'_, K> {
         ([lo[0] - reach, lo[1] - reach], [hi[0] + reach, hi[1] + reach])
     }
 
+    /// Where the tool's center may go at `z` when the cut is held to the part's own lower edge at each
+    /// place ([`Surface::past_part`]): over the part that comes that low, and a tool width (with the
+    /// stock on its walls) round it. `None`: anywhere.
+    fn beside_part(&self, z: f64, stop: solidcraft_cam_surface::Stop<'_>) -> Result<Option<std::sync::Arc<Vec<Region2>>>, Rough3dError> {
+        let Some(past) = self.part.past_part() else { return Ok(None) };
+        let key = z.to_bits();
+        let work = || -> Result<Vec<Region2>, Rough3dError> {
+            let loops = past.outline_at(z + self.s.tolerance, 2.0 * self.cutter.radius, stop)?;
+            Ok(crate::remaining::nested_loops(&loops))
+        };
+        Ok(Some(self.kept.beside_part.get(|k| *k == key, || key, work)?))
+    }
+
     /// The outline of where the tool, widened by `slack` and the margin, may stand at `z` over
     /// the area `at`. It depends only on those, not on what the levels above did: one worked out
     /// for a guess serves the level again, and one height's serves another with the same cells.
@@ -2363,6 +2382,17 @@ impl<K: Regions + Sync> Job<'_, K> {
         // Room beside the area for the tool to come down outside the stock: the extent reaches
         // that far too, so the level's outline covers it.
         let (at_lo, at_hi) = self.looked_at(bounds);
+        // No lower than the part comes at each place, or as far past it as asked.
+        let held = match self.beside_part(z, surface_stop)? {
+            Some(beside) => Some(crate::remaining::meet(kernel, bounds, &beside)?),
+            None => None,
+        };
+        if held.as_ref().is_some_and(Vec::is_empty) {
+            out.done = true;
+            out.quiet = Some(Quiet::PastPart);
+            return Ok(out);
+        }
+        let bounds = held.as_deref().unwrap_or(bounds);
         let cell = waterline::cell_for(at_lo, at_hi, cell);
         if cell > COARSE_CELL * s.tolerance {
             // The outline stands in from the exact one by up to a cell and its diagonal.

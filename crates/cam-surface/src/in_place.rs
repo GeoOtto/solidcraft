@@ -82,6 +82,9 @@ impl Surface for InPlace<'_> {
     fn touched_slopes(&self) -> Option<[f64; 2]> {
         self.model.touched_slopes()
     }
+    fn past_part(&self) -> Option<crate::past::PastPart<'_>> {
+        self.model.past_part()
+    }
 }
 
 /// How the moves [`ways_off`] changes go.

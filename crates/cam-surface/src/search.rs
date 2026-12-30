@@ -554,6 +554,11 @@ pub trait Surface: Sync + std::fmt::Debug {
     fn touched_slopes(&self) -> Option<[f64; 2]> {
         None
     }
+    /// How far under the part's own lower edge at each place the passes go
+    /// ([`crate::picked::TouchedWithin`]). `None`: down to the bottom height everywhere.
+    fn past_part(&self) -> Option<crate::past::PastPart<'_>> {
+        None
+    }
 }
 
 impl Surface for Part3d {

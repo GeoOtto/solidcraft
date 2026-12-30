@@ -2281,6 +2281,7 @@ pub(super) fn rebuild(
                 new_passes: false,
                 between_passes: Default::default(),
                 corner_to_leave: None,
+                past_part: None,
             }
         }
         RebuildKind::Parallel3d | RebuildKind::SteepShallow3d | RebuildKind::Contour3d => {
@@ -2347,6 +2348,7 @@ pub(super) fn rebuild(
                     slope: slope_from,
                     cusp: r.cusp,
                     spiral: r.spiral,
+                    past_part: None,
                 },
                 _ => Strategy::SteepShallow3d {
                     faces,
@@ -2370,6 +2372,7 @@ pub(super) fn rebuild(
                     cap_openings: None,
                     cover_undrilled: false,
                     spiral: r.spiral,
+                    past_part: None,
                 },
             }
         }

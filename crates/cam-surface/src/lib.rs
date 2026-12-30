@@ -33,6 +33,7 @@ pub mod in_place;
 pub mod outline;
 pub mod parallel;
 pub mod part;
+pub mod past;
 pub mod path;
 pub mod picked;
 pub mod plane;

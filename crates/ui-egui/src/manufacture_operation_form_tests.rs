@@ -655,6 +655,16 @@ fn slopes_limits_and_ways_between_passes_are_saved_and_read_back() {
         assert_eq!(back.slope_from, if contour { "0 deg" } else { "30 deg" }, "a contour starts at its steep angle");
         let follows = choice == StrategyChoice::SteepShallow;
         assert_eq!(back.shallow_passes, if follows { ShallowPasses::FollowEdge } else { ShallowPasses::Straight });
+        // Down to the bottom height until asked to stop at the part, right at its edge until typed.
+        assert!(kind.get("past_part").is_none() && !back.stop_at_part, "{choice:?}: {kind}");
+        form.stop_at_part = true;
+        let past = |kind: &Value| kind.get("past_part").and_then(Value::as_f64);
+        assert_eq!(past(&saved(&mut app, &form).0), if choice == StrategyChoice::Parallel { None } else { Some(0.0) });
+        form.past_part = "3 mm".into();
+        let (kind, back) = saved(&mut app, &form);
+        if choice != StrategyChoice::Parallel {
+            assert!(past(&kind) == Some(3.0) && back.stop_at_part && back.past_part != "0", "{choice:?}: {kind} {}", back.past_part);
+        }
         // From must be under to.
         form.slope_to = if contour { "40 deg" } else { "30 deg" }.into();
         assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_bad_slopes"), "{choice:?}");
@@ -678,6 +688,9 @@ fn slopes_limits_and_ways_between_passes_are_saved_and_read_back() {
     form.corner_to_leave = "3 mm".into();
     let (kind, back) = saved(&mut app, &form);
     assert_eq!(kind["corner_to_leave"].as_f64(), Some(3.0));
+    (form.stop_at_part, form.past_part) = (true, "2 mm".into());
+    let (kind, held) = saved(&mut app, &form);
+    assert!(kind["past_part"].as_f64() == Some(2.0) && held.stop_at_part, "{kind}");
     assert!(!back.corner_to_leave.is_empty() && back.corner_to_leave != "0");
 }
 

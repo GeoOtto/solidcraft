@@ -45,6 +45,7 @@ pub const FIELDS: &[(&str, FieldKind)] = {
         ("optimal_load", Length),
         ("fine_stepdown", Length),
         ("corner_to_leave", Length),
+        ("past_part", Length),
         ("finish_stepover", Length),
         ("finish_depth", Length),
         ("tolerance", Length),
@@ -163,6 +164,10 @@ impl Strategy {
                 "slope_to",
                 Strategy::Parallel3d { slope_to, .. } | Strategy::Contour3d { slope_to, .. } | Strategy::SteepShallow3d { slope_to, .. },
             ) => Some(slope_to),
+            (
+                "past_part",
+                Strategy::Adaptive3d { past_part, .. } | Strategy::Contour3d { past_part, .. } | Strategy::SteepShallow3d { past_part, .. },
+            ) => past_part.as_mut(),
             ("shallow_angle", Strategy::SteepShallow3d { shallow_angle, .. }) => shallow_angle.as_mut(),
             ("extension", Strategy::Flow3d { extension, .. } | Strategy::Blend3d { extension, .. }) => Some(extension),
             ("chamfer_width", Strategy::Chamfer2d { width, .. }) => Some(width),

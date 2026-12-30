@@ -650,6 +650,37 @@ impl Facets {
         Ok(Facets { tris, bound, grids, bounds })
     }
 
+    /// The facets cut off at the height `z`, what lies under it kept; `None` with nothing there.
+    pub(crate) fn under(&self, z: f64) -> Result<Option<Facets>, SurfaceError> {
+        let mut out: Vec<([P3; 3], usize)> = Vec::new();
+        for t in &self.tris {
+            // Round the triangle, the corners under it and where its edges cross it.
+            let mut kept: Vec<P3> = Vec::new();
+            for k in 0..3 {
+                let (a, b) = (t.p[k], t.p[(k + 1) % 3]);
+                if a[2] <= z {
+                    kept.push(a);
+                }
+                if (a[2] <= z) != (b[2] <= z) {
+                    let s = (z - a[2]) / (b[2] - a[2]);
+                    kept.push([a[0] + s * (b[0] - a[0]), a[1] + s * (b[1] - a[1]), z]);
+                }
+            }
+            if let Some(&a) = kept.first() {
+                out.extend(kept.windows(2).skip(1).filter_map(|w| Some(([a, *w.first()?, *w.last()?], 0))));
+            }
+        }
+        if out.is_empty() { Ok(None) } else { Facets::new(out, self.bound).map(Some) }
+    }
+
+    /// Every facet whose box, seen from above, meets `lo..hi`.
+    pub(crate) fn each_near(&self, lo: [f64; 2], hi: [f64; 2], mut f: impl FnMut(&[P3; 3])) {
+        self.scan(lo, hi, |_| false, |t| {
+            f(&t.p);
+            true
+        });
+    }
+
     /// The highest the facets reach over `at`; `None` beside them all.
     pub fn top_at(&self, at: [f64; 2]) -> Option<f64> {
         let mut top: Option<f64> = None;

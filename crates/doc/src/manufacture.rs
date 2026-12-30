@@ -1105,7 +1105,10 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _, new_passes: _, between_passes: _, corner_to_leave } => {
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _, new_passes: _, between_passes: _, corner_to_leave, past_part } => {
+            if let Some(past) = past_part {
+                non_negative_length("past_part", *past)?;
+            }
             non_negative_length("optimal_load", *optimal_load)?;
             if let Some(f) = fine_stepdown {
                 positive_length("fine_stepdown", *f)?;
@@ -1212,7 +1215,10 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         }
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces } => check_3d(faces, passes, *tolerance, boundary, surfaces),
-        Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, slope, slope_to, cusp, .. } => {
+        Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, slope, slope_to, cusp, past_part, .. } => {
+            if let Some(past) = past_part {
+                non_negative_length("past_part", *past)?;
+            }
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
             }
@@ -1240,8 +1246,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             cap_openings,
             slope_from,
             slope_to,
+            past_part,
             ..
         } => {
+            if let Some(past) = past_part {
+                non_negative_length("past_part", *past)?;
+            }
             check_cap(*cap_openings)?;
             check_slopes(*slope_from, *slope_to)?;
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
@@ -2947,6 +2957,7 @@ mod tests {
             cap_openings: None,
             cover_undrilled: false,
             spiral: false,
+            past_part: None,
             slope_from: 0.0,
             slope_to: std::f64::consts::FRAC_PI_2,
             shallow_passes: Default::default(),
@@ -3011,6 +3022,7 @@ mod tests {
             new_passes: false,
             between_passes: Default::default(),
             corner_to_leave: None,
+            past_part: None,
         };
         assert!(check_strategy(&rough).is_err(), "bottom above top");
         let stepped = |f: f64| Strategy::Adaptive3d {
@@ -3026,6 +3038,7 @@ mod tests {
             new_passes: false,
             between_passes: Default::default(),
             corner_to_leave: None,
+            past_part: None,
         };
         assert!(check_strategy(&stepped(0.5)).is_ok());
         assert!(check_strategy(&stepped(0.0)).is_err(), "no fine stepdown");

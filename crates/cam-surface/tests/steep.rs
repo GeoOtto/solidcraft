@@ -1817,7 +1817,7 @@ fn contours_are_kept_where_the_tool_touches_inside_the_boundary() {
                 }
                 b
             };
-            let touched = TouchedWithin { whole: &part, region: Some(&drawn), slopes: None };
+            let touched = TouchedWithin { whole: &part, region: Some(&drawn), slopes: None, past: None };
             for planned in [contours(&touched, &stack, &grown, &s, Stop::NEVER).unwrap(), steep_shallow(&touched, &stack, &grown, &s, Stop::NEVER).unwrap()] {
                 let b = long(&planned.moves);
                 assert!((b[0] + 20.0).abs() < 0.1 && (b[1] - 20.0).abs() < 0.1, "{name} {tool}: {b:?}");
@@ -1839,7 +1839,7 @@ fn only_the_slopes_asked_for_are_finished() {
     let s = SteepShallow { floor: -5.0, top: 25.0, ..settings() };
     // How far the feed moves go in x and z, and what length they have.
     let cut = |slopes: Option<[f64; 2]>| {
-        let touched = TouchedWithin { whole: &part, region: None, slopes: slopes.map(|s| s.map(f64::to_radians)) };
+        let touched = TouchedWithin { whole: &part, region: None, slopes: slopes.map(|s| s.map(f64::to_radians)), past: None };
         let made = steep_shallow(&touched, &stack, &region, &s, Stop::NEVER).unwrap().moves;
         let (mut b, mut long) = ([f64::MAX, f64::MIN, f64::MAX, f64::MIN], 0.0);
         for w in made.windows(2).filter(|w| w[1].kind == MoveKind::Linear && w[1].feed == s.feed) {
@@ -1859,7 +1859,7 @@ fn only_the_slopes_asked_for_are_finished() {
     assert!(lean[0] > 5.0 && lean[1] < 10.0 && lean[2] < 1.0 && lean[3] < 6.5, "only the leaning wall: {lean:?}");
     let (flat, _) = cut(Some([0.0, 30.0]));
     assert!(flat[0] < -14.0 && flat[1] > 24.0 && flat[2] < 0.1 && flat[3] > 19.9, "both flats: {flat:?}");
-    let touched = TouchedWithin { whole: &part, region: None, slopes: Some([0.0, 30f64.to_radians()]) };
+    let touched = TouchedWithin { whole: &part, region: None, slopes: Some([0.0, 30f64.to_radians()]), past: None };
     let made = steep_shallow(&touched, &stack, &region, &s, Stop::NEVER).unwrap().moves;
     for m in made.iter().filter(|m| m.kind == MoveKind::Linear && m.feed == s.feed) {
         assert!(m.to[2] < 0.7 || m.to[2] > 19.2, "nothing on the walls: {:?}", m.to);

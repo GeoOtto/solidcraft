@@ -672,6 +672,10 @@ pub enum Strategy {
         /// drawn with a radius keeps that one. `None` (saved files): the tool's own corner radius.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         corner_to_leave: Option<f64>,
+        /// How far (mm) the tool's tip goes past the part's own lower edge at each place, never lower
+        /// than `passes.bottom`. `None` (saved files) goes down to `passes.bottom` everywhere.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        past_part: Option<f64>,
     },
     /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
     /// counter-clockwise from +X seen from +Z), followed over the faces.
@@ -824,6 +828,10 @@ pub enum Strategy {
         /// round it, as Steep and shallow's `spiral`.
         #[serde(default)]
         spiral: bool,
+        /// How far (mm) the tool's tip goes past the part's own lower edge at each place, never lower
+        /// than `passes.bottom`. `None` (saved files) goes down to `passes.bottom` everywhere.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        past_part: Option<f64>,
     },
     /// Steep and shallow finishing: contour passes `passes.stepdown` apart where the surface is
     /// steeper than `slope` (radians from flat), and passes `passes.stepover` apart on the rest.
@@ -895,6 +903,10 @@ pub enum Strategy {
         /// lap instead of stepping down; one way round. Saved files read off.
         #[serde(default)]
         spiral: bool,
+        /// How far (mm) the tool's tip goes past the part's own lower edge at each place, never lower
+        /// than `passes.bottom`. `None` (saved files) goes down to `passes.bottom` everywhere.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        past_part: Option<f64>,
     },
     Engrave(Engrave),
     /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
