@@ -66,6 +66,42 @@ fn model_version() -> u32 {
     solidcraft_cam_model::MODEL_VERSION
 }
 
+/// The keys a design body's bare name is saved under in a setup. (`bodies` is a fixture model's own.)
+const BODY_KEYS: [&str; 4] = ["part_bodies", "fixture_bodies", "body", "also"];
+
+/// Puts the new names of `renames` in `saved`, a part of a saved setup kept under `key`: a body's bare
+/// name, and a pick, `<body>::<face or edge>`. A library fixture names the bodies of its own model, so
+/// those stay. Whether any changed.
+fn follow_bodies(saved: &mut serde_json::Value, key: &str, renames: &std::collections::HashMap<&str, &str>) -> bool {
+    use serde_json::Value;
+    match saved {
+        Value::String(text) => {
+            let renamed = match text.rsplit_once("::") {
+                Some((body, name)) => renames.get(body).map(|new| format!("{new}::{name}")),
+                None => None,
+            };
+            let bare = || BODY_KEYS.contains(&key).then(|| renames.get(text.as_str()).map(|new| new.to_string())).flatten();
+            match renamed.or_else(bare) {
+                Some(new) => {
+                    *text = new;
+                    true
+                }
+                None => false,
+            }
+        }
+        // Every one is followed, so no short cut at the first.
+        Value::Array(items) => items.iter_mut().fold(false, |any, v| follow_bodies(v, key, renames) | any),
+        Value::Object(fields) => {
+            let on_library = fields.contains_key("fixture");
+            fields
+                .iter_mut()
+                .filter(|(k, _)| k.as_str() != "workholding" && !(on_library && k.as_str() == "body"))
+                .fold(false, |any, (k, v)| follow_bodies(v, k, renames) | any)
+        }
+        _ => false,
+    }
+}
+
 impl Manufacture {
     pub fn is_empty(&self) -> bool {
         self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty() && self.prints.is_empty() && self.short_part.is_none()
@@ -77,6 +113,32 @@ impl Manufacture {
 
     pub fn setup_mut(&mut self, id: &str) -> Option<&mut Setup> {
         self.setups.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Follows design bodies renamed (`renames`: old name to new) in every setup: its part, stock and
+    /// fixture bodies, its zero, and the picks of its toolpaths and the fixtures they ignore. Whether anything named one of them.
+    pub fn rename_bodies(&mut self, renames: &std::collections::HashMap<&str, &str>) -> bool {
+        let mut any = false;
+        for setup in &mut self.setups {
+            let Ok(mut saved) = serde_json::to_value(&*setup) else { continue };
+            if !follow_bodies(&mut saved, "", renames) {
+                continue;
+            }
+            match serde_json::from_value(saved) {
+                Ok(renamed) => {
+                    let fixtures = std::mem::replace(setup, renamed).fixture_bodies;
+                    // A toolpath ignores a fixture from the library by its id, which may read like a body.
+                    for name in setup.operations.iter_mut().flat_map(|op| &mut op.fixtures_ignored).filter(|n| fixtures.contains(n)) {
+                        if let Some(new) = renames.get(name.as_str()) {
+                            *name = new.to_string();
+                        }
+                    }
+                    any = true;
+                }
+                Err(e) => log::warn!("setup {} doesn't follow a renamed body: {e}", setup.id),
+            }
+        }
+        any
     }
 
     /// The setup holding operation `id`, and the operation's index in it.
@@ -1629,6 +1691,37 @@ mod tests {
         for good in ["_VF2ss", "UMC-750", "COM10", "Console", "500 In.Out", "LPT"] {
             assert!(check_tool_library(Some(good)).is_ok(), "{good:?}");
         }
+    }
+
+    /// A renamed body keeps its place in every setup, and two bodies that swap names swap places. The
+    /// bodies of a library fixture's model aren't the design's.
+    #[test]
+    fn setups_follow_a_renamed_body() {
+        let zero = |on: &str| json!({"on": on, "fixture": "F1", "body": "A", "geometry": "x"});
+        let mut saved = json!({
+            "part_bodies": ["A", "B"],
+            "stock": {"kind": "body", "body": "B", "also": ["A"]},
+            "fixture_bodies": ["C"],
+            "name": "A",
+            "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
+            "wcs": [zero("fixture"), {"on": "part", "body": "A"}],
+            "operations": [{"faces": ["A::F1:top", "F2:side", "B::A|B"]}],
+        });
+        let renames = std::collections::HashMap::from([("A", "B"), ("B", "A")]);
+        assert!(follow_bodies(&mut saved, "", &renames));
+        assert_eq!(
+            saved,
+            json!({
+                "part_bodies": ["B", "A"],
+                "stock": {"kind": "body", "body": "A", "also": ["B"]},
+                "fixture_bodies": ["C"],
+                "name": "A",
+                "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
+                "wcs": [zero("fixture"), {"on": "part", "body": "B"}],
+                "operations": [{"faces": ["B::F1:top", "F2:side", "A::A|B"]}],
+            })
+        );
+        assert!(!follow_bodies(&mut saved, "", &std::collections::HashMap::from([("D", "E")])));
     }
 
     fn locked() -> solidcraft_cam_model::LockedToolpath {

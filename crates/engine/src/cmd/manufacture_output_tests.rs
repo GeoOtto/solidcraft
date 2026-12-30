@@ -69,7 +69,7 @@ fn session_with_part(name: &str) -> (Session, String, String) {
 }
 
 /// Puts the VF-2SS in the design and on `setup`, so it can be posted and timed.
-fn with_machine(s: &mut Session, setup: &str) {
+pub(crate) fn with_machine(s: &mut Session, setup: &str) {
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
     run(s, "cam.setup.update", json!({"setup": setup, "machine": "vf2ss"}));
 }

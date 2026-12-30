@@ -8040,7 +8040,7 @@ impl Document {
 
     /// Rename body `old` to `new` where the design keeps things by body name outside its
     /// features: materials, print faces, appearances, plastic rules, configuration columns, offsets, components and the
-    /// browser's groups and order, intended contacts, and drawing references. (The features are the rename command's to change.)
+    /// browser's groups and order, intended contacts, drawing references, and the machining setups. (The features are the rename command's to change.)
     ///
     /// A name the design numbered (`Body1`) is not used again after the rename: the design's
     /// counter starts over at every evaluation, so without this a design that is evaluated
@@ -8111,6 +8111,13 @@ impl Document {
         }
         let renames: std::collections::HashMap<&str, &str> = pairs.iter().copied().collect();
         let targets: std::collections::HashSet<&str> = pairs.iter().map(|&(_, new)| new).collect();
+        // A program that names none of them keeps its `Arc`: history tells changes by it.
+        if !self.manufacture.setups.is_empty() {
+            let mut program = (*self.manufacture).clone();
+            if program.rename_bodies(&renames) {
+                self.manufacture = std::sync::Arc::new(program);
+            }
+        }
         for f in &mut self.appearances.faces {
             if let Some(&new) = renames.get(f.body.as_str()) {
                 f.body = new.to_string();
