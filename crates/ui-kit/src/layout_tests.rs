@@ -1389,30 +1389,37 @@ fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
     assert_eq!(rect("dialog:control:Speed").left(), rect("dialog:control:Run past the stock").left());
 }
 
-/// The button beside the label once made the form a gap wider: every row under it ran past the panel's edge.
+/// The button beside the label once made the form a gap wider: every row under it ran past the panel's edge. In
+/// the place of the label's picture it is wider than the picture, and moved them to the left.
 #[test]
 fn the_rows_under_one_with_its_button_beside_the_label_keep_their_width() {
     let ctx = crate::test_support::context();
-    for width in [232.0, 285.0, 480.0] {
-        let (mut plunge, mut under, mut ends) = ("11.1".to_owned(), "1".to_owned(), Vec::new());
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 300.0));
+    for (width, units) in [232.0, 285.0, 480.0].into_iter().flat_map(|w| [(w, &["IPM"][..]), (w, &["mm/min", "mm/tooth"][..])]) {
+        let (mut plunge, mut chip, mut under, mut ends) = ("11.1".to_owned(), "0.0556".to_owned(), "1".to_owned(), Vec::new());
         for button in [false, true] {
             for _ in 0..3 {
-                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 300.0));
                 raw_frame(&ctx, egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                     ui.set_width(width);
-                    scope(ui, |ui| {
-                        boxes_row(ui, "Plunge", &["IPM"], |ui, _| {
+                    let mut rows = |ui: &mut egui::Ui| {
+                        boxes_row(ui, "Plunge", units, |ui, i| {
+                            if i > 0 {
+                                expr_row(ui, "Chip", &mut chip);
+                                return;
+                            }
                             let mark = RowMark { icon: "delete", tip: "back", button: true };
                             marked_expr_row(ui, "Plunge feed", &mut plunge, "", button.then_some(mark));
                         });
                         expr_row(ui, "Under", &mut under);
-                    });
+                    };
+                    scope(ui, |ui| with_label_icons(ui, |_| Some("delete"), &mut rows));
                 });
             }
-            let control = |row: &str| registry::rect_of(&format!("dialog:control:{row}")).unwrap_or_else(|| panic!("{row}"));
-            ends.push((control("Plunge").x_range(), control("Under").x_range(), registry::rect_of("dialog:label:Under").map(|r| r.left())));
+            let rect = |name: &str| registry::rect_of(name).unwrap_or_else(|| panic!("{name}"));
+            let rows = ["dialog:control:Plunge", "dialog:control:Under", "dialog:label:Under"];
+            ends.push(rows.map(|row| rect(row).x_range()));
         }
-        assert_eq!(ends[0], ends[1], "{width}");
+        assert_eq!(ends[0], ends[1], "{width} {units:?}");
     }
 }
 
