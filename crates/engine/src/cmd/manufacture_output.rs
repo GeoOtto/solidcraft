@@ -12,7 +12,8 @@
 //! `G-Code` folder, and each setup's program and sheet go in its `OP<n>` folder inside it, which
 //! is made when missing. The sheet folder itself is never made: a missing one is refused.
 
-use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1247,13 +1248,23 @@ fn found_kept(mut found: Vec<String>) -> Vec<String> {
     kept
 }
 
-/// `lines` with each line kept once, in order: a line a check found and the post says again (an
-/// operation left out) is said once.
-fn once_each(lines: Vec<String>) -> Vec<String> {
+/// `lines` with each kept once, in order. A line a check found and the post says again is the same
+/// line though the check's has one unit and the post's may have two: the fuller one is kept.
+fn once_each(lines: Vec<String>, units: SheetUnits) -> Vec<String> {
+    let mut at: HashMap<String, usize> = HashMap::with_capacity(lines.len());
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     for l in lines {
-        if !out.contains(&l) {
-            out.push(l);
+        match at.entry(units.first_alone(&l)) {
+            Entry::Occupied(e) => {
+                let kept = &mut out[*e.get()];
+                if kept.len() < l.len() {
+                    *kept = l;
+                }
+            }
+            Entry::Vacant(e) => {
+                e.insert(out.len());
+                out.push(l);
+            }
         }
     }
     out
@@ -1485,7 +1496,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.stick_outs = stick_outs;
     out.unchecked.splice(0..0, unchecked);
     // After the check's own hits and before what was not checked, each in the words Post has for it.
-    let said = once_each(made.iter().map(|h| h.message.clone()).chain(left_out).collect());
+    let said = once_each(made.iter().map(|h| h.message.clone()).chain(left_out).collect(), units);
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &said, &[]);
     hits.extend(made);
     let listed: std::collections::BTreeSet<&str> =
@@ -1898,7 +1909,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let all_alerts = |part_hits: &[SimulationIssue], stock_hits: &[SimulationIssue], unchecked: &[String]| {
         let mut lines = found_first.clone();
         lines.extend(alerts_of(part_hits, stock_hits, unchecked, &left_out, &post_notes));
-        once_each(lines)
+        once_each(lines, units)
     };
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
     // responsibility for what gets sent out"): what once held it is said in red at the top.

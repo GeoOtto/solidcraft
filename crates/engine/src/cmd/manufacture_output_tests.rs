@@ -3387,3 +3387,14 @@ fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_p
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.alerts.iter().any(|a| a.starts_with("X goes past its travel")), "{found:?}");
 }
+
+/// The check's lines are in the design's unit alone and the post's own in both: one of each is one line.
+#[test]
+fn a_line_said_in_one_unit_and_in_two_is_said_once() {
+    let units = SheetUnits { first: DisplayUnits::Inches, dual: true };
+    let both = "the drill stops 0.1000 in [2.540 mm] short".to_string();
+    let alone = units.first_alone(&both);
+    assert_ne!(alone, both);
+    let lines = vec![alone, "other".to_string(), both.clone(), "other".to_string()];
+    assert_eq!(super::once_each(lines, units), [both, "other".to_string()]);
+}
