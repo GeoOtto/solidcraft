@@ -4,9 +4,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, Move, MoveKind, MoveRole, Tool, ToolKind};
+use solidcraft_cam_model::{Coolant, CutDirection, Finding, FindingKind, Move, MoveKind, MoveRole, Tool, ToolKind};
 use solidcraft_cam_surface::band::EdgeBand;
-use solidcraft_cam_surface::steep::{SteepShallow, contours, steep_shallow};
+use solidcraft_cam_surface::steep::{GAP_LEFT, SteepShallow, contours, steep_shallow};
 use solidcraft_cam_surface::verify::verify;
 use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, SurfaceError};
 use solidcraft_kernel_api::record::Vec3;
@@ -65,6 +65,11 @@ fn ok<T>(r: solidcraft_kernel::Result<T>) -> T {
         Ok(v) => v,
         Err(e) => panic!("{e}"),
     }
+}
+
+/// A place a pass was asked for and none is.
+fn gap(f: &Finding) -> bool {
+    matches!(&f.kind, FindingKind::Unreached) || matches!(&f.kind, FindingKind::LeftUncut { why, .. } if why == GAP_LEFT)
 }
 
 fn settings() -> SteepShallow {
@@ -147,7 +152,7 @@ fn a_ball_round_a_sphere_gets_contours_on_the_steep_sides_and_passes_on_the_cap_
         assert!(p[2] >= truth(p[0], p[1]) - 1e-9, "below the sphere at {p:?}: {}", truth(p[0], p[1]));
     }
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
-    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", plan.findings);
+    assert!(!plan.findings.iter().any(gap), "{:?}", plan.findings);
 
     // Contours: level moves on the steep part (below where the tip-height slope passes 45°, at
     // z + r = (s + r) cos 45°), each end at the exact contour's distance from the axis, never
@@ -254,7 +259,7 @@ fn in_a_work_plane_tilted_30_degrees_passes_stay_out_of_a_ball_on_a_plate() {
     set.floor = -20.0;
     let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
-    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", plan.findings);
+    assert!(!plan.findings.iter().any(gap), "{:?}", plan.findings);
     for p in densely(&plan.moves) {
         // The ball end's centre: out of the ball grown by r, and r or more over the plate.
         let c = [p[0], p[1], p[2] + r];
@@ -801,7 +806,7 @@ fn the_edge_band_wraps_the_fillets_then_parallel_passes_finish_the_rest() {
     let plan = steep_shallow(&part, &stack, &region, &band_settings(0.3), Stop::NEVER).unwrap();
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
     let unreached = |p: &solidcraft_cam_surface::parallel::Planned| {
-        p.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).map(|f| f.at).collect::<Vec<_>>()
+        p.findings.iter().filter(|f| gap(f)).map(|f| f.at).collect::<Vec<_>>()
     };
     assert!(unreached(&plain).is_empty() && unreached(&plan).is_empty(), "a gap: {:?}", unreached(&plan));
     // Round the boss on the plate (its steep part ends about 8 + 4 + 5 out): moves going round
@@ -877,7 +882,7 @@ fn a_strip_narrower_than_the_band_still_has_no_gap() {
     };
     let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
-    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    assert!(!plan.findings.iter().any(gap), "a gap: {:?}", plan.findings);
     // The strip's floor (the tip on the plate between the walls) is cut.
     assert!(plate_moves(&plan.moves).iter().any(|(a, _)| a[0].abs() < 1.0), "nothing down the middle");
 }
@@ -906,7 +911,7 @@ fn no_short_parallel_pieces_climb_a_big_fillet_past_the_steep_slope() {
     };
     let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
-    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    assert!(!plan.findings.iter().any(gap), "a gap: {:?}", plan.findings);
     // The tip's slope is the slope where the ball touches: 30 degrees is reached at the tip height
     // (12.7 - 3.175)(1 - cos 30) over the plate.
     let steep_from = (12.7 - 3.175) * (1.0 - 30f64.to_radians().det_cos());
@@ -940,7 +945,7 @@ fn two_flats_at_two_heights_are_finished_one_after_the_other() {
     };
     let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
-    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    assert!(!plan.findings.iter().any(gap), "a gap: {:?}", plan.findings);
     // The height of each stretch of flat cut, in order: how often it changes.
     let flat: Vec<bool> = parallel_moves(&plan.moves)
         .into_iter()
@@ -993,7 +998,7 @@ fn no_strip_is_left_on_a_small_fillet_between_the_loops_and_the_first_contour() 
         };
         let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
         verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
-        assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+        assert!(!plan.findings.iter().any(gap), "a gap: {:?}", plan.findings);
         // Where the passes cross the fillet, as angles round it.
         for y in [-2.1, 0.03, 1.7] {
             let mut angles = Vec::new();
@@ -1185,8 +1190,8 @@ fn band_pictures() {
             set.floor = -30.0;
             let plan = steep_shallow(&part, &ball(10.0), &region, &set, Stop::NEVER).unwrap();
             let moves: Vec<serde_json::Value> = plan.moves.iter().map(|m| serde_json::json!({"kind": format!("{:?}", m.kind), "to": m.to})).collect();
-            let gaps = plan.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).count();
-            let spots: Vec<[f64; 3]> = plan.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).map(|f| f.at).collect();
+            let gaps = plan.findings.iter().filter(|f| gap(f)).count();
+            let spots: Vec<[f64; 3]> = plan.findings.iter().filter(|f| gap(f)).map(|f| f.at).collect();
             let out = serde_json::json!({"part": name, "share": share, "moves": moves, "unreached": gaps, "spots": spots});
             std::fs::write(format!("{dir}/{name}-{}.json", (share * 100.0) as u32), out.to_string()).unwrap();
         }
@@ -1249,7 +1254,7 @@ fn parallel_passes_leave_a_sharp_outside_edge_but_cut_a_small_fillet() {
     let sharp = boss_on_plate(0.0);
     let plan = steep_shallow(&sharp, &stack, &region, &set, Stop::NEVER).unwrap();
     verify(&sharp, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
-    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    assert!(!plan.findings.iter().any(gap), "a gap: {:?}", plan.findings);
     let moves = parallel_moves(&plan.moves);
     assert_eq!(rolled(&moves), 0, "parallel moves rolling over the sharp edge");
     // The top is cut to its edge, and the plate up to the wall's foot.
@@ -1259,7 +1264,7 @@ fn parallel_passes_leave_a_sharp_outside_edge_but_cut_a_small_fillet() {
 
     let filleted = boss_on_plate(0.5);
     let plan = steep_shallow(&filleted, &stack, &region, &set, Stop::NEVER).unwrap();
-    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    assert!(!plan.findings.iter().any(gap), "a gap: {:?}", plan.findings);
     assert!(rolled(&parallel_moves(&plan.moves)) > 0, "the fillet is not cut");
 }
 
@@ -1276,7 +1281,7 @@ fn contours_round_a_block_with_sharp_corners_name_no_gaps() {
     let region = square(20.0);
     let set = SteepShallow { stepdown: 2.0, ..settings() };
     let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
-    let gaps: Vec<_> = plan.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).collect();
+    let gaps: Vec<_> = plan.findings.iter().filter(|f| gap(f)).collect();
     assert!(gaps.is_empty(), "{} gaps, first {:?}", gaps.len(), gaps.iter().take(5).collect::<Vec<_>>());
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
 }
@@ -1567,7 +1572,7 @@ fn no_pass_of_steep_and_shallow_stands_above_the_top_height() {
         assert!(band.is_some() || on_top > 0, "no pass ends on the top");
         // Above the top the passes stop on purpose: the coverage check names no gap there.
         for f in &plan.findings {
-            assert!(!(matches!(f.kind, FindingKind::Unreached) && f.at[2] > top + TOL), "a gap named above the top: {f:?} (band {band:?})");
+            assert!(!(gap(f) && f.at[2] > top + TOL), "a gap named above the top: {f:?} (band {band:?})");
         }
         verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
     }
@@ -1925,4 +1930,34 @@ fn a_plain_slope_has_no_edge_to_follow_and_says_so() {
     };
     assert_eq!((said(&rows), said(&asked)), (0, 1), "{:?}", asked.findings);
     assert!(asked.moves.len() > 20 && asked.moves == rows.moves);
+}
+
+/// Passes nearly along a slot narrower than the ball: the one just past each edge of the slot stays,
+/// or the strip of face beside the edge has no pass near it and keeps a ridge.
+#[test]
+fn a_pass_just_past_a_sharp_edge_stays_where_the_face_beside_it_needs_it() {
+    let turn = 87f64.to_radians();
+    let at = |u: f64, v: f64, z: f64| [u * turn.det_cos() - v * turn.det_sin(), u * turn.det_sin() + v * turn.det_cos(), z];
+    let line = [[-60.0, 3.0], [0.0, 0.0], [0.0, -18.0], [6.0, -18.0], [6.0, 0.0], [70.0, -3.0]];
+    let faces = line.windows(2).flat_map(|w| {
+        let [a, b] = [w[0], w[1]];
+        let (p, q, r, s) = (at(a[0], -60.0, a[1]), at(a[0], 60.0, a[1]), at(b[0], -60.0, b[1]), at(b[0], 60.0, b[1]));
+        [([p, r, q], 0usize), ([q, r, s], 0)]
+    });
+    let part = solidcraft_cam_surface::facets::Facets::new(faces, 0.125 * TOL).unwrap();
+    let s = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepover: 1.27,
+        shallow_angle: 0.0,
+        floor: -30.0,
+        link_z: 45.0,
+        edge_band: Some(EdgeBand { width: 0.15, tool_diameter: 12.7 }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &ball(12.7), &square(25.0), &s, Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(gap), "a gap: {:?}", plan.findings);
+    // Straight down the middle of the slot the ball touches both edges and cuts nothing.
+    let mid = |p: [f64; 3]| (p[0] * turn.det_cos() + p[1] * turn.det_sin() - 3.0).abs() < 0.2;
+    let idle: f64 = densely(&plan.moves).windows(2).filter(|w| mid(w[0]) && mid(w[1])).map(|w| (w[1][0] - w[0][0]).abs()).sum();
+    assert!(idle < 10.0, "{idle} mm down the middle");
 }

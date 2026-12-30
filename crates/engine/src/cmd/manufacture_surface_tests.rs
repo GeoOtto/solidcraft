@@ -82,6 +82,12 @@ fn add_op(s: &mut Session, setup: &str, kind: Value) -> String {
         .to_string()
 }
 
+/// A place named as having no pass near enough, or none the tool can make.
+fn is_gap(f: &solidcraft_doc::manufacture::model::Finding) -> bool {
+    matches!(&f.kind, FindingKind::Unreached)
+        || matches!(&f.kind, FindingKind::LeftUncut { why, .. } if why == solidcraft_cam_surface::steep::GAP_LEFT)
+}
+
 fn made(s: &Session, op_id: &str) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let st = s.world_state().unwrap();
     let mfg = &s.doc.manufacture;
@@ -924,7 +930,7 @@ fn steep_and_shallow_contours_the_boss_and_links_over_a_fixture_taller_than_the_
         }
     }
     assert!(contour > 8, "only {contour} contour moves");
-    assert!(t.findings.iter().all(|f| !matches!(f.kind, FindingKind::Unreached)), "{:?}", t.findings);
+    assert!(t.findings.iter().all(|f| !is_gap(f)), "{:?}", t.findings);
     let low = lowest_crossing(&t).expect("links");
     assert!(low < 40.0, "with no fixture the links cross at {low}");
 
@@ -1285,7 +1291,7 @@ fn contour3d_cuts_only_the_boss_sides() {
         contour += 1;
     }
     assert!(contour > 8, "only {contour} contour moves");
-    assert!(t.findings.iter().all(|f| !matches!(f.kind, FindingKind::Unreached)), "{:?}", t.findings);
+    assert!(t.findings.iter().all(|f| !is_gap(f)), "{:?}", t.findings);
     let both = add_op(&mut s, &setup, steep_shallow());
     let (ss, _) = made(&s, &both).unwrap().expect("a 3D strategy");
     let cuts = |t: &Toolpath| t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).count();

@@ -2460,7 +2460,7 @@ fn shallow_passes(
                     all.held.extend(f.held);
                 }
                 let held = parallel::held(part, &flutes, &all.held, &ps, stop)?;
-                Ok(Some((touching_pieces(part, stack, all, roll, cut_tan, trim_span, stop)?, held)))
+                Ok(Some((touching_pieces(part, stack, all, roll, cut_tan, trim_span, 0.5 * s.stepover, stop)?, held)))
             },
             &mut |started| stop.report(0.6 + 0.1 * started as f64 / total),
         )?;
@@ -2491,7 +2491,7 @@ fn shallow_passes(
             let Some(&(a, b)) = lines.get(i) else { return Ok(None) };
             let f = follow(part, stack, a, b, s.floor, s.tolerance, stop)?;
             let held = parallel::held(part, &flutes, &f.held, &ps, stop)?;
-            Ok(Some((touching_pieces(part, stack, f, roll, cut_tan, trim_span, stop)?, held)))
+            Ok(Some((touching_pieces(part, stack, f, roll, cut_tan, trim_span, 0.5 * s.stepover, stop)?, held)))
         },
         &mut |started| stop.report(0.7 + 0.2 * started as f64 / total),
     )?;
@@ -2562,7 +2562,7 @@ fn shallow_passes(
                     continue;
                 }
                 missed.push(c);
-                out.findings.push(Finding { at: tip, kind: FindingKind::Unreached });
+                out.findings.push(Finding { at: tip, kind: FindingKind::LeftUncut { why: GAP_LEFT.to_string(), lengths: Vec::new() } });
             }
         }
     }
@@ -2581,6 +2581,12 @@ const BARE: f64 = 1.45;
 
 /// Most gaps the band's coverage check names (each at least two stepovers from the others).
 const MAX_GAP_FINDINGS: usize = 50;
+
+/// Said where no pass runs within half a stepover of a shallow spot.
+pub const GAP_LEFT: &str = "The passes are too far apart here, so a small ridge stays. A smaller stepover takes it off";
+
+/// A pass within 45 degrees of an edge runs along it (the cosine of its angle to straight across).
+const ALONG_EDGE: f64 = 0.707;
 
 /// Names the moves from `from` on, when there are any, with a section marker (for the post's
 /// comments, the setup sheet and the pictures), standing where the tool was.
@@ -2866,6 +2872,39 @@ impl Roll {
         Ok(self.meets(tip, &t).is_some_and(|m| m.edge && m.over <= 2.0 * self.tolerance))
     }
 
+    /// Whether a pass over `tip`, where the tool rolls over an edge, runs along that edge no further
+    /// than `beside` from a face: moved over by that much, either way (across a slot the face can be
+    /// on the far side), it cuts the face. Left out, the last pass on the face stands further than
+    /// that from the edge, and a ridge stays along it.
+    fn finishes_edge(
+        &self,
+        part: &dyn Surface,
+        stack: &Stack,
+        tip: [f64; 3],
+        along: [[f64; 3]; 2],
+        beside: f64,
+        stop: Stop,
+    ) -> Result<bool, SurfaceError> {
+        let Some(q) = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?.at else { return Ok(false) };
+        let to = [q[0] - tip[0], q[1] - tip[1]];
+        let run = [along[1][0] - along[0][0], along[1][1] - along[0][1]];
+        let (l, r) = (to[0].det_hypot(to[1]), run[0].det_hypot(run[1]));
+        // Across the edge rather than along it: the passes beside it reach the edge themselves.
+        if !(l > 0.0 && r > 0.0) || (to[0] * run[0] + to[1] * run[1]).abs() > ALONG_EDGE * l * r {
+            return Ok(false);
+        }
+        for way in [beside, -beside] {
+            let at = [tip[0] + way * to[0] / l, tip[1] + way * to[1] / l];
+            let t = part.drop_touching(stack, at[0], at[1], self.touch_tol, stop)?;
+            if let Some(z) = t.drop.z
+                && self.meets([at[0], at[1], z], &t).is_some_and(|m| !m.edge)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// What the tool, let down over `tip` to the touch `t`, rests on. `None`: it can't be told.
     fn meets(&self, tip: [f64; 3], t: &Touching) -> Option<Meets> {
         let (Some(z), Some(q), Some(nf)) = (t.drop.z, t.at, t.normal) else { return None };
@@ -2999,8 +3038,10 @@ fn steep_marks(points: &[[f64; 3]], cut_tan: f64, span: f64) -> Vec<bool> {
 /// contact-point boundary). Left out: stretches steeper than `cut_tan` (a climb up a wall; the
 /// steep contours cut walls), and points where the tool only rolls over a sharp edge (it cuts
 /// nothing there), keeping one rolling point beside each kept stretch so the edge itself is
-/// touched; a roll no longer than the tool is wide between two kept stretches stays in. The pieces left keep the followed points as they were, so every move in them stays
-/// proved; they are linked like any two passes.
+/// touched; a pass along an edge no further than `beside` past it stays too, as the last pass on
+/// the face is over that far from the edge; a roll no longer than the tool is wide between two kept
+/// stretches stays in. The pieces left keep the followed points as they were, so every move in them
+/// stays proved; they are linked like any two passes.
 #[allow(clippy::too_many_arguments)]
 fn touching_pieces(
     part: &dyn Surface,
@@ -3009,6 +3050,7 @@ fn touching_pieces(
     roll: Option<Roll>,
     cut_tan: f64,
     span: f64,
+    beside: f64,
     stop: Stop,
 ) -> Result<Vec<crate::path::Followed>, SurfaceError> {
     let pts = &f.points;
@@ -3022,7 +3064,8 @@ fn touching_pieces(
         for k in 0..n {
             let asked = |m: usize| !steep[m];
             if (k > 0 && asked(k - 1)) || (k + 1 < n && asked(k)) {
-                rolling[k] = r.rolls(part, stack, pts[k], stop)?;
+                let along = [k.checked_sub(1).unwrap_or(k), (k + 1).min(n - 1)].map(|m| pts[m]);
+                rolling[k] = r.rolls(part, stack, pts[k], stop)? && !r.finishes_edge(part, stack, pts[k], along, beside, stop)?;
             }
         }
     }
@@ -3037,7 +3080,7 @@ fn touching_pieces(
             let (a, b) = (pts[k], pts[k + 1]);
             let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
             cut = match roll {
-                Some(r) => !r.rolls(part, stack, mid, stop)?,
+                Some(r) => !r.rolls(part, stack, mid, stop)? || r.finishes_edge(part, stack, mid, [a, b], beside, stop)?,
                 None => false,
             };
         }
