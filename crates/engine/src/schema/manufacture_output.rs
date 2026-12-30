@@ -93,7 +93,7 @@ pub struct SimulateResult {
     pub setup: String,
     /// The setup's operations that are not suppressed, in program order.
     pub operations: Vec<SimulatedOperation>,
-    /// Totals over the operations.
+    /// Totals over the operations, in every vise the setup is cut in; so are the operations' own.
     pub cutting_distance: f64,
     pub rapid_distance: f64,
     pub feed_time: f64,

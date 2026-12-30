@@ -353,6 +353,13 @@ fn a_setup_cut_in_three_vises_plays_every_copy_in_the_posted_order() {
         assert_eq!(b.operation, k);
         assert_eq!(player.operation(into(k)).map(|o| o.name.as_str()), Some(*name));
     }
+    // Simulate's time is all three vises', as the toolpath's row and the setup's say it.
+    let shown = crate::cmd::manufacture_toolpath::shown_toolpaths(&s)[0].cut_time;
+    let sim = s.execute("cam.simulate", &json!({"setup": setup})).unwrap();
+    let said = |v: &serde_json::Value| v["feed_time"].as_f64().unwrap() + v["rapid_time"].as_f64().unwrap_or(0.0);
+    assert_eq!(shown.vises, 3);
+    assert!(shown.total() > 0.0 && (said(&sim) - shown.total()).abs() < 1e-9, "{shown:?} {sim}");
+    assert!((said(&sim["operations"][0]) - shown.total()).abs() < 1e-9, "{shown:?} {sim}");
     // Every copy uncut at the start and cut at the end: three times one copy.
     let start = player.stock(0.0, &go).unwrap();
     let end = player.stock(player.duration(), &go).unwrap();

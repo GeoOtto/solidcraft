@@ -820,6 +820,8 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
     let Some(sh) = sheet.setups.first() else {
         return out;
     };
+    // In every vise the setup is cut in, as a toolpath's row counts them. The sheet's are one part's.
+    let runs = setup.runs().len() as f64;
     out.operations = sh
         .operations
         .iter()
@@ -827,19 +829,19 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
             operation: o.id.clone(),
             name: o.name.clone(),
             generated: o.generated,
-            cutting_distance: o.cutting_distance,
-            rapid_distance: o.rapid_distance,
-            feed_time: o.feed_time,
-            rapid_time: o.rapid_time,
+            cutting_distance: o.cutting_distance * runs,
+            rapid_distance: o.rapid_distance * runs,
+            feed_time: o.feed_time * runs,
+            rapid_time: o.rapid_time.map(|t| t * runs),
             min_z: o.min_z,
             max_z: o.max_z,
         })
         .collect();
-    out.cutting_distance = sh.cutting_distance;
-    out.rapid_distance = sh.rapid_distance;
-    out.feed_time = sh.feed_time;
-    out.rapid_time = sh.rapid_time;
-    out.cycle_time = sh.cycle_time;
+    out.cutting_distance = sh.cutting_distance * runs;
+    out.rapid_distance = sh.rapid_distance * runs;
+    out.feed_time = sh.feed_time * runs;
+    out.rapid_time = sh.rapid_time.map(|t| t * runs);
+    out.cycle_time = sh.cycle_time.map(|t| t * runs);
     out.cycle_time_leaves_out.clone_from(&sh.cycle_time_leaves_out);
     out.warnings = sheet.warnings.clone();
     // A Manual NC entry moves nothing the simulation can follow: one plain note each (plan
