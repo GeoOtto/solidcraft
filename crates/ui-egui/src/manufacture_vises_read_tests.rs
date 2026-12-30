@@ -27,15 +27,15 @@ fn a_save_waits_for_a_new_vise_to_be_read() {
     let (mut reading, mut run) = (None, call(&vise));
     // With no thread to give it goes on at once.
     app.session.cam_fixture_files_beside = false;
-    assert!(!hold(&app, &ctx, &mut reading, None, &mut run) && run.is_some() && reading.is_none());
+    assert!(!hold(&app, &ctx, &mut reading, (None, None), &mut run) && run.is_some() && reading.is_none());
     app.session.cam_fixture_files_beside = true;
-    assert!(!hold(&app, &ctx, &mut reading, None, &mut run));
+    assert!(!hold(&app, &ctx, &mut reading, (None, None), &mut run));
     assert!(run.is_none() && reading.is_some());
     let mut on = false;
     for _ in 0..5000 {
         // Pressed again meanwhile, it waits as well.
         run = call(&vise);
-        on = hold(&app, &ctx, &mut reading, None, &mut run);
+        on = hold(&app, &ctx, &mut reading, (None, None), &mut run);
         if on {
             break;
         }
@@ -50,7 +50,7 @@ fn a_save_waits_for_a_new_vise_to_be_read() {
     let setup = made["setup"].as_str().unwrap().to_string();
     for workholding in [json!([vise]), json!([])] {
         let mut run = Some(("cam.setup.update", json!({"setup": setup, "workholding": workholding})));
-        assert!(!hold(&app, &ctx, &mut reading, Some(&setup), &mut run) && run.is_some() && reading.is_none());
+        assert!(!hold(&app, &ctx, &mut reading, (Some(&setup), None), &mut run) && run.is_some() && reading.is_none());
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

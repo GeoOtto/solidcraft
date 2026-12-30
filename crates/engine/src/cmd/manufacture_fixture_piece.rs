@@ -220,6 +220,7 @@ pub(crate) fn kept(model: &ModelRef) -> Option<std::result::Result<Arc<StepImpor
 /// What a person's change means for the setup goes in its findings: that the piece is not the
 /// library's any more, and a face the setup stands something on that is gone.
 pub(crate) fn follow(s: &Session, setup: &mut Setup) {
+    from_file::offer(s);
     // Room for each of the design's pieces as it is and as it was, so none a check is reading goes.
     let pieces = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).flat_map(pieces_of).count();
     if let Ok(mut kept) = PIECES.lock() {

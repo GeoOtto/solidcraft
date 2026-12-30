@@ -74,8 +74,8 @@ pub fn clear_heights(
     };
 
     let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
-    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
     let files = super::manufacture_fixture_files::stamps_now(s);
+    let folder = super::manufacture_fixture_files::folder_of(s, files.as_deref());
     let all = fixture_keepout(setup, &design, Library::read(folder, files.as_deref()), fixture_stock_box(s, setup), &to_frame, &stopped);
     if stopped() {
         return Err("stopped".into());

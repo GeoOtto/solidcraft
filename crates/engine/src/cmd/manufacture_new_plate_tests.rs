@@ -120,7 +120,7 @@ fn a_plate_for_one_design_is_in_the_library_only_once_it_is_saved_there() {
     // It has no file to look for in the library's folder, and its sizes are its name.
     let its = |def: &FixtureDef| json!([{"id": "p", "def": def, "config": {"name": ""}, "at": {"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}}]);
     let u: Vec<solidcraft_doc::manufacture::model::FixtureUse> = serde_json::from_value(its(&def)).unwrap();
-    assert_eq!(super::super::manufacture_fixture_files::model_paths(&u[0]).count(), 0);
+    assert_eq!(super::super::manufacture_fixture_files::models_of(&u[0]).count(), 0);
     let longer = s.execute("cam.fixtures.new_plate", &json!({"folder": folder, "name": "Ring plate", "length": 9.0 * IN, "width": 6.0 * IN, "thickness": 1.5 * IN, "in_design": true})).unwrap();
     let longer: Vec<solidcraft_doc::manufacture::model::FixtureUse> = serde_json::from_value(its(&serde_json::from_value(longer["fixture"].clone()).unwrap())).unwrap();
     let key = super::super::manufacture_fixture_piece::uses_text;

@@ -3,7 +3,9 @@
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{DatumKind, FixtureConfig, FixtureDatum, FixtureDef, Frame, JawSet, Opening, Setup, SetupFinding, ZeroPick};
+use solidcraft_doc::manufacture::model::{
+    DatumKind, FixtureConfig, FixtureDatum, FixtureDef, FixtureLibrary, Frame, JawSet, Opening, Setup, SetupFinding, ZeroPick,
+};
 
 use super::super::manufacture_fixture_solids::tests::{plain, vise, vise_with_housing, write_vise};
 use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, workholding_key};
@@ -20,6 +22,17 @@ fn job() -> (tempfile::TempDir, Session, FixtureDef) {
     let def = vise(&write_vise(dir.path()));
     let mut s = Session { cam_fixture_folder: Some(dir.path().to_string_lossy().into_owned()), ..Session::default() };
     run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Part"}));
+    (dir, s, def)
+}
+
+/// [`job`] with a vise file of its own: no other test's design holds its text.
+fn job_with_its_own_file(mark: &str) -> (tempfile::TempDir, Session, FixtureDef) {
+    let (dir, s, mut def) = job();
+    let file = dir.path().join(&def.model.path);
+    let mut text = std::fs::read(&file).unwrap();
+    text.extend(format!("\n/* {mark} */\n").bytes());
+    std::fs::write(&file, &text).unwrap();
+    def.model.sha256 = super::super::manufacture_fixture_solids::sha256_hex(&text);
     (dir, s, def)
 }
 
@@ -615,20 +628,9 @@ fn a_fixture_that_is_the_part_of_another_setup_is_news_once_it_moves() {
     let vise = piece(&s, &setup).component;
     let occurrence = s.doc.occurrences.iter().find(|o| o.component == vise).unwrap().id;
     run(&mut s, "occurrence.ground", json!({"occurrence": occurrence, "grounded": false}));
-    let tool = json!({
-        "id": "T1", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill", "description": "10 mm",
-        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
-        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
-        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []
-    });
-    run(&mut s, "cam.tools.add", json!({"tools": [tool]}));
-    let passes = json!({"top": 1.0, "bottom": 0.0, "stepdown": 1.0, "stepover": 7.0, "radial_stock_to_leave": 0.0,
-        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
     let mut moved_is_news = |part: &str| {
-        let other = run(&mut s, "cam.setup.create", json!({"part_bodies": [part], "workholding": []}))["setup"].clone();
-        let face = json!({"setup": other, "tool": "T1", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
-            "kind": {"kind": "three_axis", "strategy": "face", "passes": passes}});
-        let op = run(&mut s, "cam.operation.create", face)["operation"].as_str().unwrap().to_string();
+        let other = run(&mut s, "cam.setup.create", json!({"part_bodies": [part], "workholding": []}))["setup"].as_str().unwrap().to_string();
+        let op = faced(&mut s, &other);
         let of = |s: &Session| crate::cmd::manufacture_toolpath::made_from(s).iter().find(|(o, _)| *o == op).map(|(_, m)| m.clone()).unwrap();
         let before = of(&s);
         run(&mut s, "occurrence.move", json!({"occurrence": occurrence, "translate": [0, 0, 7], "capture": true}));
@@ -642,15 +644,9 @@ fn a_fixture_that_is_the_part_of_another_setup_is_news_once_it_moves() {
 /// What a save brings in, read before it, is taken from there.
 #[test]
 fn a_save_takes_what_was_read_before_it() {
-    let (dir, mut s, mut def) = job();
-    // A text of its own, which no other test takes.
-    let file = dir.path().join(&def.model.path);
-    let mut text = std::fs::read(&file).unwrap();
-    text.extend(b"\n/* read ahead */\n");
-    std::fs::write(&file, &text).unwrap();
-    def.model.sha256 = super::super::manufacture_fixture_solids::sha256_hex(&text);
+    let (_dir, mut s, mut def) = job_with_its_own_file("read ahead");
     let v = held("v", &def, open(70.0));
-    to_bring_in(&s, None, std::slice::from_ref(&v)).unwrap().run();
+    to_bring_in(&s, None, Some(std::slice::from_ref(&v)), None).unwrap().run();
     let ahead = || READ_AHEAD.lock().unwrap().iter().any(|(sha, _)| *sha == def.model.sha256);
     assert!(ahead());
     let setup = create(&mut s, std::slice::from_ref(&v));
@@ -658,13 +654,229 @@ fn a_save_takes_what_was_read_before_it() {
     assert_eq!(piece(&s, &setup).names, ["Body"]);
     // It is there now: moved or opened, it brings in nothing more. A second vise does.
     let moved = held("v", &def, open(60.0));
-    assert!(to_bring_in(&s, Some(&setup), std::slice::from_ref(&moved)).is_none());
-    assert!(to_bring_in(&s, Some(&setup), &[moved, held("w", &def, open(60.0))]).is_some());
+    assert!(to_bring_in(&s, Some(&setup), Some(std::slice::from_ref(&moved)), None).is_none());
+    // Opened in Design it is there already; one an older setup has only in the library is read first.
+    assert!(to_bring_in(&s, Some(&setup), None, Some("v")).is_none());
+    let mut older = s.scratch();
+    super::super::manufacture::manufacture(&mut older).setup_mut(&setup).unwrap().workholding[0].piece = None;
+    assert!(to_bring_in(&older, Some(&setup), None, None).is_none());
+    assert!(to_bring_in(&older, Some(&setup), None, Some("v")).is_some());
+    assert!(to_bring_in(&s, Some(&setup), Some(&[moved, held("w", &def, open(60.0))]), None).is_some());
     // A file that can't be read is left for the save, which says so.
     def.model.sha256 = "0".into();
-    to_bring_in(&s, None, &[held("x", &def, open(60.0))]).unwrap().run();
-    s.cam_fixture_folder = None;
-    assert!(to_bring_in(&s, None, &[v]).is_none());
+    to_bring_in(&s, None, Some(&[held("x", &def, open(60.0))]), None).unwrap().run();
+}
+
+/// A face toolpath in `setup`, made.
+fn faced(s: &mut Session, setup: &str) -> String {
+    let tool = json!({
+        "id": "T1", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill", "description": "10 mm",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []
+    });
+    if s.doc.manufacture.tool("T1").is_none() {
+        run(s, "cam.tools.add", json!({"tools": [tool]}));
+    }
+    let passes = json!({"top": 30.0, "bottom": 29.0, "stepdown": 1.0, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 60.0, "retract_height": 50.0, "ramp_angle": null, "lead_radius": 0.0});
+    let face = json!({"setup": setup, "tool": "T1", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+        "kind": {"kind": "three_axis", "strategy": "face", "passes": passes}});
+    let op = run(s, "cam.operation.create", face)["operation"].as_str().unwrap().to_string();
+    run(s, "cam.operation.generate", json!({"operation": op}));
+    op
+}
+
+/// The solids of a setup by body, low and high corner, and what is said of its fixtures.
+fn seen(s: &Session, setup: &str, folder: Option<&Path>) -> (Vec<String>, Vec<SetupFinding>, Vec<String>) {
+    let x = fixture_solids(&read(s, setup), folder, None, &|| false).unwrap();
+    let solids = x.solids.iter().map(|b| format!("{} {:?}", b.body, b.solid.exact_bounds().unwrap())).collect();
+    (solids, x.findings, x.unchecked.into_iter().map(|u| u.reason).collect())
+}
+
+/// At home with the shop's folder away, or with none set: a vise in the design is read from the
+/// file's own text the design holds, and what was made at the shop is as current.
+#[test]
+fn a_vise_in_the_design_is_checked_drawn_and_current_with_the_shops_folder_away() {
+    use crate::cmd::manufacture_fixture_files::{fixture_files_ready, fixture_folder_away};
+    use crate::cmd::manufacture_toolpath::current_toolpath;
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let library = FixtureLibrary { name: "Shop".into(), fixtures: vec![def.clone()], default_fixture: None };
+    std::fs::write(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::write(&library).unwrap()).unwrap();
+    let op = faced(&mut s, &setup);
+    let made = current_toolpath(&s, &op).unwrap();
+    assert!(made.moves.len() > 10);
+    let at_the_shop = seen(&s, &setup, Some(dir.path()));
+    assert!(at_the_shop.0.len() == 3 && at_the_shop.2.is_empty(), "{at_the_shop:?}");
+    let away = dir.path().with_extension("away");
+    for folder in [Some(away.to_string_lossy().into_owned()), None] {
+        s.cam_fixture_folder.clone_from(&folder);
+        assert_eq!(seen(&s, &setup, folder.as_deref().map(Path::new)), at_the_shop, "{folder:?}");
+        assert!(Arc::ptr_eq(&current_toolpath(&s, &op).unwrap(), &made), "{folder:?}: as current as at the shop");
+        assert!(fixture_files_ready(&s) && !fixture_folder_away(&s), "live updates go on");
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        assert_eq!(current_toolpath(&s, &op).unwrap().moves, made.moves);
+        // The jaw a person changed is the design's as before, and the rest is the file's.
+        let (body, moving) = ("Moving", jaw(&s, &setup, true));
+        cut_an_end(&mut s, moving, body);
+        let changed = seen(&s, &setup, folder.as_deref().map(Path::new));
+        assert!(changed.2.is_empty() && changed.0[..2] == at_the_shop.0[..2], "{changed:?}");
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    }
+    // Another setup on the same vise gets its own from there too.
+    let second = create(&mut s, &[held("w", &def, plain())]);
+    assert!(uses(&s, &second)[0].piece.is_some());
+}
+
+/// A job saved at the shop opens at home with its toolpaths: what they were made from is all in it.
+#[test]
+fn a_job_opened_with_the_shops_folder_away_has_its_saved_toolpaths() {
+    use crate::cmd::manufacture_saved_toolpaths::saved;
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let library = FixtureLibrary { name: "Shop".into(), fixtures: vec![def.clone()], default_fixture: None };
+    std::fs::write(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::write(&library).unwrap()).unwrap();
+    let op = faced(&mut s, &setup);
+    let made = crate::cmd::manufacture_toolpath::current_toolpath(&s, &op).unwrap();
+    assert!(made.moves.len() > 10);
+    let file = dir.path().join("job.sc");
+    run(&mut s, "file.save", json!({"path": file.to_string_lossy()}));
+    drop(s);
+    let away = dir.path().with_extension("away");
+    for folder in [Some(dir.path()), Some(away.as_path()), None] {
+        let mut s = Session::default();
+        run(&mut s, "doc.open", json!({"path": file.to_string_lossy()}));
+        s.cam_fixture_folder = folder.map(|f| f.to_string_lossy().into_owned());
+        let taken = saved(&s, &s.world_state().unwrap(), &op).map(|(t, _)| t.moves);
+        assert_eq!(taken.as_ref(), Some(&made.moves), "{folder:?}");
+    }
+    // One changed at the shop since is no longer what it was made round.
+    std::fs::write(dir.path().join("vise.step"), b"another").unwrap();
+    let mut s = Session::default();
+    run(&mut s, "doc.open", json!({"path": file.to_string_lossy()}));
+    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    assert!(saved(&s, &s.world_state().unwrap(), &op).is_none());
+}
+
+/// The folder is there and the file is not: the design's copy, and one plain line. One that is there
+/// and can't be read, or is another file, is no reason to take the design's.
+#[test]
+fn a_file_gone_from_the_library_is_said_and_one_changed_or_unreadable_is_not_replaced() {
+    use crate::cmd::manufacture_fixture_files::{fixture_read_from_design, fixtures_from_design, read_again};
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let file = dir.path().join("vise.step");
+    let shop = seen(&s, &setup, Some(dir.path()));
+    let text = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let gone = seen(&s, &setup, Some(dir.path()));
+    let said = SetupFinding::ModelFromDesign { fixture: "v".into(), path: "vise.step".into() };
+    assert!(!said.is_red());
+    assert_eq!((gone.0, gone.2), (shop.0.clone(), vec![]));
+    assert!(gone.1.contains(&said), "{:?}", gone.1);
+    let placed = run(&mut s, "cam.setup.placement", json!({"setup": setup, "folder": dir.path().to_string_lossy()}));
+    assert!(placed["findings"].to_string().contains("model_from_design"), "{placed}");
+    // The form says it on that vise, and nothing when the whole folder is out of reach.
+    let library = FixtureLibrary { name: "Shop".into(), fixtures: vec![def.clone()], default_fixture: None };
+    std::fs::write(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::write(&library).unwrap()).unwrap();
+    for (folder, there) in [(dir.path().to_path_buf(), true), (dir.path().with_extension("away"), false)] {
+        s.cam_fixture_folder = Some(folder.to_string_lossy().into_owned());
+        read_again(&s);
+        assert_eq!((fixtures_from_design(&s), fixture_read_from_design(&s, &def)), (true, there), "{folder:?}");
+    }
+    // There, and not to be read.
+    std::fs::create_dir(&file).unwrap();
+    let unread = seen(&s, &setup, Some(dir.path()));
+    assert!(unread.0.is_empty() && unread.2[0].contains("can't be read"), "{unread:?}");
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, b"another").unwrap();
+    let other = seen(&s, &setup, Some(dir.path()));
+    assert!(other.0.is_empty() && other.2[0].contains("changed"), "{other:?}");
+    std::fs::write(&file, &text).unwrap();
+    assert_eq!(seen(&s, &setup, Some(dir.path())), shop);
+    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    read_again(&s);
+    assert!(!fixture_read_from_design(&s, &def), "back in the library");
+}
+
+/// A vise the design has no component of says what it did: nothing stands in for its file.
+#[test]
+fn a_vise_that_is_not_in_the_design_is_missed_as_before() {
+    let (dir, mut s, def) = job_with_its_own_file("not in the design");
+    let away = dir.path().with_extension("away");
+    s.cam_fixture_folder = Some(away.to_string_lossy().into_owned());
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    assert!(uses(&s, &setup)[0].piece.is_none());
+    let x = seen(&s, &setup, Some(&away));
+    assert!(x.0.is_empty() && x.2[0].contains("missing"), "{x:?}");
+    let x = seen(&s, &setup, None);
+    assert!(x.0.is_empty() && x.2[0].contains("no fixture library folder"), "{x:?}");
+}
+
+/// A model bigger than is read whole at each look has the same stamp from its file and from the
+/// design's text, or every toolpath held in it would be out of date at home (Verify Vera, 2026-12-30).
+#[test]
+fn a_big_vise_file_has_one_stamp_at_the_shop_and_at_home() {
+    use crate::cmd::manufacture_fixture_files::Stamps;
+    let (dir, mut s, mut def) = job();
+    let file = dir.path().join("vise.step");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(&" ".repeat(9 << 20));
+    std::fs::write(&file, &text).unwrap();
+    def.model.sha256 = crate::cmd::manufacture_fixture_solids::sha256_hex(text.as_bytes());
+    create(&mut s, &[held("v", &def, plain())]);
+    offer(&s);
+    let shop = Stamps::read(dir.path(), [&def.model]);
+    assert_eq!(shop.model("vise.step"), def.model.sha256);
+    let home = Stamps::read(&dir.path().with_extension("away"), [&def.model]);
+    assert_eq!(home.model("vise.step"), shop.model("vise.step"));
+    // Another file of another size is seen as one.
+    std::fs::write(&file, text + " ").unwrap();
+    assert_ne!(Stamps::read(dir.path(), [&def.model]).model("vise.step"), shop.model("vise.step"));
+}
+
+/// What was refused beside the window is asked for again once the design holds it.
+#[test]
+fn a_vise_refused_for_the_window_is_asked_for_again_once_the_design_has_it() {
+    use crate::cmd::manufacture_fixture_solids::{ModelsWaiting, solids_in_memory};
+    let (dir, mut s, def) = job_with_its_own_file("refused");
+    let away = dir.path().with_extension("away");
+    let in_memory = |setup: &Setup| solids_in_memory(setup, Some(&away), None, &|_| true).unwrap();
+    let look = || ModelsWaiting::of(&away, &def.model).run();
+    // No design has it yet.
+    s.cam_fixture_folder = Some(away.to_string_lossy().into_owned());
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let without = read(&s, &setup);
+    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    assert!(in_memory(&without).unchecked[0].reason.contains("still being read"));
+    look();
+    assert!(in_memory(&without).unchecked[0].reason.contains("missing"));
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let now = read(&s, &setup);
+    look();
+    let x = in_memory(&now);
+    assert!(x.unchecked.is_empty() && x.solids.len() == 3, "{:?}", x.unchecked);
+}
+
+/// A toolpath started from the design's copy keeps to it when the folder comes back meanwhile with
+/// another file in it, and so does one started from the file.
+#[test]
+fn a_toolpath_keeps_to_the_vise_it_started_with_when_the_folder_comes_back() {
+    use crate::cmd::manufacture_fixture_files::Stamps;
+    use crate::cmd::manufacture_fixture_solids::solids_to_keep_off;
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let now = read(&s, &setup);
+    let (here, back) = (dir.path().join("vise.step"), dir.path().join("back.step"));
+    std::fs::rename(&here, &back).unwrap();
+    let started = Stamps::read(dir.path(), [&def.model]);
+    std::fs::write(&here, b"another").unwrap();
+    let kept = solids_to_keep_off(&now, (Some(dir.path()), Some(&started)), None, &|| false).unwrap();
+    assert!(kept.unchecked.is_empty() && kept.solids.len() == 3, "{:?}", kept.unchecked);
+    let next = Stamps::read(dir.path(), [&def.model]);
+    assert!(!solids_to_keep_off(&now, (Some(dir.path()), Some(&next)), None, &|| false).unwrap().unchecked.is_empty(), "the next one sees it");
 }
 
 /// George ticks a second vise for the same part: its jaws close on its copy in the design too.

@@ -18,7 +18,7 @@ use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{FixtureUse, Operation, Setup, Tool, Toolpath};
 use solidcraft_doc::manufacture_program::{LastPost, PostedFrom};
 
-use super::manufacture_fixture_files::{Stamps, model_paths, stamps_now};
+use super::manufacture_fixture_files::{Stamps, models_of, stamps_now};
 use super::manufacture_shape_print::{moves_print, shape_print, text_print};
 use crate::Session;
 
@@ -269,7 +269,7 @@ impl Reads<'_> {
     /// What the model files of `uses` hold, where they have any. Apart from the fixtures themselves:
     /// with the shop's folder out of reach nothing can be said of the files, and only of them.
     fn files_of(&mut self, what: &str, id: &str, uses: &[FixtureUse]) {
-        let models: BTreeSet<&str> = uses.iter().flat_map(model_paths).collect();
+        let models: BTreeSet<&str> = uses.iter().flat_map(models_of).map(|m| m.path.as_str()).collect();
         if models.is_empty() {
             return;
         }

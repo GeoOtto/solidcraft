@@ -2996,7 +2996,7 @@ fn change_in_design_on_a_vise_still_to_be_read_goes_there_once_it_is() {
     h.app.manufacture = Some(w);
     h.app.session.cam_fixture_files_beside = true;
     let ctx = egui::Context::default();
-    let mut frame = |app: &mut SolveApp| {
+    let frame = |app: &mut SolveApp| {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2400.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| form_content_in_unit(app, ui));
         out.textures_delta.clear();

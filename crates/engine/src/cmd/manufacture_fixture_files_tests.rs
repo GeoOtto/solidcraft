@@ -369,7 +369,7 @@ fn a_file_that_cannot_be_read_has_a_stamp_of_its_own() {
     let dir = std::env::temp_dir().join(format!("solidcraft-fixture-files-stamp-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("folder.step")).unwrap();
     std::fs::write(dir.join("vise.step"), b"one").unwrap();
-    let read = Stamps::read(&dir, ["vise.step", "gone.step", "folder.step"]);
+    let read = Stamps::read(&dir, &["vise.step", "gone.step", "folder.step"].map(|m| ModelRef { path: m.into(), sha256: "0".into() }));
     assert_eq!(read.model("gone.step"), MISSING);
     assert_eq!(read.model("folder.step"), UNREADABLE, "a folder is there and can't be read as a file");
     assert!(![MISSING, UNREADABLE].contains(&read.model("vise.step")));
@@ -384,7 +384,7 @@ fn a_nickname_leaves_the_library_stamp_as_it_was() {
     std::fs::create_dir_all(&dir).unwrap();
     let of = |library: &str| {
         std::fs::write(dir.join(solidcraft_cam_fixture::LIBRARY_FILE), library).unwrap();
-        Stamps::read(&dir, []).library
+        Stamps::read(&dir, &[]).library
     };
     let plain = "{\n  \"id\": \"0\",\n  \"parts\": []\n}";
     let was = of(plain);

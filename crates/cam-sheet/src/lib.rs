@@ -727,6 +727,7 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::JawsNotReversed { fixture }
         | SetupFinding::TenonDoesNotFit { fixture, .. }
         | SetupFinding::ModelMissing { fixture, .. }
+        | SetupFinding::ModelFromDesign { fixture, .. }
         | SetupFinding::ModelChanged { fixture, .. }
         | SetupFinding::PartInWorkholding { fixture, .. }
         | SetupFinding::PlaceGuessed { fixture }
@@ -841,6 +842,10 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::ModelMissing { fixture, path } => {
             ("model_missing", format!("{fixture}: model file {path} is not in the fixture library, so it is not checked"))
         }
+        SetupFinding::ModelFromDesign { fixture, path } => (
+            "model_from_design",
+            format!("{fixture}: model file {path} is no longer in the fixture library, so the copy of it in the design is used"),
+        ),
         SetupFinding::ModelChanged { fixture, path } => ("model_changed", format!("{fixture}: model file {path} changed since the setup was made")),
         SetupFinding::PartInWorkholding { fixture, body, volume } => {
             let cube = units.write(|u| match u {

@@ -868,6 +868,9 @@ pub enum SetupFinding {
     TenonDoesNotFit { fixture: String, reason: String },
     /// The fixture's model file is not in the fixture library folder: its geometry is not checked.
     ModelMissing { fixture: String, path: String },
+    /// The model file is gone from the fixture library folder; the fixture is checked with the copy
+    /// of it the design holds.
+    ModelFromDesign { fixture: String, path: String },
     /// The model file differs from the one the setup was made with.
     ModelChanged { fixture: String, path: String },
     /// A part body reaches into the jaws' grip or the tenon: `volume` mm³ in common.
@@ -1069,7 +1072,7 @@ impl SetupFinding {
             // it is held by less (Verify Vera, 2026-12-25: with a floor).
             SetupFinding::GripTooShallow { grip, min, .. } => *grip < LEAST_GRIP || (min - GUESSED_GRIP).abs() > 1e-6,
             SetupFinding::JawsOnPartSides { .. } | SetupFinding::StockLeftWhereHeld { .. } | SetupFinding::JawsNotOnStockLeft { .. } => false,
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceBodyGone { .. } | SetupFinding::PieceBodyStays { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::ZeroWentWithStock { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceBodyGone { .. } | SetupFinding::PieceBodyStays { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::ZeroWentWithStock { .. } | SetupFinding::OffsetPlaceDropped { .. } | SetupFinding::ModelFromDesign { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }

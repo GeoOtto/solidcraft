@@ -328,6 +328,12 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
             let files = std::iter::once(&u.def.model).chain(own).filter(|m| super::manufacture_new_plate::is_a_file(m));
             for m in files {
                 match model_hash(dir, &m.path) {
+                    Err(_)
+                        if super::manufacture_fixture_files::is_gone(dir, &m.path)
+                            && super::manufacture_fixture_from_file::held_text(&m.sha256).is_some() =>
+                    {
+                        findings.push(SetupFinding::ModelFromDesign { fixture: u.use_id().to_string(), path: m.path.clone() });
+                    }
                     Err(_) => findings.push(SetupFinding::ModelMissing { fixture: u.use_id().to_string(), path: m.path.clone() }),
                     Ok(h) if h != m.sha256 => findings.push(SetupFinding::ModelChanged { fixture: u.use_id().to_string(), path: m.path.clone() }),
                     Ok(_) => {}

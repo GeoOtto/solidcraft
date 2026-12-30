@@ -47,7 +47,17 @@ pub(crate) fn write_vise_less(dir: &std::path::Path, cuts: &[(&str, [i32; 3], [i
     }
     let path = dir.join("vise.step");
     run(&mut s, "file.export", json!({"path": path.to_string_lossy()}));
-    sha256_hex(&std::fs::read(&path).unwrap())
+    alone(&path)
+}
+
+/// Makes the STEP file at `path` another file than every other test's: a design that holds a vise's
+/// text can stand in for its file, also in a test that runs beside it. Returns its hash.
+fn alone(path: &std::path::Path) -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut text = std::fs::read_to_string(path).unwrap();
+    text.push_str(&format!("/* {} */\n", COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::write(path, &text).unwrap();
+    sha256_hex(text.as_bytes())
 }
 
 /// A vise whose bed and the housing behind its fixed jaw are one body, with a nut on the bed
@@ -69,7 +79,7 @@ pub(crate) fn vise_with_housing(dir: &std::path::Path) -> (FixtureDef, Session) 
     run("solid.combine", json!({"operation": "join", "target": "Body", "tools": ["Housing"]}));
     let path = dir.join("vise.step");
     run("file.export", json!({"path": path.to_string_lossy()}));
-    let mut def = vise(&sha256_hex(&std::fs::read(&path).unwrap()));
+    let mut def = vise(&alone(&path));
     if let Some(part) = def.parts.iter_mut().find(|p| p.role == PartRole::Base) {
         part.bodies.push("Nut".into());
     }

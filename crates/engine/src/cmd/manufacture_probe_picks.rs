@@ -368,7 +368,9 @@ pub fn begin_probe_look(s: &Session, setup: &Setup, library: bool) -> Result<Pro
     let setup = super::manufacture_stock_joint::follow(s, setup).into_owned();
     let stock_box = if library && !setup.workholding.is_empty() { fixture_stock_box(s, &setup) } else { None };
     let bar = Bar::of(&s.doc.manufacture, &setup);
-    Ok(ProbeLook { st, setup, bar, folder: s.cam_fixture_folder.clone(), stock_box })
+    let files = super::manufacture_fixture_files::stamps_now(s);
+    let folder = super::manufacture_fixture_files::folder_of(s, files.as_deref()).map(|p| p.to_string_lossy().into_owned());
+    Ok(ProbeLook { st, setup, bar, folder, stock_box })
 }
 
 /// The pick a click in the view makes for a probing in `setup`, from the ray under the pointer in
@@ -1191,7 +1193,8 @@ pub(super) fn read(
     if settings.picks.is_empty() && setup.workholding.is_empty() {
         return Ok(Vec::new());
     }
-    let folder = s.cam_fixture_folder.as_deref().map(Path::new);
+    let files = super::manufacture_fixture_files::stamps_now(s);
+    let folder = super::manufacture_fixture_files::folder_of(s, files.as_deref());
     let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let began = web_time::Instant::now();
     let standing = Standing::new(st, setup, &Bar::of(&s.doc.manufacture, setup), folder, fixture_stock_box(s, setup), &|| stopped(stop));

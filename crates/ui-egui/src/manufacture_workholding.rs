@@ -13,6 +13,7 @@
 //! in the design" ticks pick those bodies (`fixture_bodies`), which are then never part of the part.
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_fixture_files::fixture_read_from_design;
 use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
 use solidcraft_engine::cmd::manufacture_new_plate::only_in_design;
 use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
@@ -1349,6 +1350,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             let button = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_keep"), "save", can_keep, false);
             keep = button.on_hover_text(tr!("ui.cam.fix_plate_keep_tip")).clicked();
         }
+    }
+    if fixture_read_from_design(&app.session, &u.def) {
+        ui_kit::text(ui, tr!("ui.cam.fix_file_gone"), ui_kit::Text::Note("cam_fix_file_gone"));
     }
     // (One changed in Design has its button at the end of the card.)
     if let Some(lib) = &library_def

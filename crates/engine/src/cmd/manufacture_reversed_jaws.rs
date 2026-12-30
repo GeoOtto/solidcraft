@@ -116,7 +116,7 @@ pub(super) fn wide_enough(s: &Session, u: &FixtureUse, fitted: Option<&str>, fou
     if u.config.reversed.is_some() || u.config.cut.is_some() {
         return None;
     }
-    let turns = turns_of(Path::new(s.cam_fixture_folder.as_deref()?), &u.def)?;
+    let turns = turns_of(Path::new(s.cam_fixture_folder.as_deref().unwrap_or_default()), &u.def)?;
     let mut both = u.clone();
     both.config.reversed = Some(ReversedJaws { fixed: true, moving: true, turns });
     let set = u.def.jaw_sets.iter().find(|j| Some(j.name.as_str()) == fitted);

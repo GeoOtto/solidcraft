@@ -108,21 +108,83 @@ fn inside(group: &Group, fixture: &Frame) -> Option<[[f64; 4]; 4]> {
     Some(super::manufacture_fixture_keepout::then(&frame_matrix(&group.frame), &back))
 }
 
-/// Texts of STEP files a design holds, with their hashes.
-static HASHES: Mutex<Vec<(Weak<str>, String)>> = Mutex::new(Vec::new());
+/// A text of a STEP file a design holds, and its hash once it was worked out.
+type Text = (Weak<str>, Option<String>);
+
+/// The texts of STEP files the open designs hold.
+static TEXTS: Mutex<Vec<Text>> = Mutex::new(Vec::new());
+
+fn is_text(t: &Text, text: &Arc<str>) -> bool {
+    t.0.upgrade().is_some_and(|t| Arc::ptr_eq(&t, text))
+}
 
 /// The hash of `text`, worked out once for each text a design holds.
 fn hash_of(text: &Arc<str>) -> String {
-    let known = |k: &Vec<(Weak<str>, String)>| k.iter().find(|(t, _)| t.upgrade().is_some_and(|t| Arc::ptr_eq(&t, text))).map(|(_, h)| h.clone());
-    if let Some(hash) = HASHES.lock().ok().and_then(|k| known(&k)) {
+    let known = |k: &Vec<Text>| k.iter().find(|t| is_text(t, text)).and_then(|(_, h)| h.clone());
+    if let Some(hash) = TEXTS.lock().ok().and_then(|k| known(&k)) {
         return hash;
     }
     let hash = super::manufacture_fixture_solids::sha256_hex(text.as_bytes());
-    if let Ok(mut kept) = HASHES.lock() {
+    if let Ok(mut kept) = TEXTS.lock() {
         kept.retain(|(t, _)| t.strong_count() > 0);
-        kept.push((Arc::downgrade(text), hash.clone()));
+        match kept.iter_mut().find(|t| is_text(t, text)) {
+            Some(t) => t.1 = Some(hash.clone()),
+            None => kept.push((Arc::downgrade(text), Some(hash.clone()))),
+        }
     }
     hash
+}
+
+/// The designs [`offer`] looked through last, by session and revision.
+static OFFERED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+/// Makes the files' texts that the fixtures in the design of `s` came from known to [`held_text`].
+/// Only notes where they are, once for each revision: cheap enough for the window's thread.
+pub(super) fn offer(s: &Session) {
+    let now = (s.uid, s.doc_revision());
+    match OFFERED.lock() {
+        Ok(mut done) if !done.contains(&now) => {
+            done.retain(|(session, _)| *session != s.uid);
+            let over = (done.len() + 1).saturating_sub(MOST_OFFERED);
+            done.drain(..over);
+            done.push(now);
+        }
+        _ => return,
+    }
+    let mine = super::manufacture_fixture_left_out::workholding_components(&s.doc);
+    if mine.is_empty() {
+        return;
+    }
+    let texts = s.doc.features.iter().filter(|f| mine.contains(&f.component)).filter_map(|f| match &f.kind {
+        // One not all of which could be read is not the file's text.
+        FeatureKind::Import { step, .. } if !step.is_empty() => Some(step),
+        _ => None,
+    });
+    let Ok(mut kept) = TEXTS.lock() else { return };
+    for text in texts {
+        if !kept.iter().any(|t| is_text(t, text)) {
+            kept.push((Arc::downgrade(text), None));
+        }
+    }
+}
+
+/// How many designs [`offer`] remembers.
+const MOST_OFFERED: usize = 64;
+
+/// The text of the library file with hash `sha256`, when an open design holds it ([`offer`]): the
+/// same bytes, whatever was done to the bodies since. Works out hashes not known yet, so never on the
+/// window's thread, which asks [`may_hold`].
+pub(crate) fn held_text(sha256: &str) -> Option<Arc<str>> {
+    let new: Vec<Arc<str>> = TEXTS.lock().ok()?.iter().filter(|(_, h)| h.is_none()).filter_map(|(t, _)| t.upgrade()).collect();
+    for text in &new {
+        hash_of(text);
+    }
+    TEXTS.lock().ok()?.iter().find(|(_, h)| h.as_deref() == Some(sha256)).and_then(|(t, _)| t.upgrade())
+}
+
+/// Whether an open design holds the file with hash `sha256`, or one whose hash isn't known yet.
+pub(super) fn may_hold(sha256: &str) -> bool {
+    TEXTS.lock().is_ok_and(|k| k.iter().any(|(t, h)| h.as_deref().is_none_or(|h| h == sha256) && t.strong_count() > 0))
 }
 
 /// The text of `model`'s file: the design's own when it holds it already.
@@ -157,13 +219,19 @@ pub struct ToBringIn {
     held: Vec<Arc<str>>,
 }
 
-/// What a save of `setup` (`None`: a new one) with the fixtures `uses` brings in; `None` when it is nothing.
-pub fn to_bring_in(s: &Session, setup: Option<&str>, uses: &[FixtureUse]) -> Option<ToBringIn> {
-    let folder = PathBuf::from(s.cam_fixture_folder.as_ref()?);
+/// What a save of `setup` (`None`: a new one) with the fixtures `uses` (`None`: those it has) brings in,
+/// and with `opened` ("Change in Design" pressed on that one) what opening it does; `None` when it is
+/// nothing.
+pub fn to_bring_in(s: &Session, setup: Option<&str>, uses: Option<&[FixtureUse]>, opened: Option<&str>) -> Option<ToBringIn> {
+    // With no folder set, a fixture the design has already comes from its own text.
+    let folder = PathBuf::from(s.cam_fixture_folder.clone().unwrap_or_default());
+    offer(s);
     let has = setup.and_then(|id| s.doc.manufacture.setup(id)).map_or(&[][..], |x| &x.workholding);
     let as_it_is = |u: &FixtureUse| has.iter().any(|w| w.use_id() == u.use_id() && w.def == u.def && w.config.jaw_set == u.config.jaw_set);
+    // A setup made before fixtures came into the design has some that are in no component yet.
+    let opens = |u: &FixtureUse| u.piece.is_none() && opened == Some(u.use_id());
     let mut models: Vec<ModelRef> = Vec::new();
-    for u in uses.iter().filter(|u| !super::manufacture_fixture_piece::is_kept(&u.def) && !as_it_is(u)) {
+    for u in uses.unwrap_or(has).iter().filter(|u| !super::manufacture_fixture_piece::is_kept(&u.def) && (opens(u) || !as_it_is(u))) {
         // Of the jaws, those that are fitted; one picked by itself may be any of them.
         let fitted = |name: &str| u.config.jaw_set.as_deref().is_none_or(|n| n == name);
         let jaws = u.def.jaw_sets.iter().filter(|j| fitted(&j.name)).filter_map(|j| j.model.as_ref());
@@ -303,7 +371,9 @@ fn child(group: &Group, (component, names): (u64, Vec<String>)) -> PieceChild {
 /// `u` brought in from the library as a component standing at `at`, hidden: the setup draws it.
 /// `None` when the library can't be read now.
 pub(super) fn make(s: &mut Session, u: &FixtureUse, placed: &Placement, at: [[f64; 4]; 4]) -> Result<Option<DesignPiece>> {
-    let Some(folder) = s.cam_fixture_folder.clone() else { return Ok(None) };
+    // With no folder set, a fixture the design has already comes from its own text.
+    let folder = s.cam_fixture_folder.clone().unwrap_or_default();
+    offer(s);
     let (Some(groups), Some(stands)) = (groups(u, placed), placed.fixtures.iter().find(|f| f.id == u.use_id())) else { return Ok(None) };
     let coming: Option<Vec<Coming>> = groups
         .iter()
@@ -361,8 +431,8 @@ pub(super) fn settle(s: &mut Session, u: &FixtureUse, piece: &DesignPiece, place
     if !new.is_empty() && s.doc.components.iter().any(|c| c.id == piece.component) {
         let coming: Option<Vec<Coming>> =
             new.iter().map(|g| Some(Coming { group: g, title: g.title(), at: inside(g, &stands)?, parent: Some(piece.component) })).collect();
-        let folder = s.cam_fixture_folder.clone();
-        let made = super::manufacture_fixture_piece::or_as_it_was(s, |s| coming.zip(folder).and_then(|(c, f)| bring_in(s, Path::new(&f), &c)));
+        let folder = s.cam_fixture_folder.clone().unwrap_or_default();
+        let made = super::manufacture_fixture_piece::or_as_it_was(s, |s| coming.and_then(|c| bring_in(s, Path::new(&folder), &c)));
         now.moving.extend(new.iter().zip(made.unwrap_or_default()).map(|(g, c)| child(g, c)));
     }
     (now != *piece).then_some(now)

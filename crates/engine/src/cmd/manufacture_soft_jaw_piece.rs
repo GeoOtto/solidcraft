@@ -144,7 +144,7 @@ pub(super) fn write(s: &mut Session, feature: u64, text: &str) {
 /// The jaws of `u` cut to the part as it is now, in the vise's own frame, and how far it is open.
 /// `None` when they can't be cut. A vise the setup also runs in has the holding vise's jaws, moved.
 fn cut_now(s: &Session, setup: &Setup, u: &FixtureUse) -> Option<(Vec<Body>, f64)> {
-    let folder = s.cam_fixture_folder.clone()?;
+    let folder = s.cam_fixture_folder.clone().unwrap_or_default();
     let stock_box = super::manufacture_toolpath::fixture_stock_box(s, setup);
     let go = || false;
     let copies = copy_vises(setup);

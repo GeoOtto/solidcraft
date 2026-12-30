@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, MoveRole, Parallels, Stock};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, MoveRole, Parallels, Stock};
 use solidcraft_math::Vec3;
 
 use super::super::manufacture_fixture_solids::tests::{folder, plain, setup, soft, vise, vise_with_housing, vise_with_soft_jaws, write_vise};
@@ -228,10 +228,21 @@ fn the_key_changes_with_the_setup_the_library_and_the_model_file() {
     let mut clamped = st.clone();
     clamped.fixture_bodies = vec!["Clamp".into()];
     assert_ne!(first, key(&clamped, Some(dir.path())));
-    // The library file appears or changes.
-    std::fs::write(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE), b"{}").unwrap();
-    let with_library = key(&st, Some(dir.path()));
-    assert_ne!(first, with_library);
+    // A library that has the fixture as the setup does says nothing new, whatever else is in it: a
+    // toolpath made with its folder out of reach is as current. One that has it otherwise, or not at all, does.
+    let library = |fixtures: Vec<FixtureDef>| {
+        let library = solidcraft_doc::manufacture::model::FixtureLibrary { name: "Shop".into(), fixtures, default_fixture: None };
+        std::fs::write(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::write(&library).unwrap()).unwrap();
+        key(&st, Some(dir.path()))
+    };
+    let mut other = vise(&hash);
+    other.id = "another".into();
+    let mut newer = vise(&hash);
+    newer.min_grip = Some(1.0 + newer.min_grip.unwrap_or(0.0));
+    assert_eq!(library(vec![vise(&hash), other.clone()]), first);
+    let (gone, changed) = (library(vec![other]), library(vec![newer]));
+    assert!(gone != first && changed != first && gone != changed);
+    let with_library = library(vec![vise(&hash)]);
     // The model file is swapped for one of another size.
     std::fs::write(dir.path().join("vise.step"), b"changed").unwrap();
     let changed = key(&st, Some(dir.path()));
@@ -541,11 +552,11 @@ fn a_vise_read_on_several_cores_has_the_same_boxes_in_the_same_order() {
 fn a_vise_file_read_as_the_toolpath_started_is_not_read_twice() {
     let dir = folder();
     let (def, _) = vise_with_housing(dir.path());
-    let (path, hash) = (def.model.path.clone(), def.model.sha256.clone());
+    let (path, hash, model) = (def.model.path.clone(), def.model.sha256.clone(), def.model.clone());
     let file = dir.path().join(&path);
     let st = setup(stock(), def, plain());
     let read = |files: &Stamps| read_keepout(&st, &[], (Library::read(Some(dir.path()), Some(files)), None), &SAME_FRAME, None, None, &|| false);
-    let files = Stamps::read(dir.path(), [path.as_str()]);
+    let files = Stamps::read(dir.path(), [&model]);
     assert_eq!(files.model(&path), hash);
     let first = read(&files);
     assert!(first.unchecked.is_empty(), "{:?}", first.unchecked);
@@ -553,7 +564,7 @@ fn a_vise_file_read_as_the_toolpath_started_is_not_read_twice() {
     std::fs::write(&file, "another").unwrap();
     assert_eq!(read(&files), first);
     // The next one read the file as it is now, so it isn't taken for the one kept.
-    let now = Stamps::read(dir.path(), [path.as_str()]);
+    let now = Stamps::read(dir.path(), [&model]);
     let next = read(&now);
     assert!(next.boxes.is_empty() && next.unchecked[0].1.contains("changed"), "{next:?}");
 }

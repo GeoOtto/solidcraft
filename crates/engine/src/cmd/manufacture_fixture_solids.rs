@@ -164,6 +164,11 @@ pub fn models_beside_changed() -> u64 {
 }
 
 impl ModelsWaiting {
+    #[cfg(test)]
+    pub(crate) fn of(folder: &Path, model: &ModelRef) -> Self {
+        ModelsWaiting(vec![(folder.to_path_buf(), model.clone())])
+    }
+
     /// Waits again: no thread could be started to read them.
     pub fn put_back(self) {
         let Ok(mut waiting) = WAITING.lock() else { return };
@@ -404,6 +409,38 @@ fn stood_on(workholding: &[FixtureUse], id: &str) -> usize {
     workholding.iter().filter_map(on).max().unwrap_or(0)
 }
 
+/// Said of a library fixture with no folder to read it from.
+const NO_FOLDER_SET: &str = "no fixture library folder is set, choose it in Preferences";
+
+/// What the library has of a fixture that a setup's copy of it isn't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LibrarySays {
+    Gone,
+    Newer,
+    /// Only the joint point something stands on was taken out.
+    JointGone,
+}
+
+/// What `library` says of fixture `u` of `workholding`; `None` when it has it as the setup does, or
+/// has no say in it: a piece changed in the design, or a plate only in it, is a person's own.
+pub(crate) fn library_says(
+    library: &solidcraft_doc::manufacture::model::FixtureLibrary,
+    workholding: &[FixtureUse],
+    u: &FixtureUse,
+) -> Option<LibrarySays> {
+    let as_added = super::manufacture_fixture_piece::as_in_library(u)?;
+    if super::manufacture_new_plate::is_recipe(&as_added.model) {
+        return None;
+    }
+    match library.fixtures.iter().find(|f| f.id == u.def.id) {
+        None => Some(LibrarySays::Gone),
+        Some(now) if !same_fixture(now, &as_added) => Some(LibrarySays::Newer),
+        // Its last joint points may be gone (`same_fixture`), but not one something stands on.
+        Some(now) if stood_on(workholding, u.use_id()) > now.stations.len() => Some(LibrarySays::JointGone),
+        Some(_) => None,
+    }
+}
+
 /// What a setup's workholding is, as a key for anything worked out from it (fixture checks,
 /// toolpaths that keep out of the fixtures): SHA-256 of every fixture's whole definition and
 /// configuration, so any edit to any of them gives another key.
@@ -509,7 +546,9 @@ fn solids_held(
     let read = |folder: &Path, m: &ModelRef| match held_kept(&folder.join(&m.path), m) {
         Some(import) => Ok(import),
         None if held == Held::InMemory => model_in_memory(folder, m),
-        None => read_model(folder, m, by_stamp),
+        // One this was started with that is another file by now, or away: the design's copy of it.
+        None => read_model(folder, m, by_stamp)
+            .or_else(|miss| files.filter(|f| f.model(&m.path) == m.sha256).and_then(|_| from_design(&folder.join(&m.path), m)).unwrap_or(Err(miss))),
     };
     let placed = place_runs(workholding, stock, stock_box, runs).map_err(|e| e.to_string())?;
     let mut out = FixtureSolids {
@@ -566,55 +605,54 @@ fn solids_held(
         }
         // A plate that was never put in the library is made from its sizes, not read from a file.
         let not_saved = super::manufacture_new_plate::is_recipe(&from.def.model);
-        let in_design = not_saved || super::manufacture_fixture_piece::is_in_design(&from.def.model);
-        let Some(folder) = folder.or(in_design.then_some(Path::new(""))) else {
-            skip(&mut out, "no fixture library folder is set, choose it in Preferences".into());
+        let in_design = not_saved
+            || super::manufacture_fixture_piece::is_in_design(&from.def.model)
+            || super::manufacture_fixture_from_file::may_hold(&from.def.model.sha256);
+        let set = folder.filter(|f| !f.as_os_str().is_empty());
+        let Some(folder) = set.or(in_design.then_some(Path::new(""))) else {
+            skip(&mut out, NO_FOLDER_SET.into());
             continue;
         };
-        // A piece a person changed in the design is theirs, whatever the library has now.
-        if let Some(lib) = &library
-            && let Some(as_added) = super::manufacture_fixture_piece::as_in_library(u)
-            && !super::manufacture_new_plate::is_recipe(&as_added.model)
-        {
-            let now = lib.fixtures.iter().find(|f| f.id == u.def.id);
-            match now {
-                _ if held == Held::ToSetup => {
-                    let why = match now {
-                        None => Some(format!("{LIBRARY_GONE}: pick a fixture again")),
-                        Some(now) if !same_fixture(now, &as_added) || stood_on(workholding, id) > now.stations.len() => {
-                            Some(format!("{LIBRARY_NEWER}: open the setup and press \"Use the library's copy\" on it"))
-                        }
-                        Some(_) => None,
-                    };
-                    out.as_drawn.extend(why.map(|reason| Unchecked { fixture: id.clone(), reason }));
-                }
-                None => {
-                    skip(&mut out, "it was removed from the fixture library; pick a fixture again".into());
-                    continue;
-                }
-                Some(now) if !same_fixture(now, &as_added) => {
-                    skip(
-                        &mut out,
-                        "it was changed in the fixture library since it was added: open the setup and press \"Use the library's copy\" on it".into(),
-                    );
-                    continue;
-                }
-                // Its last joint points may be gone (`same_fixture`), but not one something stands on.
-                Some(now) if stood_on(workholding, id) > now.stations.len() => {
-                    let why = "a joint point something stands on was taken out in the fixture library; stand it on another, or add the fixture again";
-                    skip(&mut out, why.into());
-                    continue;
-                }
-                Some(_) => {}
+        if let Some(says) = library.as_ref().and_then(|lib| library_says(lib, workholding, u)) {
+            if held == Held::ToSetup {
+                let reason = match says {
+                    LibrarySays::Gone => format!("{LIBRARY_GONE}: pick a fixture again"),
+                    _ => format!("{LIBRARY_NEWER}: open the setup and press \"Use the library's copy\" on it"),
+                };
+                out.as_drawn.push(Unchecked { fixture: id.clone(), reason });
+            } else {
+                let why = match says {
+                    LibrarySays::Gone => "it was removed from the fixture library; pick a fixture again",
+                    LibrarySays::Newer => {
+                        "it was changed in the fixture library since it was added: open the setup and press \"Use the library's copy\" on it"
+                    }
+                    LibrarySays::JointGone => {
+                        "a joint point something stands on was taken out in the fixture library; stand it on another, or add the fixture again"
+                    }
+                };
+                skip(&mut out, why.into());
+                continue;
             }
         }
+        // One read from the design's copy with the folder within reach is gone from the library.
+        let said_gone = |m: &ModelRef, out: &mut FixtureSolids| {
+            if !by_stamp && super::manufacture_new_plate::is_a_file(m) && super::manufacture_fixture_files::is_gone(folder, &m.path) {
+                out.findings.push(SetupFinding::ModelFromDesign { fixture: id.clone(), path: m.path.clone() });
+            }
+        };
         let imported = match read(folder, &from.def.model) {
             Ok(i) => i,
+            // The design held another file after all.
+            Err(Miss::Missing(_)) if set.is_none() => {
+                skip(&mut out, NO_FOLDER_SET.into());
+                continue;
+            }
             Err(miss) => {
                 miss.say(id, &mut out, "its model");
                 continue;
             }
         };
+        said_gone(&from.def.model, &mut out);
         // A fitted jaw version drawn in its own file (`JawSet::model`): read it as the fixture's
         // own, and hold it to its place on the jaws it stands in for (Verify Vera, #376).
         let fitted = placed.fixtures.iter().find(|f| &f.id == id).and_then(|f| f.jaw_set.as_ref());
@@ -622,7 +660,10 @@ fn solids_held(
         let set_import = match set.and_then(|s| s.model.as_ref().map(|m| (s, m))) {
             None => None,
             Some((s, m)) => match read(folder, m) {
-                Ok(i) => Some((s, i)),
+                Ok(i) => {
+                    said_gone(m, &mut out);
+                    Some((s, i))
+                }
                 Err(miss) => {
                     miss.say(id, &mut out, &format!("its {} jaws' model", s.name));
                     continue;
@@ -769,7 +810,12 @@ fn read_model(folder: &Path, model: &ModelRef, by_stamp: bool) -> Result<Arc<sol
     if by_stamp && let Some(i) = stamp.and_then(|st| kept_unchanged(&file, st, &model.sha256)) {
         return Ok(i);
     }
-    let Some(bytes) = crate::slicer_icon::read_capped(&file, MAX_MODEL_TEXT) else { return Err(Miss::Missing(path.clone())) };
+    let away = || super::manufacture_fixture_files::out_of_reach(folder, path);
+    let set = !folder.as_os_str().is_empty();
+    let Some(bytes) = set.then_some(&file).and_then(|f| crate::slicer_icon::read_capped(f, MAX_MODEL_TEXT)) else {
+        let held = if away() { from_design(&file, model) } else { None };
+        return held.unwrap_or_else(|| Err(Miss::Missing(path.clone())));
+    };
     if sha256_hex(&bytes) != model.sha256 {
         return Err(Miss::Changed(path.clone()));
     }
@@ -782,6 +828,14 @@ fn read_model(folder: &Path, model: &ModelRef, by_stamp: bool) -> Result<Arc<sol
         keep_stamp(&file, st, &model.sha256);
     }
     Ok(i)
+}
+
+/// `model`, whose file can't be had from the library, read from the file's text the design holds:
+/// the same bytes read the same way, so the same bodies, names and order as from `file`. `None` when no
+/// open design holds it.
+fn from_design(file: &Path, model: &ModelRef) -> Option<Result<Arc<solidcraft_kernel::StepImport>, Miss>> {
+    let text = super::manufacture_fixture_from_file::held_text(&model.sha256)?;
+    Some(import_model(file, &model.sha256, text.as_bytes()).map_err(|e| Miss::Other(format!("{:?} does not read: {e}", model.path))))
 }
 
 /// A model read for a picture: taken from the kept models while its file keeps its size and time,

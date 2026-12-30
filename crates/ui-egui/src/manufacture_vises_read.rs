@@ -60,12 +60,12 @@ pub(crate) fn line(ui: &mut egui::Ui, reading: Option<&Reading>) {
 }
 
 /// Holds back a Save in `run` of the setup `editing` (`None`: a new one) while the vises it brings in
-/// are read. Whether the one that waited is to go on now.
+/// are read; `opens`: the one that is opened in Design after it. Whether the one that waited is to go on now.
 pub(crate) fn hold(
     app: &SolveApp,
     ctx: &egui::Context,
     reading: &mut Option<Reading>,
-    editing: Option<&str>,
+    (editing, opens): (Option<&str>, Option<&str>),
     run: &mut Option<(&'static str, Value)>,
 ) -> bool {
     let saves = |run: &Option<(&'static str, Value)>| run.as_ref().is_some_and(|(id, _)| matches!(*id, "cam.setup.create" | "cam.setup.update"));
@@ -84,7 +84,7 @@ pub(crate) fn hold(
         return false;
     }
     let uses = run.as_ref().and_then(|(_, p)| p.get("workholding")).and_then(|w| serde_json::from_value::<Vec<FixtureUse>>(w.clone()).ok());
-    let Some(read) = uses.and_then(|uses| to_bring_in(&app.session, editing, &uses)) else { return false };
+    let Some(read) = to_bring_in(&app.session, editing, uses.as_deref(), opens) else { return false };
     let done = Arc::new(AtomicBool::new(false));
     let end = Done(done.clone(), ctx.clone());
     let waits = Arc::new(Waits::default());

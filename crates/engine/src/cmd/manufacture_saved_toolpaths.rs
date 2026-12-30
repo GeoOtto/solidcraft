@@ -158,8 +158,8 @@ fn made_from(s: &Session, op_id: &str) -> Option<String> {
         super::manufacture_posted_from::fixes_of(op).hash(&mut h);
     }
     let files = super::manufacture_fixture_files::stamps_now(s);
-    let mut models = setups.iter().flat_map(|su| &su.workholding).flat_map(super::manufacture_fixture_files::model_paths);
-    if files.as_deref().is_some_and(|f| models.any(|m| f.told(m).is_none())) {
+    let mut models = setups.iter().flat_map(|su| &su.workholding).flat_map(super::manufacture_fixture_files::models_of);
+    if files.as_deref().is_some_and(|f| models.any(|m| f.told(&m.path).is_none())) {
         return None;
     }
     super::manufacture_toolpath::feed_key(s, mfg, op_id, (true, true), files.as_deref(), &mut h)?.hash(&mut h);

@@ -58,7 +58,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 
 use super::manufacture_true_shape as true_shape;
 use super::CommandSpec;
-use super::manufacture_fixture_files::{Stamps, stamps_now};
+use super::manufacture_fixture_files::{Stamps, folder_of, stamps_now};
 use super::manufacture_generate_order::Order;
 use super::manufacture_looks::{Looks, looks_of};
 use super::manufacture_same_part::{Picks, same_part};
@@ -6674,13 +6674,13 @@ pub(super) fn feed_key<H: Hasher>(
         before.hash(h);
         serde_json::to_string(&before.and_then(|t| mfg.tool(t))).ok()?.hash(h);
     }
-    // The library fixtures it keeps out of: the folder, the library file and the model files as
+    // The library fixtures it keeps out of: what the library says of them and the model files as
     // they were read (the setup and the operation's frame are hashed above; the design's fixture
     // bodies are among the bodies read).
     if !setup.workholding.is_empty()
         && let Some(frame) = super::manufacture_fixture_keepout::wcs_to_operation(&op)
     {
-        let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+        let folder = folder_of(s, files);
         // A jaw a probe touches or passes stands where the stock's box puts it, also for stock from
         // an earlier setup or a body, which the setup's own text doesn't tell (Verify Vera).
         let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
@@ -9257,9 +9257,8 @@ fn fixtures_of(
     let design = read(&setup.fixture_bodies);
     let stock = read(&setup.stock.bodies());
     let stock_box = fixture_stock_box(s, setup);
-    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
     let files = stamps_now(s);
-    let library = Library::read(folder, files.as_deref());
+    let library = Library::read(folder_of(s, files.as_deref()), files.as_deref());
     let keepout = fixture_keepout_doubting(setup, &design, &stock, (library, stock_box), &to_frame, &|| stopped(stop));
     let (keepout, notes) = keepout.for_operation(setup, op);
     Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
@@ -9346,13 +9345,13 @@ impl LibraryFixtures {
         use super::manufacture_fixture_keepout::{Library, fixture_keepout_as_cut};
         use super::manufacture_soft_jaws as soft_jaws;
         let setup = &*super::manufacture_stock_joint::follow(s, setup);
-        let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
         // Soft jaws as they are cut: the blank would stand in the pocket the part sits in.
         let held = if soft_jaws::wanted(&setup.workholding) { s.world_state().ok().map(|st| soft_jaws::held(setup, &st)) } else { None };
         // The design's fixture bodies are the part check's own, not asked about here: said as not read,
         // they would be said as not checked, which they are.
         let library = Setup { fixture_bodies: Vec::new(), ..setup.clone() };
         let files = stamps_now(s);
+        let folder = folder_of(s, files.as_deref());
         let mut keepout =
             fixture_keepout_as_cut(&library, &[], Library::read(folder, files.as_deref()), fixture_stock_box(s, setup), to_frame, held.as_ref(), cancel);
         keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
@@ -9424,8 +9423,8 @@ pub(crate) fn library_fixture_key(s: &Session, setup: &Setup, op: &Operation) ->
     use super::manufacture_fixture_keepout::{fixture_keepout_key, wcs_to_operation};
     let to_frame = wcs_to_operation(op)?;
     let setup = &*super::manufacture_stock_joint::follow(s, setup);
-    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    Some(fixture_keepout_key(setup, folder, fixture_stock_box(s, setup), &to_frame))
+    let files = stamps_now(s);
+    Some(fixture_keepout_key(setup, folder_of(s, files.as_deref()), fixture_stock_box(s, setup), &to_frame))
 }
 
 /// How much further than its own widest a tool is taken to reach beside its moves, mm: more than

@@ -3910,7 +3910,8 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     let mut vises = f.vises_read.clone();
     crate::manufacture_vises_read::line(ui, vises.as_ref());
     let closed = form_buttons(ui, call, run, error);
-    if crate::manufacture_vises_read::hold(app, ui.ctx(), &mut vises, f.editing.as_deref(), run) && run.is_none() {
+    let of = (f.editing.as_deref(), f.workholding.to_design.as_deref());
+    if crate::manufacture_vises_read::hold(app, ui.ctx(), &mut vises, of, run) && run.is_none() {
         match call() {
             Ok(save) => *run = Some(save),
             Err(e) => *error = Some(e),
