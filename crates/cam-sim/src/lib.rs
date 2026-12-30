@@ -32,12 +32,14 @@
 pub mod cutter;
 pub mod doubt;
 pub mod facet_columns;
+mod head;
 pub mod kinematics;
 pub mod machine;
 pub mod motion;
 pub mod obstacle;
 pub mod picture;
 pub mod playback;
+pub mod plunge;
 pub mod process;
 pub mod sim;
 pub mod solid;
@@ -48,21 +50,23 @@ pub mod work;
 #[cfg(test)]
 mod tests;
 
-pub use cutter::{Cutter, Piece, ToolPart};
+pub use cutter::{Cutter, Piece, SpindleRing, ToolPart};
 pub use facet_columns::ClosedFacets;
+pub use head::{SpindleBox, SpindleLow, SpindleShape};
 pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
 pub use motion::{MoveLeftOut, Pose, poses, spans_through};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, EdgeChamfer, HalfSpace, HoleCuts, Less, Obstacle, ObstacleError, Prism, RunTool, Union};
 pub use picture::StockPicture;
 pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
+pub use plunge::{Plunge, no_center_edge};
 pub use process::{
     ConservativeSkin, Earlier, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock, SetupEnd,
     SetupNotRun, SetupRun, SetupStock, StockModel, StockView, SureHits, conservative_erosion, conservative_skin, run_ends, run_from, snapshot_growth,
-    sure_hits, sure_hits_closer,
+    spindle_comes_below, sure_hits, sure_hits_closer,
 };
 pub use sim::{
-    EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, Unsure, check_part, check_part_cancellable, check_part_on_cores,
-    check_part_with_cuts, deepest_place, simulate,
+    Aside, EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, Unlisted, Unsure, check_part, check_part_cancellable,
+    check_part_on_cores, check_part_with_cuts, deepest_place, simulate,
 };
 pub use solid::ClosedMesh;
 pub use stock::{DexelStock, StockMesh};

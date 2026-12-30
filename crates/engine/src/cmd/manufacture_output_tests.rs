@@ -1551,6 +1551,31 @@ fn a_rub_in_a_wall_the_setup_before_cut_is_red_only_when_all_that_setup_did_is_k
 }
 
 #[test]
+fn a_full_list_is_red_with_its_worst_place_and_only_a_note_when_all_of_it_is_the_checks_own_skin() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let setup = boxed(&mut s, &setup).id;
+    let check = |z: f64, moves: Vec<Move>| {
+        let mut all = vec![mv(MoveKind::Rapid, [-20.0, 15.0, 25.0], 0.0), mv(MoveKind::Rapid, [-20.0, 15.0, z], 0.0)];
+        all.extend(moves);
+        let one = vec![(op.clone(), Arc::new(path_of(&op, "em10", all)))];
+        crate::cmd::manufacture_stock_check::stock_check(&s, &[(setup.clone(), one)], &|| false, DisplayUnits::Millimetres.into())
+    };
+    let back_and_forth = |z: f64| (0..1200).map(move |k| mv(MoveKind::Rapid, [if k % 2 == 0 { 20.0 } else { 22.0 }, 15.0, z], 0.0));
+    // Back and forth 1200 times in the slot it has just cut: no more than the thin layer kept there.
+    let mut moves = vec![mv(MoveKind::Linear, [60.0, 15.0, 10.0], 500.0)];
+    moves.extend(back_and_forth(10.0));
+    let skin = check(10.0, moves);
+    assert!(skin.issues.is_empty() && skin.unchecked.is_empty(), "{:?} {:?}", skin.issues.first(), skin.unchecked);
+    assert!(skin.notes.iter().any(|n| n.contains("on at least 1000 moves") && n.contains("wall or floor already cut")), "{:?}", skin.notes);
+    // As often through stock no cut has reached, 5 deep, and 8 deep once in the middle of it.
+    let mut moves: Vec<Move> = back_and_forth(15.0).collect();
+    moves[700].to[2] = 12.0;
+    let hits = check(15.0, moves);
+    let red: Vec<_> = hits.unchecked.iter().filter(|l| l.contains("not listed")).collect();
+    assert!(matches!(red[..], [l] if l.contains(" of them not listed; the deepest is 8.") && l.ends_with(" deep, at move 703")), "{red:?}");
+}
+
+#[test]
 fn a_saw_cut_between_setups_takes_away_the_stock_a_rapid_would_have_hit() {
     use solidcraft_doc::manufacture::model::SawCut;
     let (mut s, first, op) = session_with_setup("OP20");
@@ -1876,6 +1901,7 @@ fn an_issue_at_a_move_carries_the_move_for_the_playback() {
         in_cut_skin: false,
         in_earlier_cut_skin: false,
         went_in: false,
+        aside: None,
     };
     let issue = issue_of("op1", "Face", &e, DisplayUnits::Millimetres);
     assert_eq!((issue.move_index, issue.kind.as_str()), (Some(6), "gouge"));
@@ -1993,11 +2019,23 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
         in_cut_skin: false,
         in_earlier_cut_skin: false,
         went_in: false,
+        aside: None,
     };
     let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), DisplayUnits::Inches);
     assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, at least 0.0100 in deep");
     let down = issue_of("op", "EM .25 Contour", &SimEvent { went_in: true, ..ev(EventKind::Gouge, 19.05) }, DisplayUnits::Inches);
     assert_eq!(down.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.7500 in deep");
+    // Up past stock beside the neck: in by a step of .009, however tall the stock stands.
+    let beside =
+        |by, at_least| SimEvent { aside: Some(cam_sim::Aside { by, at_least }), ..ev(EventKind::RapidIntoStock { part: ToolPart::Flutes }, 7.62) };
+    let rapid = issue_of("op", "F", &beside(0.2286, false), DisplayUnits::Inches);
+    assert_eq!(rapid.message, "RAPID through stock: F, move 5, the flutes through the side of stock 0.3000 in tall, 0.0090 in deep");
+    let sure = issue_of("op", "F", &beside(0.2286, true), DisplayUnits::Inches);
+    assert!(sure.message.ends_with("0.3000 in tall, at least 0.0090 in deep"), "{}", sure.message);
+    let rub = SimEvent { kind: EventKind::StockCollision { part: ToolPart::Shank }, ..beside(0.2286, false) };
+    let rub = issue_of("op", "F", &rub, DisplayUnits::Inches);
+    assert_eq!(rub.message, "F, move 5: the shank rubs the side of stock 0.3000 in tall on a feed move, 0.0090 in deep");
+    assert!(rapid.depth == Some(0.2286) && rapid.rapid, "{rapid:?}");
     let both = solidcraft_cam_sheet::SheetUnits { first: DisplayUnits::Inches, dual: true };
     let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), both);
     assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, at least 0.0100 in [0.254 mm] deep");
@@ -2025,6 +2063,7 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
             in_cut_skin: false,
             in_earlier_cut_skin: false,
             went_in: false,
+            aside: None,
         };
         SimulationIssue { may_touch, ..issue_of(op, op, &e, DisplayUnits::Inches) }
     };
@@ -2049,6 +2088,7 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
         in_cut_skin: false,
         in_earlier_cut_skin: false,
         went_in: false,
+        aside: None,
     };
     let part = vec![issue_of("Drill", "Drill", &gouge, DisplayUnits::Inches)];
     let lines = super::alerts_of(&part, &stock, &["not checked".into()], &["left out".into()], &["travel".into()]);
@@ -2073,8 +2113,17 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
     use crate::schema::manufacture_output::SimulationIssue;
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let hit = |op: &str, move_index, kind, depth| {
-        let e =
-            SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
+        let e = SimEvent {
+            move_index,
+            kind,
+            depth,
+            at: [0.0; 3],
+            within_erosion: false,
+            in_cut_skin: false,
+            in_earlier_cut_skin: false,
+            went_in: false,
+            aside: None,
+        };
         issue_of(op, op, &e, DisplayUnits::Inches)
     };
     let rub = |op: &str, m| hit(op, m, EventKind::StockCollision { part: ToolPart::Shank }, 5.64642);
@@ -2112,6 +2161,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         in_cut_skin: false,
         in_earlier_cut_skin: false,
         went_in: false,
+        aside: None,
     };
     let on = super::issue_on("op", "Slot", &e, true, DisplayUnits::Inches);
     assert_eq!((on.message.as_str(), on.rapid), ("RAPID into a fixture: Slot, move 2, the holder, at least 0.1000 in deep", true));
@@ -2129,9 +2179,10 @@ fn rapids_that_may_touch_fold_into_a_line_that_says_rapid() {
         in_cut_skin: false,
         in_earlier_cut_skin: false,
         went_in: false,
+        aside: None,
     };
     let lines = (3..6).map(|m| (issue_of("op", "Slot", &e(m), DisplayUnits::Inches), false)).collect();
-    let one = crate::cmd::manufacture_stock_check::fold_may_touch("Slot", lines, 0.21, DisplayUnits::Inches).unwrap();
+    let one = crate::cmd::manufacture_stock_check::fold_may_touch("Slot", lines, false, 0.21, DisplayUnits::Inches).unwrap();
     assert!(one.rapid && one.message.starts_with("RAPID Slot: the tool may touch the stock on 3 rapid moves, from move 4"), "{}", one.message);
 }
 
@@ -2151,11 +2202,12 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
                 in_cut_skin: false,
                 in_earlier_cut_skin: false,
                 went_in: false,
+                aside: None,
             };
             (issue_of("op", "BM 3.175 S&S", &e, DisplayUnits::Inches), true)
         })
         .collect();
-    let one = crate::cmd::manufacture_stock_check::fold_may_touch("BM 3.175 S&S", lines, 0.21, DisplayUnits::Inches).unwrap();
+    let one = crate::cmd::manufacture_stock_check::fold_may_touch("BM 3.175 S&S", lines, false, 0.21, DisplayUnits::Inches).unwrap();
     assert_eq!(one.move_index, Some(10));
     assert_eq!(one.also_at.len(), 1199);
     assert_eq!(one.also_at.last(), Some(&1209));
@@ -2177,11 +2229,12 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
         in_cut_skin: false,
         in_earlier_cut_skin: false,
         went_in: false,
+        aside: None,
     };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
-    let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], 0.21, DisplayUnits::Inches);
+    let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], false, 0.21, DisplayUnits::Inches);
     assert_eq!(folded, Some(crate::schema::manufacture_output::SimulationIssue { depth: None, may_touch: true, ..lone }));
-    assert!(crate::cmd::manufacture_stock_check::fold_may_touch("F", Vec::new(), 0.21, DisplayUnits::Inches).is_none());
+    assert!(crate::cmd::manufacture_stock_check::fold_may_touch("F", Vec::new(), false, 0.21, DisplayUnits::Inches).is_none());
     // Every move is written to be marked.
     assert_eq!(serde_json::to_value(&one).unwrap()["also_at"].as_array().map(Vec::len), Some(1199));
     // Within the cells' margin only: said as the margin, with a real depth.
@@ -2196,11 +2249,14 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
                 in_cut_skin: false,
                 in_earlier_cut_skin: false,
                 went_in: false,
+                aside: None,
             };
             (issue_of("op", "F", &e, DisplayUnits::Millimetres), false)
         })
         .collect();
-    let m = crate::cmd::manufacture_stock_check::fold_may_touch("F", margin, 0.21, DisplayUnits::Millimetres).unwrap();
+    let m = crate::cmd::manufacture_stock_check::fold_may_touch("F", margin.clone(), false, 0.21, DisplayUnits::Millimetres).unwrap();
+    let full = crate::cmd::manufacture_stock_check::fold_may_touch("F", margin, true, 0.21, DisplayUnits::Millimetres).unwrap();
+    assert_eq!(full.message, m.message.replace(" on ", " on at least "), "with the check's list full there may be more");
     assert!(
         m.message.contains("may touch the stock on 3 moves, from move 1, within the stock check's") && m.message.contains("0.100 mm deep"),
         "{}",
@@ -2485,15 +2541,21 @@ fn moves_reaching_only_the_stock_checks_thin_layer_are_one_plain_note() {
     // about 0.333 mm, all in the thin layer the stock check keeps along cuts already made. That
     // layer is the check's own extra material: one plain note per operation, not a warning.
     use crate::cmd::manufacture_stock_check::thin_layer_note;
-    let moves: Vec<usize> = (14..1014).collect();
-    let note = thin_layer_note("BM 3.175 S&S", &moves, 0.333, DisplayUnits::Millimetres).unwrap();
+    let moves: Vec<(usize, bool)> = (14..1014).map(|m| (m, false)).collect();
+    let note = thin_layer_note("BM 3.175 S&S", &moves, false, 0.333, DisplayUnits::Millimetres).unwrap();
     assert!(note.starts_with("BM 3.175 S&S: on 1000 moves, from move 15, the tool runs along a wall or floor already cut"), "{note}");
-    // How close it can tell, and never a wall's height as a depth (Bill, 2026-12-24: "at most
+    // How close it can tell, and never a wall's height as a depth ("at most
     // 1.0000 in deep, not counted" read as a real hit passed over).
     assert!(note.contains("(about 0.333 mm)") && note.ends_with("a rub there could be no deeper than that"), "{note}");
-    let one = thin_layer_note("F", &[2], 0.333, DisplayUnits::Millimetres).unwrap();
-    assert!(one.contains("on 1 move, from move 3"), "{one}");
-    assert!(thin_layer_note("F", &[], 0.333, DisplayUnits::Millimetres).is_none());
+    let one = thin_layer_note("F", &[(2, false)], false, 0.333, DisplayUnits::Millimetres).unwrap();
+    assert!(one.contains("on 1 move, from move 3, the tool"), "{one}");
+    assert!(thin_layer_note("F", &[], false, 0.333, DisplayUnits::Millimetres).is_none());
+    // A rapid is named and with the check's list full it leaves these out
+    // first: 55 rapids read as part of "3 moves".
+    let mixed = [(2, false), (5, true), (8, true)];
+    let said = |more| thin_layer_note("F", &mixed, more, 0.333, DisplayUnits::Millimetres).unwrap();
+    assert!(said(false).contains("on 3 moves, from move 3 (2 of them rapid, from move 6), the tool"), "{}", said(false));
+    assert!(said(true).contains("on at least 3 moves, from move 3 (at least 2 of them rapid, from move 6), the tool"), "{}", said(true));
 }
 
 /// Integrator Iggy, 2026-12-23: a job saved with T5 renumbered to T9 and still on H5 and D5 posts as
@@ -2849,4 +2911,145 @@ fn a_corner_radius_bigger_than_the_tools_is_said_in_those_words() {
         "the part's corner radius here (0.0200 in) is bigger than the tool's (which is sharp), so the tool cuts into it"
     );
     assert!(corner_words((0.508, 0.254), DisplayUnits::Inches).contains("the tool's (0.0100 in), so"));
+}
+
+#[test]
+fn a_tool_that_is_not_center_cutting_feeding_straight_down_into_stock_is_one_red_line() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0], tenon: None };
+    put_setup(&mut s, &setup);
+    let feed = |x: f64, y: f64, z: f64| mv(MoveKind::Linear, [x, y, z], 300.0);
+    let mut path = hand_path(&op);
+    // Down 2 mm beside each other twice, and once more where the first slot already is.
+    path.moves = vec![
+        mv(MoveKind::Rapid, [10.0, 10.0, 25.0], 0.0),
+        feed(10.0, 10.0, 18.0),
+        feed(30.0, 10.0, 18.0),
+        mv(MoveKind::Rapid, [30.0, 10.0, 25.0], 0.0),
+        mv(MoveKind::Rapid, [10.0, 25.0, 25.0], 0.0),
+        feed(10.0, 25.0, 17.0),
+        feed(30.0, 25.0, 17.0),
+        mv(MoveKind::Rapid, [30.0, 25.0, 25.0], 0.0),
+        mv(MoveKind::Rapid, [20.0, 10.0, 25.0], 0.0),
+        feed(20.0, 10.0, 18.0),
+    ];
+    let said = |s: &Session, path: &Toolpath| -> Vec<SimulationIssue> {
+        stock_of(s, &setup, vec![path.clone()]).issues.into_iter().filter(|i| i.kind == PLUNGES).collect()
+    };
+    // Nothing says this end mill can't: a plunge is what it's for.
+    assert!(said(&s, &path).is_empty());
+    let center = |s: &mut Session, cuts: bool| {
+        std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].centre_cutting = Some(cuts);
+    };
+    center(&mut s, false);
+    let found = said(&s, &path);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (words, deep) = (found[0].message.as_str(), found[0].depth.unwrap_or(0.0));
+    assert!(words.contains(", 2 moves from move 2 on: feeds straight down into stock with a tool that isn't center cutting, "), "{found:?}");
+    assert!((deep - 3.0).abs() < 0.1 && words.ends_with(" mm deep"), "{found:?}");
+    assert_eq!((found[0].move_index, found[0].also_at.as_slice()), (Some(1), [5].as_slice()), "{found:?}");
+    assert!(crate::cmd::manufacture_stock_check::holds(&found[0].kind) && !found[0].may_touch);
+    // Where making the toolpath already said so, it isn't said twice.
+    let mut told = path.clone();
+    told.findings.push(solidcraft_doc::manufacture::model::Finding {
+        at: [10.0, 10.0, 18.0],
+        kind: solidcraft_doc::manufacture::model::FindingKind::StraightIntoStock { depth: 2.0 },
+    });
+    assert!(said(&s, &told).is_empty());
+    center(&mut s, true);
+    assert!(said(&s, &path).is_empty());
+}
+
+/// With a machine picked, its spindle running into the stock is said. A tool 40 mm out of its
+/// holder cuts beside a box stock 60 mm deep.
+#[test]
+fn the_machines_spindle_in_the_stock_is_red_and_no_machine_says_it_is_not_checked() {
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let (mut s, setup, op) = session_with_setup("OP20");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(solidcraft_cam_kinematics::vf_2ss());
+    let mut su = boxed(&mut s, &setup);
+    su.stock = Stock::Box { min: [-5.0, -5.0, -40.0], max: [45.0, 35.0, 20.0], tenon: None };
+    put_setup(&mut s, &su);
+    // 20 mm off the stock's side, down to 25 mm under the spindle's reach.
+    let down = path_of(&op, "em10", vec![mv(MoveKind::Rapid, [70.0, 15.0, 60.0], 0.0), mv(MoveKind::Linear, [70.0, 15.0, -45.0], 300.0)]);
+    // With no holder on the tool how low a spindle would come isn't known, so nothing is said of it.
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(holding(&found).is_empty() && !found.notes.iter().chain(&found.unchecked).any(|n| n.contains("spindle")), "{found:?}");
+    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
+    let holder = Holder { description: "h".into(), product_id: None, segments };
+    let hold = |s: &mut Session, h: Option<Holder>| std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].holder = h;
+    hold(&mut s, Some(holder.clone()));
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(holding(&found).is_empty() && found.unchecked.is_empty(), "{found:?}");
+    assert!(found.notes.iter().any(|n| n.contains("no machine is picked") && n.contains("spindle")), "{found:?}");
+    // Where the spindle stays over the stock there is nothing to say.
+    let above = stock_of(&s, &su, vec![hand_path(&op)]);
+    assert!(!above.notes.iter().chain(&above.unchecked).any(|n| n.contains("spindle")), "{above:?}");
+    su.machine = Some(s.doc.manufacture.machines[0].id.clone());
+    put_setup(&mut s, &su);
+    // With a machine, a tool with no holder may be in the stock: said, not measured.
+    hold(&mut s, None);
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(holding(&found).is_empty() && found.unchecked.iter().any(|w| w.contains("no holder") && w.contains("spindle")), "{found:?}");
+    // However many moves that guess is made on, it is that one line: no "places not listed" of
+    // which no list says anything (three finishing passes read "more than 1000 places" so).
+    let mut long = down.clone();
+    long.moves.extend((0..1200).map(|k| mv(MoveKind::Linear, [if k % 2 == 0 { 71.0 } else { 70.0 }, 15.0, -45.0], 300.0)));
+    let many = stock_of(&s, &su, vec![long]);
+    assert!(holding(&many).is_empty() && many.unchecked == found.unchecked, "{:?}", many.unchecked);
+    // On a holder 10 mm high it comes 15 mm into the stock.
+    hold(&mut s, Some(holder));
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    let hits = holding(&found);
+    assert_eq!(hits.len(), 1, "{found:?}");
+    assert_eq!((hits[0].kind.as_str(), hits[0].move_index, hits[0].may_touch), ("spindle_hits_stock", Some(1), false));
+    assert!(hits[0].message.contains("the machine's spindle hits the stock"), "{found:?}");
+    assert!(hits[0].depth.is_some_and(|d| (d - 15.0).abs() < 0.01), "{found:?}");
+    assert!(!found.notes.iter().any(|n| n.contains("is a guess")) && found.unchecked.is_empty(), "{found:?}");
+    // One whose head nobody has measured says its size is a guess.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0] = solidcraft_cam_kinematics::vm_6();
+    su.machine = Some("haas-vm-6".into());
+    put_setup(&mut s, &su);
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(found.notes.iter().any(|n| n.contains("is a guess")) && holding(&found)[0].message.contains("is a guess"), "{found:?}");
+    // With a fixture it says that the spindle isn't checked against it, and of a spindle drawn in a
+    // file, which is not read, that it is checked against nothing.
+    su.fixture_bodies = vec!["Clamp".into()];
+    put_setup(&mut s, &su);
+    let of_fixtures = |s: &Session| -> Vec<String> {
+        let found = stock_of(s, &su, vec![down.clone()]);
+        found.notes.into_iter().filter(|n| n.contains("fixtures")).collect()
+    };
+    let said = of_fixtures(&s);
+    assert!(matches!(&said[..], [n] if n.ends_with("spindle is checked against the stock, not against the fixtures")), "{said:?}");
+    for b in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].models {
+        b.shape = solidcraft_doc::manufacture::model::BodyShape::File { path: "head.step".into(), sha256: None, component: None };
+    }
+    let said = of_fixtures(&s);
+    assert!(matches!(&said[..], [n] if n.ends_with("not read yet, so it is checked against neither the stock nor the fixtures")), "{said:?}");
+    // A machine whose spindle has no shape: a plain note where it matters, and nothing where it doesn't.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].models.clear();
+    let found = stock_of(&s, &su, vec![down]);
+    assert!(holding(&found).is_empty() && found.unchecked.is_empty(), "{found:?}");
+    assert!(found.notes.iter().any(|w| w.contains("has no spindle shape")), "{found:?}");
+    let above = stock_of(&s, &su, vec![hand_path(&op)]);
+    assert!(!above.notes.iter().chain(&above.unchecked).any(|n| n.contains("spindle")), "{above:?}");
+}
+
+#[test]
+fn a_list_of_stock_hits_cut_short_says_how_many_how_deep_the_worst_is_and_where() {
+    use crate::cmd::manufacture_stock_check::unlisted_line;
+    let line = |hits: &[(usize, Option<f64>)], rest| unlisted_line("F", hits, rest, 0.254, DisplayUnits::Inches);
+    assert_eq!(line(&[(4, Some(0.508))], 0), None);
+    assert_eq!(
+        line(&[(4, None), (9, Some(0.508)), (20, Some(2.54)), (31, Some(1.27))], 300).unwrap(),
+        "F: 304 places where the tool may meet the stock, 300 of them not listed; the deepest is 0.1000 in deep, at move 21"
+    );
+    assert_eq!(
+        line(&[(4, None), (9, None)], 1).unwrap(),
+        "F: 3 places where the tool may meet the stock, 1 of them not listed; none is further in than the stock check can measure (about 0.0100 in), the first is at move 5"
+    );
+    // Never nothing said of what is left out.
+    assert!(line(&[], 7).unwrap().contains("7 places where the tool may meet the stock are not listed"));
 }

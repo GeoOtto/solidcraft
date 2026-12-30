@@ -15,9 +15,10 @@
 //! below `flute_length` cuts, as flutes (a dovetail's flare that breaks the tenon's edge); a
 //! dovetail's cone ends at its neck or shoulder when either comes before the flute length. A dovetail
 //! mill with no side angle, and any other kind with a side taper, is refused, so its operation
-//! reads as not checked rather than checked with the wrong shape. Except on a dovetail mill, a
-//! reduced neck is drawn at the shank's diameter, which is never smaller, so collisions with it
-//! are found, never missed.
+//! reads as not checked rather than checked with the wrong shape. A reduced neck is drawn on every
+//! kind when the tool gives both its diameter (under the shank's) and a shoulder above the flutes;
+//! with either missing the shank's diameter goes on from the top of the flutes, which is never
+//! smaller, so a collision is found, never missed.
 
 use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,17 @@ pub enum ToolPart {
     Shank,
     /// The holder, from the holder face up.
     Holder,
+    /// The machine's spindle, from its face up ([`Cutter::spindle_over`]): no part of the tool.
+    Spindle,
+}
+
+/// A piece of the machine's spindle and head as rings round its axis: `radius` from `from` to `to`
+/// above the spindle's face, mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpindleRing {
+    pub from: f64,
+    pub to: f64,
+    pub radius: f64,
 }
 
 /// One piece of the tool's profile, `h` measured along the axis from the tip.
@@ -92,6 +104,26 @@ impl Piece {
                 }
             }
         }
+    }
+
+    /// The highest height at which the piece is as wide as it gets.
+    fn widest_at(&self) -> f64 {
+        let (h0, h1) = self.h_range();
+        match *self {
+            Piece::Sphere { hc, .. } if h0 <= hc && hc <= h1 => hc,
+            _ if self.radius_at(h1) >= self.radius_at(h0) => h1,
+            _ => h0,
+        }
+    }
+
+    /// The height from which the piece is taken to be `radius` wide: its bottom where it starts so,
+    /// else where it is widest. `None` when it never gets there.
+    fn as_wide_from(&self, radius: f64) -> Option<f64> {
+        let (h0, _) = self.h_range();
+        if self.radius_at(h0) >= radius - 1e-9 {
+            return Some(h0);
+        }
+        (self.max_radius() >= radius - 1e-9).then(|| self.widest_at())
     }
 
     /// The largest radius of the piece from height `a` up to `b`, each clamped into it.
@@ -226,23 +258,110 @@ pub struct Cutter {
 }
 
 impl Cutter {
-    /// A cylinder `length` long from its foot, as wide as the tool's widest piece: the column its
-    /// top sweeps when it climbs straight up. It counts as the tool's topmost part: the holder,
-    /// or the shank (or flutes) of a tool that has none.
-    pub(crate) fn column_above(&self, length: f64) -> Cutter {
-        let radius = self.max_radius(|_| true);
-        Cutter {
-            tool: self.tool.clone(),
-            pieces: vec![(self.top_part(), Piece::Frustum { h0: 0.0, h1: length, r0: radius, r1: radius })],
-            bottom: BottomOnce::default(),
-            flute_length: 0.0,
+    /// What climbing `rise` straight up takes this tool through beyond the room it stood in: over
+    /// each shoulder (a piece wider than what is right above it, and the tool's top), a cylinder as
+    /// wide as the shoulder, with the height on the tool it stands on. It ends at the next piece up
+    /// that is as wide, which stood in the room from there on. Topmost first.
+    ///
+    /// One cylinder on the tool's top as wide as the whole tool, counted as the topmost part, said
+    /// a holder thinner than its flutes went through the wall those had just cut in a deep
+    /// pocket, and saw nothing of a T-slot cutter pulled up into the lip over it.
+    pub(crate) fn columns_above(&self, rise: f64) -> Vec<(ToolPart, f64, Cutter)> {
+        let mut from_top: Vec<(ToolPart, Piece)> = self.pieces.clone();
+        from_top.sort_by(|a, b| b.1.h_range().1.total_cmp(&a.1.h_range().1));
+        let mut columns = Vec::new();
+        for (k, &(part, piece)) in from_top.iter().enumerate() {
+            let (radius, stands) = (piece.max_radius(), piece.widest_at());
+            let next = from_top.iter().take(k).filter_map(|(_, above)| above.as_wide_from(radius)).fold(f64::INFINITY, f64::min);
+            let length = rise.min(next - stands);
+            if radius <= 0.0 || length <= 1e-9 {
+                continue;
+            }
+            let pieces = vec![(part, Piece::Frustum { h0: 0.0, h1: length, r0: radius, r1: radius })];
+            let column = Cutter { tool: self.tool.clone(), pieces, bottom: BottomOnce::default(), flute_length: 0.0 };
+            columns.push((part, stands, column));
         }
+        columns
     }
 
-    /// The part at the tool's top: its holder, or what it has without one.
-    pub(crate) fn top_part(&self) -> ToolPart {
-        self.pieces.last().map_or(ToolPart::Holder, |&(part, _)| part)
+    /// A column of [`Cutter::columns_above`] `by` less all round and as long as it was; `None` when
+    /// nothing is left of it.
+    pub(crate) fn narrowed(&self, by: f64) -> Option<Cutter> {
+        let less = |&(part, piece): &(ToolPart, Piece)| match piece {
+            Piece::Frustum { h0, h1, r0, r1 } if r0 > by && r1 > by => Some((part, Piece::Frustum { h0, h1, r0: r0 - by, r1: r1 - by })),
+            _ => None,
+        };
+        let pieces = self.pieces.iter().map(less).collect::<Option<Vec<_>>>()?;
+        Some(Cutter { tool: self.tool.clone(), pieces, bottom: BottomOnce::default(), flute_length: self.flute_length })
     }
+
+    /// Whether its `part` is made of cylinders and cones only, so that [`Cutter::reach_in`] says all
+    /// of how far in material comes.
+    pub(crate) fn straight_sided(&self, part: ToolPart) -> bool {
+        self.pieces.iter().all(|(p, piece)| *p != part || matches!(piece, Piece::Frustum { .. }))
+    }
+
+    /// How far in from the side of its pieces `part` accepts the material `col` (heights) of a line
+    /// comes that stands `away` from the axis of the tool upright at the height `tip`: the most the
+    /// pieces can be made less all round and still meet some of it; 0 where it meets none. Round
+    /// pieces are passed over ([`Cutter::straight_sided`]).
+    pub(crate) fn reach_in(&self, away: f64, tip: f64, col: &[(f64, f64)], part: impl Fn(ToolPart) -> bool) -> f64 {
+        let mut most = 0.0_f64;
+        for (_, piece) in self.pieces.iter().filter(|(p, _)| part(*p)) {
+            let Piece::Frustum { h0, h1, r0, r1 } = *piece else { continue };
+            if r0.max(r1) - away <= most {
+                continue;
+            }
+            for &(from, to) in col {
+                let (a, b) = ((from - tip).max(h0), (to - tip).min(h1));
+                // As the overlap counts it: a touch is none.
+                if b - a > 1e-9 {
+                    most = most.max(piece.radius_at(a).max(piece.radius_at(b)) - away);
+                }
+            }
+        }
+        most
+    }
+
+    /// Its `part` alone, `by` less all round and as long as it was; `None` when nothing is left of
+    /// it, and for a round piece, which has no side to be less at.
+    pub(crate) fn part_narrowed(&self, part: ToolPart, by: f64) -> Option<Cutter> {
+        let mut pieces = Vec::new();
+        for (_, piece) in self.pieces.iter().filter(|(p, _)| *p == part) {
+            let Piece::Frustum { h0, h1, r0, r1 } = *piece else { return None };
+            if r0.max(r1) > by {
+                pieces.push((part, Piece::Frustum { h0, h1, r0: (r0 - by).max(0.0), r1: (r1 - by).max(0.0) }));
+            }
+        }
+        (!pieces.is_empty()).then(|| Cutter { tool: self.tool.clone(), pieces, bottom: BottomOnce::default(), flute_length: self.flute_length })
+    }
+
+    /// The machine's spindle `rings` alone, where they stand over `tool`: their face on the top of
+    /// its holder.
+    ///
+    /// # Errors
+    /// What [`Cutter::from_tool`] refuses, and a ring whose sizes are not lengths.
+    pub fn spindle_over(tool: &Tool, rings: &[SpindleRing]) -> Result<Cutter, SimError> {
+        let face = Cutter::from_tool(tool)?.length();
+        let mut pieces = Vec::with_capacity(rings.len());
+        for r in rings {
+            if !(r.from.is_finite() && r.to.is_finite() && r.from >= 0.0 && r.to > r.from && r.radius.is_finite() && r.radius > 0.0) {
+                return Err(SimError::Tool { tool: tool.id.clone(), why: "the machine's spindle has a size that is not a length".into() });
+            }
+            pieces.push((ToolPart::Spindle, Piece::Frustum { h0: face + r.from, h1: face + r.to, r0: r.radius, r1: r.radius }));
+        }
+        Ok(Cutter { tool: tool.id.clone(), pieces, flute_length: 0.0, bottom: BottomOnce::default() })
+    }
+
+    /// `piece` alone, of `tool`, as its `part`.
+    pub(crate) fn of_piece(tool: &Tool, part: ToolPart, piece: Piece) -> Cutter {
+        Cutter { tool: tool.id.clone(), pieces: vec![(part, piece)], flute_length: piece.h_range().1, bottom: BottomOnce::default() }
+    }
+}
+
+/// The radius of the tool's reduced neck, when it gives one narrower than its shank (`shank_r`).
+fn reduced_neck(tool: &Tool, shank_r: f64) -> Option<f64> {
+    tool.neck_diameter.map(|d| d / 2.0).filter(|n| n.is_finite() && *n > 0.0 && *n < shank_r)
 }
 
 /// Included tip angles used when a tool of a pointed kind carries none (general practice).
@@ -343,7 +462,7 @@ impl Cutter {
         let flute_top = flutes.last().map_or(flute, |p| p.h_range().1);
 
         let mut pieces: Vec<(ToolPart, Piece)> = flutes.into_iter().map(|p| (ToolPart::Flutes, p)).collect();
-        let cut_top = Cutter::body(tool, &mut pieces, flute_top, stick, shank_r, None)?;
+        let cut_top = Cutter::body(tool, &mut pieces, flute_top, stick, shank_r, reduced_neck(tool, shank_r))?;
         Cutter::with_holder(tool, pieces, stick.max(flute_top), cut_top)
     }
 
@@ -361,7 +480,7 @@ impl Cutter {
             None => return Err(bad("a dovetail mill without its side angle can't be drawn".into())),
         };
         let (tan, cos) = (a.det_tan(), a.det_cos());
-        let neck = tool.neck_diameter.map(|d| d / 2.0).filter(|n| n.is_finite() && *n > 0.0 && *n < shank_r);
+        let neck = reduced_neck(tool, shank_r);
         let flute = Cutter::dovetail_cone(tool, r, flute, tan, neck);
         let top_r = r - flute * tan;
         if top_r <= 0.0 {
@@ -620,7 +739,7 @@ impl Cutter {
         // Only the cone is eroded: a neck or flare that cuts above it is left out, so less is
         // taken than the exact offset would take (the Conservative stock stays a superset).
         let shank_r = if tool.shaft_diameter.is_finite() && tool.shaft_diameter > 0.0 { tool.shaft_diameter / 2.0 } else { tool.diameter / 2.0 };
-        let neck = tool.neck_diameter.map(|d| d / 2.0).filter(|n| n.is_finite() && *n > 0.0 && *n < shank_r);
+        let neck = reduced_neck(tool, shank_r);
         let cone = Cutter::dovetail_cone(tool, tool.diameter / 2.0, full.flute_length, tan, neck);
         let length = (cone - 2.0 * delta).min(r / tan * (1.0 - 1e-6));
         if length <= 0.0 {

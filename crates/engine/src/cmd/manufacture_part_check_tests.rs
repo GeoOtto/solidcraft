@@ -1395,6 +1395,7 @@ fn places_in_doubt_are_one_line_with_the_most_it_could_be() {
         in_cut_skin: false,
         in_earlier_cut_skin: false,
         went_in: false,
+        aside: None,
     };
     let line = |places| super::unsure_words(&solidcraft_cam_sim::Unsure { places, deepest }, solidcraft_cam_sheet::DisplayUnits::Inches.into());
     assert_eq!(line(3), "it couldn't be checked closer than 0.0025 in on 3 moves, the most on move 12");

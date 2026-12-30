@@ -325,7 +325,16 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
         .filter(|i| {
             matches!(
                 i.get("kind").and_then(Value::as_str),
-                Some("gouge" | "part_collision" | "fixture" | "drills_into_fixture" | "rapid_into_stock" | "holder_hits_stock")
+                Some(
+                    "gouge"
+                        | "part_collision"
+                        | "fixture"
+                        | "drills_into_fixture"
+                        | "rapid_into_stock"
+                        | "holder_hits_stock"
+                        | "spindle_hits_stock"
+                        | "plunges_into_stock"
+                )
             )
         })
         .map(|i| {
@@ -594,7 +603,10 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
     // it stands for: its own and `also_at`'s.
     list.iter()
         .flat_map(|i| {
-            let red = matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture" | "drills_into_fixture"));
+            let red = matches!(
+                i.get("kind").and_then(Value::as_str),
+                Some("gouge" | "part_collision" | "fixture" | "drills_into_fixture" | "plunges_into_stock")
+            );
             let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
             i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok()).map(move |move_index| PlayMark {
                 operation: text(i, "operation"),

@@ -98,7 +98,7 @@ fn umc(id: &str, name: &str, travel_in: Vec3, b_deg: [f64; 2], mrzp_in: Vec3, pl
         tcpc: true,
         dynamic_work_offset: true,
         // Nominal bodies for the machine check (see `bodies`): the head, the platter and cradle.
-        models: crate::bodies::haas_head().into_iter().chain(crate::bodies::umc_table(pivot, platter_mm, travel_in[2])).collect(),
+        models: crate::bodies::haas_head(id).into_iter().chain(crate::bodies::umc_table(pivot, platter_mm, travel_in[2])).collect(),
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         pivot_measured: false,

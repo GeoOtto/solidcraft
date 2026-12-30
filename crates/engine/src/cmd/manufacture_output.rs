@@ -159,9 +159,45 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units
     issue_on(operation, name, e, rapid, units)
 }
 
+/// The kind of a hit of the machine's spindle on the stock.
+pub(crate) const SPINDLE_HITS: &str = "spindle_hits_stock";
+
 /// The kind of a hit a toolpath's own making found: the tool feeds into a fixture under the hole
 /// ([`FindingKind::DrillsIntoFixture`]).
 pub(crate) const DRILLS_INTO: &str = "drills_into_fixture";
+
+/// The kind of a tool with no cutting edge at its middle feeding straight down into stock
+/// ([`cam_sim::Plunge`]).
+pub(crate) const PLUNGES: &str = "plunges_into_stock";
+
+/// The red line of a toolpath that feeds straight down into stock with a tool that isn't center
+/// cutting: `deepest` of `count` moves that do, the first of them `first` (its index). One line for
+/// each toolpath, the same in Simulate, Post and on the setup sheet.
+pub(crate) fn plunge_line(name: &str, deepest: f64, first: usize, count: usize, units: impl Into<SheetUnits>) -> String {
+    let deep = length_words(deepest, units);
+    let on = if count > 1 { format!("{count} moves from move {} on", first + 1) } else { format!("move {}", first + 1) };
+    format!("{name}, {on}: feeds straight down into stock with a tool that isn't center cutting, {deep} deep")
+}
+
+/// [`plunge_line`] for what the stock check saw of one toolpath, marked at each of the moves.
+/// `None` where it saw none.
+pub(crate) fn plunge_issue(operation: &str, name: &str, plunges: &[cam_sim::Plunge], units: impl Into<SheetUnits>) -> Option<SimulationIssue> {
+    let first = plunges.first()?;
+    let worst = plunges.iter().fold(first, |a, b| if b.depth > a.depth { b } else { a });
+    Some(SimulationIssue {
+        operation: operation.into(),
+        kind: PLUNGES.into(),
+        message: plunge_line(name, worst.depth, first.move_index, plunges.len(), units),
+        at: worst.at.iter().all(|v| v.is_finite()).then_some(worst.at),
+        depth: worst.depth.is_finite().then_some(worst.depth),
+        at_least: false,
+        design_at: None,
+        move_index: Some(first.move_index),
+        also_at: plunges.iter().skip(1).map(|p| p.move_index).collect(),
+        may_touch: false,
+        rapid: false,
+    })
+}
 
 /// What a red line of a hit on a rapid starts with, so it stands out from every other.
 pub(crate) const RAPID: &str = "RAPID ";
@@ -189,8 +225,11 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         ToolPart::Flutes => "the flutes",
         ToolPart::Shank => "the shank",
         ToolPart::Holder => "the holder",
+        ToolPart::Spindle => "the machine's spindle",
     };
     let (kind, what) = match e.kind {
+        K::RapidIntoStock { part: p @ ToolPart::Spindle } => (SPINDLE_HITS, part(p).to_string()),
+        K::StockCollision { part: p @ ToolPart::Spindle } => (SPINDLE_HITS, format!("{} hits the stock", part(p))),
         K::RapidIntoStock { part: p } => ("rapid_into_stock", part(p).to_string()),
         K::StockCollision { part: p } => ("holder_hits_stock", format!("{} rubs material on a feed move", part(p))),
         K::Gouge => ("gouge", CUTS_IN.to_string()),
@@ -207,19 +246,30 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
     };
     // Measured to the nearest face of the part, which in a thin floor or beside a wall is not the
     // one the tool came in by.
-    let on_part = matches!(e.kind, K::Gouge | K::PartCollision { .. } | K::FixtureCollision { .. });
-    let at_least = on_part && !e.went_in;
+    let at_least =
+        !e.went_in && matches!(e.kind, K::Gouge | K::PartCollision { .. } | K::FixtureCollision { .. }) || e.aside.is_some_and(|a| a.at_least);
+    // Past stock standing beside it: how far in from its side is how deep the tool is. How tall the
+    // stock stands is said as that: "the flutes, 0.3 in deep" was a ball a few thousandths wider
+    // than its neck going up past stock .3 tall.
+    let depth = e.aside.map_or(e.depth, |a| a.by);
+    let tall = || format!("the side of stock {} tall", length_words(e.depth, units));
+    let what = match (e.aside, e.kind) {
+        (Some(_), K::StockCollision { part: p }) => format!("{} rubs {} on a feed move", part(p), tall()),
+        (Some(_), _) => format!("{what} through {}", tall()),
+        (None, _) => what,
+    };
     // How far: into material, or past a travel limit (a rotary's in degrees, from radians).
     let amount = match e.kind {
         K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
         K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
-        _ if on_part && e.depth < ONLY_TOUCHES && at_least => "touching, maybe deeper".to_string(),
-        _ if on_part && e.depth < ONLY_TOUCHES => "only touching".to_string(),
-        _ if at_least => format!("at least {} deep", length_words(e.depth, units)),
-        _ => format!("{} deep", length_words(e.depth, units)),
+        K::Unreachable => format!("{} deep", length_words(e.depth, units)),
+        _ if depth < ONLY_TOUCHES && at_least => "touching, maybe deeper".to_string(),
+        _ if depth < ONLY_TOUCHES => "only touching".to_string(),
+        _ if at_least => format!("at least {} deep", length_words(depth, units)),
+        _ => format!("{} deep", length_words(depth, units)),
     };
     let into = match kind {
-        "rapid_into_stock" => "through stock",
+        "rapid_into_stock" | SPINDLE_HITS => "through stock",
         "fixture" => "into a fixture",
         _ => "into the part",
     };
@@ -233,7 +283,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         kind: kind.into(),
         message,
         at: e.at.iter().all(|v| v.is_finite()).then_some(e.at),
-        depth: e.depth.is_finite().then_some(e.depth),
+        depth: depth.is_finite().then_some(depth),
         at_least,
         design_at: None,
         move_index: Some(e.move_index),
@@ -357,6 +407,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 in_cut_skin: false,
                 in_earlier_cut_skin: false,
                 went_in: h.went_in,
+                aside: None,
             };
             // In a setup cut in several vises, the run it happens in ("Face 1 in vise-2 (G55)"),
             // and another run's stock said as such, never as the part.
@@ -1165,7 +1216,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &said, &[]);
     hits.extend(made);
     let listed: std::collections::BTreeSet<&str> =
-        ["gouge", "part_collision", "fixture", DRILLS_INTO, "rapid_into_stock", "holder_hits_stock"].into();
+        ["gouge", "part_collision", "fixture", DRILLS_INTO, "rapid_into_stock", "holder_hits_stock", SPINDLE_HITS, PLUNGES].into();
     let (hit, other): (Vec<_>, Vec<_>) = hits.into_iter().chain(std::mem::take(&mut out.issues)).partition(|i| listed.contains(i.kind.as_str()));
     out.issues = worst_first(hit);
     out.issues.extend(other);

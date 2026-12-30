@@ -49,10 +49,11 @@ pub struct SimulatedOperation {
 pub struct SimulationIssue {
     /// The operation it happens in.
     pub operation: String,
-    /// `rapid_into_stock`, `holder_hits_stock`, `gouge` (the tool cuts into the part),
+    /// `rapid_into_stock`, `holder_hits_stock`, `spindle_hits_stock`, `gouge` (the tool cuts into the part),
     /// `part_collision` (the shank or holder in the part, or the tool in it on a rapid),
     /// `fixture` (any part of the tool touches a fixture), `drills_into_fixture` (a hole's own
-    /// toolpath feeds into the fixture under it), `travel`, `unreachable` or
+    /// toolpath feeds into the fixture under it), `plunges_into_stock` (straight down into stock
+    /// with a tool that isn't center cutting), `travel`, `unreachable` or
     /// `not_generated`. The first three of the part's (`gouge`, `part_collision`, `fixture`) are
     /// the ones Post holds for.
     pub kind: String,
@@ -224,9 +225,10 @@ pub struct PostResult {
     /// Where a tool cuts into the part or touches a fixture (`gouge`, `part_collision`, `fixture`),
     /// deepest first. Said in `alerts`; the program is written all the same.
     pub part_hits: Vec<SimulationIssue>,
-    /// Where a rapid takes the tool through material, or the shank or holder rubs material on a
-    /// feed move (`rapid_into_stock`, `holder_hits_stock`), on the job's conservative in-process
-    /// stock; one within the check's margin says "may touch". Said in `alerts`.
+    /// Where a rapid takes the tool through material, the shank or holder rubs material on a feed
+    /// move, the spindle reaches it, or a tool that isn't center cutting goes straight down into it
+    /// (`rapid_into_stock`, `holder_hits_stock`, `spindle_hits_stock`, `plunges_into_stock`), on
+    /// the job's conservative in-process stock; one within the check's margin says "may touch". Said in `alerts`.
     pub stock_hits: Vec<SimulationIssue>,
     /// What the part check could not check, and why (an error, an operation left unchecked, the
     /// check stopped). Said in `alerts`.
