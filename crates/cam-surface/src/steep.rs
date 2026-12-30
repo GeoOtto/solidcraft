@@ -1168,6 +1168,20 @@ fn normals(lp: &[[f64; 2]]) -> Vec<[f64; 2]> {
         .collect()
 }
 
+/// Whether a pass that stops at `a` and goes on at `b` leaves a stretch longer than `between` that
+/// none of the other passes (`theirs`) go over.
+fn leaves_a_gap(a: [f64; 3], b: [f64; 3], between: f64, theirs: &dyn Fn([f64; 2]) -> bool) -> bool {
+    let len = (b[0] - a[0]).det_hypot(b[1] - a[1]);
+    let n = (8.0 * len / between).ceil().clamp(1.0, 4096.0);
+    let (mut run, mut most) = (0usize, 0usize);
+    for i in 0..n as usize {
+        let t = (i as f64 + 0.5) / n;
+        run = if theirs([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]) { 0 } else { run + 1 };
+        most = most.max(run);
+    }
+    most as f64 * len > between * n
+}
+
 /// Says how far apart in height the contours are, where there are any.
 #[allow(clippy::too_many_arguments)]
 fn steep_passes(
@@ -1470,6 +1484,11 @@ fn steep_passes(
     // the cores each (not one per level, which started the cores' threads afresh at every
     // height); then each level's pieces turned for the cut direction.
     let mut proved_levels: Vec<(Vec<Finding>, Vec<Vec<[f64; 3]>>)> = Vec::new();
+    // The tool cuts at both sides of a gap: no wider than the passes stand apart, it leaves no more in
+    // it than they do between them. Such a one comes where a level just meets a floor by a wall. What
+    // the shallow passes go over is theirs to cut, and to name.
+    let between = s.stepover.min(dz);
+    let theirs = part.touched_slopes().is_none_or(|[flattest, _]| flattest < s.slope);
     for (z, unsettled, pieces) in levels {
         stop.check()?;
         let mut found: Vec<Finding> = unsettled.into_iter().collect();
@@ -1477,12 +1496,26 @@ fn steep_passes(
         for piece in pieces {
             let Some(first) = piece.first() else { continue };
             let mut cur: Vec<[f64; 3]> = vec![[first.p[0], first.p[1], z]];
+            // Where the pass stopped, until it goes on.
+            let mut gap: Option<[f64; 3]> = None;
+            let mut lost = |gap: &mut Option<[f64; 3]>, to: Option<[f64; 3]>| {
+                if let (Some(from), Some(to)) = (gap.take(), to)
+                    && leaves_a_gap(from, to, between, &|p| theirs && sp.shallow_at(p))
+                {
+                    found.push(Finding { at: from, kind: FindingKind::Unreached });
+                }
+            };
             for step in stretches.by_ref().take(piece.len().saturating_sub(1)).flatten() {
                 match step {
-                    Ok(pb) => cur.push(pb),
+                    Ok(pb) => {
+                        lost(&mut gap, cur.last().copied());
+                        cur.push(pb);
+                    }
                     Err((pa, pb, name)) => {
                         if name {
-                            found.push(Finding { at: pa, kind: FindingKind::Unreached });
+                            gap.get_or_insert(pa);
+                        } else {
+                            lost(&mut gap, Some(pa));
                         }
                         if cur.len() >= 2 {
                             proved.push(std::mem::take(&mut cur));
@@ -1491,6 +1524,7 @@ fn steep_passes(
                     }
                 }
             }
+            lost(&mut gap, cur.last().copied());
             if cur.len() >= 2 {
                 proved.push(cur);
             }
@@ -3148,6 +3182,19 @@ mod tests {
     }
 
     /// Just past a sharp edge the ground is cut from the face beside it; out on the open face it is not.
+    #[test]
+    fn a_stretch_the_passes_skip_is_told_from_a_gap_they_leave_nothing_in() {
+        let (a, none) = ([0.0, 0.0, -3.0], |_: [f64; 2]| false);
+        assert!(!leaves_a_gap(a, [0.7, 0.0, -3.0], 0.75, &none), "no wider than the passes stand apart");
+        assert!(leaves_a_gap(a, [0.8, 0.0, -3.0], 0.75, &none), "wider, on a wall");
+        assert!(leaves_a_gap(a, [30.0, 40.0, -3.0], 0.75, &none), "a whole wall");
+        assert!(!leaves_a_gap(a, [30.0, 40.0, -3.0], 0.75, &|_| true), "all of it under the shallow passes");
+        // The shallow passes only reach into it: what is over between them still counts.
+        assert!(leaves_a_gap(a, [10.0, 0.0, -3.0], 0.75, &|p| p[0] < 9.0), "1 over at the end");
+        assert!(leaves_a_gap(a, [10.0, 0.0, -3.0], 0.75, &|p| (p[0] - 5.0).abs() < 4.0), "1 over at both ends");
+        assert!(!leaves_a_gap(a, [10.0, 0.0, -3.0], 0.75, &|p| p[0] < 9.5), "half over at the end");
+    }
+
     #[test]
     fn a_place_past_a_sharp_edge_is_cut_from_beside_and_one_on_a_face_is_not() {
         // A face that falls to the edge at X 0 and climbs along it, over a deep drop.
