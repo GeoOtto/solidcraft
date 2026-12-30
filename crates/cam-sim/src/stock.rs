@@ -16,6 +16,7 @@ use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::cutter::{Cutter, Sweep, ToolPart};
+use crate::head::BlockSweep;
 use crate::motion::Span;
 use crate::obstacle::Obstacle;
 
@@ -419,7 +420,7 @@ impl DexelStock {
     /// any column, mm, or `None` when they are clear.
     #[must_use]
     pub fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
-        overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None, None, None).map(|(depth, _)| depth)
+        overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None, None, None, None).map(|(depth, _)| depth)
     }
 }
 
@@ -579,9 +580,10 @@ fn met(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<(f64, f64)> {
 
 /// The overlap of the pieces `part` accepts with the material in `columns` (rows from `j0` on) at
 /// a pose: the longest overlap of any column, and whether `inner` (a smaller tool at the same
-/// pose) is clear of the material in every column the tool overlaps (`true` without one). Material
-/// `first` says was never there does not count for `inner`. `tops`, those columns' own, passes over the
-/// tiles that lie below the pieces.
+/// pose) is clear of the material in every column the tool overlaps (`true` without one). `tops`,
+/// those columns' own, passes over the tiles that lie below the pieces. Material `first` says was
+/// never there does not count for `inner`. `reach`, for a tool standing straight up, is raised to
+/// how far in from its side the material comes ([`Cutter::reach_in`]).
 #[allow(clippy::too_many_arguments)]
 fn overlap_in(
     g: &Layout,
@@ -594,6 +596,7 @@ fn overlap_in(
     inner: Option<&Cutter>,
     first: Option<First<'_>>,
     mut tops: Option<&mut Tops>,
+    mut reach: Option<&mut f64>,
 ) -> Option<(f64, bool)> {
     let low = cutter.lowest_z(tip, axis, part)?;
     if low >= g.top {
@@ -636,6 +639,13 @@ fn overlap_in(
             joined(&mut cut);
             let Some(o) = longest(&cut, col) else { continue };
             deepest = Some(deepest.map_or(o, |d| d.max(o)));
+            if let Some(reach) = reach.as_deref_mut() {
+                // Only a column nearer the axis than the furthest in so far can be further in.
+                let (away, left) = ((x - tip.x).det_powi(2) + (y - tip.y).det_powi(2), band.radius - *reach);
+                if away < left * left {
+                    *reach = reach.max(cutter.reach_in(away.sqrt(), tip.z, col, part));
+                }
+            }
             if inner_clear && let Some(c) = inner {
                 c.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut_inner);
                 if let Some(top) = first.and_then(|f| f.real_top(i, j)) {
@@ -784,7 +794,7 @@ impl StripCopy {
     /// Whether, and how deep, the pieces `part` accepts overlapped this material at a pose: as
     /// [`Strip::overlap`].
     pub(crate) fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
-        overlap_in(&self.g, self.j0, &self.columns, cutter, tip, axis, part, None, None, None).map(|(depth, _)| depth)
+        overlap_in(&self.g, self.j0, &self.columns, cutter, tip, axis, part, None, None, None, None).map(|(depth, _)| depth)
     }
 }
 
@@ -793,13 +803,15 @@ pub(crate) struct Beside {
     g: Layout,
     j0: usize,
     columns: Vec<Vec<(f64, f64)>>,
+    tops: Option<Tops>,
 }
 
 impl Beside {
     /// These rows as a strip, to follow the cuts.
     pub(crate) fn follow(&mut self, cut: impl FnOnce(&mut Strip<'_>)) {
-        let mut strip = Strip { g: self.g, j0: self.j0, columns: &mut self.columns, tops: None };
+        let mut strip = Strip { g: self.g, j0: self.j0, columns: &mut self.columns, tops: self.tops.take() };
         cut(&mut strip);
+        self.tops = strip.tops.take();
     }
 
     fn column(&self, i: usize, j: usize) -> Option<&Vec<(f64, f64)>> {
@@ -821,7 +833,7 @@ impl Strip<'_> {
             .into_iter()
             .filter_map(|(a, b)| {
                 let columns = from.columns.get(a * nx..b * nx).filter(|c| !c.is_empty())?.to_vec();
-                Some(Beside { g: self.g, j0: a, columns })
+                Some(Beside { g: self.g, j0: a, columns, tops: Some(Tops::new(b - a, nx)) })
             })
             .collect()
     }
@@ -1073,6 +1085,53 @@ impl Strip<'_> {
         true
     }
 
+    /// Whether the pieces `part` accepts, on the tip all along a straight span with the tool
+    /// standing along `axis`, meet none of the strip's material: their exact sweep ([`Sweep`],
+    /// at any tilt) against each column.
+    /// It holds every pose between the ends, so where this is `true` [`Strip::overlap`] finds
+    /// nothing at any of them; `false` where they do, or only just touch.
+    pub(crate) fn clear_swept(&mut self, cutter: &Cutter, a: Vec3, b: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> bool {
+        let upright = axis.x == 0.0 && axis.y == 0.0;
+        let (Some(low_a), Some(low_b)) = (cutter.lowest_z(a, axis, part), cutter.lowest_z(b, axis, part)) else { return true };
+        let (Some((lo_a, hi_a)), Some((lo_b, hi_b))) = (cutter.bounds(a, axis, part), cutter.bounds(b, axis, part)) else { return true };
+        let low = low_a.min(low_b) - 1e-6;
+        if low >= self.g.top {
+            return true;
+        }
+        let radius = cutter.max_radius(part) + 1e-5;
+        let hair = Vec3::new(1e-5, 1e-5, 1e-5);
+        let Some((i0, i1, j0, j1)) = self.g.range(lo_a.min(lo_b) - hair, hi_a.max(hi_b) + hair, self.rows()) else { return true };
+        let sweep = Sweep::new(cutter, a, b, axis, part);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let l2 = dx * dx + dy * dy;
+        let mut cut = Vec::new();
+        let mut live = Vec::new();
+        let mut read = None;
+        for j in j0..=j1 {
+            let tile_row = (j - self.j0) / TILE;
+            if read != Some(tile_row) {
+                read = Some(tile_row);
+                Tops::live(&mut self.tops.as_mut(), self.columns, tile_row, (i0, i1), low, true, &mut live);
+            }
+            for i in live.iter().flat_map(|&(a, b)| a..=b) {
+                let Some(column) = self.column(i, j).filter(|c| c.last().is_some_and(|top| top.1 > low)) else { continue };
+                let (x, y) = self.g.center(i, j);
+                let (ex, ey) = (x - a.x, y - a.y);
+                let t = if l2 > 1e-24 { ((ex * dx + ey * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                // A tool standing straight up or down meets nothing beyond its radius.
+                if upright && (ex - t * dx).det_powi(2) + (ey - t * dy).det_powi(2) > radius * radius {
+                    continue;
+                }
+                sweep.column(x, y, &mut cut);
+                // Ten times finer than an overlap counts from: rounding never hides one.
+                if cut.iter().any(|&(c0, c1)| column.iter().any(|&(m0, m1)| c1.min(m1) - c0.max(m0) > 1e-10)) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Whether every column of the strip where the pieces `part` accepts meet material at a pose
     /// lies within `band` (and the cell's own width) of a column that a cut has lowered since
     /// `origin`, the setup's first stock: a column of this strip as it is now, one in `beside`
@@ -1148,6 +1207,54 @@ impl Strip<'_> {
         true
     }
 
+    /// Runs `f` on each column of the strip a piece of the machine's head passes over where the
+    /// piece may come more than `deeper` into material (`f` answers how deep it is by then), with
+    /// the heights the piece sweeps there, as the stock stands, and where on the move it is lowest.
+    fn under(&mut self, s: &BlockSweep<'_>, mut deeper: f64, mut f: impl FnMut(&mut Self, (usize, usize), (f64, f64), f64) -> f64) {
+        let (lo, hi) = s.bounds();
+        let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return };
+        let lowest = s.lowest();
+        let mut live = Vec::new();
+        let mut read = None;
+        for j in j0..=j1 {
+            let tile_row = (j - self.j0) / TILE;
+            if read != Some(tile_row) {
+                read = Some(tile_row);
+                // From below, a tile's top is no help.
+                let mut tops = self.tops.as_mut().filter(|_| s.up > 0.0);
+                Tops::live(&mut tops, self.columns, tile_row, (i0, i1), lowest + deeper, true, &mut live);
+            }
+            for i in live.iter().flat_map(|&(a, b)| a..=b) {
+                let Some(column) = self.column(i, j) else { continue };
+                let end = if s.up > 0.0 { column.last().map(|m| m.1) } else { column.first().map(|m| -m.0) };
+                if end.is_none_or(|end| end <= lowest + deeper) {
+                    continue;
+                }
+                let (x, y) = self.g.center(i, j);
+                let Some((low, high, t)) = s.column(x, y) else { continue };
+                let swept = if s.up > 0.0 { (low, high) } else { (-high, -low) };
+                deeper = f(self, (i, j), swept, t);
+            }
+        }
+    }
+
+    /// How deep a piece of the machine's head comes into the strip's material along a move (the
+    /// longest overlap of any of its columns, mm), and where on the move, from 0 to 1. `None` where
+    /// it is no deeper than `deeper`.
+    pub(crate) fn met_by(&mut self, s: &BlockSweep<'_>, deeper: f64) -> Option<(f64, f64)> {
+        let mut best = (deeper.max(1e-9), None);
+        self.under(s, best.0, |strip, (i, j), (z0, z1), t| {
+            for &(m0, m1) in strip.column(i, j).map_or(&[][..], |c| c) {
+                let depth = z1.min(m1) - z0.max(m0);
+                if depth > best.0 {
+                    best = (depth, Some(t));
+                }
+            }
+            best.0
+        });
+        best.1.map(|t| (best.0, t))
+    }
+
     /// How deep the pieces `part` accepts overlap the strip's material at a pose (the longest
     /// overlap of any of its columns, mm; `None` when they are clear), and whether `inner`, a
     /// smaller tool at the same pose, is clear of the material in every column the tool overlaps
@@ -1161,7 +1268,22 @@ impl Strip<'_> {
         inner: Option<&Cutter>,
         first: Option<First<'_>>,
     ) -> Option<(f64, bool)> {
-        overlap_in(&self.g, self.j0, self.columns, cutter, tip, axis, part, inner, first, self.tops.as_mut())
+        overlap_in(&self.g, self.j0, self.columns, cutter, tip, axis, part, inner, first, self.tops.as_mut(), None)
+    }
+
+    /// [`Strip::overlap`], and how far in from its side ([`Cutter::reach_in`]) the material comes into
+    /// `part` of the upright `cutter` at `tip`: found on the columns looked at anyway.
+    pub(crate) fn overlap_and_reach(
+        &mut self,
+        cutter: &Cutter,
+        tip: Vec3,
+        part: ToolPart,
+        inner: Option<&Cutter>,
+        first: Option<First<'_>>,
+    ) -> Option<(f64, bool, f64)> {
+        let mut reach = 0.0;
+        let met = overlap_in(&self.g, self.j0, self.columns, cutter, tip, Vec3::Z, |q| q == part, inner, first, self.tops.as_mut(), Some(&mut reach));
+        met.map(|(depth, clear)| (depth, clear, reach))
     }
 }
 
@@ -1670,7 +1792,7 @@ mod tile_tests {
             made(ToolKind::BallEndMill, 6.35, 3.175, 6.0, 12.0, 6.35),
             made(ToolKind::FlatEndMill, 12.7, 0.0, 5.0, 11.0, 12.7),
         ];
-        let (mut met, mut clear) = (0, 0);
+        let (mut met, mut clear, mut sides) = (0, 0, 0);
         for cutter in &tools {
             let inner = cutter.shrunk(0.3, |k| k != ToolPart::Holder).unwrap();
             for axis in [Vec3::Z, Vec3::new(0.3, 0.2, 1.0).normalized().unwrap(), Vec3::new(1e-8, 0.0, 1.0), -Vec3::Z] {
@@ -1693,13 +1815,28 @@ mod tile_tests {
                     at = to;
                     for tip in [to, Vec3::new(next(0.0, 70.0), next(0.0, 45.0), z(next(4.0, 21.0)))] {
                         for part in [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holder] {
-                            let every = overlap_in(&g, 7, strip.columns, cutter, tip, axis, |q| q == part, Some(&inner), None, None);
+                            let every = overlap_in(&g, 7, strip.columns, cutter, tip, axis, |q| q == part, Some(&inner), None, None, None);
                             let quick = strip.overlap(cutter, tip, axis, |q| q == part, Some(&inner), None);
                             assert_eq!(
                                 quick.map(|(d, c)| (d.to_bits(), c)),
                                 every.map(|(d, c)| (d.to_bits(), c)),
                                 "{part:?} at {tip:?} along {axis:?}"
                             );
+                            // How far in its side is, read off the same look: a part less by a hair
+                            // under that still meets some of the stock, by a hair over it none.
+                            if part != ToolPart::Flutes && axis == Vec3::Z && cutter.straight_sided(part) {
+                                let look = strip.overlap_and_reach(cutter, tip, part, Some(&inner), None);
+                                assert_eq!(look.map(|(d, c, _)| (d.to_bits(), c)), every.map(|(d, c)| (d.to_bits(), c)), "{part:?} at {tip:?}");
+                                let mut meets = |by: f64| {
+                                    let less = cutter.part_narrowed(part, by);
+                                    less.is_some_and(|c| strip.overlap(&c, tip, axis, |_| true, None, None).is_some())
+                                };
+                                // Less by more than its narrow end is wide, a cone's slope is not its own.
+                                if let Some((_, _, by)) = look.filter(|l| l.2 < 9.0) {
+                                    assert!((by < 1e-6 || meets(by - 1e-6)) && !meets(by + 1e-6), "{by} in, {part:?} at {tip:?}");
+                                    sides += 1;
+                                }
+                            }
                             if every.is_some() { met += 1 } else { clear += 1 }
                         }
                     }
@@ -1711,7 +1848,7 @@ mod tile_tests {
                 }
             }
         }
-        assert!(met > 500 && clear > 500, "{met} touched, {clear} clear");
+        assert!(met > 500 && clear > 500 && sides > 100, "{met} touched, {clear} clear, {sides} with a side");
     }
 
     /// A stretch passed over whole ([`Strip::clear_along`]) holds no pose that touches: along
@@ -1765,5 +1902,59 @@ mod tile_tests {
             }
         }
         assert!(touched > 200 && told > 200 && 2 * told > clear, "{told} of {clear} clear told, {touched} touched");
+    }
+
+    /// A whole tilted move told clear ([`Strip::clear_swept`]) holds no pose that touches, at 90,
+    /// 180, 30 degrees both ways and any tilt; and where no pose touches it is mostly told so.
+    #[test]
+    fn a_tilted_move_told_clear_has_no_pose_that_touches() {
+        let mut seed = 977_u64;
+        let mut next = |a: f64, b: f64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            a + (b - a) * ((seed >> 11) as f64 / (1_u64 << 53) as f64)
+        };
+        let mut t = crate::tests::tool(solidcraft_cam_model::ToolKind::BullNoseEndMill, 12.7, 1.524, 9.0, 20.0, 10.0);
+        t.holder = Some(solidcraft_cam_model::Holder {
+            description: "h".into(),
+            product_id: None,
+            segments: vec![solidcraft_cam_model::HolderSegment { height: 20.0, lower_diameter: 16.0, upper_diameter: 22.0 }],
+        });
+        let cutter = Cutter::from_tool(&t).unwrap();
+        let mut stock = DexelStock::boxed([0.0; 3], [70.0, 45.0, 20.0], 0.5).unwrap();
+        let (g, columns) = (stock.layout(), &mut stock.columns);
+        let columns = &mut columns[7 * g.nx..61 * g.nx];
+        let tops = Some(Tops::new(columns.len() / g.nx, g.nx));
+        let mut strip = Strip { g, j0: 7, columns, tops };
+        let (s, c) = std::f64::consts::FRAC_PI_6.det_sin_cos();
+        let (mut told, mut clear, mut touched) = (0, 0, 0);
+        for k in 0..400 {
+            let axis = match k % 6 {
+                0 => Vec3::X,
+                1 => Vec3::new(0.0, 0.0, -1.0),
+                2 => Vec3::new(0.0, s, c),
+                3 => Vec3::new(0.0, -s, c),
+                4 => Vec3::Z,
+                _ => Vec3::new(next(-1.0, 1.0), next(-1.0, 1.0), next(-1.0, 1.0)).normalized().unwrap(),
+            };
+            let from = Vec3::new(next(-10.0, 80.0), next(-10.0, 55.0), next(-10.0, 30.0));
+            let to = from + Vec3::new(next(-25.0, 25.0), next(-25.0, 25.0), next(-9.0, 9.0));
+            let span = Span { move_index: k, from, to, axis_from: axis, axis_to: axis, rapid: false, feed: 1000.0 };
+            if k % 3 == 0 {
+                strip.cut_span(&cutter, &span);
+            }
+            for part in [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holder] {
+                let n = 60;
+                let touches = (0..=n).any(|i| {
+                    let pose = span.at(i as f64 / n as f64);
+                    strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, None, None).is_some()
+                });
+                let passed = strip.clear_swept(&cutter, from, to, axis, |q| q == part);
+                assert!(!(passed && touches), "{part:?} touches on move {k} along {axis:?}");
+                told += usize::from(passed);
+                clear += usize::from(!touches);
+                touched += usize::from(touches);
+            }
+        }
+        assert!(touched > 200 && told > 200 && 10 * told > 9 * clear, "{told} of {clear} clear told, {touched} touched");
     }
 }

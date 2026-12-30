@@ -118,6 +118,7 @@ pub fn check_travel(machine: &Machine, kinematics: &dyn MachineKinematics, poses
                     in_cut_skin: false,
                     in_earlier_cut_skin: false,
                     went_in: false,
+                    aside: None,
                 });
                 continue;
             }
@@ -144,6 +145,7 @@ pub fn check_travel(machine: &Machine, kinematics: &dyn MachineKinematics, poses
                     in_cut_skin: false,
                     in_earlier_cut_skin: false,
                     went_in: false,
+                    aside: None,
                 };
                 let slot = found.entry((pose.move_index, axis_def.address)).or_insert(event);
                 // The deepest pose of the move, where it first went that far.

@@ -21,10 +21,11 @@ use std::sync::Arc;
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{MoveKind, Setup, Stock, Toolpath};
+use solidcraft_doc::manufacture::model::{BodyShape, FindingKind, Machine, MoveKind, Primitive, Setup, Stock, Tool, Toolpath};
+use solidcraft_math::{Vec2, Vec2Geom};
 
-use cam_sim::Obstacle;
 use cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, conservative_erosion};
+use cam_sim::{Obstacle, SpindleBox, SpindleRing, SpindleShape};
 
 use solidcraft_cam_sheet::SheetUnits;
 
@@ -36,7 +37,7 @@ use crate::schema::manufacture_output::SimulationIssue;
 #[derive(Debug, Default)]
 pub(crate) struct StockCheck {
     /// Every event the simulation raised on the setup's operations, in program order, as an
-    /// issue. Those of kind `rapid_into_stock` and `holder_hits_stock` hold a post.
+    /// issue. Those [`holds`] names hold a post.
     pub(crate) issues: Vec<SimulationIssue>,
     /// What could not be checked, and why. A post holds for these too.
     pub(crate) unchecked: Vec<String>,
@@ -57,7 +58,7 @@ impl StockCheck {
 
 /// The stock issue kinds a post holds for.
 pub(crate) fn holds(kind: &str) -> bool {
-    matches!(kind, "rapid_into_stock" | "holder_hits_stock")
+    matches!(kind, "rapid_into_stock" | "holder_hits_stock" | super::manufacture_output::SPINDLE_HITS | super::manufacture_output::PLUNGES)
 }
 
 /// How deep a stock hit may be and still be only the conservative stock's own extra material:
@@ -79,7 +80,60 @@ const SURE_INSIDE: f64 = 0.025;
 /// the skin cleared it, or it is within the margin of the cells.
 fn in_doubt(e: &cam_sim::SimEvent, edge: f64) -> bool {
     matches!(e.kind, cam_sim::EventKind::RapidIntoStock { .. } | cam_sim::EventKind::StockCollision { .. })
+        && !of_spindle(e)
         && (e.within_erosion || (e.depth.is_finite() && e.depth <= edge))
+}
+
+/// Whether a stock event is of the machine's spindle.
+fn of_spindle(e: &cam_sim::SimEvent) -> bool {
+    use cam_sim::{EventKind as K, ToolPart::Spindle};
+    matches!(e.kind, K::RapidIntoStock { part: Spindle } | K::StockCollision { part: Spindle })
+}
+
+/// A machine's spindle nose and head over the spindle's face, and whether any of it is a stand-in
+/// nobody measured. `Err` says why its spindle can't be checked.
+pub(crate) fn spindle_of(machine: &Machine) -> Result<(SpindleShape, bool), String> {
+    let mut shape = SpindleShape::default();
+    let mut guess = false;
+    let unread = || format!("the {}'s spindle has a shape that is not read yet", machine.name);
+    for b in &solidcraft_cam_kinematics::spindle_bodies(machine) {
+        let BodyShape::Primitives { shapes } = &b.shape else { return Err(unread()) };
+        guess |= b.source.starts_with("Nominal");
+        for s in shapes {
+            let along = |axis: &[f64; 3]| axis[0].abs() + axis[1].abs() < 1e-9 && axis[2] > 0.0;
+            // A shape that comes down over the holder starts at the spindle's face here. A round one
+            // to one side reaches as far as it does from the spindle's own axis.
+            let ring = match s {
+                Primitive::Box { min, max } => {
+                    if max[2] > 0.0 {
+                        shape.boxes.push(SpindleBox { from: min[2].max(0.0), to: max[2], min: [min[0], min[1]], max: [max[0], max[1]] });
+                    }
+                    continue;
+                }
+                Primitive::Cylinder { base, axis, radius, height } if along(axis) => {
+                    SpindleRing { from: base[2], to: base[2] + height, radius: radius + Vec2::new(base[0], base[1]).len() }
+                }
+                Primitive::Frustum { base, axis, r0, r1, height } if along(axis) => {
+                    SpindleRing { from: base[2], to: base[2] + height, radius: r0.max(*r1) + Vec2::new(base[0], base[1]).len() }
+                }
+                _ => return Err(unread()),
+            };
+            if ring.to > 0.0 {
+                shape.rings.push(SpindleRing { from: ring.from.max(0.0), ..ring });
+            }
+        }
+    }
+    if shape.rings.is_empty() && shape.boxes.is_empty() { Err(format!("the {} has no spindle shape", machine.name)) } else { Ok((shape, guess)) }
+}
+
+/// The spindles the stock is checked against, by setup: one for each setup whose machine has a
+/// spindle [`spindle_of`] reads.
+fn spindles(m: &Manufacture, runs: &[SetupRun<'_>]) -> BTreeMap<String, SpindleShape> {
+    let of = |run: &SetupRun<'_>| {
+        let machine = m.machines.iter().find(|x| Some(x.id.as_str()) == run.setup.machine.as_deref())?;
+        Some((run.setup.id.clone(), spindle_of(machine).ok()?.0))
+    };
+    runs.iter().filter_map(of).collect()
 }
 
 /// The moves of a setup's operations with an event [`in_doubt`], to look at again on the stock's
@@ -294,7 +348,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         }
         runs.push(SetupRun { setup: su, operations: ops });
     }
-    let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
+    let options = ProcessOptions { model: StockModel::Conservative, spindles: spindles(m, &runs), ..ProcessOptions::default() };
     let stock = match cam_sim::process::run_ends(&runs, &bodies, &options, cancel) {
         Ok(stock) => stock,
         Err(e) => return StockCheck::unchecked(format!("the stock could not be simulated: {e}")),
@@ -316,6 +370,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     // left is not known, a wall one of them cut is said as uncut stock is, and only the lines "may
     // touch" are sure.
     let earlier = earlier_runs(chain, &runs, &stock);
+    let earlier_known = earlier.is_some();
     let sure = match (runs.last(), done) {
         (Some(run), Some(d)) if !doubtful.is_empty() => {
             let mut before = cam_sim::Earlier::new(earlier.unwrap_or_default());
@@ -348,7 +403,31 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         }
         _ => Vec::new(),
     };
-    for (op, _) in own {
+    // Only where the spindle comes down that far is there anything to say of it.
+    let mut turned: Vec<String> = Vec::new();
+    let low: Vec<String> = match (runs.last(), done) {
+        (Some(run), Some(d)) => {
+            let below = |t: &Toolpath, tool: &Tool| {
+                cam_sim::spindle_comes_below((&d.end.frame, d.first), &setup.wcs, t, tool, &cam_sim::SimOptions::default())
+            };
+            let mut low = Vec::new();
+            // (With no holder on the tool how low it comes isn't known, so that isn't said of it.)
+            let plain = no_spindle(m, setup).is_some();
+            for OperationRun { toolpath: t, tool } in run.operations.iter().filter(|o| !(plain && no_holder(o.tool))) {
+                let at = below(t, tool).unwrap_or_default();
+                if at.below {
+                    low.push(name_of(setup, &t.operation));
+                    if !at.square {
+                        turned.push(name_of(setup, &t.operation));
+                    }
+                }
+            }
+            low
+        }
+        _ => Vec::new(),
+    };
+    let guessed = spindle_said(m, setup, &low, &turned, &mut out);
+    for (op, toolpath) in own {
         let name = name_of(setup, op);
         let Some(record) = done.and_then(|d| d.operations.iter().find(|o| o.operation == *op)) else {
             if stock.complete && !own_not_run && ran.contains(&op.as_str()) {
@@ -374,10 +453,18 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         // lists a thousand such moves). Within the erosion but in stock no cut has touched, or
         // within the margin of the check's cells, "may touch" lines are folded into one line per
         // operation, each move still marked.
-        let mut thin: Vec<usize> = Vec::new();
+        let mut thin: Vec<(usize, bool)> = Vec::new();
         let mut may_touch: Vec<(SimulationIssue, bool)> = Vec::new();
         let sure = sure.iter().find(|(o, _)| o == op).map(|(_, events)| events.as_slice()).unwrap_or_default();
-        for e in &report.events {
+        // With no holder the spindle was taken to start at the tool's stick-out, lower than it can be:
+        // clear there it is clear, and else how low it comes isn't known.
+        let bare = runs.last().and_then(|r| r.operations.iter().find(|o| o.toolpath.operation == *op)).is_some_and(|o| no_holder(o.tool));
+        if bare && report.events.iter().any(of_spindle) {
+            out.unchecked.push(format!(
+                "{name}: its tool has no holder, so how low the machine's spindle comes is not known, and it is not checked against the stock"
+            ));
+        }
+        for e in report.events.iter().filter(|e| !(bare && of_spindle(e))) {
             // One the second look is certain of is a plain hit, at the depth that look found.
             if let Some(hit) = sure.iter().find(|h| h.move_index == e.move_index && h.kind == e.kind)
                 && doubtful.get(op).is_some_and(|m| m.contains(&e.move_index))
@@ -386,9 +473,11 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 out.issues.push(super::manufacture_output::issue_of(op, &name, hit, units));
                 continue;
             }
+            // One in doubt is said by how much of the stock's height it goes through, as its margin is.
+            let e = &cam_sim::SimEvent { aside: e.aside.filter(|_| !in_doubt(e, edge)), ..*e };
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
-            if holds(&issue.kind) && e.within_erosion && (e.in_cut_skin || (earlier.is_some() && e.in_earlier_cut_skin)) {
-                thin.push(e.move_index);
+            if holds(&issue.kind) && e.within_erosion && (e.in_cut_skin || (earlier_known && e.in_earlier_cut_skin)) {
+                thin.push((e.move_index, issue.rapid));
             } else if holds(&issue.kind) && e.within_erosion {
                 // The depth is how much of the kept skin the tool runs through (up a wall it cut,
                 // the wall's height), not how far into real material: Bill read "3.000 mm deep
@@ -406,10 +495,17 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 issue.may_touch = true;
                 may_touch.push((issue, false));
             } else {
+                if guessed && of_spindle(e) {
+                    issue.message += " (the spindle's size is a guess, not measured)";
+                }
                 out.issues.push(issue);
             }
         }
-        if let Some(note) = thin_layer_note(&name, &thin, edge, units) {
+        // One its own making already says comes straight down has that line.
+        if !toolpath.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. })) {
+            out.issues.extend(super::manufacture_output::plunge_issue(op, &name, &report.plunges, units));
+        }
+        if let Some(note) = thin_layer_note(&name, &thin, report.truncated, edge, units) {
             out.notes.push(note);
         }
         // Each kind in its own line: stock no cut has reached, then within the cells' margin
@@ -423,7 +519,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             kinds.extend([uncut, margin_only]);
         }
         for lines in kinds {
-            if let Some(folded) = fold_may_touch(&name, lines, edge, units) {
+            if let Some(folded) = fold_may_touch(&name, lines, report.truncated, edge, units) {
                 out.issues.push(folded);
             }
         }
@@ -438,16 +534,20 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 length_words(deepest, units)
             ));
         }
-        // Red where one not listed may be a real hit (Verify Vera, 2026-12-23); a plain note where all
-        // of them only brush the layer kept along a cut, as on a long finishing toolpath.
-        let listed = report.events.len();
-        if report.hits_left_off {
-            out.unchecked.push(format!("{name}: more than {listed} places where the tool may meet the stock, and the rest are not listed"));
-        } else if report.truncated {
-            out.notes.push(format!(
-                "{name}: more than {listed} places where the tool may meet the stock: the rest are not listed, and are only the stock check's own thin layer"
-            ));
-        }
+        // Red, not a plain note: the ones not listed may be real hits.
+        // Only a list's end that is all skin of cuts already made is none: the note above has those.
+        let in_skin = |e: &cam_sim::SimEvent| e.within_erosion && (e.in_cut_skin || (earlier_known && e.in_earlier_cut_skin));
+        let skin = if earlier_known { report.unlisted.in_any_cut_skin } else { report.unlisted.in_cut_skin };
+        let hits: Vec<_> = report
+            .events
+            .iter()
+            .filter(|e| !in_skin(e) && !(bare && of_spindle(e)))
+            .map(|e| {
+                let proven = sure.iter().find(|h| h.move_index == e.move_index && h.kind == e.kind);
+                (e.move_index, proven.map(cam_sim::SimEvent::how_deep).or_else(|| (!in_doubt(e, edge)).then(|| e.how_deep())))
+            })
+            .collect();
+        out.unchecked.extend(unlisted_line(&name, &hits, report.unlisted.all - skin.min(report.unlisted.all), edge, units));
         // Moves the simulation could not follow: not checked against the stock.
         let left_out = super::manufacture_part_check::left_out_words(&report.left_out);
         out.unchecked.extend(left_out.into_iter().map(|w| format!("{name}, against the stock: {w}")));
@@ -455,30 +555,123 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     out
 }
 
+/// Whether a tool has no holder to say how far over it the spindle starts.
+pub(crate) fn no_holder(tool: &Tool) -> bool {
+    tool.holder.as_ref().is_none_or(|h| h.segments.is_empty())
+}
+
+/// Why `setup` has no spindle to check: no machine is picked, or none has said what shape its
+/// spindle is. A plain note where it could matter, not a problem on every setup of that machine.
+pub(crate) fn no_spindle(m: &Manufacture, setup: &Setup) -> Option<String> {
+    let Some(machine) = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id)) else {
+        return Some("no machine is picked, so the machine's spindle is not checked".into());
+    };
+    let none = solidcraft_cam_kinematics::spindle_bodies(machine).is_empty();
+    none.then(|| format!("the {} has no spindle shape, so its spindle is not checked", machine.name))
+}
+
+/// Says where the machine's spindle was not checked against the stock, and what its size rests on:
+/// nothing where it stays over the stock (`low` names the toolpaths in which it does not, `turned`
+/// those of them on a tilted tool). Whether that size is a guess.
+fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], turned: &[String], out: &mut StockCheck) -> bool {
+    if let Some(why) = no_spindle(m, setup) {
+        if !low.is_empty() {
+            out.notes.push(format!("{why}, and it comes lower than the top of the stock in {}", low.join(", ")));
+        }
+        return false;
+    }
+    let machine = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id));
+    let fixtures = !setup.workholding.is_empty() || !setup.fixture_bodies.is_empty();
+    // A fixture may stand higher than the stock, and only the stock is asked here.
+    if let Some(machine) = machine.filter(|_| fixtures) {
+        out.notes.push(match spindle_of(machine) {
+            Ok(_) => format!("the {}'s spindle is checked against the stock, not against the fixtures", machine.name),
+            Err(why) => format!("{why}, so it is checked against neither the stock nor the fixtures"),
+        });
+    }
+    if low.is_empty() {
+        return false;
+    }
+    let Some(machine) = machine else { return false };
+    match spindle_of(machine) {
+        Err(why) => {
+            out.unchecked.push(format!("{why}, so it is not checked against the stock, and it comes lower than its top in {}", low.join(", ")));
+            false
+        }
+        Ok((shape, guess)) => {
+            if guess {
+                out.notes.push(format!("the size of the {}'s spindle and head is a guess, not measured", machine.name));
+            }
+            if !shape.boxes.is_empty() && !turned.is_empty() {
+                out.unchecked.push(format!(
+                    "which way the {}'s head stands over the stock isn't known in {}, so only the round that fits inside it is checked there, not its corners",
+                    machine.name,
+                    turned.join(", ")
+                ));
+            }
+            out.notes.push(format!("the {}'s coolant nozzles, and anything else hung beside its spindle, are not checked", machine.name));
+            guess
+        }
+    }
+}
+
 /// One operation's moves that reach only the thin layer the stock check keeps along cuts already
-/// made (move indices in order), in one plain note: how many, the first move, and how close is too
-/// close for the check to tell. `None` for none. How much of the layer the tool runs through is not
+/// made (move indices in order, and whether each is a rapid), in one plain note: how many, the first
+/// move, the first rapid, and how close is too close for the check to tell. `None` for none. With
+/// `more` the check's list was full, and these are what it leaves out first: at least so many. How much of the layer the tool runs through is not
 /// said: up a wall it cut, that is the wall's height, and Bill read "at most 1.0000 in deep, not
 /// counted" as a real hit passed over (2026-12-24).
-pub(crate) fn thin_layer_note(name: &str, moves: &[usize], edge: f64, units: impl Into<SheetUnits>) -> Option<String> {
+pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, bool)], more: bool, edge: f64, units: impl Into<SheetUnits>) -> Option<String> {
     let units = units.into();
-    let first = moves.first()?;
+    let (first, _) = moves.first()?;
     let n = moves.len();
+    let least = if more { "at least " } else { "" };
+    let mut rapids = moves.iter().filter(|(_, rapid)| *rapid).map(|(m, _)| m + 1);
+    let rapid = rapids.next().map_or_else(String::new, |at| format!(" ({least}{} of them rapid, from move {at})", rapids.count() + 1));
     Some(format!(
-        "{name}: on {n} move{}, from move {}, the tool runs along a wall or floor already cut, closer than the stock check can measure (about {}). Not counted: a rub there could be no deeper than that",
+        "{name}: on {least}{n} move{}, from move {}{rapid}, the tool runs along a wall or floor already cut, closer than the stock check can measure (about {}). Not counted: a rub there could be no deeper than that",
         if n == 1 { "" } else { "s" },
         first + 1,
         length_words(edge, units)
     ))
 }
 
+/// What is said of one operation whose list of places in the stock was full, `rest` of them left
+/// out: how many there are, and how deep the worst is and on which move. `hits` are the listed ones,
+/// each its move and how deep it is, `None` where that is no deeper than the check can measure;
+/// the deepest of all is always among them ([`cam_sim::SimReport::events`]). `None` with none left
+/// out.
+pub(crate) fn unlisted_line(name: &str, hits: &[(usize, Option<f64>)], rest: usize, edge: f64, units: impl Into<SheetUnits>) -> Option<String> {
+    let units = units.into();
+    if rest == 0 {
+        return None;
+    }
+    let Some((first, _)) = hits.first() else {
+        return Some(format!("{name}: {rest} places where the tool may meet the stock are not listed, and how deep they are is not known"));
+    };
+    let deepest = hits.iter().filter_map(|(m, d)| Some((m, (*d)?))).reduce(|a, b| if b.1 > a.1 { b } else { a });
+    let worst = match deepest {
+        Some((m, d)) => format!("the deepest is {} deep, at move {}", length_words(d, units), m + 1),
+        None => {
+            format!("none is further in than the stock check can measure (about {}), the first is at move {}", length_words(edge, units), first + 1)
+        }
+    };
+    Some(format!("{name}: {} places where the tool may meet the stock, {rest} of them not listed; {worst}", hits.len() + rest))
+}
+
 /// `lines`, one operation's "may touch" issues in move order, as one issue: the first move's,
-/// with how many there are and the deepest, and every other move kept to be marked. Each line
+/// with how many there are (at least, where the check's list was full: `more`) and the deepest, and every other move kept to be marked. Each line
 /// says whether it is in stock no cut has reached (`true`: the tool cleared by the check's thin
 /// layer, its depth how far it runs through that layer, not how far into the stock), else within
 /// the margin of the check's cells; the caller folds each kind apart. Lines in stock no cut has reached are never called the check's
 /// own extra material, whose depth would be read as a real one.
-pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, edge: f64, units: impl Into<SheetUnits>) -> Option<SimulationIssue> {
+pub(crate) fn fold_may_touch(
+    name: &str,
+    lines: Vec<(SimulationIssue, bool)>,
+    more: bool,
+    edge: f64,
+    units: impl Into<SheetUnits>,
+) -> Option<SimulationIssue> {
     let units = units.into();
     let uncut = lines.iter().any(|(_, u)| *u);
     // Said of the kind the line names only: a length along the move for stock no cut has
@@ -498,17 +691,19 @@ pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, ed
         return Some(first);
     }
     let n = rest.len() + 1;
+    // The check's list was full: there may be more.
+    let least = if more { "at least " } else { "" };
     let from = first.move_index.map_or_else(String::new, |m| format!(", from move {}", m + 1));
     let (head, moves) = if first.rapid { (super::manufacture_output::RAPID, "rapid moves") } else { ("", "moves") };
     first.message = if uncut {
         format!(
-            "{head}{name}: the tool may touch stock the check can't tell from uncut on {n} {moves}{from}: it comes no further into it than the stock check can measure (about {}), along up to {} of a move",
+            "{head}{name}: the tool may touch stock the check can't tell from uncut on {least}{n} {moves}{from}: it comes no further into it than the stock check can measure (about {}), along up to {} of a move",
             length_words(edge, units),
             length_words(deepest, units)
         )
     } else {
         format!(
-            "{head}{name}: the tool may touch the stock on {n} {moves}{from}, within the stock check's {} margin (the size of its cells), at most {} deep",
+            "{head}{name}: the tool may touch the stock on {least}{n} {moves}{from}, within the stock check's {} margin (the size of its cells), at most {} deep",
             length_words(edge, units),
             length_words(deepest, units)
         )
