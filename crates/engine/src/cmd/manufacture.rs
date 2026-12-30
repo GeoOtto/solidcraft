@@ -63,8 +63,8 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.setup.delete", "Delete Setup", crate::checked!("cam.setup.delete", setup_delete))
         .icon("delete")
         .contract(&SETUP_DELETE)
-        .output(output_schema_for::<Deleted>)
-        .params("setup: id (with its operations; refused while another setup's stock comes from it) → deleted: id"),
+        .output(output_schema_for::<SetupDeleted>)
+        .params("setup: id (with its operations; refused while another setup's stock comes from it) → deleted: id, now_from?: id of the same op on another machine, which the setups that went on from this one go on from now"),
     CommandSpec::new("cam.operation.create", "New Toolpath", crate::checked!("cam.operation.create", operation_create))
         .icon("new")
         .contract(&OP_CREATE)
@@ -990,6 +990,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
         fixture_links: Vec::new(),
         stock_piece: None,
         stock_typed: None,
+        copy_of: None,
         findings: Vec::new(),
         part_bodies,
         operations: Vec::new(),
@@ -1019,7 +1020,7 @@ pub(crate) fn setup_preview(s: &Session, p: &Value) -> Result<Setup> {
     }
 }
 
-fn setup_index(cmd: &str, s: &Session, id: &str) -> Result<usize> {
+pub(super) fn setup_index(cmd: &str, s: &Session, id: &str) -> Result<usize> {
     s.doc.manufacture.setups.iter().position(|x| x.id == id).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 
@@ -1077,6 +1078,12 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     let moved = setup.wcs.origin != s.doc.manufacture.setups[i].wcs.origin;
     let before = std::mem::replace(&mut manufacture(s).setups[i], setup);
     manufacture(s).setup_renamed(&id, &before.name);
+    // The same op on another machine keeps the same op number.
+    if let Some((op, number)) = s.doc.manufacture.setup(&id).map(|x| (x.op_id().to_string(), x.op_number)).filter(|(_, n)| *n != before.op_number) {
+        for x in manufacture(s).setups.iter_mut().filter(|x| x.op_id() == op && x.op_number == before.op_number) {
+            x.op_number = number;
+        }
+    }
     let followed = if moved { follow_zero(CMD, s, i)? } else { Vec::new() };
     super::manufacture_next_part::tenons_follow(s, i);
     super::manufacture_fixture_piece::settle(CMD, s, &id, Some(&before.workholding))?;
@@ -1152,6 +1159,11 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
             setup.machine = None;
         } else {
             check_machine(cmd, s, m)?;
+            // One program of an op for each machine: a second would post over the first.
+            let theirs = |x: &&Setup| x.id != setup.id && x.machine.as_ref() == Some(m);
+            if setup.machine.as_ref() != Some(m) && model::copies::versions(&s.doc.manufacture.setups, &before).any(|x| theirs(&x)) {
+                return Err(bad(cmd, format!("{:?} is on that machine already", setup.name)));
+            }
             setup.machine = Some(m.clone());
         }
     }
@@ -1314,6 +1326,8 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.delete";
     let r: SetupRef = crate::schema::read(CMD, p)?;
     let i = setup_index(CMD, s, &r.setup)?;
+    // The same op on another machine takes its place for the setups after it.
+    let instead = super::manufacture_machine_copy::go_on_from_another(s, &r.setup);
     if let Some(user) = s.doc.manufacture.setups.iter().find(|x| matches!(&x.stock, Stock::FromSetup { setup, .. } if *setup == r.setup)) {
         return Err(bad(CMD, format!("setup {:?} takes its stock from this one: change its stock first", user.name)));
     }
@@ -1325,10 +1339,16 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
         x.made_by = None;
     }
     super::manufacture_fixture_piece::take_out(s, &gone.workholding);
-    if let Some(piece) = &gone.stock_piece {
+    if let Some(piece) = &gone.stock_piece
+        && !super::manufacture_stock_piece::hand_over(s, &gone, piece)
+    {
         super::manufacture_stock_piece::take_out(s, piece);
     }
-    Ok(json!({ "deleted": gone.id }))
+    let mut out = json!({ "deleted": gone.id });
+    if let (Some(to), Some(o)) = (instead, out.as_object_mut()) {
+        o.insert("now_from".into(), to.into());
+    }
+    Ok(out)
 }
 
 fn read_kind(cmd: &str, v: &Value) -> Result<OperationKind> {
@@ -1589,6 +1609,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         feeds_source: Default::default(),
         feeds_filled: Vec::new(),
         imported: None,
+        copy_of: None,
         fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
         fixtures_ignored: r.fixtures_ignored,
         model: r.model.and_then(own_model),
@@ -1873,6 +1894,8 @@ fn operation_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut copy = setup.operations[oi].clone();
     copy.name = copy_name(&copy.name, |name| setup.operations.iter().any(|o| o.name == name));
     copy.id = new_id(s, "op")?;
+    // A toolpath more, not this one for another machine.
+    copy.copy_of = None;
     correct_no_tool_twice(&mut copy.kind);
     let id = copy.id.clone();
     let m = manufacture(s);
@@ -1959,7 +1982,13 @@ fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let ops = &mut m.setups[to].operations;
     let at = r.before.as_ref().and_then(|b| ops.iter().position(|o| o.id == *b)).unwrap_or(ops.len());
-    for (k, op) in taken.into_iter().enumerate() {
+    for (k, mut op) in taken.into_iter().enumerate() {
+        // Beside its own version for another machine it is a toolpath more, not the same one.
+        let first = op.first_id().to_string();
+        for same in ops.iter_mut().filter(|o| o.first_id() == first) {
+            same.copy_of = None;
+            op.copy_of = None;
+        }
         ops.insert(at + k, op);
     }
     Ok(json!({ "operation": r.operation }))

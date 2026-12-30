@@ -929,6 +929,7 @@ fn operation(
         feeds_source: FeedsSource::Typed,
         feeds_filled: Vec::new(),
         imported: None,
+        copy_of: None,
         speed_up_light_cuts: true,
         both_ways: false,
         free_feed: None,

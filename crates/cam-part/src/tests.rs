@@ -2114,6 +2114,7 @@ fn as_stock(part: &(dyn Obstacle + Sync), cell: Option<f64>, cancel: &dyn Fn() -
         fixture_links: Vec::new(),
         stock_piece: None,
         stock_typed: None,
+        copy_of: None,
         findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),

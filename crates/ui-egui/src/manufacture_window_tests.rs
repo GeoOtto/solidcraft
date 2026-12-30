@@ -133,10 +133,22 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert!(w.form.is_none() && w.error.as_deref() == Some(tr!("ui.cam.no_setup")), "{:?}", w.error);
     // A setup's menu edits it, starts an operation in it, saves it as a template, or deletes it.
     let s = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
-    let menu = setup_menu(&s, &h.app.session.doc.manufacture);
+    let menu = setup_menu(&s, &h.app.session.doc.manufacture, vec![("m".into(), "M".into())]);
     assert_eq!(
         menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(),
-        ["cam:edit", "cam:new_operation", "cam:new_manual", "cam:generate", "cam:simulate", "cam:next_part", "cam:save_template", "cam:delete"]
+        [
+            "cam:edit",
+            "cam:new_operation",
+            "cam:new_manual",
+            "cam:generate",
+            "cam:simulate",
+            "cam:next_part",
+            "cam:copy_for_machine",
+            "cam:save_template",
+            "cam:delete",
+            // In the submenu, with what it does here.
+            "cam:copy_for:m",
+        ]
     );
     // Manual NC from a setup's menu lands at the end of the setup.
     assert_eq!(menu[2].1, RowAction::NewManual { setup: s.clone(), after: None });
@@ -144,10 +156,11 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert_eq!(menu[4].1, RowAction::Simulate { setup: s.clone(), operation: None });
     assert_eq!(menu[5].1, RowAction::Run("cam.setup.next_part", json!({ "setup": s })));
     assert!(menu[5].0.label.contains("part 2") || menu[5].0.label.contains("-2"), "{}", menu[5].0.label);
-    assert_eq!(menu[6].1, RowAction::SaveTemplate(s.clone()));
-    assert_eq!(menu[7].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    assert_eq!(menu[9].1, RowAction::Run("cam.setup.copy_for_machine", json!({ "setup": s, "machine": "m" })));
+    assert_eq!(menu[7].1, RowAction::SaveTemplate(s.clone()));
+    assert_eq!(menu[8].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
     // The menu's Delete runs as a command, so one undo brings the setup back (Bench Ben).
-    let RowAction::Run(id, params) = menu[7].1.clone() else { panic!("Delete runs a command") };
+    let RowAction::Run(id, params) = menu[8].1.clone() else { panic!("Delete runs a command") };
     h.app.run(id, params).unwrap();
     assert!(h.app.session.doc.manufacture.setups.is_empty());
     h.app.run("edit.undo", json!({})).unwrap();
@@ -631,6 +644,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         live_saved: crate::manufacture_live::Saved::default(),
         fixture_files: Default::default(),
         folded: Vec::new(),
+        tabs: Vec::new(),
         asked: Vec::new(),
     };
     let order = ["a", "b", "c", "d", "e"];
@@ -2983,4 +2997,86 @@ fn a_stock_changed_in_design_is_locked_in_the_form_until_its_button_puts_it_back
     assert_eq!(now(&h.app), (typed, false));
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(now(&h.app), changed);
+}
+
+/// One op on two machines is one row with a tab for each; the line under the tabs opens the list
+/// that brings a change over, and deleting the version OP60 goes on from asks first.
+#[test]
+fn an_op_on_two_machines_is_one_row_with_a_tab_for_each() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.default_units = "in".into();
+    h.app.session.doc_mut().units = "in".into();
+    h.app.run("solid.box", json!({"length": 4, "width": 3, "height": 1})).unwrap();
+    h.app.ui.tab = TAB.into();
+    let mill = json!({
+        "id": "em", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill",
+        "description": "", "vendor": null, "product_id": null, "diameter": 12.7, "corner_radius": 0.0,
+        "tip_angle": null, "flute_length": 25.4, "shoulder_length": 30.0, "body_length": 40.0,
+        "overall_length": 76.2, "shaft_diameter": 12.7, "flutes": 3, "thread_pitch": null, "material": "carbide",
+        "coolant": "flood", "holder": null, "presets": []
+    });
+    h.app.run("cam.tools.add", json!({"tools": [mill]})).unwrap();
+    let [one, two] = ["haas-vf-2ss", "haas-vm-3-2017"];
+    for machine in [one, two] {
+        h.app.run("cam.machine.add", json!({"machine": machine})).unwrap();
+    }
+    let setup = |h: &mut Harness, command: &str, p: serde_json::Value| h.app.run(command, p).unwrap()["setup"].as_str().unwrap().to_string();
+    let first = setup(&mut h, "cam.setup.create", json!({"name": "OP50", "machine": one}));
+    let kind = |stepdown: f64| {
+        let passes = json!({"top": 25.4, "bottom": 24.4, "stepdown": stepdown, "stepover": 6.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 45.0, "retract_height": 35.0, "ramp_angle": null, "lead_radius": 0.0});
+        json!({"kind": "three_axis", "strategy": "face", "passes": passes})
+    };
+    let op = json!({"setup": first, "tool": "em", "kind": kind(1.0), "spindle_rpm": 5000.0, "cutting_feed": 500.0, "plunge_feed": 200.0});
+    h.app.run("cam.operation.create", op).unwrap();
+    let after = setup(&mut h, "cam.setup.create", json!({"name": "OP60", "stock": {"kind": "from_setup", "setup": first}}));
+    let second = setup(&mut h, "cam.setup.copy_for_machine", json!({"setup": first, "machine": two}));
+    let ops = |h: &Harness, id: &str| h.app.session.doc.manufacture.setup(id).unwrap().operations.clone();
+    let copied = ops(&h, &second)[0].id.clone();
+    h.app.run("cam.operation.update", json!({"operation": copied, "kind": kind(0.5)})).unwrap();
+    h.frames(3);
+    h.app.manufacture.as_mut().unwrap().pick = None;
+    h.frames(3);
+    let at = |h: &mut Harness, name: String| h.at(&json!({"handle": name})).map(|[x, y]| egui::pos2(x as f32, y as f32)).ok();
+    let press = |h: &mut Harness, name: String| {
+        let pos = at(h, name.clone()).unwrap_or_else(|| panic!("{name} is drawn"));
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        h.frame_with_modifiers(vec![egui::Event::PointerMoved(pos)], egui::Modifiers::NONE);
+        h.frame_with_modifiers(vec![button(true)], egui::Modifiers::NONE);
+        h.frame_with_modifiers(vec![button(false)], egui::Modifiers::NONE);
+        h.frames(2);
+    };
+    // The first's own toolpath is listed, and nothing says it differs: the copy says that.
+    let own = ops(&h, &first)[0].id.clone();
+    assert!(at(&mut h, format!("cam:{own}")).is_some());
+    assert!(at(&mut h, format!("cam:{copied}")).is_none(), "one version is listed at a time");
+    assert!(at(&mut h, format!("cam:versions-differ:{first}")).is_none());
+    press(&mut h, format!("cam:version:{second}"));
+    assert_eq!(h.app.manufacture.as_ref().unwrap().pick, Some(Pick::Setup(second.clone())));
+    assert!(at(&mut h, format!("cam:{copied}")).is_some() && at(&mut h, format!("cam:{own}")).is_none());
+    assert!(at(&mut h, format!("cam:{after}")).is_some(), "OP60 stays under it");
+    // A form of a toolpath says which machine it is for, where there is more than one.
+    let titled = |h: &Harness, id: &str| crate::manufacture_versions::titled(&h.app, "Toolpath", id);
+    let named = crate::manufacture_versions::named(&h.app.session.doc.manufacture, h.app.session.doc.manufacture.setup(&second).unwrap());
+    assert!(named.starts_with("OP50") && named.len() > "OP50".len(), "{named}");
+    assert_eq!((titled(&h, &second), titled(&h, &after)), (format!("Toolpath · {named}"), "Toolpath".to_string()));
+    // Its change goes over to the first.
+    press(&mut h, format!("cam:versions-differ:{second}"));
+    let form = |h: &mut Harness| match h.app.manufacture.as_mut().unwrap().form.take() {
+        Some(Form::BringOver(f)) => f,
+        other => panic!("the list: {other:?}"),
+    };
+    let mut f = form(&mut h);
+    f.to = 0;
+    h.app.manufacture.as_mut().unwrap().form = Some(Form::BringOver(f));
+    h.frames(3);
+    press(&mut h, format!("cam:bring:cut:{copied}"));
+    let f = form(&mut h);
+    assert_eq!(f.ticked, [format!("cut:{copied}")]);
+    // Deleting the first asks, as OP60 goes on from it; deleting the copy doesn't.
+    let m = &h.app.session.doc.manufacture;
+    let asked = |id: &str| crate::manufacture_versions::DeleteVersion::asked(m, id).is_some();
+    assert!(asked(&first) && !asked(&second) && !asked(&after));
+    assert_eq!(crate::manufacture_versions::last_op(m).unwrap().id, after);
 }

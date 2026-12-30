@@ -224,8 +224,10 @@ pub struct CutDrag {
 impl StockFields {
     /// A second or later setup starts from what the last setup left, as most of the shop's later
     /// setups do (two in three, in its Fusion jobs); the first starts as a box around the part.
-    pub fn after_earlier_setups(mut self) -> Self {
-        if let Some(last) = self.setups.len().checked_sub(1) {
+    /// `last`: that setup's id, the last in the list when it isn't there.
+    pub fn after_earlier_setups(mut self, last: Option<&str>) -> Self {
+        let last = self.setups.iter().position(|(id, _)| Some(id.as_str()) == last).or(self.setups.len().checked_sub(1));
+        if let Some(last) = last {
             self.kind = index_of(StockType::FromSetup);
             self.from_setup = last;
         }

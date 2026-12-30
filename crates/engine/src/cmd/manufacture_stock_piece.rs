@@ -11,7 +11,7 @@
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::check_wcs;
 use solidcraft_doc::manufacture::model::zero::{ZERO_AGREE_TOL, ZERO_MOVED_TOL};
-use solidcraft_doc::manufacture::model::{DesignPiece, Frame, Setup, SetupFinding, Stock, StockAxis, StockChange, Tenon};
+use solidcraft_doc::manufacture::model::{DesignPiece, Frame, Setup, SetupFinding, Stock, StockAxis, StockChange, Tenon, copies};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_kernel_api::Vec3;
 
@@ -117,7 +117,7 @@ pub(super) struct Followed {
 /// Its heights go along with the stock's top and bottom, and so does a zero picked on it, which is
 /// said with how far. A cut that leaves the box round it as it was moves neither.
 pub(super) fn follow(s: &Session, (now, before): (&ModelState, Option<&ModelState>), setup: &Setup) -> Option<Followed> {
-    let piece = setup.stock_piece.as_ref()?;
+    let piece = &piece_of(s, setup)?;
     if setup.stock_typed.is_none() && !setup.stock.is_typed() {
         return None;
     }
@@ -144,6 +144,28 @@ pub(super) fn follow(s: &Session, (now, before): (&ModelState, Option<&ModelStat
     };
     let gone = matches!(change, StockChange::AsTyped) && is_gone(s, piece);
     changed(s, (now, before), setup, change, gone)
+}
+
+/// The component `setup` has its stock from: its own, or, where that was changed in Design, the one
+/// of the same op's version for another machine, since both are cut from that one piece.
+fn piece_of(s: &Session, setup: &Setup) -> Option<DesignPiece> {
+    let shared = || {
+        setup.stock_typed.as_ref()?;
+        copies::versions(&s.doc.manufacture.setups, setup).find(|x| x.stock.bodies() == setup.stock.bodies() && x.stock_piece.is_some())?.stock_piece.clone()
+    };
+    setup.stock_piece.clone().or_else(shared)
+}
+
+/// Gives the changed stock `piece` of setup `from`, which no longer has it, to another version of
+/// its op that is cut from it too. Whether there was one.
+pub(super) fn hand_over(s: &mut Session, from: &Setup, piece: &DesignPiece) -> bool {
+    if from.stock_typed.is_none() {
+        return false;
+    }
+    let its = |x: &&Setup| x.id != from.id && x.stock_piece.is_none() && x.stock_typed.is_some() && x.stock.bodies() == from.stock.bodies();
+    let Some(id) = copies::versions(&s.doc.manufacture.setups, from).find(its).map(|x| x.id.clone()) else { return false };
+    have(s, &id, Some(piece.clone()));
+    true
 }
 
 /// [`follow`] once it is known what `change` it is; `gone`: the changed one was deleted.
@@ -176,8 +198,8 @@ pub(super) fn as_typed(s: &mut Session, i: usize) -> crate::Result<bool> {
     let now = s.world_state()?;
     let Some(done) = changed(s, (&now, None), &setup, StockChange::AsTyped, false) else { return Ok(false) };
     super::manufacture_stock_follow::put(s, &now, Vec::new(), vec![(i, done)]);
-    let piece = setup.stock_piece.as_ref().map(|p| p.component);
     have(s, &setup.id, None);
+    let piece = setup.stock_piece.as_ref().filter(|p| !hand_over(s, &setup, p)).map(|p| p.component);
     if let Some(component) = piece {
         // One something else in the design needs stays there, as a person's own.
         drop(s.execute("component.delete", &serde_json::json!({ "component": component })));

@@ -104,6 +104,10 @@ pub enum Form {
     Program(Box<crate::manufacture_nc_program::ProgramForm>),
     /// The tool, speeds, feeds and coolant of several picked toolpaths.
     Change(Box<crate::manufacture_change_several::ChangeForm>),
+    /// Changes of one version of an op, brought over to its version for another machine.
+    BringOver(Box<crate::manufacture_versions::BringOver>),
+    /// Whether to delete a version of an op that a later setup goes on from.
+    DeleteVersion(Box<crate::manufacture_versions::DeleteVersion>),
 }
 
 /// The open window.
@@ -149,6 +153,8 @@ pub struct ManufactureWindow {
     pub(crate) sweep: Option<Sweep>,
     /// Setups folded shut in the tree, their operations hidden (George, 2026-12-09).
     pub folded: Vec<String>,
+    /// The setups whose tab is on, of the ops programmed for more than one machine.
+    pub(crate) tabs: Vec<String>,
 }
 
 /// A drag over the tree that picks every operation it crosses.
@@ -232,6 +238,7 @@ pub fn open(app: &mut SolveApp) {
         fixture_files: Default::default(),
 
         folded: Vec::new(),
+        tabs: Vec::new(),
         asked: Vec::new(),
     });
 }
@@ -353,7 +360,7 @@ pub(crate) fn setup_machine(app: &SolveApp) -> Option<solidcraft_engine::doc::ma
         Some(Pick::Operation(id)) => m.setups.iter().find(|s| s.operations.iter().any(|o| o.id == *id)),
         None => None,
     };
-    let machine = setup.or(m.setups.last())?.machine.as_ref()?;
+    let machine = setup.or_else(|| crate::manufacture_versions::last_op(m))?.machine.as_ref()?;
     m.machines.iter().find(|x| x.id == *machine).cloned()
 }
 
@@ -372,7 +379,7 @@ pub(crate) fn new_operation_form(
         Some(Pick::Operation(id)) => operations(program).find(|(_, o)| o["id"] == id.as_str()).map(|(s, _)| text(&s["id"]).to_string()),
         None => None,
     }
-    .or_else(|| setups.last().map(|s| text(&s["id"]).to_string()))
+    .or_else(|| crate::manufacture_versions::last_op(&app.session.doc.manufacture).map(|s| s.id.clone()))
     .ok_or_else(|| tr!("ui.cam.no_setup").to_string())?;
     let shop = shop_defaults(app);
     let start = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
@@ -516,6 +523,16 @@ fn machine_name(program: &Value, id: &Value) -> Option<String> {
     Some(named.unwrap_or(id).to_string())
 }
 
+/// The program's machines and the shop's, id and name.
+fn machine_choices(app: &mut SolveApp) -> Vec<(String, String)> {
+    let answer = app.session.execute("cam.machines.shop", &json!({})).unwrap_or_default();
+    let of = |m: &Value| {
+        let id = m["id"].as_str()?.to_string();
+        Some((id.clone(), m["name"].as_str().unwrap_or(&id).to_string()))
+    };
+    answer["machines"].as_array().into_iter().flatten().filter_map(of).collect()
+}
+
 /// The Machine row's choices, read once. A new setup starts on the last setup's machine, else on
 /// No machine: none is ever picked for the person (George, 2026-12-23).
 fn load_machines(app: &mut SolveApp, f: &mut SetupForm) {
@@ -529,16 +546,8 @@ fn load_machines(app: &mut SolveApp, f: &mut SetupForm) {
             .flatten()
             .filter_map(|m| Some((m["id"].as_str()?.to_string(), [m["travel"][0].as_f64(), m["travel"][1].as_f64()])))
             .collect();
-        f.machines = answer["machines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| {
-                let id = m["id"].as_str()?.to_string();
-                Some((id.clone(), m["name"].as_str().unwrap_or(&id).to_string()))
-            })
-            .collect();
     }
+    f.machines = machine_choices(app);
     f.machine.get_or_insert_default();
 }
 
@@ -716,7 +725,7 @@ pub(crate) fn earlier_setups(program: &Value, this: Option<&str>) -> Vec<(String
                 Some(n) => tr!("ui.cam.setup_op", n = &n.to_string()).to_string(),
                 None => text(&s["name"]).to_string(),
             };
-            (text(&s["id"]).to_string(), words)
+            (text(&s["id"]).to_string(), on_its_machine(program, s, words))
         })
         .collect()
 }
@@ -745,9 +754,19 @@ fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<
         .into_iter()
         .flatten()
         .filter(|s| Some(text(&s["id"])) != except)
-        .map(|s| (text(&s["id"]).to_string(), text(&s["name"]).to_string()))
+        .map(|s| (text(&s["id"]).to_string(), on_its_machine(program, s, text(&s["name"]).to_string())))
         .collect();
     (bodies, setups)
+}
+
+/// `words` for setup `s`, with its machine where the same op is programmed for another one too.
+fn on_its_machine(program: &Value, s: &Value, words: String) -> String {
+    let op = |s: &Value| s["copy_of"].as_str().or(s["id"].as_str()).map(str::to_string);
+    let versions = program["setups"].as_array().into_iter().flatten().filter(|x| op(x) == op(s)).count();
+    match machine_name(program, &s["machine"]).filter(|_| versions > 1) {
+        Some(machine) => tr!("ui.cam.versions_named", name = &words, machine = &machine).to_string(),
+        None => words,
+    }
 }
 
 /// The op number a new setup starts with. The first setup's comes from the shop defaults, the
@@ -767,7 +786,10 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
     let mut place = crate::manufacture_setup::Placement::new(bodies.clone(), part);
     place.earlier = earlier_setups(program, None);
     // The next side usually runs on the same machine, off the same offset, in the same material.
-    let last = program["setups"].as_array().and_then(|s| s.last()).unwrap_or(&Value::Null);
+    // Of an op programmed for two machines that is the version made first.
+    let all = program["setups"].as_array().map_or(&[][..], Vec::as_slice);
+    let last = crate::manufacture_versions::last_op(&app.session.doc.manufacture).and_then(|x| all.iter().find(|s| s["id"] == x.id.as_str()));
+    let last = last.or(all.last()).unwrap_or(&Value::Null);
     let material = crate::manufacture_material::next_fields(&app.session.doc, &place.part, last);
     SetupForm {
         editing: None,
@@ -785,7 +807,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
         zero_moved: None,
         models_beside: 0,
         place,
-        stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
+        stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(last["id"].as_str()),
         workholding: crate::manufacture_workholding::new_fields(),
         refit: false,
         // A plain New Setup on a machine that has templates starts from its first (George's card,
@@ -1240,11 +1262,14 @@ pub(crate) fn form_title(app: &SolveApp) -> String {
         Some(Form::Setup(f)) if f.editing.is_some() => tr!("cmd.cam.setup.update").to_string(),
         Some(Form::Setup(_)) => tr!("cmd.cam.setup.create").to_string(),
         Some(Form::SaveTemplate(_)) => tr!("cmd.cam.setup.save_template").to_string(),
+        Some(Form::BringOver(_)) => tr!("cmd.cam.setup.bring_over").to_string(),
+        Some(Form::DeleteVersion(_)) => tr!("cmd.cam.setup.delete").to_string(),
         Some(Form::Fixtures(_)) => tr!("ui.cam.fixlib_heading").to_string(),
-        Some(Form::Manual(_)) => tr!("cmd.cam.operation.manual_nc").to_string(),
-        Some(Form::Program(_)) => tr!("ui.cam.nc.title").to_string(),
+        Some(Form::Manual(f)) => crate::manufacture_versions::titled(app, tr!("cmd.cam.operation.manual_nc"), &f.setup),
+        Some(Form::Program(f)) => crate::manufacture_versions::titled(app, tr!("ui.cam.nc.title"), &f.setup),
         Some(Form::Change(f)) => f.title(),
-        _ => tr!("ui.cam.operation_title").to_string(),
+        Some(Form::Operation(f)) => crate::manufacture_versions::titled(app, tr!("ui.cam.operation_title"), &f.setup),
+        None => tr!("ui.cam.operation_title").to_string(),
     }
 }
 
@@ -1359,6 +1384,12 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
                 }
                 Some(Form::SaveTemplate(mut f)) => {
                     w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
+                }
+                Some(Form::BringOver(mut f)) => {
+                    w.form = crate::manufacture_versions::bring_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::BringOver(f))
+                }
+                Some(Form::DeleteVersion(f)) => {
+                    w.form = crate::manufacture_versions::delete_form(app, ui, &f, &mut run, &mut w.error).then_some(Form::DeleteVersion(f))
                 }
                 Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
                 Some(Form::Manual(mut f)) => {
@@ -1646,6 +1677,8 @@ pub(crate) fn keep_form(doc: &solidcraft_engine::doc::Document, form: Form) -> O
             Some(Form::Manual(f))
         }
         Form::SaveTemplate(f) => has(&f.setup).then_some(Form::SaveTemplate(f)),
+        Form::BringOver(f) => f.stands(&doc.manufacture).then_some(Form::BringOver(f)),
+        Form::DeleteVersion(f) => has(&f.setup).then_some(Form::DeleteVersion(f)),
         Form::Fixtures(f) => Some(Form::Fixtures(f)),
         Form::Program(f) => {
             let kept = f.editing.as_deref().is_none_or(|id| doc.manufacture.nc_programs.iter().any(|p| p.id == id));
@@ -2017,6 +2050,8 @@ pub(crate) enum RowAction {
         after: Option<String>,
     },
     SaveTemplate(String),
+    /// Ask whether to delete a setup that a later one goes on from.
+    DeleteVersion(crate::manufacture_versions::DeleteVersion),
     Run(&'static str, Value),
     /// Simulate the setup, the playback starting at the operation when one is given.
     Simulate {
@@ -2038,10 +2073,29 @@ pub(crate) enum RowAction {
     ShowFile(String),
 }
 
-/// A setup row's right-click menu; `m` says the name of its next part.
-pub(crate) fn setup_menu(id: &str, m: &solidcraft_engine::doc::manufacture::Manufacture) -> Vec<(ui_kit::Item, RowAction)> {
+/// A setup row's right-click menu; `m` says the name of its next part, and `machines` (id and name)
+/// are those it can be copied for.
+pub(crate) fn setup_menu(
+    id: &str,
+    m: &solidcraft_engine::doc::manufacture::Manufacture,
+    machines: Vec<(String, String)>,
+) -> Vec<(ui_kit::Item, RowAction)> {
+    use crate::manufacture_versions::{copy_item, free_machines};
+    // "Maybe that should be a right-click option" (George, 2026-12-27).
+    let copies: Vec<(ui_kit::Item, RowAction)> = free_machines(m, id, machines)
+        .into_iter()
+        .map(|(machine, name)| {
+            let copy = RowAction::Run("cam.setup.copy_for_machine", json!({ "setup": id, "machine": machine }));
+            (ui_kit::Item::action(&copy_item(&machine), &name, "cam_machine"), copy)
+        })
+        .collect();
+    let under = copies.iter().map(|(item, _)| item.clone()).collect();
     let part = solidcraft_engine::cmd::manufacture_next_part::split(&m.setups, &m.nc_programs, id).map(|s| s.name).unwrap_or_default();
-    vec![
+    let delete = match crate::manufacture_versions::DeleteVersion::asked(m, id) {
+        Some(ask) => RowAction::DeleteVersion(ask),
+        None => RowAction::Run("cam.setup.delete", json!({ "setup": id })),
+    };
+    let mut menu = vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditSetup(id.into())),
         (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "cam_program"), RowAction::NewOperation(id.into())),
         (
@@ -2062,9 +2116,15 @@ pub(crate) fn setup_menu(id: &str, m: &solidcraft_engine::doc::manufacture::Manu
             ui_kit::Item::action("cam:next_part", &tr!("ui.cam.next_part", name = &part), "copy"),
             RowAction::Run("cam.setup.next_part", json!({ "setup": id })),
         ),
+        (
+            ui_kit::Item::submenu("cam:copy_for_machine", tr!("cmd.cam.setup.copy_for_machine"), "cam_machine", under).on(!copies.is_empty()),
+            RowAction::EditSetup(id.into()),
+        ),
         (ui_kit::Item::action("cam:save_template", tr!("cmd.cam.setup.save_template"), "cam_template"), RowAction::SaveTemplate(id.into())),
-        (ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"), RowAction::Run("cam.setup.delete", json!({ "setup": id }))),
-    ]
+        (ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"), delete),
+    ];
+    menu.extend(copies);
+    menu
 }
 
 /// An operation row's right-click menu; `ops` are its setup's operation ids in order.
@@ -2212,7 +2272,9 @@ fn row_menu<A>(response: &egui::Response, menu: impl FnOnce() -> Vec<(ui_kit::It
         return None;
     }
     let menu = menu();
-    let items: Vec<ui_kit::Item> = menu.iter().map(|(item, _)| item.clone()).collect();
+    // What is in a submenu has its action in the list too, and no row of its own.
+    let under: Vec<String> = menu.iter().flat_map(|(item, _)| item.children.iter().map(|c| c.id.clone())).collect();
+    let items: Vec<ui_kit::Item> = menu.iter().map(|(item, _)| item.clone()).filter(|item| !under.contains(&item.id)).collect();
     let picked = ui_kit::Menu::context_items(response, &items)?;
     menu.into_iter().find(|(item, _)| item.id == picked.id).map(|(_, action)| action)
 }
@@ -2255,6 +2317,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             form.choosing = crate::manufacture_operation_layout::Choosing::First;
             w.open_form(Form::Operation(Box::new(form)));
         }
+        RowAction::DeleteVersion(ask) => w.open_form(Form::DeleteVersion(Box::new(ask))),
         RowAction::SaveTemplate(setup) => {
             let name = program["setups"]
                 .as_array()
@@ -2476,7 +2539,9 @@ fn program_view(
     let mut rows: Vec<(String, egui::Rect)> = Vec::new();
     // Every row's place for a drop: (rect, setup, slot above it, slot below it).
     let mut drops: Vec<DropRow> = Vec::new();
-    let order: Vec<&str> = setups.iter().flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
+    // One version of each op: the one whose tab is on.
+    let listed = crate::manufacture_versions::listed(&app.session.doc.manufacture, w);
+    let order: Vec<&str> = listed.iter().filter_map(|i| setups.get(*i)).flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
     // Picks of operations that are gone (deleted, undone) are let go.
     w.also.retain(|o| order.contains(&o.as_str()));
     if matches!(&w.pick, Some(Pick::Operation(o)) if !order.contains(&o.as_str())) {
@@ -2492,8 +2557,11 @@ fn program_view(
     let wrong_in = |op: &str| wrong_math.get(op).map_or(0, Vec::len);
     let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     let nc_rows = solidcraft_engine::cmd::manufacture_nc_program::program_rows(&app.session);
-    for (si, s) in setups.iter().enumerate() {
+    let mut prev: Option<usize> = None;
+    for &si in &listed {
+        let Some(s) = setups.get(si) else { continue };
         let id = text(&s["id"]).to_string();
+        let versions = app.session.doc.manufacture.setup(&id).is_some_and(|x| crate::manufacture_versions::has_others(&app.session.doc.manufacture, x));
         let picked = w.pick == Some(Pick::Setup(id.clone()));
         let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
         let was = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
@@ -2513,6 +2581,8 @@ fn program_view(
             red => Marks::width(ui, red),
         };
         let (name, detail) = setup_words(program, s);
+        // With a tab for each machine the band has no need to name one.
+        let detail = if versions { offset_text(&s["wcs"]["offset"]) } else { detail };
         let open = !w.folded.contains(&id);
         let icon = Some("cam_setup");
         let time_room = cut_time_room(ui, cut_time.as_ref());
@@ -2574,7 +2644,10 @@ fn program_view(
         if row.double_clicked() {
             asked = Some(RowAction::EditSetup(id.clone()));
         }
-        if let Some(a) = row_menu(&row, || setup_menu(&id, &app.session.doc.manufacture)) {
+        if let Some(a) = row_menu(&row, || {
+            let machines = machine_choices(app);
+            setup_menu(&id, &app.session.doc.manufacture, machines)
+        }) {
             asked = Some(a);
         }
         // A zero that followed an earlier setup's says so under the setup, until it is saved.
@@ -2587,16 +2660,39 @@ fn program_view(
             });
         }
         // Above a setup's row is the end of the setup before it; below it, this setup's start.
-        let above = match si.checked_sub(1) {
+        let above = match prev.replace(si) {
             Some(prev) => (prev, setups.get(prev).map_or(0, op_count)),
             None => (si, 0),
         };
+        if versions {
+            crate::manufacture_versions::tabs(app, ui, &id, w, |x| {
+                let live: Vec<&str> = x.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.as_str()).collect();
+                made.cut_time(&live).map(|time| time.short)
+            });
+        }
         if !open {
             // A folded setup takes a drop at its end.
             drops.push((row.rect, above, (si, op_count(s))));
             continue;
         }
         drops.push((row.rect, above, (si, 0)));
+        // Which of two machines' versions its stock is from.
+        let m = &app.session.doc.manufacture;
+        let whole = |x: &solidcraft_engine::doc::manufacture::model::Setup| {
+            x.operations.iter().any(|o| !o.suppressed) && x.operations.iter().filter(|o| !o.suppressed).all(|o| made.has(&o.id))
+        };
+        if let Some((from, differs)) = m.setup(&id).and_then(|x| crate::manufacture_versions::stock_words(m, x, whole)) {
+            ui.horizontal(|ui| {
+                ui.add_space(under);
+                ui_kit::text(ui, &from, ui_kit::Text::Note(&format!("cam_stock_from_{id}")));
+            });
+            if let Some(words) = differs {
+                ui.horizontal(|ui| {
+                    ui.add_space(under);
+                    ui_kit::text(ui, &words, ui_kit::Text::Note(&format!("cam_stock_differs_{id}"))).on_hover_text(tr!("ui.cam.versions_other_stock.about"));
+                });
+            }
+        }
         for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
             let (mut label, tool) = operation_words(program, op);
@@ -3960,7 +4056,18 @@ pub(crate) fn form_buttons_with(
     run: &mut Option<(&'static str, Value)>,
     error: &mut Option<String>,
 ) -> bool {
-    form_buttons_after(ui, None, main_save, params, run, error).0
+    form_buttons_after(ui, None, (tr!("ui.cam.save"), "save", true, main_save), params, run, error).0
+}
+
+/// [`form_buttons`] with other words and picture on Save, and whether it can be pressed.
+pub(crate) fn form_buttons_named(
+    ui: &mut egui::Ui,
+    (words, icon, on): (&str, &str, bool),
+    params: impl FnOnce() -> Result<(&'static str, Value), String>,
+    run: &mut Option<(&'static str, Value)>,
+    error: &mut Option<String>,
+) -> bool {
+    form_buttons_after(ui, None, (words, icon, on, true), params, run, error).0
 }
 
 /// [`form_buttons`] with `first` (its words, picture and whether it can be pressed) in front, which
@@ -3972,13 +4079,14 @@ pub(crate) fn form_buttons_first(
     run: &mut Option<(&'static str, Value)>,
     error: &mut Option<String>,
 ) -> (bool, bool) {
-    form_buttons_after(ui, Some(first), false, params, run, error)
+    form_buttons_after(ui, Some(first), (tr!("ui.cam.save"), "save", true, false), params, run, error)
 }
 
 fn form_buttons_after(
     ui: &mut egui::Ui,
     first: Option<(&str, &str, bool)>,
-    main_save: bool,
+    // Its words, picture, whether it can be pressed, and whether it has the main button's color.
+    (save, icon, can, main_save): (&str, &str, bool, bool),
     params: impl FnOnce() -> Result<(&'static str, Value), String>,
     run: &mut Option<(&'static str, Value)>,
     error: &mut Option<String>,
@@ -4002,7 +4110,7 @@ fn form_buttons_after(
             crate::scenario::publish_target("cam:form-first", button.rect);
             firsts = button.clicked();
         }
-        if ui_kit::icon_label_action(ui, tr!("ui.cam.save"), Some("save"), true, main_save).clicked() || firsts {
+        if ui_kit::icon_label_action(ui, save, Some(icon), can, main_save).clicked() || firsts {
             match params() {
                 Ok(call) => *run = Some(call),
                 Err(e) => *error = Some(e),

@@ -355,7 +355,8 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
             Some((tr!("ui.cam.warnings.title", name = &name).to_string(), crate::manufacture_toolpath_view::warning_lines(app, id)))
         }
         Of::Output(id) => {
-            let name = app.session.doc.manufacture.setup(id)?.name.clone();
+            let m = &app.session.doc.manufacture;
+            let name = crate::manufacture_versions::named(m, m.setup(id)?);
             Some((tr!("ui.cam.warnings.output_title", name = &name).to_string(), crate::manufacture_actions::found_lines(app, id)))
         }
         Of::Program(id) => {
@@ -365,7 +366,8 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
         }
         Of::Setup(id) => {
             let at = app.session.doc.manufacture.setups.iter().position(|s| s.id == *id)?;
-            let name = &app.session.doc.manufacture.setups[at].name;
+            let m = &app.session.doc.manufacture;
+            let name = &crate::manufacture_versions::named(m, &m.setups[at]);
             let mut lines = crate::manufacture_window::setup_warnings(app, ctx).get(at).cloned().unwrap_or_default();
             for op in app.session.doc.manufacture.setups[at].operations.iter().filter(|o| !o.suppressed) {
                 let too_long = solidcraft_engine::doc::manufacture::model::TOO_LONG;
@@ -377,7 +379,10 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
         }
         Of::Fixtures => {
             let (setup, _) = crate::manufacture_fixture_view::shown_setup(app).filter(|(s, _)| !s.workholding.is_empty())?;
-            Some((tr!("ui.cam.warnings.title", name = &setup.name).to_string(), crate::manufacture_fixture_view::noted(ctx)))
+            Some((
+                tr!("ui.cam.warnings.title", name = &crate::manufacture_versions::named(&app.session.doc.manufacture, &setup)).to_string(),
+                crate::manufacture_fixture_view::noted(ctx),
+            ))
         }
         Of::Draft => {
             let draft = ctx.data(|d| d.get_temp::<Draft>(draft_id())).filter(|d| ctx.cumulative_pass_nr().saturating_sub(d.pass) <= 2)?;

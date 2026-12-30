@@ -369,6 +369,7 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
             fixture_links: Vec::new(),
             stock_piece: None,
             stock_typed: None,
+            copy_of: None,
             findings: Vec::new(),
             part_bodies: setup_parts,
             operations: Vec::new(),
@@ -625,6 +626,7 @@ fn rebuilt_op(
     let made = super::manufacture_rebuild::rebuild(st, setup, stock, locked, tool, moves, r)?;
     let words = [source.trim(), r.source_type.trim()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ");
     let mut live = model::Operation {
+        copy_of: None,
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
         model: None,

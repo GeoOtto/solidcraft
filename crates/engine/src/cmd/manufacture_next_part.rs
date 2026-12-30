@@ -7,7 +7,7 @@ use serde_json::Value;
 use solidcraft_cam_sheet::filing;
 use solidcraft_doc::manufacture::{
     self as mfg,
-    model::{FixtureLink, FixtureUse, Setup, SetupFinding, Stock, Tenon, ZeroPick},
+    model::{FixtureLink, FixtureUse, Setup, SetupFinding, Stock, Tenon, ZeroPick, copies},
 };
 use solidcraft_doc::manufacture_program::NcProgram;
 
@@ -59,7 +59,8 @@ pub fn split(setups: &[Setup], programs: &[NcProgram], id: &str) -> Option<Split
     let Some(op) = op_of(picked) else { return Some(split_by_name(setups, at, &picked.name)) };
     // A program that only probes is -0, and one with no stage in its name posts as -1.
     let stage = |x: &Setup| read(x).and_then(|n| n.stage).unwrap_or(u32::from(!super::manufacture_program_names::probe_only(x)));
-    let parts = || setups.iter().enumerate().filter(|(_, x)| op_of(x).as_ref() == Some(&op));
+    // The same part for another machine is no part of its own.
+    let parts = || setups.iter().enumerate().filter(|(i, x)| op_of(x).as_ref() == Some(&op) && copies::stands_first(setups, *i));
     let last = parts().map(|(i, _)| i).max().unwrap_or(at);
     let source = setups.get(last)?;
     let own = read(source);
@@ -89,7 +90,7 @@ pub fn split(setups: &[Setup], programs: &[NcProgram], id: &str) -> Option<Split
 /// A setup with no op number: "Side 1" gives "Side 1 part 2".
 fn split_by_name(setups: &[Setup], at: usize, name: &str) -> Split {
     let (head, _) = part_in(name);
-    let parts = || setups.iter().enumerate().filter(|(_, x)| part_in(&x.name).0 == head);
+    let parts = || setups.iter().enumerate().filter(|(i, x)| part_in(&x.name).0 == head && copies::stands_first(setups, *i));
     let last = parts().map(|(i, _)| i).max().unwrap_or(at);
     let number = parts().map(|(_, x)| part_in(&x.name).1).max().unwrap_or(1).saturating_add(1);
     Split { last, renamed: None, number, name: format!("{head} part {number}") }
@@ -155,7 +156,10 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let no_setup = || bad(CMD, format!("no setup {:?}", r.setup));
     let Split { last, renamed, name, .. } = split(setups, &s.doc.manufacture.nc_programs, &r.setup).ok_or_else(no_setup)?;
-    let before = setups.get(last).ok_or_else(no_setup)?.clone();
+    let first = setups.get(last).ok_or_else(no_setup)?;
+    // Asked of the last part's version for another machine, the new one goes on from that one.
+    let before = setups.iter().find(|x| x.id == r.setup && x.op_id() == first.op_id()).unwrap_or(first).clone();
+    let after = setups.iter().rposition(|x| x.op_id() == before.op_id()).unwrap_or(last);
     let name = super::manufacture::check_name(CMD, &name)?;
     // (fixture, its soft jaws) of each piece a person changed.
     let of_use = |u: &FixtureUse| [(&u.piece, false), (&u.jaws, true)].map(|(p, jaws)| p.as_ref().map(|p| (piece_now(s, p), jaws)));
@@ -178,6 +182,7 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
         made_by: None,
         stock_piece: None,
         stock_typed: None,
+        copy_of: None,
         // The places a component has in the design are the first part's.
         fixture_links: before.fixture_links.iter().map(|l| FixtureLink { occurrences: Vec::new(), ..l.clone() }).collect(),
         operations: Vec::new(),
@@ -196,9 +201,10 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     if let (Some(new), Some(x)) = (&renamed, m.setups.get_mut(last)) {
-        x.name.clone_from(new);
+        let (id, was) = (x.id.clone(), std::mem::replace(&mut x.name, new.clone()));
+        m.setup_renamed(&id, &was);
     }
-    m.setups.insert(last + 1, next);
+    m.setups.insert(after + 1, next);
     // A plate or soft jaws made in the design stand in one setup: the new part gets its own.
     super::manufacture_fixture_piece::settle(CMD, s, &id, None)?;
     if let Some(x) = manufacture(s).setup_mut(&id) {

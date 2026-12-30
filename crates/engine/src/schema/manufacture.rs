@@ -345,6 +345,56 @@ pub struct FieldFormulaParam {
     pub unit: Option<String>,
 }
 
+/// Programs a setup's op for another machine too.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct CopyForMachineParams {
+    /// The setup's id.
+    pub setup: String,
+    /// The other machine's id: one of the program's or the shop's.
+    pub machine: String,
+    /// The folder holding the shop's speeds and feeds: what it filled is filled afresh for the
+    /// other machine. Typed values stay.
+    #[serde(default)]
+    pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
+}
+
+/// Two versions of one op, for two machines.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct VersionsDifferParams {
+    /// The setup's id.
+    pub setup: String,
+    /// The id of the same op's setup for another machine.
+    pub with: String,
+}
+
+/// Brings what was changed on one version of an op over to another.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct BringOverParams {
+    /// The id of the setup the changes are in.
+    pub from: String,
+    /// The id of the setup they go to: the same op for another machine.
+    pub to: String,
+    /// Toolpaths of `from` whose cut is brought: geometry, depths, steps and hand edits. One that
+    /// `to` doesn't have comes over whole.
+    #[serde(default)]
+    pub cuts: Vec<String>,
+    /// Toolpaths of `from` whose tool, speeds, feeds and coolant are brought.
+    #[serde(default)]
+    pub feeds: Vec<String>,
+    /// Toolpaths of `to` that `from` doesn't have, to be taken out.
+    #[serde(default)]
+    pub remove: Vec<String>,
+}
+
 /// Name one fixture of one setup.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -676,6 +726,55 @@ pub struct NextPart {
     pub without_hand_changes: Vec<String>,
 }
 
+/// The result of `cam.setup.copy_for_machine`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MachineCopy {
+    /// The new setup's id.
+    pub setup: String,
+    pub name: String,
+    /// The id that ties the versions of the op together: the first one's.
+    pub copy_of: String,
+    /// The operations whose speeds and feeds were filled afresh for the other machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds_filled: Vec<String>,
+    /// As [`NextPart::without_hand_changes`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without_hand_changes: Vec<String>,
+}
+
+/// One toolpath that two versions of an op don't have alike.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct VersionDifference {
+    /// Its id in the setup asked about; left out when only the other one has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// Its id in the other one; left out when only the setup asked about has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    pub name: String,
+    /// What it cuts, or how, differs.
+    pub cut: bool,
+    /// Its tool, speeds, feeds or coolant differ.
+    pub feeds: bool,
+}
+
+/// The result of `cam.setup.versions_differ`: empty when both cut the same way.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct VersionsDiffer {
+    pub toolpaths: Vec<VersionDifference>,
+}
+
+/// The result of `cam.setup.bring_over`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BroughtOver {
+    /// The setup the changes went to.
+    pub setup: String,
+    /// Its toolpaths that changed or are new: generated and posted again before they are right.
+    pub changed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+
 /// The result of `cam.setup.update`: the setup, and the later setups whose zero was taken from
 /// this one's and followed it (George, 2026-12-21: "i would like it to follow").
 #[derive(Debug, Serialize, JsonSchema)]
@@ -713,6 +812,16 @@ pub struct FollowedZero {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct OperationId {
     pub operation: String,
+}
+
+/// The result of `cam.setup.delete`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SetupDeleted {
+    pub deleted: String,
+    /// The same op's setup for another machine, which the setups that took their stock or zero from
+    /// the deleted one take it from now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now_from: Option<String>,
 }
 
 /// The result of a delete: the id that was removed.

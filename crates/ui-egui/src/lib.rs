@@ -302,6 +302,7 @@ mod manufacture_toolpath_view;
 pub mod manufacture_tools;
 mod manufacture_trace_sketch;
 mod manufacture_tree_row;
+mod manufacture_versions;
 mod manufacture_vise_slide;
 mod manufacture_warnings;
 pub mod manufacture_window;

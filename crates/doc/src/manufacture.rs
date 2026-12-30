@@ -164,10 +164,19 @@ impl Manufacture {
         self.setup_renamed(id, &was);
     }
 
-    /// What the setups cut from setup `id`'s stock say of it by its old name `was` says its name now.
+    /// What the setups cut from setup `id`'s stock say of it by its old name `was` says its name now,
+    /// and so do the other versions of its op that had that name: they are one op, and their
+    /// programs one name.
     pub fn setup_renamed(&mut self, id: &str, was: &str) {
-        let Some(name) = self.setup(id).map(|x| x.name.clone()).filter(|n| n != was) else { return };
-        for x in self.setups.iter_mut().filter(|x| matches!(&x.stock, Stock::FromSetup { setup, .. } if setup == id)) {
+        let Some(setup) = self.setup(id).filter(|x| x.name != was) else { return };
+        let (name, op) = (setup.name.clone(), setup.op_id().to_string());
+        let mut renamed = vec![id.to_string()];
+        for x in self.setups.iter_mut().filter(|x| x.op_id() == op && x.name == was) {
+            x.name.clone_from(&name);
+            renamed.push(x.id.clone());
+        }
+        let from_one = |x: &model::Setup| matches!(&x.stock, Stock::FromSetup { setup, .. } if renamed.contains(setup));
+        for x in self.setups.iter_mut().filter(|x| from_one(x)) {
             for f in &mut x.findings {
                 if let SetupFinding::PieceNotCopied { from, .. } = f
                     && from == was

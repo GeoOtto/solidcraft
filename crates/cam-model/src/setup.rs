@@ -72,6 +72,12 @@ pub struct Setup {
     /// with `stock`; read by [`Setup::typed_stock`] and [`Setup::named_stock`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_typed: Option<TypedStock>,
+    /// The id of the setup this one was copied from for another machine: the same op, on its own
+    /// machine (George, 2026-12-27: "a new version of the op for that machine"). A copy of a copy
+    /// names the first one. It stays when that one is deleted, so a copy never turns into the first.
+    /// `None`: not a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<String>,
     /// Bodies of the design that are fixtures (vise jaws, plates); used for collision checks. When
     /// `workholding` is also set, it decides placement and the setup sheet, and these are extra
     /// obstacles.

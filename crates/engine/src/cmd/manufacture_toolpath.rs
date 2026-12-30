@@ -6023,6 +6023,7 @@ pub(crate) fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) 
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        copy_of: None,
     }
 }
 
@@ -6498,6 +6499,7 @@ fn what_it_cuts(op: &Operation) -> Operation {
     op.preset = None;
     op.feeds_source = Default::default();
     op.feeds_filled.clear();
+    op.copy_of = None;
     op
 }
 
@@ -6507,7 +6509,7 @@ fn what_it_cuts(op: &Operation) -> Operation {
 /// either. Nor does which component of the design shows its stock: the stock itself is here.
 pub(super) fn without_name(setup: &Setup) -> Setup {
     let findings = setup.findings.iter().filter(|f| !matches!(f, SetupFinding::PieceNotCopied { .. })).cloned().collect();
-    Setup { name: String::new(), operations: Vec::new(), findings, stock_piece: None, ..setup.clone() }
+    Setup { name: String::new(), operations: Vec::new(), findings, stock_piece: None, copy_of: None, ..setup.clone() }
 }
 
 /// Operation `op_id`'s own values, its tool's and its setup's, as one number: nothing of the

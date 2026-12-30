@@ -176,6 +176,7 @@ fn the_op_is_the_setup_as_the_sheet_takes_it() {
         fixture_links: Vec::new(),
         stock_piece: None,
         stock_typed: None,
+        copy_of: None,
         part_bodies: Vec::new(),
         operations: Vec::new(),
         material: None,

@@ -1547,6 +1547,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         fixture_links: Vec::new(),
         stock_piece: None,
         stock_typed: None,
+        copy_of: None,
         findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),

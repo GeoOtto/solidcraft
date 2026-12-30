@@ -22,6 +22,7 @@ fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
         fixture_links: vec![],
         stock_piece: None,
         stock_typed: None,
+        copy_of: None,
         findings: vec![],
         stock_rule: None,
         part_bodies: vec!["Part".into()],
