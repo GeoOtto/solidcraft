@@ -223,7 +223,30 @@ fn placed(callouts: &[(&At, Vec2)], part: Rect, view: Rect, sight: Rect) -> Vec<
             *o = Some(rect).filter(|r| !taken.iter().any(|t| t.intersects(*r)));
         }
     }
+    for (i, (at, _)) in callouts.iter().enumerate() {
+        let At::Beside(points) = at else { continue };
+        let Some(plate) = out.get(i).copied().flatten() else { continue };
+        let others: Vec<Rect> = out.iter().enumerate().filter(|(k, _)| *k != i).filter_map(|(_, r)| *r).collect();
+        if let (Some(moved), Some(o)) = (off_its_own(plate, points, view, &others), out.get_mut(i)) {
+            *o = Some(moved);
+        }
+    }
     out
+}
+
+/// With no room beside the part a plate can lie on what it is for: then where it goes, the nearest
+/// place right beside that, in `view` and clear of the `others`. None where it stays.
+fn off_its_own(plate: Rect, points: &[Pos2], view: Rect, others: &[Rect]) -> Option<Rect> {
+    let own = Rect::from_points(points);
+    if !plate.intersects(own) {
+        return None;
+    }
+    let off = (own.size() + plate.size()) * 0.5 + egui::Vec2::splat(ROOM.off as f32);
+    let ways = [vec2(-off.x, 0.0), vec2(off.x, 0.0), vec2(0.0, -off.y), vec2(0.0, off.y)];
+    let beside = ways.map(|w| Rect::from_center_size(own.center() + w, plate.size()));
+    let free = |r: &Rect| view.contains_rect(*r) && !others.iter().any(|o| o.expand(ROOM.apart as f32).intersects(*r));
+    let far = |r: &Rect| r.center().distance_sq(plate.center());
+    beside.into_iter().filter(free).min_by(|a, b| far(a).total_cmp(&far(b)))
 }
 
 /// Where a leader from the plate ends: none for words in their own line.

@@ -53,6 +53,19 @@ fn words_stay_clear_of_a_panel_over_the_part() {
 }
 
 #[test]
+fn a_size_with_no_room_beside_the_part_never_lies_on_its_own_hole() {
+    // The part fills what the panel leaves open: the words go on it, but not on the hole.
+    let open = Rect::from_min_max(pos2(0.0, 0.0), pos2(420.0, 600.0));
+    let part = Rect::from_min_max(pos2(10.0, 100.0), pos2(890.0, 500.0));
+    for x in [40.0, 130.0, 210.0, 300.0, 390.0] {
+        let hole = Rect::from_center_size(pos2(x, 300.0), vec2(40.0, 40.0));
+        let ring = [hole.left_center(), hole.center_top(), hole.right_center(), hole.center_bottom()];
+        let plates = clear(&placed(&[(&At::Beside(ring.to_vec()), SIZE)], part, open, VIEW));
+        assert!(plates.len() == 1 && open.contains_rect(plates[0]) && !plates[0].intersects(hole), "at {x}: {plates:?}");
+    }
+}
+
+#[test]
 fn what_was_pointed_at_stays_until_something_else_is() {
     let mut h = crate::scenario::Harness::new();
     h.app.run("solid.box", serde_json::json!({"length": 40, "width": 40, "height": 20})).unwrap();
