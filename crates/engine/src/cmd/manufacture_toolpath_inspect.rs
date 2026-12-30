@@ -17,7 +17,7 @@ use solidcraft_kernel::Body;
 use solidcraft_kernel_api::Vec3;
 
 use super::CommandSpec;
-use super::manufacture_part_check::{FACET_SHARE, Framed, stock_to_leave};
+use super::manufacture_part_check::{FACET_SHARE, Framed, in_its_plane, stock_to_leave};
 use super::manufacture_same_part::same_part;
 use super::manufacture_toolpath::{Frame, current_toolpath, toolpath_frame};
 use crate::params::bad;
@@ -207,7 +207,7 @@ fn clearance_of(bodies: Vec<Body>, frame: Frame, op: &Operation, tool: &Tool, t:
         }
         other => other,
     };
-    let one = Toolpath { moves: vec![m.clone()], findings: Vec::new(), ..t.clone() };
+    let one = Toolpath { moves: vec![m.clone()], findings: Vec::new(), ..in_its_plane(t).into_owned() };
     let options = PartCheckOptions { start: before, ..options };
     let report = check_part(&one, tool, Some(&placed as &dyn Obstacle), None, &options).map_err(|e| e.to_string())?;
     // A move the check could not follow, or where the part could not answer, has no clearance
