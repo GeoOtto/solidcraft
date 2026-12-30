@@ -465,8 +465,9 @@ fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
         ("open pocket", 0.35, 1),
         ("open, island", 0.6, 1),
         ("boss on a block", 0.3, 1),
-        // One pass down the middle, full width, then its sides at the load.
-        ("slot .7 for a .5 tool", 3.5, 1),
+        // One pass down the middle, full width, then its sides at the load. Turned 9 degrees a hair of
+        // stock stands in the way back to one of its sides: a lift there is quicker than another way.
+        ("slot .7 for a .5 tool", 3.5, 2),
         ("slot .55 for a .5 tool", 3.5, 1),
         ("closed pocket, island", 0.8, 4),
         ("uneven casting", 0.4, 1),
@@ -521,6 +522,40 @@ fn a_light_load_holds_where_the_passes_curve() {
     for degrees in [0.0, 9.0] {
         let (over, cut) = over_and_cut(&case, degrees);
         assert!(over < 0.01 * cut, "{over:.2} in over the load of {cut:.1} at {degrees}");
+    }
+}
+
+/// A block all round at 70 to 90% of the tool: a pass straight at a long side turned back before it
+/// had the load, and where it could not begin it looked nowhere else, so the whole block was left.
+#[test]
+fn a_heavy_load_clears_a_block_all_round() {
+    for (load, skin, [w, h]) in
+        [(0.35, 0.4, [2.0, 1.5]), (0.35, 0.5, [3.0, 1.0]), (0.4, 0.6, [3.0, 1.0]), (0.4, 0.8, [2.0, 1.5]), (0.45, 0.5, [2.0, 1.5])]
+    {
+        let case = Case {
+            name: "block all round",
+            floor: vec![region(rect(-2.0, -2.0, w + 2.0, h + 2.0), vec![rect(0.0, 0.0, w, h)])],
+            stock: vec![region(rect(-skin, -skin, w + skin, h + skin), vec![])],
+            radius: 0.25,
+            load,
+        };
+        let (_, _, made) = steered_with_findings(&case, 0.0);
+        let j = judge(&case, &made.moves, -0.25 * IN);
+        assert!(j.missed < 1e-3, "{load} on {skin}: {j:.3?}");
+        assert!(j.worst < 1.3 && over_and_cut(&case, 0.0).0 < 0.03, "{load} on {skin}: {j:.3?}, {:?}", made.findings);
+    }
+}
+
+/// Down into a small closed pocket at a light load: it went back hundreds of times for next to nothing.
+#[test]
+fn a_small_pocket_at_a_light_load_is_not_gone_back_into_for_nothing() {
+    let floor = vec![region(rect(0.0, 0.0, 1.3, 1.0), vec![])];
+    let case = Case { name: "small pocket", floor, stock: vec![region(rect(-1.0, -1.0, 2.3, 2.0), vec![])], radius: 0.375, load: 0.01 };
+    for degrees in [0.0, 31.0] {
+        let (_, told, _) = steered(&case, degrees);
+        assert!(told.passes < 350, "{} passes at {degrees}", told.passes);
+        let (over, cut) = over_and_cut(&case, degrees);
+        assert!(over < 0.02 * cut, "{over:.2} in over the load of {cut:.1} at {degrees}");
     }
 }
 
