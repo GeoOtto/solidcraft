@@ -5,6 +5,7 @@ use super::*;
 /// Save pressed before a new vise was read waits for it, and then nothing more is to be read for it.
 #[test]
 fn a_save_waits_for_a_new_vise_to_be_read() {
+    crate::i18n::install();
     let dir = std::env::temp_dir().join(format!("solidcraft-ui-vises-read-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = solidcraft_engine::Session::default();
@@ -31,6 +32,10 @@ fn a_save_waits_for_a_new_vise_to_be_read() {
     app.session.cam_fixture_files_beside = true;
     assert!(!hold(&app, &ctx, &mut reading, (None, None), &mut run));
     assert!(run.is_none() && reading.is_some());
+    // At once it says nothing, which would only flash; then it stands over Save.
+    assert!(line(&ctx, reading.as_ref()).is_none() && line(&ctx, None).is_none());
+    ctx.run_ui(egui::RawInput { time: Some(1.0), ..Default::default() }, |_| {}).textures_delta.clear();
+    assert_eq!(line(&ctx, reading.as_ref()).map(|c| c.line).as_deref(), Some(tr!("ui.cam.setup_reading_vises")));
     let mut on = false;
     for _ in 0..5000 {
         // Pressed again meanwhile, it waits as well.

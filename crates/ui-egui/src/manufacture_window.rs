@@ -1368,7 +1368,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let mut checks = None;
     if let Some(Form::Setup(f)) = &w.form {
         let (line, lines) = setup_checks(&app.session.doc, f);
-        checks = Some(line);
+        checks = Some(crate::manufacture_vises_read::line(ui.ctx(), f.vises_read.as_ref()).unwrap_or(line));
         if !lines.is_empty() {
             crate::manufacture_warnings::offer_draft(ui.ctx(), &setup_name(app, f), std::sync::Arc::new(lines), ui.max_rect());
         }
@@ -4322,7 +4322,6 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         }
     }
     let mut vises = f.vises_read.clone();
-    crate::manufacture_vises_read::line(ui, vises.as_ref());
     let closed = form_buttons(ui, call, run, error);
     let of = (f.editing.as_deref(), f.workholding.to_design.as_deref());
     if crate::manufacture_vises_read::hold(app, ui.ctx(), &mut vises, of, run) && run.is_none() {

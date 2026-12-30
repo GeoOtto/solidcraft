@@ -9,6 +9,7 @@ use serde_json::Value;
 use solidcraft_engine::cmd::manufacture_fixture_from_file::{give_up, to_bring_in};
 use solidcraft_engine::doc::manufacture::model::FixtureUse;
 
+use crate::manufacture_window::{Checks, Then};
 use crate::{SolveApp, ui_kit};
 
 /// The read a Save waits for.
@@ -48,15 +49,14 @@ impl Drop for Done {
 /// How long a wait goes unsaid, s: one that is over at once would only flash.
 const UNSAID_S: f64 = 0.25;
 
-/// The line that says what a pressed Save waits for.
-pub(crate) fn line(ui: &mut egui::Ui, reading: Option<&Reading>) {
-    let Some(reading) = reading else { return };
-    let waited = ui.input(|i| i.time) - reading.from;
+/// What a pressed Save waits for, over its button where "Ready to save" stands.
+pub(crate) fn line(ctx: &egui::Context, reading: Option<&Reading>) -> Option<Checks> {
+    let waited = ctx.input(|i| i.time) - reading?.from;
     if waited < UNSAID_S {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(UNSAID_S - waited.max(0.0)));
-        return;
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(UNSAID_S - waited.max(0.0)));
+        return None;
     }
-    ui_kit::status_line(ui, tr!("ui.cam.setup_reading_vises"), ui_kit::StatusTone::Dim);
+    Some(Checks { line: tr!("ui.cam.setup_reading_vises").to_string(), tone: ui_kit::StatusTone::Dim, then: Then::Nothing, cut_time: None })
 }
 
 /// Holds back a Save in `run` of the setup `editing` (`None`: a new one) while the vises it brings in
