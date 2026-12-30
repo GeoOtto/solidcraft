@@ -421,7 +421,10 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
         spots: 1,
         longest: 0.0,
     };
-    assert_eq!(finding_text(&kind), tr!("ui.cam.finding.engagement_wide_along", wide = "3.00 mm", length = "2.50 mm", worst = "6.00 mm", load = "1.50 mm").to_string());
+    assert_eq!(
+        finding_text(&kind),
+        tr!("ui.cam.finding.engagement_wide_along", wide = "3.00 mm", length = "2.50 mm", worst = "6.00 mm", load = "1.50 mm").to_string()
+    );
     // Several short stretches folded together read as spots, with the longest.
     let spots = FindingKind::EngagementOverLimit {
         angle: std::f64::consts::PI,
@@ -465,7 +468,13 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
 fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
     use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
     let t = Tokens::get();
-    let path = |rapid: bool, feed: f64| DisplayPath { rapid, role: if rapid { ShownRole::Rapid } else { ShownRole::Cut }, feed, points: Vec::new(), moves: Vec::new() };
+    let path = |rapid: bool, feed: f64| DisplayPath {
+        rapid,
+        role: if rapid { ShownRole::Rapid } else { ShownRole::Cut },
+        feed,
+        points: Vec::new(),
+        moves: Vec::new(),
+    };
     let tp = ShownToolpath {
         operation: "op".into(),
         setup: "s".into(),
@@ -544,4 +553,33 @@ fn on_a_graphics_card_the_moves_are_kept_in_the_model_scene() {
     assert_ne!(scene_key(&h.app), key_before);
     let hidden = crate::viewport::build_scene(&h.app);
     assert!(hidden.overlay.len() == overlay_without && hidden.dashed.is_empty());
+}
+
+/// A click takes the mark it is on, the nearest of two close together, and none beside them; of two
+/// toolpaths' marks on one spot it takes the picked toolpath's.
+#[test]
+fn a_click_on_a_findings_mark_finds_its_toolpath_and_place() {
+    use solidcraft_kernel::api::Vec3;
+    let rect = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let cam = solidcraft_viewport::Camera { target: Vec3::new(20.0, 15.0, 20.0), ..Default::default() };
+    let proj = Proj { cam, vp: cam.view_proj(4.0 / 3.0, 200.0), rect, bounds: None };
+    let with = |operation: &str, at: &[Vec3]| ShownToolpath {
+        operation: operation.into(),
+        setup: "s".into(),
+        paths: Default::default(),
+        axis: None,
+        findings: std::sync::Arc::new(at.iter().map(|at| ShownFinding { at: *at, kind: FindingKind::Other }).collect()),
+        generate_time_s: 0.0,
+        cut_time: Default::default(),
+        probe_depth: None,
+    };
+    let (a, b) = (Vec3::new(20.0, 15.0, 20.0), Vec3::new(40.0, 15.0, 20.0));
+    let drawn = [with("one", &[a, b]), with("two", &[a])];
+    let on = |p: Vec3| proj.to_screen(p).expect("on screen");
+    let found = |picked, at| mark_at(&drawn, picked, &proj, at);
+    assert!((on(a) - on(b)).length() > 3.0 * FINDING_REACH);
+    assert_eq!(found(None, on(b) + egui::vec2(FINDING_MARK, 0.0)), Some(("one".to_string(), [40.0, 15.0, 20.0])));
+    assert_eq!(found(Some("two"), on(a)).map(|m| m.0).as_deref(), Some("two"));
+    assert_eq!(found(Some("one"), on(a)).map(|m| m.0).as_deref(), Some("one"));
+    assert_eq!(found(None, on(b) + egui::vec2(FINDING_REACH + 1.0, 0.0)), None);
 }

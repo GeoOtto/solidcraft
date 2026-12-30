@@ -432,7 +432,8 @@ pub(crate) fn picked_moves(info: &Value, index: usize, double: bool) -> (Range<u
 /// picked too. A right-click picks the same way and leaves the click for the view's menu. A
 /// click anywhere else drops the pick and goes on as usual, and so does any click while a setup or
 /// toolpath form is open: it is meant for the part, and a line drawn in front of it took the
-/// setup's zero or the hole being picked without a word.
+/// setup's zero or the hole being picked without a word. A click on a warning's mark opens the
+/// warnings at its line, whatever form is open.
 pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egui::Response) -> egui::Response {
     let primary = resp.clicked_by(egui::PointerButton::Primary);
     let secondary = resp.clicked_by(egui::PointerButton::Secondary);
@@ -451,6 +452,11 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
         return resp;
     }
     let ctx = resp.ctx.clone();
+    // A warning's mark is drawn over everything, so a click on it is meant for it, a form open or not.
+    if primary && crate::manufacture_toolpath_view::open_mark_at(app, &ctx, proj, p) {
+        resp.flags.remove(egui::response::Flags::CLICKED);
+        return resp;
+    }
     if crate::manufacture_window::form_open(app) {
         if primary {
             clear(&ctx);

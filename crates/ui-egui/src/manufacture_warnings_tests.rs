@@ -78,7 +78,7 @@ fn a_places_line_shows_it_and_a_folded_one_opens() {
     let mut open = BTreeSet::new();
     let shown = |open: &mut BTreeSet<String>| {
         words(&ctx, |ui| {
-            group_rows(ui, 0, &groups[0], open);
+            group_rows(ui, 0, &groups[0], open, &mut Clicked { mark: None, reveal: false });
         })
     };
     let folded = shown(&mut open);
@@ -163,4 +163,44 @@ fn the_list_opens_over_a_form_not_saved_yet_and_esc_closes_only_the_list() {
     open(&h.app, &ctx, Of::Operation("gone".into()));
     frame(&mut h.app, Vec::new(), false);
     assert_eq!(opened(&ctx), None);
+}
+
+/// A mark clicked in the view: the list opens with that one of the many under its line unfolded, lit
+/// and scrolled to, not only the line that stands for them all.
+#[test]
+fn a_clicked_mark_opens_the_list_at_its_own_line() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 1000.0));
+    let corners: Vec<_> = (0..60).map(|i| corner(90.0 + f64::from(i), f64::from(i))).collect();
+    let lines = Arc::new(finding_lines(&corners, "in"));
+    let form = egui::Rect::from_min_max(egui::pos2(1090.0, 160.0), egui::pos2(1490.0, 900.0));
+    let frame = |app: &mut SolveApp| {
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            offer_draft(ui.ctx(), "Pocket 1", lines.clone(), form);
+            show(app, ui.ctx());
+        });
+        out.textures_delta.clear();
+    };
+    frame(&mut h.app);
+    // The least of them, so the last in the list.
+    open_at(&h.app, &ctx, Of::Draft, [0.0, 0.0, 0.0]);
+    for _ in 0..40 {
+        frame(&mut h.app);
+    }
+    let popup = ctx.data(|d| d.get_temp::<Popup>(popup_id())).expect("the list is open");
+    assert_eq!((popup.open.len(), popup.reveal, popup.spot), (1, 0, Some([0.0; 3])));
+    let card = ctx.memory(|m| m.area_rect(popup.card)).expect("its card");
+    let lit = solidcraft_ui_registry::rect_of("cam:warnings-shown").expect("a line stands out");
+    assert!(card.contains_rect(lit), "{lit:?} in {card:?}");
+
+    // The next mark clicked keeps what is unfolded; a line that names no place stands out as well.
+    open_at(&h.app, &ctx, Of::Draft, [59.0, 0.0, 0.0]);
+    frame(&mut h.app);
+    let popup = ctx.data(|d| d.get_temp::<Popup>(popup_id())).expect("the list is open");
+    assert_eq!((popup.open.len(), popup.spot), (1, Some([59.0, 0.0, 0.0])));
+    let whole = finding_lines(&[ShownFinding { at: Vec3::new(1.0, 2.0, 3.0), kind: FindingKind::Other }], "in");
+    assert_eq!((whole[0].at, whole[0].mark), (None, Some([1.0, 2.0, 3.0])));
 }

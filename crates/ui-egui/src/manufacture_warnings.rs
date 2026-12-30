@@ -16,6 +16,9 @@ use crate::{SolveApp, tr, ui_kit};
 /// How many rows the list takes before it scrolls.
 const LIST_ROWS: f32 = 18.0;
 
+/// How long a clicked mark's line is scrolled to, frames.
+const REVEAL_FRAMES: u8 = 4;
+
 /// What the pop-up lists.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Of {
@@ -41,6 +44,9 @@ struct Popup {
     open: BTreeSet<String>,
     /// The place last shown, marked bigger in the view.
     spot: Option<[f64; 3]>,
+    /// Frames left in which the lines of `spot` are unfolded and scrolled to: a mark was clicked in
+    /// the view, and the card takes a frame to find its size.
+    reveal: u8,
     /// The card this list is drawn in. A card reopens where it last was, so a form's list has its
     /// own for each place the form can be, or it could reopen over the form's boxes.
     card: egui::Id,
@@ -66,9 +72,22 @@ fn draft_id() -> egui::Id {
 
 /// Opens the list of `of` (in place of the one shown).
 pub(crate) fn open(app: &SolveApp, ctx: &egui::Context, of: Of) {
+    open_with(app, ctx, of, None);
+}
+
+/// Opens the list of `of` at the lines whose mark in the view is at `mark`. What is unfolded in it
+/// already stays so.
+pub(crate) fn open_at(app: &SolveApp, ctx: &egui::Context, of: Of, mark: [f64; 3]) {
+    open_with(app, ctx, of, Some(mark));
+}
+
+fn open_with(app: &SolveApp, ctx: &egui::Context, of: Of, mark: Option<[f64; 3]>) {
     let form = ctx.data(|d| d.get_temp::<Draft>(draft_id())).filter(|_| of == Of::Draft).map(|d| d.form);
     let card = form.map_or_else(popup_id, |f| popup_id().with((f.left().round() as i32, f.right().round() as i32)));
-    let popup = Popup { document: app.session.document_id.clone(), of, open: BTreeSet::new(), spot: None, card };
+    let shown = ctx.data(|d| d.get_temp::<Popup>(popup_id())).filter(|p| mark.is_some() && p.of == of);
+    let unfolded = shown.map(|p| p.open).unwrap_or_default();
+    let reveal = if mark.is_some() { REVEAL_FRAMES } else { 0 };
+    let popup = Popup { document: app.session.document_id.clone(), of, open: unfolded, spot: mark, reveal, card };
     ctx.data_mut(|d| d.insert_temp(popup_id(), popup));
 }
 
@@ -111,6 +130,9 @@ pub(crate) struct Line {
     pub(crate) size: Option<f64>,
     /// Where in the design, mm.
     pub(crate) at: Option<[f64; 3]>,
+    /// Where its mark is drawn in the view, mm: every finding has one, also those about the whole
+    /// toolpath, whose point is no place to go to.
+    pub(crate) mark: Option<[f64; 3]>,
     /// The words before this byte name a toolpath and never fold: "Pocket 1" and "Pocket 2" are
     /// two toolpaths, not one line with another number.
     pub(crate) named: usize,
@@ -122,13 +144,13 @@ pub(crate) struct Line {
 
 impl Line {
     pub(crate) fn words(text: &str, red: bool) -> Self {
-        Self { text: text.to_string(), red, size: None, at: None, named: 0, sort: String::new(), leads: false }
+        Self { text: text.to_string(), red, size: None, at: None, mark: None, named: 0, sort: String::new(), leads: false }
     }
 
     /// A line of the check or of Post, which starts with the name of its toolpath.
     pub(crate) fn of_toolpath(text: String, size: Option<f64>, at: Option<[f64; 3]>) -> Self {
         let named = text.find(", move ").or_else(|| text.find(": ")).unwrap_or(0);
-        Self { text, red: true, size, at, named, sort: String::new(), leads: false }
+        Self { text, red: true, size, at, mark: at, named, sort: String::new(), leads: false }
     }
 
     /// The line goes with the others of `sort`.
@@ -261,6 +283,7 @@ pub(crate) fn finding_lines(findings: &[ShownFinding], unit: &str) -> Vec<Line> 
             red: f.kind.holds_post(),
             size: size_of(&f.kind),
             at: Some([f.at.x, f.at.y, f.at.z]).filter(|p| has_place(&f.kind) && p.iter().all(|x| x.is_finite())),
+            mark: Some([f.at.x, f.at.y, f.at.z]),
             named: 0,
             sort: String::new(),
             leads: false,
@@ -408,6 +431,13 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, mut popup: Popup) {
         return;
     };
     let groups = fold(lines);
+    if popup.reveal > 0 {
+        let folded = groups.iter().filter(|g| g.lines.len() > 1 && g.lines.iter().any(|l| l.mark.is_some() && l.mark == popup.spot));
+        popup.open.extend(folded.map(|g| g.key.clone()));
+        ctx.request_repaint();
+    }
+    let clicked = Clicked { mark: popup.spot, reveal: popup.reveal > 0 };
+    popup.reveal = popup.reveal.saturating_sub(1);
     let mut go = None;
     let form = ctx.data(|d| d.get_temp::<Draft>(draft_id())).filter(|_| popup.of == Of::Draft).map(|d| d.form);
     let (pivot, at) = form.map_or_else(|| crate::shell::floating_editor_anchor(app, ctx), |form| beside(form, ctx.content_rect()));
@@ -420,8 +450,9 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, mut popup: Popup) {
             egui::ScrollArea::vertical().id_salt("cam_warnings_list").max_height(ui_kit::row_height() * LIST_ROWS).auto_shrink([false, true]).show(
                 ui,
                 |ui| {
+                    let mut first = clicked;
                     for (i, g) in groups.iter().enumerate() {
-                        if let Some(at) = group_rows(ui, i, g, &mut popup.open) {
+                        if let Some(at) = group_rows(ui, i, g, &mut popup.open, &mut first) {
                             go = Some(at);
                         }
                     }
@@ -439,11 +470,18 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, mut popup: Popup) {
     ctx.data_mut(|d| d.insert_temp(popup_id(), popup));
 }
 
+/// The mark whose lines stand out in the list, and whether the next of them is still to be scrolled to.
+#[derive(Clone, Copy)]
+struct Clicked {
+    mark: Option<[f64; 3]>,
+    reveal: bool,
+}
+
 /// One folded line and, when open, the lines in it. The place asked for, when one was clicked.
-fn group_rows(ui: &mut egui::Ui, i: usize, group: &Group, open: &mut BTreeSet<String>) -> Option<[f64; 3]> {
+fn group_rows(ui: &mut egui::Ui, i: usize, group: &Group, open: &mut BTreeSet<String>, shown: &mut Clicked) -> Option<[f64; 3]> {
     let first = group.lines.first()?;
     if group.lines.len() == 1 {
-        return line_row(ui, first);
+        return line_row(ui, first, shown);
     }
     let is_open = open.contains(&group.key);
     let mut toggle = false;
@@ -462,24 +500,39 @@ fn group_rows(ui: &mut egui::Ui, i: usize, group: &Group, open: &mut BTreeSet<St
     let mut go = None;
     ui.indent(("cam_warnings_group", i), |ui| {
         for line in &group.lines {
-            go = line_row(ui, line).or(go);
+            go = line_row(ui, line, shown).or(go);
         }
     });
     go
 }
 
-/// One line; the place it names, when it was clicked.
-fn line_row(ui: &mut egui::Ui, line: &Line) -> Option<[f64; 3]> {
-    let Some(at) = line.at else {
-        ui_kit::status_line(ui, &line.text, tone(line.red));
-        return None;
-    };
-    let mut go = false;
-    ui.horizontal(|ui| {
-        let button = ui_kit::button(ui, tr!("manufacture.output.show_hit"), ui_kit::Button::Small);
-        go = button.clicked() | clicked(ui, &line.text, line.red, tr!("ui.cam.warnings.show_tip")).0;
+/// One line; the place it names, when it was clicked. The line of the mark shown in the view stands
+/// out, and is scrolled to when that mark was just clicked.
+fn line_row(ui: &mut egui::Ui, line: &Line, shown: &mut Clicked) -> Option<[f64; 3]> {
+    let lit = line.mark.is_some() && line.mark == shown.mark;
+    let behind = ui.painter().add(egui::Shape::Noop);
+    let row = ui.scope(|ui| {
+        let Some(at) = line.at else {
+            ui_kit::status_line(ui, &line.text, tone(line.red));
+            return None;
+        };
+        let mut go = false;
+        ui.horizontal(|ui| {
+            let button = ui_kit::button(ui, tr!("manufacture.output.show_hit"), ui_kit::Button::Small);
+            go = button.clicked() | clicked(ui, &line.text, line.red, tr!("ui.cam.warnings.show_tip")).0;
+        });
+        go.then_some(at)
     });
-    go.then_some(at)
+    if lit {
+        let t = solidcraft_theme::Tokens::get();
+        let rect = row.response.rect;
+        ui.painter().set(behind, egui::Shape::rect_stroke(rect, t.control_radius, egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Outside));
+        solidcraft_ui_registry::publish_rect("cam:warnings-shown", rect);
+        if std::mem::take(&mut shown.reveal) {
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
+    }
+    row.inner
 }
 
 #[cfg(test)]

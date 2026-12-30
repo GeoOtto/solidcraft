@@ -638,6 +638,14 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             draw_finding(painter, proj, f, Stroke::new(2.0, mark));
         }
     }
+    // A mark is there to be clicked: the pointer on one says so.
+    if app.tool.is_none()
+        && app.dialog.is_none()
+        && let Some(p) = painter.ctx().pointer_hover_pos().filter(|p| painter.clip_rect().contains(*p) && !crate::shell::covered(app, *p))
+        && mark_at(&toolpaths, picked.as_deref(), proj, p).is_some()
+    {
+        painter.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     // The place picked in the warnings list: a second, wider ring round it.
     if let Some([x, y, z]) = crate::manufacture_warnings::spot(painter.ctx())
         && let Some(at) = proj.to_screen(solidcraft_kernel::api::Vec3::new(x, y, z))
@@ -649,6 +657,31 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
 
 /// Radius of a finding's mark on screen, points.
 const FINDING_MARK: f32 = 7.0;
+
+/// How near a finding's mark a click must be to be on it, points: its ring and the line's width.
+const FINDING_REACH: f32 = FINDING_MARK + 2.0;
+
+/// The finding's mark at `p` among those drawn: the operation it is of, and its place. The nearest;
+/// of marks on one spot the picked operation's.
+fn mark_at(toolpaths: &[ShownToolpath], picked: Option<&str>, proj: &Proj, p: Pos2) -> Option<(String, [f64; 3])> {
+    let near = |tp: &ShownToolpath, f: &ShownFinding| {
+        let away = proj.to_screen(f.at)?.distance(p);
+        (away <= FINDING_REACH).then(|| (away.round(), picked != Some(tp.operation.as_str())))
+    };
+    let marks = toolpaths.iter().flat_map(|tp| tp.findings.iter().filter_map(move |f| Some((near(tp, f)?, tp, f))));
+    let (_, tp, f) = marks.min_by(|((a, x), ..), ((b, y), ..)| a.total_cmp(b).then(x.cmp(y)))?;
+    Some((tp.operation.clone(), [f.at.x, f.at.y, f.at.z]))
+}
+
+/// Opens the list of warnings at the one whose mark is at `p`; false when no mark is there.
+pub(crate) fn open_mark_at(app: &SolveApp, ctx: &egui::Context, proj: &Proj, p: Pos2) -> bool {
+    use crate::manufacture_warnings::{Of, open_at};
+    let Some((operation, at)) = mark_at(&drawn_toolpaths(app, ctx), picked(ctx).as_deref(), proj, p) else { return false };
+    // An open form's own toolpath has its list beside the form.
+    let of = if draft_shown(app).is_some_and(|(d, _)| d.operation == operation) { Of::Draft } else { Of::Operation(operation) };
+    open_at(app, ctx, of, at);
+    true
+}
 
 /// A finding's place: a ring with a dot, a fixed size on screen.
 fn draw_finding(painter: &egui::Painter, proj: &Proj, f: &ShownFinding, stroke: Stroke) {
