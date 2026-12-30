@@ -23,8 +23,9 @@ use crate::cutter::Cutter;
 use crate::head::Head;
 use crate::motion::{Pose, Span, spans_through};
 use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run, start_stock};
+use crate::round::{RoundWalls, round_walls};
 use crate::stock::{DexelStock, Was};
-use crate::{MAX_POSES, Obstacle, SimError};
+use crate::{MAX_POSES, Obstacle, RoundWall, SimError};
 
 /// The longest one span may take on the display clock, seconds (a day). A span that would take
 /// longer (a feed that is next to nothing) is played at the rapid rate instead and noted.
@@ -245,6 +246,8 @@ pub struct Playback {
     /// The times a move of a toolpath starts at, and the end: rising, no two the same. A move
     /// that takes no time shares its time with the next one.
     stops: Vec<f64>,
+    /// The round walls its toolpaths and those of the setups before leave, in the stock's frame.
+    round: std::sync::Arc<Vec<RoundWall>>,
 }
 
 impl Clone for Playback {
@@ -261,6 +264,7 @@ impl Clone for Playback {
             notes: self.notes.clone(),
             left_out: self.left_out.clone(),
             stops: self.stops.clone(),
+            round: self.round.clone(),
         }
     }
 }
@@ -418,6 +422,10 @@ impl Playback {
         let room = (options.keyframe_bytes / stock_bytes(&start.dexels)).saturating_mul(COPIES_A_STOCK).clamp(1, 4096);
         let plan = KeyPlan { at_ops: ops.len() * 2 <= room, budget: options.keyframe_bytes };
         let keys = Keys { list: vec![(0usize, Kept::default())], kept_bytes: 0, every: all.len().div_ceil(room).max(1), done: false };
+        let mut round = RoundWalls::of(round_walls(earlier, &frame, process.sim.chord_tol));
+        for op in &ops {
+            round.add_spans(&op.cutter, all.get(op.first..op.last).unwrap_or(&[]));
+        }
         Ok(Some(Playback {
             frame,
             spans: all,
@@ -430,6 +438,7 @@ impl Playback {
             notes,
             left_out,
             stops,
+            round: std::sync::Arc::new(round.walls()),
         }))
     }
 
@@ -714,6 +723,12 @@ impl Playback {
         let (Some(span), Some(op)) = (self.spans.get(k), self.op_of(k).and_then(|i| self.ops.get(i))) else { return };
         let to = span.at(f);
         stock.cut(op, &[if f >= 1.0 { *span } else { Span { to: to.tip, axis_to: to.axis, ..*span } }]);
+    }
+
+    /// The round walls in the stock at any moment, for [`DexelStock::round_picture`].
+    #[must_use]
+    pub fn round_walls(&self) -> &[RoundWall] {
+        &self.round
     }
 
     /// The stock's frame as a motion to the design's.

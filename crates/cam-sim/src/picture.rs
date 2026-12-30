@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use solidcraft_math::{Rigid3, Vec3};
 
-use crate::{ClosedMesh, DexelStock, SimError};
+use crate::{ClosedMesh, DexelStock, RoundWall, SimError};
 
 /// A flat is this many columns wide each way, or more.
 const FLAT: i64 = 3;
@@ -32,6 +32,12 @@ const GROOVE: i64 = 8;
 const LEG: i64 = 4;
 /// A wall straight for this many columns is a flat wall; a shorter one may be a step of a curve.
 const STRAIGHT: i64 = 16;
+/// How far from a round wall a step's corner can be, columns: it stands between a column on each
+/// side of the wall, at most half a column's diagonal from both.
+const OFF_ROUND: f64 = 0.75;
+/// How near a round wall a column's middle may be on either side of it, mm: past what the short
+/// lines an arc is cut in are off it.
+const ROUND_FIT: f64 = 0.02;
 /// How far round a corner of the staircase its surface is taken from, columns.
 const REACH: i64 = 3;
 
@@ -114,8 +120,30 @@ impl DexelStock {
     /// # Errors
     /// As [`DexelStock::solid_mesh`].
     pub fn picture(&self, max_triangles: usize) -> Result<StockPicture, SimError> {
-        let mesh = self.solid_mesh(max_triangles)?;
-        Ok(Columns::of(self).picture(mesh))
+        self.round_picture(max_triangles, &[])
+    }
+
+    /// [`DexelStock::picture`] with the walls its toolpaths left round ([`crate::round`]) drawn
+    /// round.
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn round_picture(&self, max_triangles: usize, walls: &[RoundWall]) -> Result<StockPicture, SimError> {
+        let mut columns = Columns::of(self);
+        columns.find_rounds(walls);
+        let (nx, corners) = (columns.nx, &columns.round);
+        // The columns with a corner on one.
+        let mut apart = std::collections::HashSet::new();
+        for &(i, j) in corners.keys() {
+            apart.extend([(i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)].map(|(x, y)| y * nx + x));
+        }
+        let mesh = match self.solid_mesh_apart(max_triangles, &|i, j| apart.contains(&(i64::from(j) * nx + i64::from(i)))) {
+            // Hundreds of holes: with their faces in one piece where they can be, the longer steps
+            // of a round wall are drawn as one flat.
+            Err(SimError::TooMuchWork(_)) if !apart.is_empty() => self.solid_mesh(max_triangles)?,
+            made => made?,
+        };
+        Ok(columns.picture(mesh))
     }
 
     /// The stock on a grid `by` times as coarse (an odd number, or the next one), for a picture
@@ -182,6 +210,16 @@ struct Columns<'a> {
     /// The steps of the surfaces that are no flat and no straight wall: the columns' ends, the
     /// walls across X (on their column's low side) and the walls across Y.
     steps: [Steps; 3],
+    /// The round walls that pass a grid corner between columns that differ.
+    round: HashMap<(i64, i64), Vec<RoundWall>>,
+}
+
+/// A grid corner put on the round wall it is a step of.
+#[derive(Clone, Copy)]
+struct OnRound {
+    at: [f64; 2],
+    /// The way out of the material there.
+    out: [f64; 2],
 }
 
 impl<'a> Columns<'a> {
@@ -198,10 +236,74 @@ impl<'a> Columns<'a> {
             bounds,
             flats: vec![0; nx * ny],
             steps: Default::default(),
+            round: HashMap::new(),
         };
         c.find_flats();
         c.steps = [c.steps(|i, j| c.ends(i, j)), c.steps(|i, j| c.walls(true, i, j)), c.steps(|i, j| c.walls(false, j, i))];
         c
+    }
+
+    /// Finds the grid corners `walls` pass.
+    fn find_rounds(&mut self, walls: &[RoundWall]) {
+        let found = |k: usize| walls.get(k).map(|w| self.passed(w)).unwrap_or_default();
+        for (wall, corners) in walls.iter().zip(solidcraft_cam_par::map(walls.len(), found)) {
+            for at in corners {
+                self.round.entry(at).or_default().push(*wall);
+            }
+        }
+    }
+
+    /// The grid corners within [`OFF_ROUND`] of `wall`, between columns that differ.
+    fn passed(&self, wall: &RoundWall) -> Vec<(i64, i64)> {
+        // In columns, from the grid's corner.
+        let center = [0, 1].map(|k| (wall.center[k] - self.origin[k]) / self.cell);
+        let (outer, inner) = (wall.radius / self.cell + OFF_ROUND, (wall.radius / self.cell - OFF_ROUND).max(0.0));
+        let mut out = Vec::new();
+        let rows = ((center[1] - outer).ceil().max(0.0) as i64)..=((center[1] + outer).floor().min(self.ny as f64) as i64);
+        for j in rows {
+            let up = j as f64 - center[1];
+            let reach = (outer * outer - up * up).max(0.0).sqrt();
+            let hollow = if up.abs() < inner { (inner * inner - up * up).sqrt() } else { 0.0 };
+            let across = |lo: f64, hi: f64| (lo.ceil().max(0.0) as i64)..=(hi.floor().min(self.nx as f64) as i64);
+            let (left, right) = (across(center[0] - reach, center[0] - hollow), across(center[0] + hollow, center[0] + reach));
+            let seen = *left.end();
+            for i in left.chain(right.skip_while(|&i| hollow == 0.0 && i <= seen)) {
+                let first = self.col(i - 1, j - 1);
+                let differ = [(i, j - 1), (i - 1, j), (i, j)].iter().any(|&(x, y)| self.col(x, y) != first);
+                if differ && wall.runs_past(i as f64 - center[0], up) {
+                    out.push((i, j));
+                }
+            }
+        }
+        out
+    }
+
+    /// The round wall the grid corner (i, j) at `z` is a step of: the nearest with every column
+    /// round the corner on the side of it that its material says, just above `z` or just below.
+    fn on_round(&self, i: i64, j: i64, z: f64) -> Option<OnRound> {
+        let walls = self.round.get(&(i, j))?;
+        let [x, y] = self.place(i, j);
+        let agree = |w: &RoundWall, z: f64| {
+            let (mut inside, mut outside) = (false, false);
+            let fits = [(-1, -1), (0, -1), (-1, 0), (0, 0)].iter().all(|&(di, dj)| {
+                let at = [x + (di as f64 + 0.5) * self.cell, y + (dj as f64 + 0.5) * self.cell];
+                let past = (at[0] - w.center[0]).hypot(at[1] - w.center[1]) - w.radius;
+                inside |= past < 0.0;
+                outside |= past > 0.0;
+                past.abs() < ROUND_FIT || (past > 0.0) == (self.solid(i + di, j + dj, z) == w.hole)
+            });
+            fits && inside && outside && w.z.0 < z && z < w.z.1
+        };
+        let away = |w: &RoundWall| ((x - w.center[0]).hypot(y - w.center[1]) - w.radius).abs();
+        let on = walls.iter().filter(|w| agree(w, z - IN_MATERIAL) || agree(w, z + IN_MATERIAL)).min_by(|a, b| away(a).total_cmp(&away(b)))?;
+        let (dx, dy) = (x - on.center[0], y - on.center[1]);
+        let far = dx.hypot(dy);
+        if far < 1e-9 {
+            return None;
+        }
+        let (ux, uy) = (dx / far, dy / far);
+        let out = if on.hole { [-ux, -uy] } else { [ux, uy] };
+        Some(OnRound { at: [on.center[0] + ux * on.radius, on.center[1] + uy * on.radius], out })
     }
 
     /// The steps at every cell, and past the last column and row for the walls there.
@@ -386,16 +488,24 @@ impl<'a> Columns<'a> {
 
     fn picture(&self, mesh: ClosedMesh) -> StockPicture {
         let local: Vec<Option<Local>> = each(&mesh.positions, |&p| self.corner(p).and_then(|(i, j)| self.local(i, j, p[2])));
+        let mut round: Vec<Option<OnRound>> =
+            each(&mesh.positions, |&p| self.corner(p).filter(|_| !self.round.is_empty()).and_then(|(i, j)| self.on_round(i, j, p[2])));
+        self.round_middles(&mesh, &mut round);
         let at = |k: u32| mesh.positions.get(k as usize).copied().unwrap_or_default();
         let normals = each(&mesh.triangles, |t| {
             let p = t.map(at);
             let (axis, sign) = facing(p);
             let mut own = [0.0f32; 3];
             own[axis] = sign as f32;
-            if self.flat_face(p, axis, sign) {
-                return [own; 3];
-            }
+            let flat = self.flat_face(p, axis, sign);
             t.map(|k| match local.get(k as usize) {
+                _ if axis < 2
+                    && let Some(Some(r)) = round.get(k as usize)
+                    && r.out[axis] * sign > -0.5 =>
+                {
+                    [r.out[0] as f32, r.out[1] as f32, 0.0]
+                }
+                _ if flat => own,
                 // Never turned past edge-on: a face toward the eye is lit as one.
                 Some(Some(l)) if l.normal[axis] * sign > 0.0 => l.normal.map(|v| v as f32),
                 _ => own,
@@ -404,8 +514,45 @@ impl<'a> Columns<'a> {
         // A flat's own corners stay: moved along it, its long thin rectangles would fold over
         // each other. Its rim is a line of its own.
         let stays = |p: [f64; 3]| self.corner(p).is_none_or(|(i, j)| self.on_flat(i, j, p[2]));
-        let positions = mesh.positions.iter().zip(&local).map(|(&p, l)| l.filter(|_| !stays(p)).map_or(p, |l| l.at)).collect();
+        let drawn = |((&p, l), r): ((&[f64; 3], &Option<Local>), &Option<OnRound>)| match r {
+            Some(r) => [r.at[0], r.at[1], p[2]],
+            None => l.filter(|_| !stays(p)).map_or(p, |l| l.at),
+        };
+        let positions = mesh.positions.iter().zip(&local).zip(&round).map(drawn).collect();
         StockPicture { positions, triangles: mesh.triangles, normals, lines: self.lines() }
+    }
+
+    /// Puts the middle point of every wall between two corners on a round one between where they
+    /// are drawn, so the wall stays one plane.
+    fn round_middles(&self, mesh: &ClosedMesh, round: &mut [Option<OnRound>]) {
+        let mut middles: HashMap<u32, Vec<u32>> = HashMap::new();
+        for t in &mesh.triangles {
+            // A middle point comes first in its triangles, and stands between columns.
+            let first = mesh.positions.get(t[0] as usize).copied().unwrap_or_default();
+            if self.corner(first).is_none() && t.iter().any(|&k| round.get(k as usize).is_some_and(Option::is_some)) {
+                middles.entry(t[0]).or_default().extend([t[1], t[2]]);
+            }
+        }
+        for (middle, ring) in middles {
+            let at = |k: u32| mesh.positions.get(k as usize).copied().unwrap_or_default();
+            let on = |k: u32| round.get(k as usize).copied().flatten();
+            let m = at(middle);
+            // The two sides of the wall: a floor's or a top's middle stays where it is.
+            let side = |sign: f64| {
+                let past = |k: u32| (at(k)[0] - m[0] + at(k)[1] - m[1]) * sign;
+                ring.iter().copied().filter(|&k| past(k) > 1e-9 && on(k).is_some()).max_by(|&a, &b| past(a).total_cmp(&past(b)))
+            };
+            let level = ring.iter().all(|&k| at(k)[2].to_bits() == m[2].to_bits());
+            let (Some(a), Some(b)) = (side(-1.0).and_then(on), side(1.0).and_then(on)) else { continue };
+            if level {
+                continue;
+            }
+            let out = [a.out[0] + b.out[0], a.out[1] + b.out[1]];
+            let len = out[0].hypot(out[1]).max(1e-9);
+            if let Some(r) = round.get_mut(middle as usize) {
+                *r = Some(OnRound { at: [(a.at[0] + b.at[0]) / 2.0, (a.at[1] + b.at[1]) / 2.0], out: out.map(|v| v / len) });
+            }
+        }
     }
 
     /// Whether a triangle of the mesh lies on a flat or a straight wall.
@@ -469,7 +616,9 @@ impl<'a> Columns<'a> {
             cells.dedup();
             let z = f64::from_bits(z);
             let end = |k: i64| if across_x { self.drawn(line, k, z) } else { self.drawn(k, line, z) };
-            for run in cells.chunk_by(|a, b| a + 1 == *b) {
+            // One line for each step of a round wall, and one for all of a straight one.
+            let round = |k: i64| if across_x { self.on_round(line, k, z) } else { self.on_round(k, line, z) }.is_some();
+            for run in cells.chunk_by(|a, b| a + 1 == *b && !round(*b)) {
                 if let (Some(&first), Some(&last)) = (run.first(), run.last()) {
                     out.push([end(first), end(last + 1)]);
                 }
@@ -514,6 +663,9 @@ impl<'a> Columns<'a> {
     /// Where a grid corner at `z` is drawn.
     fn drawn(&self, i: i64, j: i64, z: f64) -> [f64; 3] {
         let [x, y] = self.place(i, j);
+        if let Some(r) = self.on_round(i, j, z) {
+            return [r.at[0], r.at[1], z];
+        }
         self.local(i, j, z).map_or([x, y, z], |l| l.at)
     }
 
@@ -549,7 +701,7 @@ impl<'a> Columns<'a> {
     /// Whether two walls meet at a grid corner at height `z`, each straight for [`LEG`] columns.
     fn is_corner(&self, i: i64, j: i64, z: f64) -> bool {
         let filled = [(i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)].iter().filter(|&&(x, y)| self.solid(x, y, z)).count();
-        if filled != 1 && filled != 3 {
+        if (filled != 1 && filled != 3) || self.on_round(i, j, z).is_some() {
             return false;
         }
         [(true, i, j), (false, j, i)].iter().all(|&(across_x, line, at)| {

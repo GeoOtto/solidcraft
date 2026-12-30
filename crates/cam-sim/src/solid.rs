@@ -242,6 +242,21 @@ fn rectangles(cells: &[(u32, u32)]) -> Vec<(u32, u32, u32, u32)> {
     out
 }
 
+/// [`rectangles`] of `cells` (row, col), those `apart` names each on its own.
+fn rectangles_apart(mut cells: Vec<(u32, u32)>, apart: impl Fn(u32, u32) -> bool) -> Vec<(u32, u32, u32, u32)> {
+    let mut alone = Vec::new();
+    cells.retain(|&(row, col)| {
+        let own = apart(row, col);
+        if own {
+            alone.push((col, col, row, row));
+        }
+        !own
+    });
+    let mut out = rectangles(&cells);
+    out.extend(alone);
+    out
+}
+
 /// A cell at which a stock of `triangles` at `cell` comes to at most `max` triangles. Walls grow
 /// as 1/cell and 3D-finished floors as 1/cell², so scaling the cell by the whole ratio is enough
 /// for both; rounded up to the next hundredth of a millimetre.
@@ -346,6 +361,12 @@ impl DexelStock {
     /// [`SimError::TooMuchWork`] for a mesh past `max_triangles`, naming its size and a cell that
     /// fits ([`coarser_cell`]).
     pub fn solid_mesh(&self, max_triangles: usize) -> Result<ClosedMesh, SimError> {
+        self.solid_mesh_apart(max_triangles, &|_, _| false)
+    }
+
+    /// [`DexelStock::solid_mesh`] with the faces of every column `apart` names (column, row) left
+    /// one column wide, so each of their corners can be moved without bending a long rectangle.
+    pub(crate) fn solid_mesh_apart(&self, max_triangles: usize, apart: &dyn Fn(u32, u32) -> bool) -> Result<ClosedMesh, SimError> {
         let (nx, ny) = self.dims();
         let (Ok(nx32), Ok(ny32)) = (u32::try_from(nx), u32::try_from(ny)) else {
             return Err(SimError::Stock("the stock's grid is too large".into()));
@@ -367,7 +388,7 @@ impl DexelStock {
         }
         for ((zb, up), cells) in flats {
             let z = f64::from_bits(zb);
-            for (i0, i1, j0, j1) in rectangles(&cells) {
+            for (i0, i1, j0, j1) in rectangles_apart(cells, |j, i| apart(i, j)) {
                 let c = |i, j| Corner { i, j, z };
                 faces.push(if up {
                     [c(i0, j0), c(i1 + 1, j0), c(i1 + 1, j1 + 1), c(i0, j1 + 1)]
@@ -404,7 +425,12 @@ impl DexelStock {
         for ((across_x, line, facing, z0b, z1b), mut cells) in walls {
             cells.sort_unstable();
             let (z0, z1) = (f64::from_bits(z0b), f64::from_bits(z1b));
-            for (a, b, _, _) in rectangles(&cells) {
+            // Beside one named on either side.
+            let beside = |_, at: u32| {
+                let near = line.saturating_sub(1);
+                if across_x { apart(near, at) || apart(line, at) } else { apart(at, near) || apart(at, line) }
+            };
+            for (a, b, _, _) in rectangles_apart(cells, beside) {
                 let b = b + 1;
                 faces.push(match (across_x, facing) {
                     // On the line I = `line`, from row a to b: material on the low side faces +X.

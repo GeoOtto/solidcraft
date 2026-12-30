@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_sim::process::{self, InProcessStock, OperationRun, ProcessOptions, SetupRun};
-use solidcraft_cam_sim::{DexelStock, Obstacle, SimError, StockPicture};
+use solidcraft_cam_sim::{DexelStock, Obstacle, SimError, StockPicture, round_walls};
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath};
 use solidcraft_kernel::Body;
@@ -282,8 +282,10 @@ impl StockViewJob {
             })?;
             let used = stock.dexels.cell();
             // Drawn with the dovetail's undercut; the stock the run worked with is untouched.
-            match drawn(gathered.tenon(), stock).picture(MAX_SHOWN_TRIANGLES) {
+            let round = round_walls(&runs, &stock.frame, options.sim.chord_tol);
+            match drawn(gathered.tenon(), stock).dexels.round_picture(MAX_SHOWN_TRIANGLES, &round) {
                 Ok(picture) => {
+                    let picture = picture.moved(&stock.frame);
                     let shown = in_every_vise(s, at, shown(&self.operation, picture, used, these));
                     let finer = if finer.is_none() { finer_cell(&stock.dexels, shown.triangles.len()) } else { None };
                     return Ok(ShownStock { finer, ..shown });

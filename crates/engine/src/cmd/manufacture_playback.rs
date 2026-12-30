@@ -18,7 +18,7 @@ pub use solidcraft_cam_sim::machine::{MachineAt, PlacedBody};
 use solidcraft_cam_sim::machine::{machine_at, nominal_offset, tool_lengths};
 use solidcraft_cam_sim::playback::PlayedStock;
 use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
-use solidcraft_cam_sim::{Cutter, DexelStock, Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
+use solidcraft_cam_sim::{Cutter, DexelStock, Piece, Playback, PlaybackOptions, PlayedPose, RoundWall, SimError, ToolPart};
 use solidcraft_doc::manufacture::model::{BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, TableTop, Tool, Toolpath, Vec3};
 use solidcraft_math::Rigid3;
 
@@ -738,7 +738,7 @@ impl Player {
             };
             self.in_every_vise(t, stop, |operation, t| {
                 let Some(played) = fine.played_stock(t, &|| stop.load(Ordering::Relaxed)) else { return Err(STOPPED.into()) };
-                let one = self.picture(operation, &played, 1, MAX_SHOWN_TRIANGLES / self.vises()).map_err(|e| e.to_string())?;
+                let one = self.picture(operation, (&played, fine.round_walls()), 1, MAX_SHOWN_TRIANGLES / self.vises()).map_err(|e| e.to_string())?;
                 Ok(ShownStock { finer: None, ..one })
             })
         })
@@ -776,7 +776,7 @@ impl Player {
         let mut by = self.thin.load(Ordering::Relaxed);
         loop {
             // Half cut, a stock can have more faces than at its end: it is given twice the room.
-            match self.picture(operation, &played, by, MAX_PLAYED_TRIANGLES * 2) {
+            match self.picture(operation, (&played, playback.round_walls()), by, MAX_PLAYED_TRIANGLES * 2) {
                 Err(SimError::TooMuchWork(_)) if by < MOST_THIN => {
                     by *= 3;
                     let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
@@ -790,13 +790,15 @@ impl Player {
     }
 
     /// A played stock drawn from every `by`th column, in at most `most` triangles.
-    fn picture(&self, operation: &str, played: &PlayedStock, by: usize, most: usize) -> Result<ShownStock, SimError> {
-        let thinned = |s: &DexelStock| if by > 1 { Cow::Owned(s.thinned(by)) } else { Cow::Borrowed(s) };
+    fn picture(&self, operation: &str, (played, round): (&PlayedStock, &[RoundWall]), by: usize, most: usize) -> Result<ShownStock, SimError> {
+        fn thinned(s: &DexelStock, by: usize) -> Cow<'_, DexelStock> {
+            if by > 1 { Cow::Owned(s.thinned(by)) } else { Cow::Borrowed(s) }
+        }
         let (stock, drawn) = (&played.stock, drawn(self.tenon, &played.stock));
-        let dexels = thinned(&drawn.dexels);
-        let picture = dexels.picture(most)?;
+        let dexels = thinned(&drawn.dexels, by);
+        let picture = dexels.round_picture(most, round)?;
         let finer = finer_cell(&dexels, picture.triangles.len() * self.vises());
-        let struck = played.untouched.as_ref().map(|u| picture.facing(&thinned(&stock.dexels), &thinned(u))).unwrap_or_default();
+        let struck = played.untouched.as_ref().map(|u| picture.facing(&thinned(&stock.dexels, by), &thinned(u, by))).unwrap_or_default();
         let picture = picture.moved(&drawn.frame);
         Ok(ShownStock { struck: struck.into(), finer, ..shown(operation, picture, dexels.cell(), Vec::new()) })
     }

@@ -7679,3 +7679,60 @@ fn whether_a_holder_meets_a_solid_is_what_every_pose_says() {
     // A solid that can't say what a cylinder misses is left to the full check.
     assert_eq!(asked(&BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(1.0, 1.0, 1.0) }), None);
 }
+
+/// Holes on a grid far too coarse to show them round: 8.5 mm across on 2 mm squares.
+#[test]
+fn a_hole_is_drawn_round_on_a_grid_of_big_squares() {
+    let drill = tool(ToolKind::Drill, 8.5, 0.0, 60.0, 70.0, 8.5);
+    let (at, block) = ([20.3, 14.9], DexelStock::boxed([0.0; 3], [40.0, 30.0, 20.0], 2.0).unwrap());
+    let mut s = block;
+    let t = path(vec![rapid([at[0], at[1], 30.0]), line([at[0], at[1], -5.0]), rapid([at[0], at[1], 30.0])]);
+    let cutter = Cutter::from_tool(&drill).unwrap();
+    let (spans, _) = spans_through(&t, None, 0.01).unwrap();
+    s.cut_spans(&cutter, &spans, &|| false);
+    let mut walls = crate::round::RoundWalls::default();
+    walls.add_spans(&cutter, &spans);
+    let walls = walls.walls();
+    assert_eq!(walls.iter().filter(|w| w.sweep > 6.0).map(|w| (w.center, w.radius)).collect::<Vec<_>>(), [(at, 4.25)]);
+    let p = s.round_picture(100_000, &walls).unwrap();
+    // How far from the drill's own circle every corner and line near the hole is drawn.
+    let off = |x: f64, y: f64| ((x - at[0]).hypot(y - at[1]) - 4.25).abs();
+    let near = |x: f64, y: f64| (x - at[0]).hypot(y - at[1]) < 7.0;
+    let ring: Vec<_> = p.lines.iter().flatten().filter(|q| near(q[0], q[1])).collect();
+    assert!(ring.len() >= 16 && ring.iter().all(|q| off(q[0], q[1]) < 1e-9), "{ring:?}");
+    let plain = s.picture(100_000).unwrap();
+    let steps = plain.lines.iter().flatten().filter(|q| near(q[0], q[1])).map(|q| off(q[0], q[1])).fold(0.0, f64::max);
+    assert!(steps > 0.3, "drawn from the squares alone it is not round: {steps}");
+    // And no corner of the walls or the faces stands in the hole, past the flat of one step.
+    let inside = p.positions.iter().map(|q| 4.25 - (q[0] - at[0]).hypot(q[1] - at[1])).fold(0.0, f64::max);
+    assert!(inside < 0.35, "{inside}");
+    assert_eq!(s.round_picture(100_000, &[]).unwrap(), plain);
+    // A circle nothing is left of changes nothing: the hole opened up to a pocket.
+    let mill = Cutter::from_tool(&flat(20.0)).unwrap();
+    let wide = path(vec![rapid([20.0, 15.0, 30.0]), line([20.0, 15.0, -5.0])]);
+    s.cut_spans(&mill, &spans_through(&wide, None, 0.01).unwrap().0, &|| false);
+    let (with, without) = (s.round_picture(100_000, &walls).unwrap(), s.picture(100_000).unwrap());
+    assert_eq!(with.lines, without.lines);
+}
+
+/// A slot's round ends, a boss and a bored hole, each from the moves that leave it.
+#[test]
+fn a_slot_s_ends_a_boss_and_a_bored_hole_are_round_walls() {
+    let found = |moves: Vec<Move>| {
+        let mut walls = crate::round::RoundWalls::default();
+        walls.add_spans(&Cutter::from_tool(&flat(10.0)).unwrap(), &spans_through(&path(moves), None, 0.01).unwrap().0);
+        walls.walls()
+    };
+    // Along X from 0 to 50: half a circle at each end, away from the slot.
+    let slot = found(vec![rapid([0.0, 0.0, 20.0]), rapid([0.0, 0.0, 0.0]), line([50.0, 0.0, 0.0]), rapid([50.0, 0.0, 20.0])]);
+    assert_eq!(slot.len(), 2);
+    let end = slot.iter().find(|w| w.center == [50.0, 0.0]).unwrap();
+    assert!(end.runs_past(1.0, 0.1) && end.runs_past(0.1, 1.0) && !end.runs_past(-1.0, 0.1) && end.radius == 5.0);
+    let start = slot.iter().find(|w| w.center == [0.0, 0.0]).unwrap();
+    assert!(start.runs_past(-1.0, 0.1) && !start.runs_past(1.0, 0.1));
+    // Once round (10, 0) at 20: a hole of 25 outside, a boss of 15 inside.
+    let round = MoveKind::Arc { center: [10.0, 0.0, 0.0], normal: Z, ccw: true };
+    let bore = found(vec![rapid([30.0, 0.0, 20.0]), rapid([30.0, 0.0, 0.0]), mv(round, [30.0, 0.0, 0.0], 500.0)]);
+    let whole: Vec<_> = bore.iter().filter(|w| w.sweep > 6.28).map(|w| (w.hole, (w.radius * 1e3).round())).collect();
+    assert_eq!(whole, [(true, 25_000.0), (false, 15_000.0)], "{bore:?}");
+}

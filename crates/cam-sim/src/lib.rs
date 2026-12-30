@@ -42,6 +42,7 @@ pub mod playback;
 pub mod plunge;
 pub mod process;
 pub mod reach;
+pub mod round;
 pub mod sim;
 pub mod solid;
 pub mod stock;
@@ -65,6 +66,7 @@ pub use process::{
     SetupNotRun, SetupRun, SetupStock, StockModel, StockView, SureHits, conservative_erosion, conservative_skin, run_ends, run_from, same_cut,
     snapshot_growth, spindle_comes_below, spindle_comes_down_to, sure_hits, sure_hits_closer,
 };
+pub use round::{RoundWall, round_walls};
 pub use sim::{
     Aside, EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, Unlisted, Unsure, check_part, check_part_cancellable,
     check_part_on_cores, check_part_with_cuts, deepest_place, simulate,
