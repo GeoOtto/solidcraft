@@ -96,8 +96,8 @@ fn target_id() -> egui::Id {
     egui::Id::unique("manufacture_stock_view.target")
 }
 
-/// The operation the stock is shown after: the picked one, else the last of the picked setup,
-/// else the last of the program, so the stock shows without a pick.
+/// The operation the stock is shown after: the picked one, else the last of the picked setup, else
+/// of the program's last setup. A setup's own id while it has none: the stock it starts from.
 fn target(ctx: &egui::Context) -> Option<String> {
     ctx.data(|d| d.get_temp::<Option<String>>(target_id())).flatten()
 }
@@ -189,7 +189,8 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
             0.0
         }
     };
-    if since < SETTLE_SECONDS {
+    // The stock of a setup just saved has nothing to cut: it is there at once.
+    if since < SETTLE_SECONDS && toolpaths.is_cut() {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(SETTLE_SECONDS - since));
         return;
     }
@@ -246,7 +247,8 @@ pub(crate) fn status(ctx: &egui::Context) -> Option<String> {
     let shared = state(ctx);
     let st = shared.lock().ok()?;
     let picked = target(ctx)?;
-    if st.working_on(&picked) {
+    // One with nothing to cut is there in a moment: a line for it would only come and go.
+    if st.working_on(&picked) && st.toolpaths.as_ref().is_none_or(|(_, t)| t.is_cut()) {
         return Some(tr!("ui.cam.stock_working").to_string());
     }
     match st.holding(&picked)? {

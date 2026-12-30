@@ -329,6 +329,50 @@ fn a_body_that_is_a_saved_setups_stock_is_drawn_as_stock_and_takes_no_click() {
     assert!(h.app.body_drawn(bar) && clicked(&h) == bar);
 }
 
+/// Every setup shows its stock as soon as it is saved, with no toolpath in it: a box around the
+/// part, and what the setup before it leaves. It takes no click meant for the part.
+#[test]
+fn a_setup_just_saved_shows_its_stock_with_no_toolpath_in_it() {
+    use crate::manufacture_window::{Pick, tests::wait_for};
+    use serde_json::json;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = crate::manufacture_window::TAB.into();
+    h.frames(2);
+    assert!(still(&h.app, &h.ctx).is_none(), "no setup, no stock");
+    let make = |h: &mut Harness, params: serde_json::Value| h.app.run("cam.setup.create", params).unwrap()["setup"].as_str().unwrap().to_string();
+    let of = |h: &Harness| still(&h.app, &h.ctx).map(|s| s.operation.clone());
+    let across = |h: &Harness| {
+        let x = still(&h.app, &h.ctx).map(|s| s.positions.iter().map(|p| p[0]).collect::<Vec<_>>()).unwrap_or_default();
+        x.iter().copied().fold(f64::MIN, f64::max) - x.iter().copied().fold(f64::MAX, f64::min)
+    };
+    let first = make(&mut h, json!({"part_bodies": ["Part"], "stock_around": {"side": 5.0, "top": 1.0}}));
+    wait_for(&mut h, "the first setup's stock", &|h| of(h).as_ref() == Some(&first));
+    assert!((across(&h) - 50.0).abs() < 1.0, "{}", across(&h));
+    assert!(status(&h.ctx).is_none(), "{:?}", status(&h.ctx));
+
+    // The next setup takes over what it leaves, and one with its own blank shows that.
+    let second = make(&mut h, json!({"part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": first}}));
+    wait_for(&mut h, "the second setup's stock", &|h| of(h).as_ref() == Some(&second));
+    assert!((across(&h) - 50.0).abs() < 1.0, "{}", across(&h));
+    let third = make(&mut h, json!({"part_bodies": ["Part"], "stock_around": {"side": 10.0, "top": 1.0}}));
+    wait_for(&mut h, "the third setup's stock", &|h| of(h).as_ref() == Some(&third));
+    assert!((across(&h) - 60.0).abs() < 1.0, "{}", across(&h));
+    h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Setup(first.clone()));
+    wait_for(&mut h, "the picked setup's stock", &|h| of(h).as_ref() == Some(&first));
+
+    // It is drawn, not a body: a click over the part goes to the part.
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let cam = solidcraft_viewport::Camera { target: Vec3::new(20.0, 15.0, 20.0), ..Default::default() };
+    let proj = Proj { cam, vp: cam.view_proj(4.0 / 3.0, 400.0), rect, bounds: None };
+    let on_top = proj.to_screen(Vec3::new(20.0, 15.0, 20.0)).unwrap();
+    let hit = crate::viewport::pick_3d(&h.app, &proj, on_top).into_iter().next();
+    assert!(matches!(&hit, Some(crate::viewport::Hit::Face { body, .. }) if body == "Part"), "{hit:?}");
+    set_shown(&h.ctx, false);
+    assert!(still(&h.app, &h.ctx).is_none());
+}
+
 /// A body that is another setup's part is a part: it stays in the view.
 #[test]
 fn a_stock_that_is_also_a_part_stays_in_the_view() {
