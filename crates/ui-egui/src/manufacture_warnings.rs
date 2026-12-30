@@ -96,6 +96,11 @@ pub(crate) fn opened(ctx: &egui::Context) -> Option<Of> {
     ctx.data(|d| d.get_temp::<Popup>(popup_id())).map(|p| p.of)
 }
 
+/// Whether the list of `of` is open and at the lines whose mark is at `mark`.
+pub(crate) fn shows(ctx: &egui::Context, of: &Of, mark: [f64; 3]) -> bool {
+    ctx.data(|d| d.get_temp::<Popup>(popup_id())).is_some_and(|p| p.of == *of && p.spot == Some(mark))
+}
+
 /// The place last shown from the list, for its mark in the view.
 pub(crate) fn spot(ctx: &egui::Context) -> Option<[f64; 3]> {
     ctx.data(|d| d.get_temp::<Popup>(popup_id())).and_then(|p| p.spot)

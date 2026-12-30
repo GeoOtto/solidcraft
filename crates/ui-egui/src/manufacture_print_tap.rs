@@ -17,7 +17,8 @@ pub(crate) fn line(row: &PrintRow) -> Option<String> {
     // A callout read as a thread is one however it is written; `2.500-12` on its own is no thread.
     let read = row.size.as_ref().is_some_and(|z| z.kind == "thread") || row.listed.as_ref().is_some_and(|f| f.kind == FeatureKind::Thread);
     let thread = thread_in(&row.text, read)?;
-    let usual = thread.drill_is_tabulated().then(|| thread.tap_drill().ok()).flatten().filter(|d| d.is_finite() && *d > 0.0);
+    let usual =
+        (!for_insert(&row.text) && thread.drill_is_tabulated()).then(|| thread.tap_drill().ok()).flatten().filter(|d| d.is_finite() && *d > 0.0);
     // Holes of several sizes could be meant: which one is not known yet.
     let size = row.size.as_ref().filter(|z| z.picked || z.by_hand || z.status == "matched");
     let modeled = size.and_then(|z| z.candidates.first()).filter(|c| c.what == "hole").map(|c| c.size).filter(|d| d.is_finite() && *d > 0.0);
@@ -28,6 +29,14 @@ pub(crate) fn line(row: &PrintRow) -> Option<String> {
         (None, Some(usual)) => tr!("ui.print_on_part.tap_drill_usual", size = &both(usual)).to_string(),
         (None, None) => return None,
     })
+}
+
+/// Whether the thread is an insert's: its hole is drilled bigger than the plain thread's, by the
+/// insert's own table.
+fn for_insert(text: &str) -> bool {
+    let text = text.to_uppercase();
+    let mut words = text.split(|c: char| !c.is_ascii_alphanumeric());
+    ["SERT", "COIL"].iter().any(|w| text.contains(w)) || words.any(|w| w == "STI")
 }
 
 /// `.3346 [8.50 mm]`.

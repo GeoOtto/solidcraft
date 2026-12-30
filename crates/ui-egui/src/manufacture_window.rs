@@ -418,7 +418,9 @@ pub(crate) fn new_operation_form(
 /// A new Manual NC entry's form: right after the picked operation, or at the end of the picked
 /// setup (or the last one). Why not when there is no setup yet.
 pub(crate) fn new_manual_form(app: &SolveApp, program: &Value) -> Result<crate::manufacture_manual_form::ManualForm, String> {
-    let pick = app.manufacture.as_ref().and_then(|w| w.pick.clone());
+    // Beside a new toolpath's form it still goes after the toolpath picked before that form opened.
+    let picked = |w: &ManufactureWindow| if new_picked(w) { w.aside.as_ref().and_then(|a| a.pick.clone()) } else { w.pick.clone() };
+    let pick = app.manufacture.as_ref().and_then(picked);
     let (setup, after) = match &pick {
         Some(Pick::Setup(id)) => (Some(id.clone()), None),
         Some(Pick::Operation(id)) => {

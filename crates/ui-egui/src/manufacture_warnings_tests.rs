@@ -201,6 +201,8 @@ fn a_clicked_mark_opens_the_list_at_its_own_line() {
     frame(&mut h.app);
     let popup = ctx.data(|d| d.get_temp::<Popup>(popup_id())).expect("the list is open");
     assert_eq!((popup.open.len(), popup.spot), (1, Some([59.0, 0.0, 0.0])));
+    let at = |of: Of, x: f64| shows(&ctx, &of, [x, 0.0, 0.0]);
+    assert_eq!((at(Of::Draft, 59.0), at(Of::Draft, 0.0), at(Of::Setup("s".into()), 59.0)), (true, false, false));
     let whole = finding_lines(&[ShownFinding { at: Vec3::new(1.0, 2.0, 3.0), kind: FindingKind::Other }], "in");
     assert_eq!((whole[0].at, whole[0].mark), (None, Some([1.0, 2.0, 3.0])));
 }

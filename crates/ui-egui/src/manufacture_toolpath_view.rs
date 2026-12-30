@@ -673,12 +673,16 @@ fn mark_at(toolpaths: &[ShownToolpath], picked: Option<&str>, proj: &Proj, p: Po
     Some((tp.operation.clone(), [f.at.x, f.at.y, f.at.z]))
 }
 
-/// Opens the list of warnings at the one whose mark is at `p`; false when no mark is there.
+/// Opens the list of warnings at the one whose mark is at `p`; false when no mark is there. With a
+/// form open, a second click on the same mark is for the part under it: a hole can be as small.
 pub(crate) fn open_mark_at(app: &SolveApp, ctx: &egui::Context, proj: &Proj, p: Pos2) -> bool {
     use crate::manufacture_warnings::{Of, open_at};
     let Some((operation, at)) = mark_at(&drawn_toolpaths(app, ctx), picked(ctx).as_deref(), proj, p) else { return false };
     // An open form's own toolpath has its list beside the form.
     let of = if draft_shown(app).is_some_and(|(d, _)| d.operation == operation) { Of::Draft } else { Of::Operation(operation) };
+    if crate::manufacture_window::form_open(app) && crate::manufacture_warnings::shows(ctx, &of, at) {
+        return false;
+    }
     open_at(app, ctx, of, at);
     true
 }

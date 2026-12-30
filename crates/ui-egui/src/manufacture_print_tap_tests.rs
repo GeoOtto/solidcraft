@@ -33,6 +33,12 @@ fn a_tapped_holes_callout_gives_its_tap_drill_in_inches_and_mm() {
     for text in ["4X 1/4-20 UNC-2B", "1/4-20 TAP .50 DEEP"] {
         assert_eq!(says(text, Some((0.201 * 25.4, "matched"))), Some("Tap drill .2010 [5.11 mm]".to_owned()), "{text}");
     }
+    // An insert's hole is bigger than the plain thread's drill, so no usual one is given.
+    for text in ["M10X1.5 HELICOIL", "M10X1.5 HELI-COIL 2D", "M10X1.5 STI TAP", "M10X1.5 KEENSERT", "M10X1.5 THD INSERT"] {
+        assert_eq!(says(text, Some((10.4, "matched"))), Some("Hole in the model .4094 [10.40 mm]".to_owned()), "{text}");
+        assert_eq!(says(text, None), None, "{text}");
+    }
+    assert!(says("M10X1.5 STILL TAP", None).is_some(), "a word that only starts like one");
     assert_eq!(says("8-32 UNC-2B", None).map(|l| l.starts_with("Usual tap drill .13")), Some(true), "a No. 8 written without its #");
 }
 

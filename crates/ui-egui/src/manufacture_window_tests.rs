@@ -3417,6 +3417,10 @@ fn a_new_toolpath_is_the_one_picked_in_the_list_while_its_form_is_open() {
     assert_eq!(drawn(&h), (None, Vec::new()), "the one before is not drawn");
     assert!(new_picked(h.app.manufacture.as_ref().unwrap()));
     assert_eq!(picked(&h), Some(Pick::Setup(setup.clone())), "another new one goes in the same setup");
+    // A Manual NC entry goes after the toolpath picked before, not at the end of the setup.
+    let now = program(&mut h.app);
+    let after = crate::manufacture_manual_form::ManualForm::new(&h.app.session.doc, &now, &setup, Some(&last));
+    assert_eq!(new_manual_form(&h.app, &now), Ok(after));
     // The job has no drill, and a face mill drills no hole.
     let form = |h: &Harness| match &h.app.manufacture.as_ref().unwrap().form {
         Some(Form::Operation(f)) => (f.tool.clone(), f.hole_from.clone(), f.hole_to.clone()),
