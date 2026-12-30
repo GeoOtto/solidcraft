@@ -17,7 +17,7 @@ use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::cutter::Cutter;
 use crate::motion::{Pose, Span, spans_through};
-use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run, start_stock};
+use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run_ends, start_stock};
 use crate::stock::DexelStock;
 use crate::{MAX_POSES, Obstacle, SimError};
 
@@ -155,7 +155,7 @@ impl Playback {
         let Some((played, earlier)) = setups.split_last() else {
             return Err(SimError::Stock("there is no setup to play".into()));
         };
-        let before = run(earlier, bodies, &process, cancel)?;
+        let before = run_ends(earlier, bodies, &process, cancel)?;
         if !before.complete || cancel() {
             return Ok(None);
         }
