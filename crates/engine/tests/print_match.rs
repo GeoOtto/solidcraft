@@ -1233,6 +1233,9 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
         let rows = run(s, "print.laid_rows", json!({"plane": plane}));
         rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == two).unwrap()["far_ends"].clone()
     };
+    let rows = run(&mut s, "print.laid_rows", json!({"plane": plane}));
+    let hole = rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == two).unwrap();
+    assert!(hole["faces"].as_array().is_some_and(|f| !f.is_empty()), "the faces it is for: {hole}");
     assert_eq!(far(&mut s), Value::Null, "one place has no sub-numbers");
     {
         let places = |x: f64, sub: u32, top: f64| {

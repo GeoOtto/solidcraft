@@ -23,8 +23,8 @@ use super::CommandSpec;
 use super::section::PrintCut;
 use crate::params::bad;
 use crate::schema::print_features::{
-    PrintEditViewsParams, PrintFacePlace, PrintLaidRow, PrintLaidRows, PrintLaidRowsParams, PrintLaidView, PrintLayViewsParams, PrintViewsEdited,
-    PrintViewsLaid,
+    PrintEditViewsParams, PrintFaceListed, PrintFacePlace, PrintLaidRow, PrintLaidRows, PrintLaidRowsParams, PrintLaidView, PrintLayViewsParams,
+    PrintViewsEdited, PrintViewsLaid,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
@@ -456,6 +456,7 @@ fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
         .map(|st| (super::print_faces::Rims::of(&st), st))
         .map(|(rims, st)| (st, rims));
     let zero = rims.as_ref().map(|(st, rims)| zeros_told(s, st, rims, record, &views, false)).unwrap_or_default();
+    let round = super::print_places::RoundFaces::default();
     let place = |row: &PrintRow| {
         let (view, corners) = box_on(&views, row)?;
         let (v, shown, _) = view;
@@ -469,7 +470,10 @@ fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
             .as_ref()
             .filter(|_| is_section(v))
             .and_then(|(st, rims)| super::print_faces::runs(st, rims, row, corners, &told(view, row.number, &zero)));
-        Some(PrintLaidRow { number: row.number, canvas: v.canvas, shown: *shown, corners, on_faces, runs, far_ends })
+        let size = row.size.as_ref().and_then(|z| z.candidates.first());
+        let faces = size.map(|c| super::print_places::faces_meant(s, &round, row, c)).unwrap_or_default();
+        let faces = faces.into_iter().map(|(body, index)| PrintFaceListed { body, index }).collect();
+        Some(PrintLaidRow { number: row.number, canvas: v.canvas, shown: *shown, corners, on_faces, faces, runs, far_ends })
     };
     record.rows.iter().filter_map(place).collect()
 }

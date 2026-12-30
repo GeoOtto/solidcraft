@@ -145,8 +145,9 @@ impl At {
 /// A callout as written: whose it is, its plate's corners as a box reads, and its tag.
 pub(crate) type Written = (usize, [Pos2; 4], (Pos2, f32));
 
-/// Writes the callouts over the part, which is at `part` on the screen. One with no room in the view is left out.
-pub(crate) fn write(painter: &egui::Painter, part: Rect, callouts: Vec<Callout>, ink: Color32) -> Vec<Written> {
+/// Writes the callouts over the part, which is at `part` on the screen, with their words inside `view`:
+/// the part of the painter's area nothing lies over. One with no room there is left out.
+pub(crate) fn write(painter: &egui::Painter, view: Rect, part: Rect, callouts: Vec<Callout>, ink: Color32) -> Vec<Written> {
     let font = FontId::proportional(Tokens::get().font_body);
     let sized: Vec<(Callout, Arc<Galley>, Vec2)> = callouts
         .into_iter()
@@ -156,8 +157,8 @@ pub(crate) fn write(painter: &egui::Painter, part: Rect, callouts: Vec<Callout>,
             (c, galley, size)
         })
         .collect();
-    let view = painter.clip_rect().shrink(EDGE);
-    let plates = placed(&sized.iter().map(|(c, _, size)| (&c.at, *size)).collect::<Vec<_>>(), part, view);
+    let view = view.shrink(EDGE);
+    let plates = placed(&sized.iter().map(|(c, _, size)| (&c.at, *size)).collect::<Vec<_>>(), part, view, painter.clip_rect());
     for ((c, ..), plate) in sized.iter().zip(&plates) {
         let Some(plate) = plate else { continue };
         for piece in c.lines.iter().flat_map(|l| l.windows(2)) {
@@ -188,8 +189,9 @@ pub(crate) fn write(painter: &egui::Painter, part: Rect, callouts: Vec<Callout>,
     written
 }
 
-/// Each callout's plate: in its line where nothing is there yet, else beside the part.
-fn placed(callouts: &[(&At, Vec2)], part: Rect, view: Rect) -> Vec<Option<Rect>> {
+/// Each callout's plate, inside `view`: in its line where nothing is there yet, else beside the part.
+/// None for what is out of `sight`.
+fn placed(callouts: &[(&At, Vec2)], part: Rect, view: Rect, sight: Rect) -> Vec<Option<Rect>> {
     let mut out: Vec<Option<Rect>> = vec![None; callouts.len()];
     let mut taken: Vec<Rect> = Vec::new();
     let mut rest: Vec<(usize, Label)> = Vec::new();
@@ -202,7 +204,7 @@ fn placed(callouts: &[(&At, Vec2)], part: Rect, view: Rect) -> Vec<Option<Rect>>
             if let Some(o) = out.get_mut(i) {
                 *o = Some(own);
             }
-        } else if view.contains(point) {
+        } else if sight.contains(point) {
             rest.push((i, Label { tip: plain(point), size: [f64::from(size.x), f64::from(size.y)] }));
         }
     }

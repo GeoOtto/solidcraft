@@ -469,6 +469,16 @@ fn a_prints_picture_never_shows_backward_nor_its_words_upside_down() {
 
 /// All at once they are too many to read: none shows until the face it is for is pointed at, or its
 /// line in the list is; the other two choices show the side looked at, and all.
+/// A callout for several alike leads to the one pointed at.
+#[test]
+fn a_ring_is_moved_to_another_place_alike() {
+    let ring = [[11.0, 5.0, 2.0], [10.0, 6.0, 2.0], [9.0, 5.0, 2.0], [10.0, 4.0, 2.0]];
+    let moved = ring_at(&ring, Vec3::new(30.0, 25.0, 0.0)).unwrap();
+    assert!((moved[0] - Vec3::new(31.0, 25.0, 0.0)).len() < 1e-9, "{moved:?}");
+    assert_eq!(moved.len(), 4);
+    assert!(ring_at(&[], Vec3::ZERO).is_none());
+}
+
 #[test]
 fn only_the_dimensions_of_what_is_pointed_at_show_until_more_are_asked_for() {
     let _one = one_at_a_time();
@@ -481,6 +491,9 @@ fn only_the_dimensions_of_what_is_pointed_at_show_until_more_are_asked_for() {
     let dims: Vec<(Key, Vec<labels::Face>, bool)> =
         known(&h.app, |k| k.dims.iter().map(|d| (d.key, d.faces.clone(), !d.on_faces.is_empty())).collect());
     assert!(dims.iter().any(|(_, faces, placed)| *placed && !faces.is_empty()), "{dims:?}");
+    let faceless =
+        known(&h.app, |k| k.dims.iter().filter(|d| d.own_size && !d.on_faces.is_empty() && d.faces.is_empty()).map(|d| d.key.1).collect::<Vec<_>>());
+    assert!(faceless.is_empty(), "a hole's size shows when the hole is pointed at: {faceless:?}");
     let sides = known(&h.app, |k| k.dims.iter().flat_map(|d| &d.on_faces).map(|p| p.sheet().toward()).collect::<Vec<_>>());
     let toward = sides.first().copied().unwrap();
     // Square to the side a callout is read from, so nothing stands in front of it.

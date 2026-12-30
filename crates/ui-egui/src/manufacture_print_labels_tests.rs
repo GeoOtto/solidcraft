@@ -18,7 +18,7 @@ fn clear(plates: &[Option<Rect>]) -> Vec<Rect> {
 #[test]
 fn a_distance_keeps_its_line_and_a_size_stands_beside_the_part() {
     let (line, hole) = (At::Line(pos2(450.0, 100.0)), At::Beside(vec![pos2(300.0, 200.0), pos2(290.0, 210.0)]));
-    let out = placed(&[(&line, SIZE), (&hole, SIZE)], PART, VIEW);
+    let out = placed(&[(&line, SIZE), (&hole, SIZE)], PART, VIEW, VIEW);
     let plates = clear(&out);
     assert_eq!(plates[0].center(), pos2(450.0, 100.0));
     assert!(plates[1].right() < PART.left(), "off the part: {:?}", plates[1]);
@@ -29,7 +29,7 @@ fn a_distance_keeps_its_line_and_a_size_stands_beside_the_part() {
 #[test]
 fn two_distances_at_one_place_do_not_lie_on_each_other() {
     let at = At::Line(pos2(450.0, 300.0));
-    let plates = clear(&placed(&[(&at, SIZE), (&at, SIZE)], PART, VIEW));
+    let plates = clear(&placed(&[(&at, SIZE), (&at, SIZE)], PART, VIEW, VIEW));
     assert_eq!(plates.len(), 2);
     assert!(leader_tip(&at, plates[1]).is_some(), "the one moved points back to its line");
 }
@@ -39,9 +39,17 @@ fn a_part_that_fills_the_view_still_has_its_words_in_it() {
     let holes: Vec<At> = (0..12u8).map(|i| At::Beside(vec![pos2(100.0 + 60.0 * f32::from(i), 300.0)])).collect();
     let callouts: Vec<_> = holes.iter().map(|h| (h, SIZE)).collect();
     let part = Rect::from_min_max(pos2(-4000.0, -3000.0), pos2(5000.0, 3500.0));
-    assert_eq!(clear(&placed(&callouts, part, VIEW)).len(), 12);
-    assert_eq!(placed(&[(&At::Beside(vec![pos2(1200.0, 300.0)]), SIZE)], part, VIEW), [None], "what it is for is out of the view");
-    assert_eq!(placed(&[(&At::Beside(Vec::new()), SIZE)], part, VIEW), [None]);
+    assert_eq!(clear(&placed(&callouts, part, VIEW, VIEW)).len(), 12);
+    assert_eq!(placed(&[(&At::Beside(vec![pos2(1200.0, 300.0)]), SIZE)], part, VIEW, VIEW), [None], "what it is for is out of the view");
+    assert_eq!(placed(&[(&At::Beside(Vec::new()), SIZE)], part, VIEW, VIEW), [None]);
+}
+
+#[test]
+fn words_stay_clear_of_a_panel_over_the_part() {
+    let open = Rect::from_min_max(pos2(400.0, 0.0), VIEW.max);
+    let (hole, line) = (At::Beside(vec![pos2(300.0, 200.0)]), At::Line(pos2(380.0, 300.0)));
+    let plates = clear(&placed(&[(&hole, SIZE), (&line, SIZE)], PART, open, VIEW));
+    assert!(plates.len() == 2 && plates.iter().all(|p| open.contains_rect(*p)), "{plates:?}");
 }
 
 #[test]

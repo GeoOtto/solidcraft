@@ -42,7 +42,7 @@ use cad_values::{Loop2, Vec2, Vec3};
 use egui::{Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
 use serde_json::json;
 use solidcraft_engine::SectionPlane;
-use solidcraft_engine::doc::manufacture_print::{LaidText, PrintAnnotation, PrintRecord, PrintRow};
+use solidcraft_engine::doc::manufacture_print::{LaidText, PrintAnnotation, PrintPlace, PrintRecord, PrintRow};
 use solidcraft_engine::geom::{Vec2Geom as _, Vec3Geom as _};
 use solidcraft_kernel::affine::{loop_distance, loop_holds, loop_signed_area};
 use solidcraft_theme::Tokens;
@@ -116,17 +116,19 @@ struct Dim {
 struct Numbered {
     sub: u32,
     label: String,
+    faces: Vec<labels::Face>,
     at: Vec3,
     out: Vec3,
     far: Option<Vec3>,
 }
 
 /// What `print.laid_rows` says of a callout: its view and corners, its places on the faces it is
-/// for, and the other ends of its numbered ones.
+/// for, the faces themselves, and the other ends of its numbered ones.
 struct Laid {
     canvas: u64,
     corners: [[f64; 3]; 4],
     places: Vec<Place>,
+    faces: Vec<labels::Face>,
     runs: Option<[f64; 3]>,
     far_ends: Vec<FarEnd>,
 }
@@ -443,9 +445,9 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
             }
             .filter(|id| app.session.doc.notes.iter().any(|n| n.id == *id));
             let annotation = kept.annotation.clone().filter(|a| stands(app, a));
-            let (mut on_faces, mut far_ends) = (Vec::new(), Vec::new());
-            let on_view = views.remove(&number).map(|Laid { canvas, corners, places, runs, far_ends: ends }| {
-                (on_faces, far_ends) = (places, ends);
+            let (mut on_faces, mut far_ends, mut faces) = (Vec::new(), Vec::new(), faces_of(kept));
+            let on_view = views.remove(&number).map(|Laid { canvas, corners, places, faces: now, runs, far_ends: ends }| {
+                (on_faces, far_ends, faces) = (places, ends, now);
                 let (upright, lines) = set_of(&kept.text, corners);
                 let on_section = print.laid.iter().any(|l| l.canvas == canvas && solidcraft_engine::cmd::print_view_is_section(l));
                 OnView { canvas, corners, upright, lines, on_section, runs: runs.map(Vec3::from) }
@@ -476,6 +478,14 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
             let other = kept.size.as_ref().filter(|_| app.preferences.dimension_dual_units);
             let read_in = serde_json::to_value(kept.listed_units.or(print.units)).unwrap_or_default();
             let unit = if read_in == "mm" { "mm" } else { "in" };
+            let measured = kept.size.as_ref().and_then(|z| Some((z.kind.as_str(), z.candidates.first()?.what.as_str())));
+            let one_thing = measured.is_some_and(|(_, what)| OWN_SIZES.contains(&what));
+            // A plain length that is a hole's size too says where something is, as a rule: it isn't
+            // shown for that hole.
+            let own_size = one_thing && measured.is_some_and(|(kind, _)| kind != "linear");
+            if one_thing && !own_size {
+                faces.clear();
+            }
             known.dims.push(Dim {
                 key: (print.plane, number),
                 other: other.and_then(|z| other_unit(&z.kind, z.nominal?, &kept.text, unit)),
@@ -487,8 +497,8 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
                 numbered: if off { Vec::new() } else { numbered(kept, &far_ends) },
                 note,
                 annotation,
-                faces: faces_of(kept),
-                own_size: kept.size.as_ref().and_then(|z| z.candidates.first()).is_some_and(|c| OWN_SIZES.contains(&c.what.as_str())),
+                faces,
+                own_size,
             });
         }
         for view in print.laid.iter().filter(|v| solidcraft_engine::cmd::print_view_is_section(v)) {
@@ -521,8 +531,10 @@ fn on_views(app: &mut SolveApp, plane: u64) -> HashMap<u64, Laid> {
         let corners = serde_json::from_value(r["corners"].clone()).ok()?;
         let places = serde_json::from_value(r["on_faces"].clone()).unwrap_or_default();
         let far_ends = serde_json::from_value(r["far_ends"].clone()).unwrap_or_default();
+        let faces = r["faces"].as_array().into_iter().flatten();
+        let faces = faces.filter_map(|f| Some((f["body"].as_str()?.to_owned(), usize::try_from(f["index"].as_u64()?).ok()?))).collect();
         let runs = serde_json::from_value(r["runs"].clone()).unwrap_or_default();
-        Some((r["number"].as_u64()?, Laid { canvas: r["canvas"].as_u64()?, corners, places, runs, far_ends }))
+        Some((r["number"].as_u64()?, Laid { canvas: r["canvas"].as_u64()?, corners, places, faces, runs, far_ends }))
     })
     .collect()
 }
@@ -534,7 +546,15 @@ fn numbered(row: &PrintRow, far_ends: &[FarEnd]) -> Vec<Numbered> {
     }
     let far = |sub: u32| far_ends.iter().find(|f| f.sub == sub).map(|f| Vec3::from(f.at));
     let places = row.places.iter().filter(|p| p.sub > 0);
-    places.map(|p| Numbered { sub: p.sub, label: row.place_label(p.sub), at: Vec3::from(p.at), out: Vec3::from(p.out), far: far(p.sub) }).collect()
+    let numbered = |p: &PrintPlace| Numbered {
+        sub: p.sub,
+        label: row.place_label(p.sub),
+        faces: p.faces.iter().map(|f| (f.body.clone(), f.index)).collect(),
+        at: Vec3::from(p.at),
+        out: Vec3::from(p.out),
+        far: far(p.sub),
+    };
+    places.map(numbered).collect()
 }
 
 /// Whether the design still has a dimension, frame or datum (a note is looked at by itself).
@@ -604,7 +624,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
                 shown.insert(dim.key);
             }
             if !dim.on_faces.is_empty() {
-                callouts.extend(on.then(|| on_face(app, proj, i, dim, axis, &mut sight)).flatten());
+                callouts.extend(on.then(|| on_face(app, proj, i, dim, axis, &meant, &mut sight)).flatten());
                 continue;
             }
             let own = match (&dim.on_view, &dim.annotation) {
@@ -627,7 +647,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         }
         beside_points(app, painter, proj, k, &shown, ink, &mut drawn);
         let mut tags = tag_places(&drawn.iter().map(|(_, q)| *q).collect::<Vec<_>>());
-        for (i, q, at) in labels::write(painter, on_screen(app, proj), callouts, ink) {
+        for (i, q, at) in labels::write(painter, open_view(app, tile), on_screen(app, proj), callouts, ink) {
             drawn.push((i, q));
             tags.push(at);
         }
@@ -808,6 +828,12 @@ impl Dim {
     }
 }
 
+/// The largest part of a view no panel lies over.
+fn open_view(app: &SolveApp, tile: Rect) -> Rect {
+    let open = crate::viewport_layout::free_rect(tile, &crate::shell::covered_rects(app));
+    if open.is_positive() { open } else { tile }
+}
+
 /// The part on the screen: the bodies that show.
 fn on_screen(app: &SolveApp, proj: &Proj) -> Rect {
     let boxes = crate::viewport::body_bounds(app, &crate::open_meshing::session_world(&app.session));
@@ -827,12 +853,14 @@ fn on_screen(app: &SolveApp, proj: &Proj) -> Rect {
 /// A callout for the face it is for, at the place of it seen most squarely: its lines and arrows
 /// there, its words the reader's way up ([`labels`]). None from behind, or with what it measures out
 /// of sight; one for something inside the part, which its view shows by hidden lines, stays on that
-/// side.
-fn on_face(app: &SolveApp, proj: &Proj, i: usize, dim: &Dim, axis: Option<Vec3>, sight: &mut Sight) -> Option<labels::Callout> {
+/// side. Of several alike it leads to the one pointed at.
+fn on_face(app: &SolveApp, proj: &Proj, i: usize, dim: &Dim, axis: Option<Vec3>, meant: &Meant, sight: &mut Sight) -> Option<labels::Callout> {
     let view = dim.on_view.as_ref()?;
     let square = |p: &Place| p.sheet().toward().normalized().map_or(-1.0, |t| t.dot(proj.cam.back()));
     let mut places: Vec<(usize, &Place)> = dim.on_faces.iter().enumerate().filter(|(_, p)| axis.is_none_or(|a| p.in_line(a))).collect();
     places.sort_by(|(_, a), (_, b)| square(b).total_cmp(&square(a)));
+    let pointed = dim.numbered.iter().find(|n| n.faces.iter().any(|f| meant.faces.contains(f)));
+    let pointed = pointed.filter(|n| sight.shows_place(proj, (dim.key, n.sub, false), n.at, n.out));
     places.into_iter().find_map(|(at_place, p)| {
         let sheet = p.sheet();
         // Off its own face, as far as the slider being dragged takes the view off the part.
@@ -843,7 +871,8 @@ fn on_face(app: &SolveApp, proj: &Proj, i: usize, dim: &Dim, axis: Option<Vec3>,
         let at = |c: Vec3| proj.to_screen(c + by);
         let [a, b, c, d] = sheet.corners();
         let faces_us = toward_us(&[at(a)?, at(b)?, at(c)?, at(d)?]);
-        if !faces_us || !(sight.shows(proj, dim.key, at_place, p) || (sheet.toward().dot(view.out()) > 0.0 && sight.inside(dim))) {
+        if !faces_us || !(pointed.is_some() || sight.shows(proj, dim.key, at_place, p) || (sheet.toward().dot(view.out()) > 0.0 && sight.inside(dim)))
+        {
             return None;
         }
         let points = |l: &Vec<[f64; 3]>| l.iter().map(|c| at(Vec3::from(*c))).collect::<Option<Vec<Pos2>>>();
@@ -852,6 +881,17 @@ fn on_face(app: &SolveApp, proj: &Proj, i: usize, dim: &Dim, axis: Option<Vec3>,
         // A distance has an arrow at each end; one arrow alone is a leader, drawn anew to the words.
         let (lines, arrows, at) = match arrows.as_slice() {
             [[tip, _]] => {
+                let ring = p.seen.first().map(Vec::as_slice).unwrap_or_default();
+                if let Some(around) = pointed.and_then(|n| ring_at(ring, n.at)?.into_iter().map(at).collect::<Option<Vec<Pos2>>>()) {
+                    return Some(labels::Callout {
+                        dim: i,
+                        number: dim.key.1,
+                        text: dim.words(),
+                        at: At::Beside(around),
+                        lines: Vec::new(),
+                        arrows: Vec::new(),
+                    });
+                }
                 let around = p.seen.first().and_then(points).unwrap_or_default();
                 let rings = p.lines.iter().filter(|l| l.len() > 2).filter_map(points).collect();
                 (rings, Vec::new(), At::Beside(std::iter::once(*tip).chain(around).collect()))
@@ -860,6 +900,13 @@ fn on_face(app: &SolveApp, proj: &Proj, i: usize, dim: &Dim, axis: Option<Vec3>,
         };
         Some(labels::Callout { dim: i, number: dim.key.1, text: dim.words(), at, lines, arrows })
     })
+}
+
+/// The points round one place of a callout, moved to another alike, at `to`.
+fn ring_at(ring: &[[f64; 3]], to: Vec3) -> Option<Vec<Vec3>> {
+    let around: Vec<Vec3> = ring.iter().copied().map(Vec3::from).collect();
+    let middle = around.iter().copied().reduce(|a, b| a + b)? * (1.0 / around.len() as f64);
+    Some(around.into_iter().map(|p| p + (to - middle)).collect())
 }
 
 /// A callout with no face of its own, where its view has it on the part. None from behind.
