@@ -2089,6 +2089,7 @@ const MORE_WORDS: &[(&str, usize)] = &[
     ("ui.cam_op_tip_tolerance", 2),
     ("ui.cam_tool_help_corner_radius", 2),
     ("ui.cam_tool_help_shank_diameter", 2),
+    ("ui.cam_tools_pick_folder_help", 2),
 ];
 
 /// Where the first `n` sentences of `text` end.
@@ -2110,7 +2111,11 @@ fn sentences(text: &str, n: usize) -> usize {
 
 /// The forms' pictures and the other panels'.
 fn all() -> impl Iterator<Item = &'static (&'static str, Picture)> {
-    PICTURES.iter().chain(crate::manufacture_hover_pictures_setup::PICTURES).chain(crate::manufacture_hover_pictures_picks::PICTURES)
+    PICTURES
+        .iter()
+        .chain(crate::manufacture_hover_pictures_setup::PICTURES)
+        .chain(crate::manufacture_hover_pictures_picks::PICTURES)
+        .chain(crate::manufacture_hover_pictures_more::PICTURES)
 }
 
 /// Where `text` says `words`, whose `{name}` places are filled in with anything. Words that start
@@ -2178,6 +2183,7 @@ mod tests {
             PICTURES.iter().map(|p| p.0).collect::<Vec<_>>(),
             crate::manufacture_hover_pictures_setup::PICTURES.iter().map(|p| p.0).collect(),
             crate::manufacture_hover_pictures_picks::PICTURES.iter().map(|p| p.0).collect(),
+            crate::manufacture_hover_pictures_more::PICTURES.iter().map(|p| p.0).collect(),
             MORE_WORDS.iter().map(|p| p.0).collect(),
         ] {
             assert!(table.windows(2).all(|w| w[0] < w[1]), "the rows are sorted, each key once");

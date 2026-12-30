@@ -17,6 +17,7 @@ use serde_json::Value;
 use solidcraft_theme::Tokens;
 
 use crate::manufacture_print_rows::tag_colour;
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::{SolveApp, ui_kit};
 use solidcraft_engine::panels::Zone;
 
@@ -314,11 +315,11 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
                 } else {
                     (tr!("ui.print_view.larger"), tr!("ui.print_view.larger_tip"))
                 };
-                if ui_kit::icon_label_button(ui, label, "zoom", true, false).on_hover_text(tip).clicked() {
+                if ui_kit::icon_label_button(ui, label, "zoom", true, false).backing_on_hover_text(tip).clicked() {
                     large = !large;
                 }
                 let whole = ui_kit::button(ui, tr!("ui.print_view.whole"), ui_kit::Button::Enabled(view.look != Look::WHOLE));
-                if whole.on_hover_text(tr!("ui.print_view.whole_tip")).clicked() {
+                if whole.backing_on_hover_text(tr!("ui.print_view.whole_tip")).clicked() {
                     view.look = Look::WHOLE;
                 }
                 for p in pages.iter().filter(|_| pages.len() > 1) {
