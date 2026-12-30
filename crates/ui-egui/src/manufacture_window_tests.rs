@@ -1814,27 +1814,57 @@ fn a_setup_has_its_clearance_to_fixtures_beside_and_over_them() {
     assert!(sent(&h, &f).unwrap_err().contains("Clearance to fixtures"));
 }
 
-/// George, 2026-12-29: "When the manufacturing panel is blank initially, provide a "Create New
-/// Setup" button. Similarly, when a setup is empty, provide a "Create New Toolpath" button."
+/// The rows that make the next setup and the next toolpath are always the last of their list: with
+/// nothing made, after each one made, and with a form open.
 #[test]
-fn an_empty_panel_starts_a_setup_and_an_empty_setup_a_toolpath() {
+fn the_rows_for_a_new_setup_and_toolpath_stay_under_what_is_made() {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
     h.app.ui.tab = TAB.into();
     open(&mut h.app);
     h.frames(4);
-    h.step(&json!({"click": {"handle": "cam:create-setup"}})).unwrap();
-    h.frames(4);
+    let click = |h: &mut Harness, on: &str| {
+        h.step(&json!({"click": {"handle": on}})).unwrap();
+        h.frames(4);
+    };
+    let top = |of: &str| crate::scenario::rect_of(of).unwrap_or_else(|| panic!("{of} is shown")).top();
+    let row = |of: &str| solidcraft_ui_registry::handle_at(&format!("cam:{of}")).unwrap_or_else(|| panic!("{of} is shown")).y;
+    click(&mut h, "cam:create-setup");
     assert!(matches!(h.app.manufacture.as_ref().unwrap().form, Some(Form::Setup(_))), "the new setup's form");
-    assert!(crate::scenario::rect_of("cam:create-setup").is_none(), "gone while the form is open");
+    top("cam:create-setup");
     h.app.manufacture.as_mut().unwrap().form = None;
-    let id = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let setups = [0, 1].map(|_| h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string());
     h.frames(4);
-    h.step(&json!({"click": {"handle": format!("cam:create-toolpath:{id}")}})).unwrap();
-    h.frames(4);
-    let w = h.app.manufacture.as_ref().unwrap();
-    assert!(matches!(&w.form, Some(Form::Operation(f)) if f.setup == id), "a new toolpath in it");
+    let add = setups.each_ref().map(|id| format!("cam:create-toolpath:{id}"));
+    assert!(top(&add[0]) < top(&add[1]) && top(&add[1]) < top("cam:create-setup"), "one under each setup, then the next setup");
+
+    let tool = json!({"id": "fm2", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "face_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 50.8, "corner_radius": 0.0, "tip_angle": null, "flute_length": 10.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 20.0, "flutes": 5,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    let passes = json!({"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0});
+    let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+    for _ in 0..2 {
+        let made = face_made(&mut h.app, &setups[0], &kind);
+        h.frames(4);
+        assert!(row(&made) < top(&add[0]) && top(&add[0]) < top(&add[1]), "under the last toolpath");
+        // Pressed, it makes the next one in its own setup, and it is still there under that one.
+        click(&mut h, &format!("cam:{made}"));
+        click(&mut h, &add[0]);
+        let w = h.app.manufacture.as_ref().unwrap();
+        assert!(matches!(&w.form, Some(Form::Operation(f)) if f.setup == setups[0]), "a new toolpath in it");
+        assert!(top("cam:new-toolpath-row") < top(&add[0]));
+        h.app.manufacture.as_mut().unwrap().form = None;
+        h.frames(2);
+        assert_eq!(h.app.manufacture.as_ref().unwrap().pick, Some(Pick::Operation(made)), "closed: what was picked is back");
+    }
+    // A folded setup has none.
+    click(&mut h, &format!("cam:fold:{}", setups[0]));
+    assert!(crate::scenario::rect_of(&add[0]).is_none());
+    top(&add[1]);
 }
 
 /// The shop's starting values are read beside the window while the workspace is up, so a form that

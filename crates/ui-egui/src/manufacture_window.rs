@@ -18,6 +18,7 @@ use crate::manufacture_page as page;
 use crate::manufacture_rows as rows;
 use crate::manufacture_setup::PickFor;
 use crate::manufacture_setup_order::SetupPart;
+use crate::manufacture_tree_row::Adds;
 use crate::ui_kit;
 
 /// What is picked in the program tree.
@@ -2395,7 +2396,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             w.open_form(Form::Setup(Box::new(form)));
         }
         RowAction::NewOperation(setup) => {
-            w.pick = Some(Pick::Setup(setup.clone()));
+            // What is picked stays: the open form puts it aside, and it is back if nothing is saved.
             let shop = shop_defaults(app);
             let face = crate::manufacture_operation_form::StrategyChoice::Face;
             let mut form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &setup, face);
@@ -2698,14 +2699,6 @@ fn program_view(
     }
     let warned = setup_warnings(app, ui.ctx());
     let mut out = Rows::default();
-    // With a form open there is one to finish first.
-    if setups.is_empty() && w.form.is_none() {
-        let new = ui_kit::icon_label_button(ui, tr!("ui.cam.create_setup"), "cam_setup", true, false);
-        crate::scenario::publish_target("cam:create-setup", new.rect);
-        if new.clicked() {
-            out.asked = Some(RowAction::NewSetup);
-        }
-    }
     let cutting = crate::manufacture_playback_view::cutting(ui.ctx());
     // One version of each op: the one whose tab is on.
     let listed = crate::manufacture_versions::listed(&app.session.doc.manufacture, w);
@@ -2768,6 +2761,9 @@ fn program_view(
             toolpath_row(app, ui, &tree, (si, oi), w, &mut out);
         }
         setup_end(app, ui, &tree, si, w, &mut out);
+    }
+    if crate::manufacture_tree_row::add(ui, "cam:create-setup", Adds::Setup, tr!("ui.cam.create_setup")).clicked() {
+        out.asked = Some(RowAction::NewSetup);
     }
     let Rows { asked, mut sweep_from, ops: rows, drops } = out;
     // The space under the last row, where a drag up over the rows can start.
@@ -3200,22 +3196,14 @@ fn toolpath_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, (si, oi)
     }
 }
 
-/// What stands after a setup's toolpaths: its programs, or the button for its first toolpath.
+/// What stands after a setup's toolpaths: the row for the next one, then its programs.
 fn setup_end(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, w: &mut ManufactureWindow, out: &mut Rows) {
     let Some(s) = tree.setups.get(si) else { return };
     let id = text(&s["id"]).to_string();
-    let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
-    let under = under_a_name();
     new_row(app, ui, &id, w);
-    if ops.is_empty() && w.form.is_none() {
-        ui.horizontal(|ui| {
-            ui.add_space(under);
-            let new = ui_kit::icon_label_button(ui, tr!("ui.cam.create_toolpath"), "cam_tool_flat_end_mill", true, false);
-            crate::scenario::publish_target(&format!("cam:create-toolpath:{id}"), new.rect);
-            if new.clicked() {
-                out.asked = Some(RowAction::NewOperation(id.clone()));
-            }
-        });
+    let key = format!("cam:create-toolpath:{id}");
+    if crate::manufacture_tree_row::add(ui, &key, Adds::Toolpath, tr!("ui.cam.create_toolpath")).clicked() {
+        out.asked = Some(RowAction::NewOperation(id.clone()));
     }
     let programs = crate::manufacture_nc_program::show_rows(app, ui, tree.nc_rows, &id, w.nc.as_deref());
     if programs.picked.is_some() {

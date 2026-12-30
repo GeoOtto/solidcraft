@@ -160,6 +160,47 @@ pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (R
     (if cut_short || !tool_shows { response.on_hover_text(whole) } else { response }, taken)
 }
 
+/// What an [`add`] row makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Adds {
+    Setup,
+    Toolpath,
+}
+
+/// The row that makes the next setup or toolpath, last in its list and always there: its picture
+/// with a plus on it, and `name`, each where the rows over it have theirs.
+pub(crate) fn add(ui: &mut egui::Ui, key: &str, adds: Adds, name: &str) -> Response {
+    let t = Tokens::get();
+    let side = ui_kit::row_height();
+    let (high, picture, icon, before, after) = match adds {
+        Adds::Setup => (rows::BAND, side * 0.7, "cam_setup", side * 0.8 + t.space_4, t.space_8),
+        Adds::Toolpath => (height(false), side * 0.8, "cam_tool_flat_end_mill", indent(), t.space_8),
+    };
+    if adds == Adds::Setup {
+        ui.add_space(t.space_4);
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+    let response = ui.interact(rect, ui.scope_id().with(key), Sense::click());
+    if response.hovered() || response.has_focus() {
+        rows::fill(ui, rect, t.hover, false);
+    }
+    let at = Rect::from_min_size(pos2(rect.left() + before, rect.center().y - picture / 2.0), vec2(picture, picture));
+    crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
+    let spot = side * 0.24;
+    let plus = at.right_bottom() - vec2(spot * 0.3, spot * 0.3);
+    ui.painter().circle(plus, spot, t.form_success, egui::Stroke::new(1.0, t.panel));
+    let arm = egui::Stroke::new(1.6, t.panel);
+    ui.painter().hline(egui::Rangef::point(plus.x).expand(spot * 0.6), plus.y, arm);
+    ui.painter().vline(plus.x, egui::Rangef::point(plus.y).expand(spot * 0.6), arm);
+    let start = at.right() + after;
+    let words = rows::words(ui, name, FontId::proportional(t.font_label), t.form_ink, rect.right() - t.space_4 - start);
+    let cut_short = words.elided;
+    ui.painter().galley(pos2(start, rect.center().y - words.size().y / 2.0), words, t.form_ink);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    crate::scenario::publish_target(key, rect);
+    if cut_short { response.on_hover_text(name) } else { response }
+}
+
 /// The small sheet after the name of a toolpath with a note, from the middle of its left side.
 fn note_sheet(ui: &egui::Ui, shows: bool, at: egui::Pos2, side: f32) {
     if shows {
