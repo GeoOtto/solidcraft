@@ -127,6 +127,27 @@ fn grown_loosely(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>
     crate::dilate::grow_loosely(regions, d, clear_of_itself, stop)
 }
 
+/// How far (mm) what [`grown_about`] gives may lie from the exact boundary.
+pub(crate) const ABOUT: f64 = 0.01;
+
+/// `regions` grown by `d` (> 0) to within [`ABOUT`], for a clearance or a look at what is left: the
+/// booleans take a minute on an outline of thousands of sides, and are only asked where nothing else
+/// closes.
+///
+/// # Errors
+/// The kernel refused the region operation.
+pub(crate) fn grown_about<K: Regions>(kernel: &K, regions: &[Region2], d: f64) -> Result<Vec<Region2>, ToolpathError> {
+    if d.is_finite() && d > 0.0 && crate::geom2::check_regions(regions).is_ok() {
+        let quick = crate::remaining::grown_quick(regions, d)
+            .or_else(|| grown_over_slivers(regions, d, Stop::NEVER))
+            .or_else(|| grown_loosely(regions, d, Stop::NEVER));
+        if let Some(g) = quick {
+            return Ok(g);
+        }
+    }
+    offset_regions(kernel, regions, d)
+}
+
 /// Two sides nearer than this (mm), and not neighbours, make a pinch the quick offsets leave to
 /// the booleans: inside the zone where the kernel itself decides whether they meet.
 const PINCH: f64 = 1e-5;
