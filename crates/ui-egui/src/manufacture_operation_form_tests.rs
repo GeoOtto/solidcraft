@@ -3886,6 +3886,8 @@ fn a_typed_value_can_use_the_tools_flute_length_and_diameter() {
     assert!((read("dia * 0.4") - 4.0).abs() < 1e-9, "40% of the 10 mm diameter");
     assert!((read("-tool_fluteLength") + 22.0).abs() < 1e-9);
     assert!((read("0.5") - 12.7).abs() < 1e-9, "a plain number reads as before");
+    let missing = eval_with_tool(doc, tool, "-pitch", Kind::Length).unwrap_err().to_string();
+    assert!(missing.contains("this tool has no pitch"), "never a depth of 0: {missing}");
     assert!(eval_with_tool(doc, None, "-flute", Kind::Length).is_err(), "no tool, no flute");
     for (typed, mm) in [("-flute length", -22.0), ("diameter / 2", 5.0), ("Diameter", 10.0), ("1/2", 12.7), ("3*.125", 9.525), ("1 1/2", 38.1)] {
         assert!((read(typed) - mm).abs() < 1e-9, "{typed}: {}", read(typed));

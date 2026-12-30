@@ -2066,7 +2066,7 @@ fn tool_sizes(ctx: &egui::Context) -> Arc<Vec<ToolSuggestion>> {
 /// Is `word` any of the names of one of `sizes`, in one word or more?
 fn is_tool_size(sizes: &[ToolSuggestion], word: &str) -> bool {
     use solidcraft_cam_library::tool_words::{find, one_word};
-    find(&one_word(word)).is_some_and(|(w, _)| sizes.iter().any(|t| t.word == w))
+    find(&one_word(word, &|_| false)).is_some_and(|(w, _)| sizes.iter().any(|t| t.word == w))
 }
 
 /// The start of a tool size's name in more than one word ("flute l") that is being typed before

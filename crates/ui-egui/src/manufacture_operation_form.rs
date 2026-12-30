@@ -1204,7 +1204,7 @@ struct ExactSpeed {
 
 /// `text` read with `tool`'s sizes as words (`flute length`, `diameter`, ...: cam-library
 /// `tool_words`); without a tool word it reads as any other typed value. A name the design gave one
-/// of its own parameters is that parameter.
+/// of its own parameters is that parameter. A size the tool doesn't have is refused, never read as 0.
 pub(crate) fn eval_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, kind: ValueKind) -> solidcraft_engine::doc::Result<f64> {
     use solidcraft_cam_library::tool_words;
     use solidcraft_engine::doc::expr;
@@ -1215,13 +1215,14 @@ pub(crate) fn eval_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, ki
     let defaults = expr::Defaults::for_unit(unit, expr::unit_info(unit).map_or(1.0, |(_, scale)| scale));
     let params = std::cell::OnceCell::new();
     expr::eval_with_defaults(
-        &tool_words::one_word(text),
+        &tool_words::one_word(text, &|n| doc.param(n).is_some()),
         &|n| match tool_words::find(n).filter(|(_, always)| *always || doc.param(n).is_none()) {
-            Some((word, _)) => Ok(match word.size(tool) {
-                tool_words::Size::Length(mm) => expr::Value::length(mm),
-                tool_words::Size::Angle(rad) => expr::Value::angle(rad),
-                tool_words::Size::Number(v) => expr::Value::num(v),
-            }),
+            Some((word, _)) => match word.size(tool) {
+                Some(tool_words::Size::Length(mm)) => Ok(expr::Value::length(mm)),
+                Some(tool_words::Size::Angle(rad)) => Ok(expr::Value::angle(rad)),
+                Some(tool_words::Size::Number(v)) => Ok(expr::Value::num(v)),
+                None => Err(solidcraft_engine::doc::DocError::Expr(format!("this tool has no {}", word.name.replace('_', " ")))),
+            },
             None => params
                 .get_or_init(|| doc.param_values().0)
                 .get(n)

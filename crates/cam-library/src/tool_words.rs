@@ -1,6 +1,7 @@
 //! The names a toolpath's typed values may use for its own tool's sizes: a bottom height typed
 //! `-flute`, `-flute length` or `-flute + .02` goes by the tool on the toolpath. A size the tool does
-//! not have (a corner radius of 0) still reads, as 0, but isn't one a form lists.
+//! not have is `None`, never 0; a corner radius of 0 is a square end's own size, though not one a
+//! form lists.
 //!
 //! Each has a name with no spaces, which a list puts in the box, the ways a machinist writes it, and
 //! the `tool_...` spelling programmers bring from other CAM systems.
@@ -44,22 +45,22 @@ const fn word(name: &'static str, others: &'static [&'static str], said: &'stati
     Word { name, others, said, long }
 }
 
-/// Every word, in the order a form lists them.
+/// Every word, in the order a form lists them: lengths before what few boxes take.
 pub const WORDS: [Word; 9] = [
     word("diameter", &["dia"], &["tool diameter"], "tool_diameter"),
     word("corner_radius", &["radius"], &["corner radius"], "tool_cornerRadius"),
     word("flute_length", &["flute"], &["flute length"], "tool_fluteLength"),
     word("stickout", &["stick_out"], &["stick-out", "stick out"], "tool_bodyLength"),
-    word("flutes", &[], &["number of flutes"], "tool_numberOfFlutes"),
     word("shoulder", &["shoulder_length"], &["shoulder length"], "tool_shoulderLength"),
     word("shank", &["shank_diameter"], &["shank diameter"], "tool_shaftDiameter"),
-    word("tip_angle", &[], &["tip angle"], "tool_tipAngle"),
     word("pitch", &["thread_pitch"], &["thread pitch"], "tool_threadPitch"),
+    word("flutes", &[], &["number of flutes"], "tool_numberOfFlutes"),
+    word("tip_angle", &[], &["tip angle"], "tool_tipAngle"),
 ];
 
 impl Word {
-    /// `tool`'s size; 0 when it has none.
-    pub fn size(self, tool: &Tool) -> Size {
+    /// `tool`'s size, when it has one.
+    pub fn size(self, tool: &Tool) -> Option<Size> {
         let v = match self.name {
             "diameter" => Size::Length(tool.diameter),
             "corner_radius" => Size::Length(tool.corner_radius),
@@ -68,15 +69,11 @@ impl Word {
             "flutes" => Size::Number(f64::from(tool.flutes)),
             "shoulder" => Size::Length(tool.shoulder_length),
             "shank" => Size::Length(tool.shaft_diameter),
-            "tip_angle" => Size::Angle(tool.tip_angle.unwrap_or(0.0)),
-            _ => Size::Length(tool.thread_pitch.unwrap_or(0.0)),
+            "tip_angle" => Size::Angle(tool.tip_angle?),
+            _ => Size::Length(tool.thread_pitch?),
         };
-        match v {
-            v if v.of().is_finite() => v,
-            Size::Length(_) => Size::Length(0.0),
-            Size::Angle(_) => Size::Angle(0.0),
-            Size::Number(_) => Size::Number(0.0),
-        }
+        let square = self.name == "corner_radius" && v.of() == 0.0;
+        (v.of().is_finite() && (v.of() > 0.0 || square)).then_some(v)
     }
 
     /// Whether `typed`, the start of a name, or of one of its words,
@@ -93,7 +90,7 @@ impl Word {
 
 /// The words `tool` has a size for, each with it.
 pub fn of(tool: &Tool) -> Vec<(Word, Size)> {
-    WORDS.into_iter().map(|w| (w, w.size(tool))).filter(|(_, v)| v.of() > 0.0).collect()
+    WORDS.into_iter().filter_map(|w| Some((w, w.size(tool).filter(|v| v.of() > 0.0)?))).collect()
 }
 
 /// The word `name` is, however its letters are cased, and whether it is the spelling that is always
@@ -112,9 +109,12 @@ fn in_name(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '.'
 }
 
-/// The names in more than one word at `text`'s start: the word, and how many bytes it takes.
-fn said_at(text: &str) -> Option<(Word, usize)> {
-    WORDS.into_iter().flat_map(|w| w.said.iter().map(move |said| (w, *said))).find_map(|(w, said)| {
+/// The names in more than one word at `text`'s start: the word, and how many bytes it takes. One
+/// with a dash is a subtraction where `is_own` knows both its sides.
+fn said_at(text: &str, is_own: &dyn Fn(&str) -> bool) -> Option<(Word, usize)> {
+    let subtraction = |said: &str| said.split_once('-').is_some_and(|(a, b)| is_own(a) && is_own(b));
+    let names = WORDS.into_iter().flat_map(|w| w.said.iter().map(move |said| (w, *said)));
+    names.filter(|(_, said)| !subtraction(said)).find_map(|(w, said)| {
         let mut rest = text;
         for (i, part) in said.split(' ').enumerate() {
             if i > 0 {
@@ -153,15 +153,16 @@ pub fn being_said(text: &str) -> Option<&str> {
 }
 
 /// `text` with each name written in more than one word ("flute length", "stick-out") in the
-/// spelling that is always the tool's: no name of a design has a space or a dash in it.
-pub fn one_word(text: &str) -> Cow<'_, str> {
+/// spelling that is always the tool's: no name of a design has a space or a dash in it. `is_own`
+/// says which names the design has: with its own `stick` and `out`, `stick-out` is one less the other.
+pub fn one_word<'a>(text: &'a str, is_own: &dyn Fn(&str) -> bool) -> Cow<'a, str> {
     let mut out = String::new();
     let mut taken = 0;
     let mut before = ' ';
     for (at, c) in text.char_indices() {
         if at >= taken
             && !in_name(before)
-            && let Some((w, len)) = text.get(at..).and_then(said_at)
+            && let Some((w, len)) = text.get(at..).and_then(|rest| said_at(rest, is_own))
         {
             out.push_str(text.get(taken..at).unwrap_or_default());
             out.push_str(w.long);
@@ -178,7 +179,7 @@ pub fn one_word(text: &str) -> Cow<'_, str> {
 
 /// Whether `text` names one of the tool's sizes (as a whole word, not inside another name).
 pub fn names_tool(text: &str) -> bool {
-    one_word(text).split(|c: char| !in_name(c)).any(|w| find(w).is_some())
+    one_word(text, &|_| false).split(|c: char| !in_name(c)).any(|w| find(w).is_some())
 }
 
 #[cfg(test)]

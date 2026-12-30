@@ -14,7 +14,7 @@ fn cutter() -> Tool {
 #[test]
 fn every_name_reads_the_tools_size_and_only_whole_words_count() {
     let tool = cutter();
-    let get = |n: &str| find(n).map(|(w, _)| w.size(&tool));
+    let get = |n: &str| find(n).and_then(|(w, _)| w.size(&tool));
     for (names, mm) in [
         (["flute", "flute_length", "tool_fluteLength", "Flute"], 25.4),
         (["dia", "diameter", "tool_diameter", "DIA"], 12.7),
@@ -34,11 +34,29 @@ fn every_name_reads_the_tools_size_and_only_whole_words_count() {
 fn a_list_has_only_the_sizes_the_tool_has() {
     let mut tool = cutter();
     let names = |t: &Tool| of(t).iter().map(|(w, _)| w.name).collect::<Vec<_>>();
-    assert_eq!(names(&tool), ["diameter", "flute_length", "stickout", "flutes", "shoulder", "shank"]);
+    assert_eq!(names(&tool), ["diameter", "flute_length", "stickout", "shoulder", "shank", "flutes"]);
     (tool.corner_radius, tool.tip_angle, tool.thread_pitch) = (0.5, Some(2.0), Some(1.27));
     assert_eq!(names(&tool).len(), WORDS.len());
     (tool.diameter, tool.flute_length) = (f64::NAN, f64::INFINITY);
     assert!(!names(&tool).contains(&"diameter") && !names(&tool).contains(&"flute_length"));
+}
+
+/// 0 for a size that isn't there would be a depth or a step of 0.
+#[test]
+fn a_size_the_tool_does_not_have_is_none_and_a_square_end_is_0() {
+    let mut tool = cutter();
+    (tool.flute_length, tool.flutes) = (0.0, 0);
+    let get = |n: &str| find(n).and_then(|(w, _)| w.size(&tool));
+    assert_eq!(["pitch", "tip_angle", "flute", "flutes"].map(get), [None; 4]);
+    assert_eq!(get("radius"), Some(Size::Length(0.0)));
+}
+
+#[test]
+fn a_dash_between_two_names_of_the_design_takes_one_from_the_other() {
+    let own = |n: &str| ["stick", "out"].contains(&n);
+    assert_eq!(one_word("stick-out", &own), "stick-out");
+    assert_eq!(one_word("stick-out", &|n| n == "out"), "tool_bodyLength");
+    assert_eq!(one_word("stick out", &own), "tool_bodyLength");
 }
 
 #[test]
@@ -54,7 +72,7 @@ fn names_in_two_words_are_read_as_one() {
         ("\u{e9}flute length \u{fc}", "\u{e9}flute length \u{fc}"),
         ("", ""),
     ] {
-        assert_eq!(one_word(typed), read);
+        assert_eq!(one_word(typed, &|_| false), read);
     }
 }
 
@@ -66,7 +84,7 @@ fn the_start_of_any_of_its_names_finds_a_size() {
     assert_eq!(found("rad"), ["corner_radius"]);
     assert_eq!(found("st"), ["stickout"]);
     assert_eq!(found("stick-o"), ["stickout"]);
-    assert_eq!(found("t"), ["diameter", "tip_angle", "pitch"]);
+    assert_eq!(found("t"), ["diameter", "pitch", "tip_angle"]);
     assert_eq!(found("leng"), ["flute_length"]);
     assert_eq!(found("tool_"), WORDS.map(|w| w.name));
     assert_eq!(found("tool_f"), ["flute_length"]);
