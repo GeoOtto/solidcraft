@@ -601,7 +601,7 @@ pub(crate) fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder
                 });
             }
         }
-        Err(e) => f.library_note = Some(e.to_string()),
+        Err(e) => f.library_note = Some(crate::manufacture_shop_folder::why(folder, &e.to_string())),
     }
     f.build.read(app, folder, &f.library);
 }
@@ -1709,7 +1709,12 @@ pub(crate) fn missing(f: &WorkholdingFields) -> Vec<String> {
     let undrawn = f.build.not_drawn.as_ref().map(|why| tr!("ui.cam.fix_not_drawn", why = why.as_str()).to_string());
     // Shown in red inside the section, which may be folded.
     let held = f.hold_note.as_ref().map(|(_, why)| tr!("ui.cam.fix_hold_failed", why = why).to_string());
-    [none, guess, undrawn, held, f.library_note.clone()].into_iter().flatten().chain(f.build.notes.iter().cloned()).collect()
+    [none, guess, undrawn, held, library_said(f).cloned()].into_iter().flatten().chain(f.build.notes.iter().cloned()).collect()
+}
+
+/// What is wrong with the library, but for a folder out of reach: the form says that once, at its top.
+fn library_said(f: &WorkholdingFields) -> Option<&String> {
+    f.library_note.as_ref().filter(|n| **n != crate::manufacture_shop_folder::away())
 }
 
 /// The library's folder and the button that changes it.
@@ -1747,7 +1752,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     refresh(app, f);
     let t = Tokens::get();
     let unread = f.folder.is_empty() || f.library_note.is_some();
-    if let Some(note) = &f.library_note {
+    if let Some(note) = library_said(f) {
         ui_kit::text(ui, note, ui_kit::Text::Error("cam_fix_library_note"));
     }
     if let Some(found) = &f.library_found {

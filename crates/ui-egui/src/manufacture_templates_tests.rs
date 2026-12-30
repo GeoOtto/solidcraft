@@ -287,3 +287,37 @@ fn a_templates_fixed_stock_is_placed_by_this_part() {
     assert_eq!(p["stock_fixed"]["off_center"], json!([6.0, 0.0]), "{p}");
     assert_eq!(p["stock_fixed"]["top"].as_f64().unwrap_or(0.0), 0.0, "{p}");
 }
+
+#[test]
+fn folders_that_cannot_be_reached_are_said_in_one_line_in_shop_words() {
+    let root = folder("away");
+    let away = crate::manufacture_shop_folder::away();
+    let gone = |name: &str| root.join(name).to_string_lossy().into_owned();
+    // The tools and materials in one folder, the fixtures and templates in it too or in another.
+    for (tools, fixtures) in [("gone", "gone"), ("gone", "gone too")] {
+        let mut h = harness(&root);
+        (h.app.preferences.cam_tool_library, h.app.preferences.cam_fixture_library) = (gone(tools), gone(fixtures));
+        h.app.start("cam.setup.create");
+        // The materials are read beside the window.
+        for _ in 0..200 {
+            h.frames(1);
+            if setup_form(&h).material.note.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.frames(2);
+        let f = setup_form(&h);
+        let mut folders = vec![gone(tools), gone(fixtures)];
+        folders.dedup();
+        assert_eq!(crate::manufacture_shop_folder::out_of_reach(&f), folders);
+        assert_eq!([&f.material.note, &f.template.notes.first().cloned(), &f.workholding.library_note], [&Some(away.clone()); 3]);
+        assert_eq!(h.widgets(&away).len(), 1, "said once");
+    }
+    // With the library there nothing is said.
+    let mut h = harness(&root);
+    h.app.start("cam.setup.create");
+    h.frames(3);
+    assert!(crate::manufacture_shop_folder::out_of_reach(&setup_form(&h)).is_empty() && h.widgets(&away).is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}

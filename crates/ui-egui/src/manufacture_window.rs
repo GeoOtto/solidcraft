@@ -3572,6 +3572,8 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     crate::manufacture_setup_figure::set_stock_color(ui.ctx(), crate::prefs::cam_stock_colour(&app.preferences));
     load_machines(app, f);
     setup_head(app, ui, f);
+    let out_of_reach = crate::manufacture_shop_folder::out_of_reach(f);
+    crate::manufacture_shop_folder::show(ui, &out_of_reach);
     page::pair(ui, f, machine_row, |ui, f| {
         ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, tr!("ui.cam.on_machine_hint"));
     });
@@ -3588,6 +3590,10 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
             SetupPart::Origin => shown = origin_part(app, ui, f, size),
             SetupPart::Fixture => fixture_part(app, ui, f),
         }
+    }
+    // Read by the sections just now: the line is over them.
+    if crate::manufacture_shop_folder::out_of_reach(f) != out_of_reach {
+        ui.ctx().request_repaint();
     }
     refresh_preview(app, f, shown);
     // Saved as one fixture from the setup as it now stands.

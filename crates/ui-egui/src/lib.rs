@@ -278,6 +278,7 @@ mod manufacture_setup_figure;
 mod manufacture_setup_order;
 mod manufacture_shop_feeds;
 mod manufacture_shop_file;
+mod manufacture_shop_folder;
 pub mod manufacture_stock;
 mod manufacture_stock_joint;
 mod manufacture_stock_view;

@@ -16,6 +16,7 @@ use solidcraft_engine::schema::manufacture_templates::TemplateLeaves;
 
 use crate::SolveApp;
 use crate::manufacture_fixture_view::piece_state;
+use crate::manufacture_shop_folder as shop_folder;
 use crate::manufacture_window::SetupForm;
 use crate::ui_kit;
 use crate::ui_kit::BackingTooltipExt as _;
@@ -58,7 +59,7 @@ impl TemplateChoice {
 }
 
 fn read_list(app: &mut SolveApp, folder: &str, usual: &mut Vec<(String, String, String)>) -> Result<Vec<(String, String, Option<String>)>, String> {
-    let answer = app.session.execute("cam.setup.templates", &json!({ "folder": folder })).map_err(|e| e.to_string())?;
+    let answer = app.session.execute("cam.setup.templates", &json!({ "folder": folder })).map_err(|e| shop_folder::why(folder, &e.to_string()))?;
     let held = answer["templates"].as_array().into_iter().flatten().filter(|t| t["fixtures"].as_array().is_some_and(|x| !x.is_empty()));
     *usual = held
         .filter_map(|t| {
@@ -88,7 +89,10 @@ fn read_list(app: &mut SolveApp, folder: &str, usual: &mut Vec<(String, String, 
 /// origin when the template has no zero.
 pub fn fill(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<String>, String> {
     let folder = crate::manufacture_fixture_view::library_folder(app, false);
-    let answer = app.session.execute("cam.setup.template_params", &json!({ "folder": folder, "template": id })).map_err(|e| e.to_string())?;
+    let answer = app
+        .session
+        .execute("cam.setup.template_params", &json!({ "folder": folder, "template": id }))
+        .map_err(|e| shop_folder::why(&folder, &e.to_string()))?;
     let preview = &answer["preview"];
     let doc = &app.session.doc;
     if preview["stock"].is_object() {
@@ -160,7 +164,10 @@ pub(crate) fn show_usual(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupFor
 
 fn take_usual(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<String>, String> {
     let folder = crate::manufacture_fixture_view::library_folder(app, false);
-    let answer = app.session.execute("cam.setup.template_params", &json!({ "folder": folder, "template": id })).map_err(|e| e.to_string())?;
+    let answer = app
+        .session
+        .execute("cam.setup.template_params", &json!({ "folder": folder, "template": id }))
+        .map_err(|e| shop_folder::why(&folder, &e.to_string()))?;
     let preview = &answer["preview"];
     fill_fixtures(app, f, preview);
     let zeroed = preview["zero_from"].as_array().is_some_and(|p| !p.is_empty());
@@ -231,7 +238,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, open: bool
             apply(app, f);
         }
     }
-    for note in &f.template.notes {
+    // A folder out of reach is said once, for the whole form.
+    for note in f.template.notes.iter().filter(|n| **n != shop_folder::away()) {
         ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
     }
 }

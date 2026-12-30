@@ -14,6 +14,7 @@ use solidcraft_engine::Session;
 use crate::SolveApp;
 use crate::manufacture_page as page;
 use crate::manufacture_shop_feeds as shop_feeds;
+use crate::manufacture_shop_folder as shop_folder;
 use crate::ui_kit;
 
 /// How a name is compared: the tool library's own rule (`cam_library::materials::normalise`,
@@ -44,7 +45,7 @@ pub struct MaterialFields {
     pub pick: usize,
     pub list: Vec<Entry>,
     /// The folder the list was asked of; `None` until asked.
-    read_from: Option<String>,
+    pub(crate) read_from: Option<String>,
     /// The answer on its way, and since when.
     waiting: Option<(Arc<OnceLock<Read>>, web_time::Instant)>,
     /// Why the shop's own materials are missing from the list.
@@ -115,8 +116,8 @@ impl MaterialFields {
     fn take(&mut self, answer: Read) {
         let (list, note) = match answer {
             Some(Ok(answer)) => read_answer(&answer),
-            Some(Err(why)) => (built_in(), Some(tr!("ui.cam.material_not_read", reason = &why).to_string())),
-            None => (built_in(), Some(tr!("ui.cam_shop_feeds_unreachable").to_string())),
+            Some(Err(why)) if why != shop_folder::away() => (built_in(), Some(tr!("ui.cam.material_not_read", reason = &why).to_string())),
+            _ => (built_in(), Some(shop_folder::away())),
         };
         self.set_list(list);
         self.note = note;
@@ -194,7 +195,7 @@ pub fn refresh(app: &SolveApp, ctx: Option<&egui::Context>, f: &mut MaterialFiel
             let left = shop_feeds::GIVE_UP.saturating_sub(since.elapsed());
             if left.is_zero() {
                 // The list still comes in if the drive answers later.
-                f.note = Some(tr!("ui.cam_shop_feeds_unreachable").to_string());
+                f.note = Some(shop_folder::away());
             } else if let Some(ctx) = ctx {
                 ctx.request_repaint_after(left);
             }
@@ -211,7 +212,8 @@ pub fn refresh(app: &SolveApp, ctx: Option<&egui::Context>, f: &mut MaterialFiel
     }
     let p = json!({ "folder": folder });
     // Only the folder is read, so the question needs no design.
-    let ask = move || Some(Session::default().execute("cam.materials", &p).map_err(|e| e.to_string()));
+    let from = folder.to_owned();
+    let ask = move || Some(Session::default().execute("cam.materials", &p).map_err(|e| shop_folder::why(&from, &e.to_string())));
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(ctx) = ctx {
         match shop_feeds::beside(ctx, ask) {
@@ -219,7 +221,7 @@ pub fn refresh(app: &SolveApp, ctx: Option<&egui::Context>, f: &mut MaterialFiel
             // Too many reads are stuck on the drive already: asked again on a later frame.
             None => {
                 f.read_from = None;
-                f.note = Some(tr!("ui.cam_shop_feeds_unreachable").to_string());
+                f.note = Some(shop_folder::away());
                 ctx.request_repaint_after(shop_feeds::GIVE_UP);
             }
         }
@@ -265,7 +267,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MaterialFields) {
     {
         ui_kit::text(ui, &tr!("ui.cam.material_cut_as", group = group), ui_kit::Text::Note("cam_material_cut_as"));
     }
-    if let Some(note) = &f.note {
+    // A folder out of reach is said once, at the top of the form.
+    if let Some(note) = f.note.as_ref().filter(|n| **n != shop_folder::away()) {
         ui_kit::text(ui, note, ui_kit::Text::Note("cam_material_note"));
     }
 }
