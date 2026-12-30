@@ -272,6 +272,7 @@ mod manufacture_print_labels;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_on_part;
 pub mod manufacture_print_rows;
+mod manufacture_print_tap;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_view;
 pub mod manufacture_probe_pick;

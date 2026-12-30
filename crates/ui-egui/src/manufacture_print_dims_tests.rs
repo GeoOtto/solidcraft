@@ -202,6 +202,7 @@ fn waiting(number: u64, on_view: Option<OnView>, on_faces: Vec<Place>) -> Dim {
         key: (1, number),
         text: "1.000".to_owned(),
         other: None,
+        tapped: false,
         state: "waiting",
         status: None,
         on_view,
@@ -344,6 +345,7 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
         key,
         text: row.text.clone(),
         other: None,
+        tapped: false,
         state: "waiting",
         status: None,
         on_view: None,
@@ -541,4 +543,64 @@ fn only_the_dimensions_of_what_is_pointed_at_show_until_more_are_asked_for() {
     labels::set_show(Show::Picked);
     manufacture_print_rows::close(&mut h.app);
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A callout for several holes alike, written beside its point, stands at the hole pointed at, and
+/// at the first with none pointed at. A hole only selected gives way to the one under the pointer.
+#[test]
+fn a_callout_for_several_holes_stands_at_the_one_pointed_at() {
+    let _one = one_at_a_time();
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    let body = h.app.session.model.state().bodies[0].name.clone();
+    let holes = [[10.0, 20.0, 20.0], [30.0, 20.0, 20.0], [50.0, 20.0, 20.0]];
+    let place = |i: usize| json!({"sub": i + 1, "at": holes[i], "out": [0.0, 0.0, 1.0], "faces": [{"body": body, "index": i}]});
+    let row = json!({"number": 79, "text": "3X M10X1.5 TAP THRU", "places": [place(0), place(1), place(2)]});
+    let row: PrintRow = serde_json::from_value(row).unwrap();
+    let note = json!({"id": 5, "anchor": holes[0], "text": "3X M10X1.5 TAP THRU"});
+    h.app.session.doc_mut().notes.push(serde_json::from_value(note).unwrap());
+    let mut dim = waiting(79, None, Vec::new());
+    (dim.text, dim.note, dim.numbered) = (row.text.clone(), Some(5), numbered(&row, &[]));
+    dim.faces = (0..3).map(|i| (body.clone(), i)).collect();
+    let known = Known {
+        document: h.app.session.document_id.clone(),
+        revision: h.app.session.revision,
+        canvases_hidden: false,
+        dual: false,
+        dims: vec![dim],
+        notes: HashSet::new(),
+        dimensions: HashSet::new(),
+        annotations: HashSet::new(),
+        texts: HashMap::new(),
+        section_texts: HashMap::new(),
+    };
+    KNOWN.with(|k| *k.borrow_mut() = Some(known));
+    let tile = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+    (h.app.cam.target, h.app.cam.pitch, h.app.cam.yaw) = (Vec3::new(30.0, 20.0, 10.0), 1.2, 0.3);
+    let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(900.0 / 700.0, 100.0), rect: tile, bounds: None };
+    let on = holes.map(|c| proj.to_screen(Vec3::from(c)).unwrap());
+    let mut stands_at = |pointed: Option<usize>, selected: Option<usize>| -> usize {
+        h.app.viewport.hover = pointed.map(|index| crate::viewport::Hit::Face { body: body.clone(), index, point: Vec3::ZERO });
+        h.app.session.selection =
+            selected.map(|index| solidcraft_engine::Sel::Face { body: body.clone(), index, point: Vec3::ZERO }).into_iter().collect();
+        DRAWN.with(|d| d.borrow_mut().clear());
+        HOVERED.with(|o| *o.borrow_mut() = None);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(tile), ..Default::default() }, |ui| {
+            paint(&h.app, &ui.ctx().layer_painter(egui::LayerId::background()).with_clip_rect(tile), &proj);
+        });
+        out.textures_delta.clear();
+        // Its words start up and to the right of the point they are for.
+        let words = DRAWN.with(|d| d.borrow().iter().find(|(_, (_, sub), _)| sub.is_none()).map(|(.., q)| Rect::from_points(q))).expect("written");
+        let near = |p: &Pos2| p.distance(words.left_bottom());
+        (0..3).min_by(|a, b| near(&on[*a]).total_cmp(&near(&on[*b]))).unwrap()
+    };
+    labels::set_show(Show::All);
+    assert_eq!(stands_at(None, None), 0);
+    labels::set_show(Show::Picked);
+    for hole in [2, 0, 1] {
+        assert_eq!(stands_at(Some(hole), None), hole);
+        assert_eq!(stands_at(Some(hole), Some(0)), hole, "the first one selected");
+    }
+    KNOWN.with(|k| *k.borrow_mut() = None);
 }

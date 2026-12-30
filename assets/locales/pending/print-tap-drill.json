@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.print_on_part.tap_drill": "Tap drill {size}",
+    "ui.print_on_part.tap_drill_differs": "Hole in the model {hole}, usual tap drill {usual}",
+    "ui.print_on_part.tap_drill_usual": "Usual tap drill {size}",
+    "ui.print_on_part.tap_hole": "Hole in the model {hole}"
+  },
+  "ar": {
+    "ui.print_on_part.tap_drill": "مثقاب اللولبة {size}",
+    "ui.print_on_part.tap_drill_differs": "الثقب في النموذج {hole}، مثقاب اللولبة المعتاد {usual}",
+    "ui.print_on_part.tap_drill_usual": "مثقاب اللولبة المعتاد {size}",
+    "ui.print_on_part.tap_hole": "الثقب في النموذج {hole}"
+  },
+  "de": {
+    "ui.print_on_part.tap_drill": "Kernloch {size}",
+    "ui.print_on_part.tap_drill_differs": "Loch im Modell {hole}, übliches Kernloch {usual}",
+    "ui.print_on_part.tap_drill_usual": "Übliches Kernloch {size}",
+    "ui.print_on_part.tap_hole": "Loch im Modell {hole}"
+  },
+  "he": {
+    "ui.print_on_part.tap_drill": "מקדח להברגה {size}",
+    "ui.print_on_part.tap_drill_differs": "הקדח במודל {hole}, מקדח מקובל להברגה {usual}",
+    "ui.print_on_part.tap_drill_usual": "מקדח מקובל להברגה {size}",
+    "ui.print_on_part.tap_hole": "הקדח במודל {hole}"
+  },
+  "ja": {
+    "ui.print_on_part.tap_drill": "下穴 {size}",
+    "ui.print_on_part.tap_drill_differs": "モデルの穴 {hole}、標準の下穴 {usual}",
+    "ui.print_on_part.tap_drill_usual": "標準の下穴 {size}",
+    "ui.print_on_part.tap_hole": "モデルの穴 {hole}"
+  },
+  "ko": {
+    "ui.print_on_part.tap_drill": "탭 드릴 {size}",
+    "ui.print_on_part.tap_drill_differs": "모델의 구멍 {hole}, 일반 탭 드릴 {usual}",
+    "ui.print_on_part.tap_drill_usual": "일반 탭 드릴 {size}",
+    "ui.print_on_part.tap_hole": "모델의 구멍 {hole}"
+  },
+  "vi": {
+    "ui.print_on_part.tap_drill": "Mũi khoan mồi taro {size}",
+    "ui.print_on_part.tap_drill_differs": "Lỗ trong mô hình {hole}, mũi khoan mồi thông dụng {usual}",
+    "ui.print_on_part.tap_drill_usual": "Mũi khoan mồi thông dụng {size}",
+    "ui.print_on_part.tap_hole": "Lỗ trong mô hình {hole}"
+  },
+  "zh": {
+    "ui.print_on_part.tap_drill": "底孔 {size}",
+    "ui.print_on_part.tap_drill_differs": "模型中的孔 {hole}，常用底孔 {usual}",
+    "ui.print_on_part.tap_drill_usual": "常用底孔 {size}",
+    "ui.print_on_part.tap_hole": "模型中的孔 {hole}"
+  }
+}

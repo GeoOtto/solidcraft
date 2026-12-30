@@ -92,8 +92,10 @@ struct OnView {
 struct Dim {
     key: Key,
     text: String,
-    /// Its size in the other unit, `[50.80]`, when the print gives only one.
+    /// Its size in the other unit, `[50.80]`, when the print gives only one; of a tapped hole its
+    /// tap drill, on a line of its own.
     other: Option<String>,
+    tapped: bool,
     /// Where its line stands, for its tag's colour: its state, and what the match said.
     state: &'static str,
     status: Option<String>,
@@ -178,7 +180,7 @@ impl Dim {
 
     /// Its words, its size in the other unit after them.
     fn words(&self) -> String {
-        self.other.as_ref().map_or_else(|| self.text.clone(), |o| format!("{} {o}", self.text))
+        self.other.as_ref().map_or_else(|| self.text.clone(), |o| format!("{}{}{o}", self.text, if self.tapped { "\n" } else { " " }))
     }
 }
 
@@ -486,9 +488,11 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
             if one_thing && !own_size {
                 faces.clear();
             }
+            let tap = crate::manufacture_print_tap::line(kept);
             known.dims.push(Dim {
                 key: (print.plane, number),
-                other: other.and_then(|z| other_unit(&z.kind, z.nominal?, &kept.text, unit)),
+                tapped: tap.is_some(),
+                other: tap.or_else(|| other.and_then(|z| other_unit(&z.kind, z.nominal?, &kept.text, unit))),
                 text: kept.text.clone(),
                 state,
                 status: status.map(str::to_owned),
@@ -617,8 +621,11 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     with_known(app, |k| {
         let open = manufacture_print_rows::row_open(app);
         let show = labels::show();
-        let meant =
-            Meant { faces: labels::faces_meant(app), keys: [open, manufacture_print_rows::row_under_pointer(app), hovered().map(|(key, _)| key)] };
+        let meant = Meant {
+            under: labels::faces_pointed(app),
+            faces: labels::faces_meant(app),
+            keys: [open, manufacture_print_rows::row_under_pointer(app), hovered().map(|(key, _)| key)],
+        };
         let side = (show == Show::Side).then(|| side_faced(k, proj)).flatten();
         let mut callouts: Vec<labels::Callout> = Vec::new();
         let mut shown: HashSet<Key> = HashSet::new();
@@ -649,7 +656,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             };
             drawn.extend(own.map(|q| (i, q)));
         }
-        beside_points(app, painter, proj, k, &shown, ink, &mut drawn);
+        beside_points(app, painter, proj, k, &shown, &meant, ink, &mut drawn);
         let mut tags = tag_places(&drawn.iter().map(|(_, q)| *q).collect::<Vec<_>>());
         for (i, q, at) in labels::write(painter, open_view(app, tile), on_screen(app, proj), callouts, ink) {
             drawn.push((i, q));
@@ -808,6 +815,8 @@ fn words(painter: &egui::Painter, dim: &Dim, read: &[Pos2; 4], lines: f32, ink: 
 
 /// What is meant by the pointer, the selection and the list: faces of the model, and callouts.
 struct Meant {
+    /// The faces under the pointer, which are in `faces` too.
+    under: HashSet<labels::Face>,
     faces: HashSet<labels::Face>,
     keys: [Option<Key>; 3],
 }
@@ -815,6 +824,12 @@ struct Meant {
 impl Meant {
     fn has(&self, dim: &Dim) -> bool {
         self.keys.contains(&Some(dim.key)) || dim.faces.iter().any(|f| self.faces.contains(f))
+    }
+
+    /// Of a callout's places alike, the one meant: the one pointed at, before one only selected.
+    fn place<'a>(&self, dim: &'a Dim) -> Option<&'a Numbered> {
+        let of = |faces: &HashSet<labels::Face>| dim.numbered.iter().find(|n| n.faces.iter().any(|f| faces.contains(f)));
+        of(&self.under).or_else(|| of(&self.faces))
     }
 }
 
@@ -863,8 +878,7 @@ fn on_face(app: &SolveApp, proj: &Proj, i: usize, dim: &Dim, axis: Option<Vec3>,
     let square = |p: &Place| p.sheet().toward().normalized().map_or(-1.0, |t| t.dot(proj.cam.back()));
     let mut places: Vec<(usize, &Place)> = dim.on_faces.iter().enumerate().filter(|(_, p)| axis.is_none_or(|a| p.in_line(a))).collect();
     places.sort_by(|(_, a), (_, b)| square(b).total_cmp(&square(a)));
-    let pointed = dim.numbered.iter().find(|n| n.faces.iter().any(|f| meant.faces.contains(f)));
-    let pointed = pointed.filter(|n| sight.shows_place(proj, (dim.key, n.sub, false), n.at, n.out));
+    let pointed = meant.place(dim).filter(|n| sight.shows_place(proj, (dim.key, n.sub, false), n.at, n.out));
     places.into_iter().find_map(|(at_place, p)| {
         let sheet = p.sheet();
         // Off its own face, as far as the slider being dragged takes the view off the part.
@@ -1054,13 +1068,16 @@ fn square(r: Rect) -> [Pos2; 4] {
 }
 
 /// The callouts no view shows that stand as a note: the text up and to the right of its point,
-/// moved up past what is already there, a leader back to the point.
+/// moved up past what is already there, a leader back to the point. Of several places alike the
+/// point is the one pointed at; with none meant it is the note's own.
+#[allow(clippy::too_many_arguments)]
 fn beside_points(
     app: &SolveApp,
     painter: &egui::Painter,
     proj: &Proj,
     k: &Known,
     shown: &HashSet<Key>,
+    meant: &Meant,
     ink: Color32,
     drawn: &mut Vec<(usize, [Pos2; 4])>,
 ) {
@@ -1075,7 +1092,7 @@ fn beside_points(
             if note.hidden || !crate::model_annotations::note_shown(app, note) {
                 return None;
             }
-            let point = proj.to_screen(note.anchor)?;
+            let point = proj.to_screen(meant.place(d).map_or(note.anchor, |n| n.at))?;
             Some((i, point, painter.layout(d.words(), font.clone(), ink, WRAP)))
         })
         .collect();

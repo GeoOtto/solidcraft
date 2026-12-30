@@ -84,32 +84,38 @@ pub(crate) fn choice(ui: &mut egui::Ui) {
 
 /// The faces pointed at, or last pointed at, and those selected; an edge stands for its two faces.
 pub(crate) fn faces_meant(app: &SolveApp) -> HashSet<Face> {
-    let state = app.session.model.state();
-    let of_edge = |body: &str, index: usize| -> Vec<Face> {
-        let faces = state.body(body).and_then(|b| b.mesh().edge_faces.get(index).cloned()).unwrap_or_default();
-        faces.into_iter().map(|f| (body.to_owned(), f as usize)).collect()
-    };
+    let mut meant = faces_pointed(app);
+    for sel in &app.session.selection {
+        match sel {
+            Sel::Face { body, index, .. } => meant.extend([(body.clone(), *index)]),
+            Sel::Edge { body, index, .. } => meant.extend(faces_at_edge(app, body, *index)),
+            _ => {}
+        }
+    }
+    meant
+}
+
+/// The two faces an edge is between.
+fn faces_at_edge(app: &SolveApp, body: &str, index: usize) -> Vec<Face> {
+    let faces = app.session.model.state().body(body).and_then(|b| b.mesh().edge_faces.get(index).cloned()).unwrap_or_default();
+    faces.into_iter().map(|f| (body.to_owned(), f as usize)).collect()
+}
+
+/// The faces under the pointer, or last under it: they stay meant on the way to the words.
+pub(crate) fn faces_pointed(app: &SolveApp) -> HashSet<Face> {
     let now = match &app.viewport.hover {
         Some(Hit::Face { body, index, .. }) => Some(vec![(body.clone(), *index)]),
-        Some(Hit::Edge { body, index, .. }) => Some(of_edge(body, *index)),
+        Some(Hit::Edge { body, index, .. }) => Some(faces_at_edge(app, body, *index)),
         _ => None,
     };
-    let mut meant: HashSet<Face> = POINTED.with(|p| {
+    POINTED.with(|p| {
         let mut p = p.borrow_mut();
         let same = p.0 == app.session.document_id && p.1 == app.session.revision;
         if now.is_some() || !same {
             *p = (app.session.document_id.clone(), app.session.revision, now.unwrap_or_default());
         }
         p.2.iter().cloned().collect()
-    });
-    for sel in &app.session.selection {
-        match sel {
-            Sel::Face { body, index, .. } => meant.extend([(body.clone(), *index)]),
-            Sel::Edge { body, index, .. } => meant.extend(of_edge(body, *index)),
-            _ => {}
-        }
-    }
-    meant
+    })
 }
 
 /// A callout to write: whose it is, where its words belong, and its lines and arrows on the screen.
