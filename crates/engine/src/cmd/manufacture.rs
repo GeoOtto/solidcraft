@@ -1386,6 +1386,7 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let setup = &mut manufacture(s).setups[si];
     setup.operations[oi] = op;
+    super::manufacture_import_compare::takes_over(setup, oi);
     setup.operation_checked(&id);
     Ok(json!({ "operation": id }))
 }
@@ -1412,8 +1413,11 @@ fn suppress_several(s: &mut Session, p: &Value, r: &OperationUpdateParams) -> Re
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
     let m = manufacture(s);
-    for (si, oi) in at {
+    for &(si, oi) in &at {
         m.setups[si].operations[oi].suppressed = suppressed;
+    }
+    for (si, oi) in at {
+        super::manufacture_import_compare::takes_over(&mut m.setups[si], oi);
     }
     Ok(json!({ "operation": r.operation }))
 }

@@ -38,7 +38,7 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, SurfaceGroup,
+    BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, SurfaceGroup,
     SurfaceRole, Tool, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
@@ -584,6 +584,35 @@ fn flow_faces(st: &ModelState, setup: &Setup, bodies: &[String], faces: &[String
         }
     }
     Ok((out, unread))
+}
+
+/// Which of `faces`' own lines the feed moves of `moves` (in `frame`) follow, for a tool of
+/// `radius`; `None` when they run along neither, or along one on some faces and the other on others.
+pub(super) fn flow_lines(st: &ModelState, setup: &Setup, frame: &Frame, faces: &[String], radius: f64, moves: &[Move]) -> Option<FlowLines> {
+    /// A long finish is read at this many moves, spread evenly over it.
+    const READ: usize = 4000;
+    let frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).ok()?;
+    let cuts: Vec<[[f64; 3]; 2]> = moves.windows(2).filter(|w| !matches!(w[1].kind, MoveKind::Rapid)).map(|w| [w[0].to, w[1].to]).collect();
+    let cuts: Vec<_> = cuts.iter().step_by(cuts.len().div_ceil(READ).max(1)).copied().collect();
+    let runs = solidcraft_cam_par::map(faces.len(), |i| {
+        let (b, face) = locate(st, &setup.part_bodies, faces.get(i)?, RefKind::Face).ok()?;
+        let part = Part3d::read_face(b.body.record().faces.get(face)?, &frame)?;
+        Some(flow::runs_along(&part, FlowFace { face: 0, outward: true }, &cuts, radius * 2.0))
+    });
+    let mut found = None;
+    for [u, v] in runs.into_iter().flatten() {
+        let along = match (u > 3.0 * v, v > 3.0 * u) {
+            (true, false) => FlowLines::U,
+            (false, true) => FlowLines::V,
+            _ if u + v == 0.0 => continue,
+            _ => return None,
+        };
+        if found.is_some_and(|f| f != along) {
+            return None;
+        }
+        found = Some(along);
+    }
+    found
 }
 
 /// The tool's round end as it meets each face of `follow`: a face in a surface group of its own

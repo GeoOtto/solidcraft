@@ -786,7 +786,7 @@ pub(crate) struct EdgeLoops {
     /// How much of each of `loops` was picked (mm along its edges), index for index.
     picked_length: Vec<f64>,
     /// The picks on each of `loops`, index for index.
-    picks: Vec<Vec<String>>,
+    pub(crate) picks: Vec<Vec<String>>,
 }
 
 /// The faces a picked outline stands inside, down to `bottom`: a pass round an island in a moat
@@ -6171,9 +6171,21 @@ fn with_original_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> A
             held.findings.push(Finding { at, kind: FindingKind::ImportOriginalActive { original: o.name.clone() } });
             Arc::new(held)
         }
+        Some(o) if op.suppressed && !o.suppressed && op.imported.as_ref().is_some_and(|i| i.waits) => {
+            let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+            let mut held = (*toolpath).clone();
+            let tilted = matches!(op.kind, OperationKind::Positional { .. });
+            held.findings.push(Finding { at, kind: FindingKind::note(if tilted { WAITS_TILTED_NOTE } else { WAITS_NOTE }, &[]) });
+            Arc::new(held)
+        }
         _ => toolpath,
     }
 }
+
+/// Why a rebuilt operation came in switched off.
+const WAITS_NOTE: &str =
+    "Off until it's compared: its original imported toolpath cuts meanwhile. Compare With Original switches it on when the two match";
+const WAITS_TILTED_NOTE: &str = "Off until you switch it on: a tilted toolpath can't be compared with its original yet, which cuts meanwhile. Look at both, then switch this one on";
 
 /// `toolpath` with a [`FindingKind::AngleProbeNotFirst`](solidcraft_doc::manufacture::model::FindingKind)
 /// added when it is an angle probe that is not the first operation its setup runs
