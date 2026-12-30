@@ -753,6 +753,8 @@ pub struct OperationForm {
     pub slope_to: String,
     /// Steep and Shallow: how the passes over the shallow areas run.
     pub shallow_passes: ShallowPasses,
+    /// Steep and Shallow: spiral down the steep walls.
+    pub spiral: bool,
     pub groups: Vec<GroupForm>,
     /// Probing: the type (index into [`PROBE_KINDS`]), the overtravel and clearance (lengths)
     /// and the feed (per minute, as the other feeds).
@@ -1226,6 +1228,7 @@ impl OperationForm {
             slope_from: "0 deg".into(),
             slope_to: "90 deg".into(),
             shallow_passes: ShallowPasses::Straight,
+            spiral: false,
             groups: Vec::new(),
             probe_kind: if strategy == StrategyChoice::ProbeGeometry { SIZE_KIND } else { 0 },
             probe_kind_picked: None,
@@ -1609,10 +1612,11 @@ impl OperationForm {
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cusp, overlap, shallow_angle, edge_band, boundary_by, slope_from, slope_to, shallow_passes } => {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cusp, overlap, shallow_angle, edge_band, boundary_by, slope_from, slope_to, shallow_passes, spiral } => {
                 self.boundary_by = *boundary_by;
                 self.read_slopes(*slope_from, *slope_to);
                 self.shallow_passes = *shallow_passes;
+                self.spiral = *spiral;
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
                 self.steep_extras = SteepExtras { cusp: *cusp, overlap: *overlap, shallow_angle: *shallow_angle, edge_band: *edge_band };
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
@@ -2760,6 +2764,7 @@ impl OperationForm {
                     slope_from,
                     slope_to,
                     shallow_passes: self.shallow_passes,
+                    spiral: self.spiral,
                 }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
@@ -6361,6 +6366,7 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             tip(ui, tr!("ui.cam_op_tip_slope"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_slope"), &mut form.slope, tr!("ui.cam_op_slope_hint")));
             slopes_row(ui, form);
             shallow_passes_row(ui, form);
+            tip(ui, tr!("ui.cam_op_tip_spiral"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spiral"), &mut form.spiral));
         }
         _ => {}
     }

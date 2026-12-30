@@ -406,6 +406,8 @@ fn slopes_and_what_limits_a_3d_finish_are_saved_and_read_back() {
         (form.slope_from, form.slope_to) = ("30 deg".into(), "60 deg".into());
         form.boundary_by = BoundaryBy::Center;
         form.shallow_passes = ShallowPasses::FollowEdge;
+        assert!(!form.spiral);
+        form.spiral = true;
         let (id, params) = form.command(&app.session.doc).unwrap();
         let op = run(&mut app, id, params.clone())["operation"].as_str().unwrap().to_string();
         let now = program(&mut app);
@@ -414,6 +416,7 @@ fn slopes_and_what_limits_a_3d_finish_are_saved_and_read_back() {
         assert_eq!((back.slope_from.as_str(), back.slope_to.as_str(), back.boundary_by), ("30 deg", "60 deg", BoundaryBy::Center), "{choice:?}");
         let follows = choice == StrategyChoice::SteepShallow;
         assert_eq!(back.shallow_passes, if follows { ShallowPasses::FollowEdge } else { ShallowPasses::Straight });
+        assert_eq!(back.spiral, follows);
         // From must be under to, and to at most upright.
         for wrong in ["30 deg", "95 deg"] {
             form.slope_to = wrong.into();

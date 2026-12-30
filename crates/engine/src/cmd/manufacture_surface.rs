@@ -591,7 +591,7 @@ pub(crate) fn generate_3d_with(
             }
             (got.moves, got.findings)
         }
-        Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, shallow_passes, .. } => {
+        Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, shallow_passes, spiral, .. } => {
             // Smoothed at half the tolerance as parallel is. A scallop height spaces the passes
             // for a round-ended tool; a flat end mill keeps the typed spacing and says so.
             let smoothing = 0.5 * tolerance;
@@ -626,6 +626,7 @@ pub(crate) fn generate_3d_with(
                     width: if shallow_passes.is_straight() { edge_band * tool.diameter } else { f64::INFINITY },
                     tool_diameter: tool.diameter,
                 }),
+                spiral: *spiral,
                 wall_left: setup
                     .operations
                     .iter()

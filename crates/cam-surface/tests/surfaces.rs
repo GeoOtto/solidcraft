@@ -1393,6 +1393,7 @@ fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
         plunge_feed: 300.0,
         smoothing: Some(0.005),
         edge_band: None,
+        spiral: false,
         wall_left: 0.0,
         low_links: false,
     };

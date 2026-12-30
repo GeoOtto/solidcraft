@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam_op_spiral": "Spiral down steep walls",
+    "ui.cam_op_tip_spiral": "Steep walls are cut as one spiral, going down to the next contour over one lap instead of stepping down, with no marks where each contour started. Goes one way round (climb). Good for steel."
+  },
+  "ar": {
+    "ui.cam_op_spiral": "حلزوني نزولاً على الجدران الشديدة الانحدار",
+    "ui.cam_op_tip_spiral": "تُقطع الجدران الشديدة الانحدار كحلزون واحد، ينزل إلى الكنتور التالي خلال لفة واحدة بدلاً من النزول خطوة، دون علامات حيث بدأ كل كنتور. يدور في اتجاه واحد (تسلقي). مناسب للفولاذ."
+  },
+  "de": {
+    "ui.cam_op_spiral": "Steile Wände spiralförmig",
+    "ui.cam_op_tip_spiral": "Steile Wände werden als eine Spirale geschnitten, die über eine Runde zur nächsten Kontur absinkt, statt zuzustellen, ohne Marken am Start jeder Kontur. Läuft in eine Richtung (Gleichlauf). Gut für Stahl."
+  },
+  "he": {
+    "ui.cam_op_spiral": "ספירלה במורד דפנות תלולות",
+    "ui.cam_op_tip_spiral": "דפנות תלולות נחתכות כספירלה אחת, היורדת לקו המתאר הבא לאורך סיבוב אחד במקום לרדת בצעד, בלי סימנים במקום שבו התחיל כל קו מתאר. כיוון אחד (כרסום במגמה). מתאים לפלדה."
+  },
+  "ja": {
+    "ui.cam_op_spiral": "急な壁をスパイラルで下降",
+    "ui.cam_op_tip_spiral": "急な壁を一つのスパイラルで削り、段ごとに下がる代わりに一周かけて次の等高線へ下がるので、各等高線の始点に跡が残りません。一方向（ダウンカット）で回ります。鋼材向き。"
+  },
+  "ko": {
+    "ui.cam_op_spiral": "가파른 벽 나선 하강",
+    "ui.cam_op_tip_spiral": "가파른 벽을 하나의 나선으로 깎아, 한 단씩 내려가는 대신 한 바퀴에 걸쳐 다음 등고선으로 내려가므로 각 등고선 시작점에 자국이 남지 않습니다. 한 방향(하향 절삭)으로 돕니다. 강재에 적합."
+  },
+  "vi": {
+    "ui.cam_op_spiral": "Xoắn ốc xuống thành dốc",
+    "ui.cam_op_tip_spiral": "Thành dốc được cắt thành một đường xoắn ốc, xuống đường đồng mức kế tiếp trong một vòng thay vì bước xuống, không để vết ở chỗ mỗi đường bắt đầu. Đi một chiều (cắt thuận). Tốt cho thép."
+  },
+  "zh": {
+    "ui.cam_op_spiral": "陡壁螺旋下降",
+    "ui.cam_op_tip_spiral": "陡壁按一条螺旋线切削，在一圈内降到下一条等高线，而不是逐层下降，各等高线起点不留刀痕。单向（顺铣）。适合钢件。"
+  }
+}

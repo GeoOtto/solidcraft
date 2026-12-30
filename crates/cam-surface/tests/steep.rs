@@ -84,6 +84,7 @@ fn settings() -> SteepShallow {
         plunge_feed: 300.0,
         smoothing: None,
         edge_band: None,
+        spiral: false,
         wall_left: 0.0,
         low_links: false,
     }
@@ -2153,4 +2154,71 @@ fn a_plain_slope_has_no_edge_to_follow_and_says_so() {
     };
     assert_eq!((said(&rows), said(&asked)), (0, 1), "{:?}", asked.findings);
     assert!(asked.moves.len() > 20 && asked.moves == rows.moves);
+}
+
+/// Spiral: round an upright
+/// cylinder the contours become one run going down a lap at a time, still a radius off the wall,
+/// climbing all the way (even when both ways is asked), never stepping down between contours.
+#[test]
+fn a_spiral_goes_down_an_upright_wall_a_lap_at_a_time() {
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = square(20.0);
+    let set = SteepShallow { stepdown: 2.0, stepover: 2.0, direction: CutDirection::Both, ..settings() };
+    let flat = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    let spiral = steep_shallow(&part, &stack, &region, &SteepShallow { spiral: true, ..set }, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &spiral.moves, None, fine(), Stop::NEVER).unwrap();
+    // Going down on the wall while cutting round it: feed moves beside the wall whose ends
+    // differ in height, each a radius off the wall.
+    let mut down = 0;
+    let (mut cw, mut ccw) = (0, 0);
+    let mut last: Option<[f64; 3]> = None;
+    for m in &spiral.moves {
+        if let Some(a) = last
+            && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })
+            && a[2] > 3.0
+            && a[2] < 12.0
+            && m.to[2] > 3.0
+            && m.to[2] < 12.0
+        {
+            let b = m.to;
+            for p in [a, b] {
+                let rho = p[0].det_hypot(p[1]);
+                assert!((13.0 - 1e-6..=13.0 + TOL).contains(&rho), "{p:?} is {rho} from the axis, want 13");
+            }
+            if b[2] < a[2] - 1e-9 {
+                down += 1;
+            }
+            if a[0] * b[1] - a[1] * b[0] < 0.0 {
+                cw += 1;
+            } else {
+                ccw += 1;
+            }
+        }
+        last = Some(m.to);
+    }
+    assert!(down > 50, "only {down} moves go down round the wall");
+    assert!(cw > 10 * ccw.max(1), "the spiral climbs: {cw} clockwise, {ccw} counter-clockwise");
+    // No steps down between contours beside the wall (each a move dropping half a stepdown or
+    // more), where the flat contours have one a level.
+    let steps = |moves: &[Move]| {
+        let mut n = 0;
+        let mut last: Option<[f64; 3]> = None;
+        for m in moves {
+            if let Some(a) = last
+                && !matches!(m.kind, MoveKind::Section { .. })
+                && a[2] > 3.0
+                && a[2] < 12.0
+                && a[2] - m.to[2] >= 1.0
+            {
+                n += 1;
+            }
+            last = Some(m.to);
+        }
+        n
+    };
+    assert!(steps(&flat.moves) >= 3, "the flat contours step down {} times", steps(&flat.moves));
+    assert_eq!(steps(&spiral.moves), 0, "the spiral steps down");
 }

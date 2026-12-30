@@ -705,6 +705,10 @@ pub enum Strategy {
         /// run straight.
         #[serde(default, skip_serializing_if = "ShallowPasses::is_straight")]
         shallow_passes: ShallowPasses,
+        /// Spiral the steep contours: where one closed contour has one below it, the tool goes down
+        /// to it over one lap instead of stepping down; one way round. Saved files without it step.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        spiral: bool,
     },
     Engrave(Engrave),
     /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
