@@ -1,4 +1,5 @@
 use super::*;
+use crate::scenario::Harness;
 
 /// A 40 mm cube, wound outward.
 fn cube() -> ShownStock {
@@ -125,4 +126,60 @@ fn the_setup_forms_stock_is_drawn_in_the_in_process_stocks_color() {
     assert!(yellow.iter().all(|c| *c == solidcraft_theme::Tokens::view().cam_stock), "{yellow:?}");
     h.app.preferences.cam_stock_colour = Some([18, 52, 86]);
     assert!(lines(&h).iter().all(|c| *c == Color32::from_rgb(18, 52, 86)));
+}
+
+/// Until the picked toolpath's stock is worked out the one before it stays drawn; one that an edit
+/// has put out of date never does, nor one that nothing is coming after.
+#[test]
+fn the_last_stock_stays_until_the_picked_toolpaths_own_is_there() {
+    let key = |op: &str| (1, 1, op.to_string(), 1);
+    let done = Done { key: key("op-1"), from: StockToolpaths::default(), answer: Ok(Arc::new(cube())) };
+    let mut st = State { done: Some(done), settling: Some((key("op-2"), 0.0)), earlier: Some((key("op-1"), true)), ..State::default() };
+    assert!(st.until_ready("op-2").is_some());
+    assert!(st.until_ready("op-3").is_none());
+    st.earlier = Some((key("op-1"), false));
+    assert!(st.until_ready("op-2").is_none(), "out of date");
+    (st.earlier, st.settling) = (Some((key("op-1"), true)), None);
+    assert!(st.until_ready("op-2").is_none(), "nothing is coming");
+}
+
+/// George, 2026-12-29: "The stock disappeared entirely". From one pick to the next and into Simulate
+/// there is a stock in the view in every frame, and the tool stands at the start of the picked
+/// toolpath until its first cut stock is there.
+#[test]
+fn a_stock_is_drawn_in_every_frame_of_a_pick_and_of_simulates_start() {
+    use crate::manufacture_playback_view as playback;
+    use crate::manufacture_window::{Pick, tests::wait_for};
+    let mut h = crate::manufacture_window::tests::two_faces();
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    let ids: Vec<String> = h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect();
+    let of = |h: &Harness| still(&h.app, &h.ctx).map(|s| s.operation.clone());
+    let pick = |h: &mut Harness, id: &str| h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Operation(id.to_string()));
+    wait_for(&mut h, "the toolpaths", &|h| {
+        solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
+            && !crate::manufacture_making::busy(&h.app)
+    });
+    pick(&mut h, &ids[0]);
+    wait_for(&mut h, "the first toolpath's stock", &|h| of(h).as_ref() == Some(&ids[0]));
+    pick(&mut h, &ids[1]);
+    wait_for(&mut h, "the second toolpath's stock", &|h| {
+        assert!(of(h).is_some(), "no stock is drawn");
+        of(h).as_ref() == Some(&ids[1])
+    });
+    playback::start(&h.ctx, &setup, Some(&ids[1]));
+    let mut from = None;
+    for _ in 0..2000 {
+        h.frames(1);
+        let played = playback::draws_stock(&h.ctx);
+        assert!(played || of(&h).is_some(), "no stock is drawn");
+        if played {
+            break;
+        }
+        if playback::cutting(&h.ctx).is_some() {
+            let at = playback::at(&h.ctx);
+            assert_eq!(*from.get_or_insert(at), at, "the tool went on with no stock");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(playback::draws_stock(&h.ctx) && of(&h).is_none());
 }

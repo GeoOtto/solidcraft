@@ -426,3 +426,13 @@ fn the_bars_counts_are_the_rows_and_never_clear_with_something_unchecked() {
     assert_eq!(bar::summed(Some((&[], &["stopped".to_string()]))), (0, 0, true));
     assert_eq!(bar::summed(Some((&[], &[]))), (0, 0, false));
 }
+
+/// Where the G-code can't be followed the box of lines says so; it stood empty all through such a
+/// toolpath (George, 2026-12-29: "Gcode simulation didn't work when tilted").
+#[test]
+fn a_toolpath_not_played_from_the_g_code_says_so_and_only_that_one() {
+    let notes = ["'Slope' is played from its toolpath, not the program: line 40, a rotary is turned".to_string()];
+    assert_eq!(bar::why_not_from_program(&notes, "Slope"), Some(notes[0].as_str()));
+    assert_eq!(bar::why_not_from_program(&notes, "Slo"), None);
+    assert_eq!(bar::why_not_from_program(&[], "Slope"), None);
+}

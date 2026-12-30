@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam.playback_not_from_program": "This toolpath plays from its moves, not the G-code."
+  },
+  "ar": {
+    "ui.cam.playback_not_from_program": "يُعرض هذا المسار من حركاته، لا من كود G."
+  },
+  "de": {
+    "ui.cam.playback_not_from_program": "Diese Bahn läuft nach ihren Bewegungen, nicht nach dem G-Code."
+  },
+  "he": {
+    "ui.cam.playback_not_from_program": "המסלול הזה מוצג לפי תנועותיו, לא לפי קוד ה-G."
+  },
+  "ja": {
+    "ui.cam.playback_not_from_program": "このツールパスはGコードではなく、その動きから再生しています。"
+  },
+  "ko": {
+    "ui.cam.playback_not_from_program": "이 툴패스는 G코드가 아니라 자체 이동으로 재생됩니다."
+  },
+  "vi": {
+    "ui.cam.playback_not_from_program": "Đường chạy dao này được phát từ chuyển động của nó, không phải từ G-code."
+  },
+  "zh": {
+    "ui.cam.playback_not_from_program": "此刀路按其移动播放，而非按 G 代码。"
+  }
+}

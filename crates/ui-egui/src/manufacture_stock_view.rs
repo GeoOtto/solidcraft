@@ -47,6 +47,9 @@ struct State {
     settling: Option<(Key, f64)>,
     /// The toolpaths there are for the stock, asked again only when something changed.
     toolpaths: Option<(Asked, StockToolpaths)>,
+    /// Whether the last answer, made for another operation than the one picked now, is still that
+    /// operation's stock: asked again only when something changed.
+    earlier: Option<(Asked, bool)>,
 }
 
 /// The faces of the stock last drawn, sorted back to front for one view direction, and the
@@ -148,6 +151,14 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
             t
         }
     };
+    let earlier = st.done.as_ref().filter(|d| d.key.2 != op && d.answer.is_ok()).map(|d| (d.key.2.clone(), d.from.clone()));
+    if let Some((of, from)) = earlier {
+        let asked = (uid, revision, of, toolpaths_made());
+        if st.earlier.as_ref().is_none_or(|(a, _)| *a != asked) {
+            let holds = stock_toolpaths(&app.session, &asked.2).still_holds(&from);
+            st.earlier = Some((asked, holds));
+        }
+    }
     let key: Key = (uid, revision, op, toolpaths.key);
     if st.done.as_ref().is_some_and(|d| d.key == key) {
         st.settling = None;
@@ -235,7 +246,7 @@ pub(crate) fn status(ctx: &egui::Context) -> Option<String> {
     let shared = state(ctx);
     let st = shared.lock().ok()?;
     let picked = target(ctx)?;
-    if st.running.as_ref().is_some_and(|r| r.key.2 == picked) || st.settling.as_ref().is_some_and(|(k, _)| k.2 == picked) {
+    if st.working_on(&picked) {
         return Some(tr!("ui.cam.stock_working").to_string());
     }
     match st.holding(&picked)? {
@@ -253,9 +264,25 @@ impl State {
         let (_, now) = self.toolpaths.as_ref().filter(|(asked, _)| asked.2 == operation)?;
         now.still_holds(&d.from).then_some(&d.answer)
     }
+
+    /// Whether the stock after `operation` is being worked out, or about to be.
+    fn working_on(&self, operation: &str) -> bool {
+        self.running.as_ref().is_some_and(|r| r.key.2 == operation) || self.settling.as_ref().is_some_and(|(k, _)| k.2 == operation)
+    }
+
+    /// The stock drawn until the one after `operation` is there: the last one worked out, when only
+    /// the pick has changed since. Taken away at once it left the part bare for seconds at every
+    /// pick (George, 2026-12-29: "The stock disappeared entirely"). One an edit has put out of date
+    /// is never kept.
+    fn until_ready(&self, operation: &str) -> Option<&Arc<ShownStock>> {
+        let d = self.done.as_ref().filter(|_| self.working_on(operation))?;
+        let (asked, holds) = self.earlier.as_ref()?;
+        d.answer.as_ref().ok().filter(|_| *holds && asked.2 == d.key.2)
+    }
 }
 
-/// The stock to draw: the last one worked out for the picked operation, while it still holds.
+/// The stock to draw: the last one worked out for the picked operation, while it still holds, and
+/// until there is one the stock drawn before ([`State::until_ready`]).
 fn current(ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     if !shown(ctx) {
         return None;
@@ -263,7 +290,10 @@ fn current(ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     let picked = target(ctx)?;
     let shared = state(ctx);
     let st = shared.lock().ok()?;
-    st.holding(&picked)?.as_ref().ok().cloned()
+    match st.holding(&picked) {
+        Some(answer) => answer.as_ref().ok().cloned(),
+        None => st.until_ready(&picked).cloned(),
+    }
 }
 
 fn v(a: [f64; 3]) -> Vec3 {
@@ -366,10 +396,11 @@ thread_local! {
 }
 
 /// The still stock to draw now: none with the Manufacture window closed, while the playback draws
-/// its own stock, as cut so far, or while an open setup form draws the stock being typed in.
-fn still(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
+/// its own stock, as cut so far, or while an open setup form draws the stock being typed in. It
+/// stays until the playback's first one is there, so the view is never without.
+pub(crate) fn still(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
-    if crate::manufacture_playback_view::active(ctx) || crate::manufacture_setup::draws_stock(app) {
+    if crate::manufacture_playback_view::draws_stock(ctx) || crate::manufacture_setup::draws_stock(app) {
         return None;
     }
     current(ctx)

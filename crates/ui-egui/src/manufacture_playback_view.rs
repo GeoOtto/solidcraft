@@ -217,9 +217,14 @@ fn state(ctx: &egui::Context) -> Shared {
     ctx.data_mut(|d| d.get_temp_mut_or_insert_with(egui::Id::unique("manufacture_playback_view.state"), Shared::default).clone())
 }
 
-/// Whether the playback is open, so the still stock steps aside for the played one.
+/// Whether the playback is open.
 pub(crate) fn active(ctx: &egui::Context) -> bool {
     state(ctx).lock().is_ok_and(|st| st.on)
+}
+
+/// Whether the playback draws its own stock: once its first one is there.
+pub(crate) fn draws_stock(ctx: &egui::Context) -> bool {
+    state(ctx).lock().is_ok_and(|st| st.on && st.stock.is_some())
 }
 
 /// Whether the open playback draws its own lines, or none, in place of the whole toolpaths.
@@ -533,8 +538,9 @@ fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let f = flag.clone();
-        if let Ok(worker) = crate::starting::Worker::spawn("cam-playback-stock", ctx.clone(), move || player.stock(at, &f)) {
-            st.cutting = Some(Cutting { at, stop: flag, worker });
+        match crate::starting::Worker::spawn("cam-playback-stock", ctx.clone(), move || player.stock(at, &f)) {
+            Ok(worker) => st.cutting = Some(Cutting { at, stop: flag, worker }),
+            Err(e) => stock_in(st, at, Err(e.to_string())),
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -543,6 +549,15 @@ fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
         let answer = player.stock(at, &flag);
         stock_in(st, at, answer);
     }
+}
+
+/// Whether the tool still stands at the start because no stock has been cut yet. Everything before
+/// the toolpath played has to be cut for the first one; a tool that went on meanwhile, at up to 500
+/// times the machine's speed, was through a tilted pocket before any stock was drawn (George,
+/// 2026-12-29: "The stock disappeared entirely until another tool at the setup orientation came
+/// up"). A stock that can't be made holds nothing up: the bar says why.
+fn waits_for_stock(st: &State) -> bool {
+    st.playing && st.stock.is_none() && st.stuck.is_none()
 }
 
 /// Moves the playback on by the frame's time and keeps its stock coming. A design that has
@@ -557,7 +572,9 @@ fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
     }
     let now = ctx.input(|i| i.time);
     let Some((_, end)) = st.player.as_ref().map(|(_, p)| st.span(p)) else { return };
-    if st.playing {
+    if waits_for_stock(st) {
+        st.moved = None;
+    } else if st.playing {
         let dt = st.moved.map_or(0.0, |m| (now - m).clamp(0.0, 0.25));
         st.at = (st.at + dt * SPEEDS.get(st.speed).copied().unwrap_or(1.0)).min(end);
         st.moved = Some(now);

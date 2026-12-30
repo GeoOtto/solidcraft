@@ -8,7 +8,7 @@ use solidcraft_theme::Tokens;
 
 use super::{
     Lines, MARKS_LISTED, PlayMark, SPEEDS, State, clock, close, found_lines, lanes, lines_round, mark_places, marks_for, open, play_program, press,
-    shade, state, tick,
+    shade, state, tick, waits_for_stock,
 };
 use crate::{SolveApp, manufacture_rows as rows, ui_kit};
 
@@ -16,6 +16,8 @@ use crate::{SolveApp, manufacture_rows as rows, ui_kit};
 const WIDTH: [f32; 2] = [300.0, 900.0];
 /// Under this the words side by side go on a row of their own.
 const ONE_ROW: f32 = 640.0;
+/// After how long the wait for the first cut stock is said, seconds since Simulate was pressed.
+const WAIT_SAID: f64 = 1.0;
 /// How high the blocks of the toolpaths are.
 const STRIP: f32 = 14.0;
 /// How wide the program's lines are shown, characters.
@@ -103,6 +105,10 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
                 if let Some(mm) = player.drawn_coarser() {
                     let size = crate::length_input::shown(&app.session.doc, mm);
                     drawn_so.push(tr!("ui.cam.playback_stock_coarse", size = &size).to_string());
+                }
+                // Only a wait worth a word: most first stocks are there at once.
+                if waits_for_stock(&st) && ui.input(|i| i.time) - st.opened > WAIT_SAID {
+                    ui_kit::text(ui, &tr!("ui.cam.stock_working"), ui_kit::Text::Note("cam_playback_stock_first"));
                 }
                 in_the_open(ui, &st, &player);
                 let found = found.as_ref().map(|(list, left)| (list.as_slice(), left.as_slice()));
@@ -521,6 +527,13 @@ fn view_button(ui: &mut egui::Ui, st: &mut State, player: &Player) {
     }
 }
 
+/// Why toolpath `name` is played from its own moves while the rest follow the program, among the
+/// playback's notes; `None` when it isn't.
+pub(super) fn why_not_from_program<'a>(notes: &'a [String], name: &str) -> Option<&'a str> {
+    let begins = format!("'{name}' is played from its toolpath");
+    notes.iter().map(String::as_str).find(|n| n.starts_with(&begins))
+}
+
 /// The lines of the program round the one being run, at the view's top right.
 fn program_lines(app: &SolveApp, ctx: &egui::Context, st: &mut State, free: Rect) {
     let Some((_, player)) = st.player.clone().filter(|_| !st.hide_program && st.failed.is_none()) else { return };
@@ -547,7 +560,13 @@ fn program_lines(app: &SolveApp, ctx: &egui::Context, st: &mut State, free: Rect
             st.hide_program = true;
         }
         crate::scenario::publish_target("cam:playback-program-close", x);
-        ui_kit::text(ui, &lines_round(run, LINE_WIDE), ui_kit::Text::MonoNote("cam_playback_lines")).on_hover_text(lines_round(run, usize::MAX));
+        // A toolpath the program can't be followed through leaves no line to show: say so, never blank.
+        let not_from_it = st.operation(&player).filter(|_| run.is_none()).and_then(|o| why_not_from_program(player.notes(), &o.name));
+        if let Some(why) = not_from_it {
+            ui_kit::text(ui, &tr!("ui.cam.playback_not_from_program"), ui_kit::Text::Note("cam_playback_not_from_program")).on_hover_text(why);
+        } else {
+            ui_kit::text(ui, &lines_round(run, LINE_WIDE), ui_kit::Text::MonoNote("cam_playback_lines")).on_hover_text(lines_round(run, usize::MAX));
+        }
     });
     crate::scenario::publish_target("cam:playback-program", card.response.rect);
 }
