@@ -376,6 +376,7 @@ fn library_now(folder: &Path) -> Option<solidcraft_doc::manufacture::model::Fixt
 ///
 /// Every field is named here, so a field added to [`FixtureDef`] must be put on one side.
 pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
+    let copy = &*solidcraft_cam_fixture::pair::without_picks(copy);
     let held = |def: &FixtureDef| {
         let FixtureDef {
             id,
@@ -436,6 +437,7 @@ pub(super) fn same_but_bodies(now: &FixtureDef, copy: &FixtureDef) -> bool {
         replaces: c.replaces.clone(),
         ..n.clone()
     };
+    let copy = &*solidcraft_cam_fixture::pair::without_picks(copy);
     let jaw_sets = now.jaw_sets.iter().zip(&copy.jaw_sets).map(with_its).collect();
     now.jaw_sets.len() == copy.jaw_sets.len()
         && same_fixture(&FixtureDef { model: copy.model.clone(), parts: copy.parts.clone(), jaw_sets, ..now.clone() }, copy)
@@ -677,23 +679,28 @@ fn solids_held(
         // own, and hold it to its place on the jaws it stands in for (Verify Vera, #376).
         let fitted = placed.fixtures.iter().find(|f| &f.id == id).and_then(|f| f.jaw_set.as_ref());
         let set = fitted.and_then(|n| from.def.jaw_sets.iter().find(|s| &s.name == n));
-        let set_import = match set.and_then(|s| s.model.as_ref().map(|m| (s, m))) {
-            None => None,
-            Some((s, m)) => match read(folder, m) {
+        // Two jaws picked one by one can be of two files, one a side.
+        let mut set_imports: Vec<(JawSet, std::sync::Arc<solidcraft_kernel::StepImport>)> = Vec::new();
+        let mut unread = false;
+        for half in set.map(|s| solidcraft_cam_fixture::pair::halves(&from.def, s)).unwrap_or_default() {
+            let Some(m) = half.model.clone() else { continue };
+            match read(folder, &m) {
                 Ok(i) => {
-                    said_gone(m, &mut out);
-                    Some((s, i))
+                    said_gone(&m, &mut out);
+                    set_imports.push((half, i));
                 }
                 Err(miss) => {
-                    miss.say(id, &mut out, &format!("its {} jaws' model", s.name));
-                    continue;
+                    miss.say(id, &mut out, &format!("its {} jaws' model", half.name));
+                    unread = true;
+                    break;
                 }
-            },
-        };
-        if let Some((s, jaws)) = &set_import
-            && !by_stamp
-            && let Err(reason) = jaw_version_fits(&imported, s, jaws, cancel)
-        {
+            }
+        }
+        if unread {
+            continue;
+        }
+        let fits = |(s, jaws): &(JawSet, std::sync::Arc<solidcraft_kernel::StepImport>)| jaw_version_fits(&imported, s, jaws, cancel).err();
+        if let Some(reason) = Some(&set_imports).filter(|_| !by_stamp).and_then(|sets| sets.iter().find_map(fits)) {
             // Drawn where the setup has them, so kept off there, and said.
             if held != Held::ToSetup || cancel() {
                 skip(&mut out, reason);
@@ -710,13 +717,14 @@ fn solids_held(
                 break;
             }
             // A body of a fitted set's own file is looked for there.
-            let (model, what) = match (&b.model, &set_import) {
-                (Some(_), Some((s, jaws))) => (jaws, format!("its {} jaws' model", s.name)),
-                (Some(_), None) => {
+            let of_set = b.model.as_ref().map(|m| set_imports.iter().find(|(s, _)| s.model.as_ref() == Some(m)));
+            let (model, what) = match of_set {
+                Some(Some((s, jaws))) => (jaws, format!("its {} jaws' model", s.name)),
+                Some(None) => {
                     why = Some(format!("body {:?} is in a jaw set's own model, which is not fitted", b.body));
                     break;
                 }
-                (None, _) => (&imported, "its model".to_string()),
+                None => (&imported, "its model".to_string()),
             };
             let same = model.bodies.iter().filter(|i| i.name == b.body).count();
             if same > 1 {

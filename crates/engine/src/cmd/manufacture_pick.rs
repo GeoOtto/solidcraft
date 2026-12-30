@@ -190,8 +190,8 @@ pub struct Preview {
     pub wide_reversed: Vec<(String, f64)>,
     /// What is wrong with jaws the setup reverses.
     pub reversed: Vec<SetupFinding>,
-    /// What is wrong with where vises are joined to the part or stock: jaws that miss it, or a
-    /// point that is gone.
+    /// What is wrong with where vises are joined to the part or stock (jaws that miss it, or a
+    /// point that is gone), and with two different jaws on one.
     pub joined: Vec<SetupFinding>,
     /// Where fixtures are joined by a point of their own, by what the setup knows them by, in design
     /// coordinates.
@@ -317,7 +317,7 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
     Ok(out)
 }
 
-/// Whether `f` is about a vise joined to the part or stock.
+/// Whether `f` is about a vise joined to the part or stock, or two different jaws on one.
 fn of_a_joint(f: &SetupFinding) -> bool {
     matches!(
         f,
@@ -325,6 +325,7 @@ fn of_a_joint(f: &SetupFinding) -> bool {
             | SetupFinding::JointLost { .. }
             | SetupFinding::JointOffStation { .. }
             | SetupFinding::JointTiltsTable { .. }
+            | SetupFinding::JawsMixed { .. }
     )
 }
 

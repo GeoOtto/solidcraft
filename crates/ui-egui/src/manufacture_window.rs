@@ -1352,7 +1352,7 @@ fn side_space() -> f32 {
     solidcraft_theme::Tokens::get().space_8
 }
 
-fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
+pub(crate) fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let Some(mut w) = app.manufacture.take() else { return };
     if w.document != app.session.document_id || w.form.is_none() {
         app.manufacture = Some(w);

@@ -7,7 +7,7 @@ use egui::{Pos2, Stroke};
 use solidcraft_engine::cmd::manufacture_stock_joint::{Click, JointTarget, at_a_height_that_holds, jaw_points, joined_at, joint_target};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::{JawPoint, JointMiss, SetupFinding, StockJoint, ZeroPick};
+use solidcraft_engine::doc::manufacture::model::{JawMix, JawPoint, JointMiss, SetupFinding, StockJoint, ZeroPick};
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
@@ -201,6 +201,16 @@ pub(crate) fn said(doc: &Document, f: &WorkholdingFields, found: &[SetupFinding]
                 JointMiss::InStock { by } => tr!("ui.cam.fix_join_in_stock", name = name.as_str(), by = &tenths(doc, *by)).to_string(),
                 JointMiss::Above { by } => tr!("ui.cam.fix_join_above", name = name.as_str(), by = &tenths(doc, *by)).to_string(),
                 JointMiss::UnderFloor { by } => tr!("ui.cam.fix_join_under", name = name.as_str(), by = &tenths(doc, *by)).to_string(),
+            })
+        }
+        SetupFinding::JawsMixed { fixture, what } => {
+            let name = name(fixture)?;
+            Some(match what {
+                JawMix::LipOnOneSide => tr!("ui.cam.fix_jaws_lip", name = name.as_str()).to_string(),
+                JawMix::Floors { by } => tr!("ui.cam.fix_jaws_floors", name = name.as_str(), by = &tenths(doc, *by)).to_string(),
+                JawMix::DovetailOnOneSide => tr!("ui.cam.fix_jaws_dove", name = name.as_str()).to_string(),
+                JawMix::DovetailsDiffer => tr!("ui.cam.fix_jaws_doves", name = name.as_str()).to_string(),
+                JawMix::NoneHeld => tr!("ui.cam.fix_jaws_none", name = name.as_str()).to_string(),
             })
         }
         SetupFinding::JointLost { fixture, .. } => Some(tr!("ui.cam.fix_join_lost", name = name(fixture)?.as_str()).to_string()),

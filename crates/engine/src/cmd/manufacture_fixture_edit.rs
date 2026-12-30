@@ -496,6 +496,14 @@ pub(super) fn change_library<T>(cmd: &str, folder: &str, mut change: impl FnMut(
         }
         let mut library = read.imported.library.clone();
         let out = change(&mut library).map_err(|e| bad(cmd, e))?;
+        // Two different jaws are one setup's pick, made of the jaw sets the library has.
+        for f in library.fixtures.iter_mut().filter(|f| f.jaw_sets.iter().any(|j| j.pair.is_some())) {
+            let picks: Vec<&str> = f.jaw_sets.iter().filter(|j| j.pair.is_some()).map(|j| j.name.as_str()).collect();
+            if f.configs.iter().any(|c| c.jaw_set.as_deref().is_some_and(|n| picks.contains(&n))) {
+                return Err(bad(cmd, "a saved setup of a vise can't hold two different jaws: put the same jaws on both sides, or pick them in each job"));
+            }
+            *f = fixture::pair::without_picks(f).into_owned();
+        }
         let text = fixture::write(&library).map_err(|e| bad(cmd, e.to_string()))?;
         match write_text(cmd, folder, &read.bytes, &text, &DISK)? {
             Wrote::Done => return Ok(out),

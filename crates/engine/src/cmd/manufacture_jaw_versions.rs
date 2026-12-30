@@ -38,6 +38,9 @@ pub struct JawVersions {
     pub versions: Vec<JawVersion>,
 }
 
+/// Two different jaws on one vise, as the setup form picks them.
+pub use solidcraft_cam_fixture::pair::{fit, sides_of, without_picks};
+
 /// The jaw versions of fixture use `use_id` in the setup the form's parameters `params` make
 /// (as the preview takes them), each placed on that setup's stock.
 ///
@@ -63,6 +66,7 @@ pub fn jaw_versions(s: &Session, params: &serde_json::Value, use_id: &str) -> Re
     let versions = def
         .jaw_sets
         .iter()
+        .filter(|set| set.pair.is_none())
         .map(|set| {
             let why = match place(&with(Some(set.name.clone())), &setup.stock, stock_box) {
                 Err(e) => Some(e.to_string()),
@@ -100,7 +104,7 @@ pub fn picture_key(def: &FixtureDef, set: Option<&str>) -> String {
     let bodies: Vec<_> = def.parts.iter().map(|p| &p.bodies).collect();
     let fitted = set.map(|n| {
         let jaws = def.jaw_sets.iter().find(|j| j.name == n);
-        (n, jaws.map(|j| (j.model.as_ref().map(|m| &m.sha256), &j.frame, &j.replaces, &j.fixed_bodies, &j.moving_bodies)))
+        (n, jaws.map(|j| (j.model.as_ref().map(|m| &m.sha256), &j.frame, &j.replaces, &j.fixed_bodies, &j.moving_bodies, &j.pair)))
     });
     format!("{}:{bodies:?}:{fitted:?}", def.model.sha256)
 }
@@ -120,13 +124,6 @@ pub fn jaw_version_picture(folder: &Path, def: &FixtureDef, set: Option<&str>) -
         Some(n) => Some(def.jaw_sets.iter().find(|j| j.name == n).ok_or_else(|| format!("{} has no jaw set named {n:?}", def.name))?),
     };
     let Some(vise) = read_model_for_picture(folder, &def.model) else { return Ok(None) };
-    let own = match set.and_then(|j| j.model.as_ref()) {
-        Some(m) => match read_model_for_picture(folder, m) {
-            Some(i) => Some(i),
-            None => return Ok(None),
-        },
-        None => None,
-    };
     let replaced = |name: &String| set.is_some_and(|j| j.replaces.contains(name));
     let mut bodies: Vec<solidcraft_kernel::Body> = Vec::new();
     for part in &def.parts {
@@ -136,7 +133,14 @@ pub fn jaw_version_picture(folder: &Path, def: &FixtureDef, set: Option<&str>) -
             }
         }
     }
-    if let Some(j) = set {
+    for j in set.map(|j| solidcraft_cam_fixture::pair::halves(def, j)).unwrap_or_default() {
+        let own = match &j.model {
+            Some(m) => match read_model_for_picture(folder, m) {
+                Some(i) => Some(i),
+                None => return Ok(None),
+            },
+            None => None,
+        };
         let (from, at) = match &own {
             Some(i) => (i, j.frame.as_ref().map(frame_matrix)),
             None => (&vise, None),

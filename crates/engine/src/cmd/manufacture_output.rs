@@ -800,7 +800,8 @@ pub(super) fn workholding_extras(setup: &Setup, stock_box: Option<StockBox>) -> 
         .map(|(i, u)| {
             let fitted = placed.as_ref().map_or_else(|| u.config.jaw_set.clone(), |p| p.fixtures.get(i).and_then(|f| f.jaw_set.clone()));
             let set = fitted.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|j| &j.name == n));
-            let how = [fitted.clone(), solidcraft_cam_fixture::reversed::words(u, set)];
+            let said = set.and_then(|s| solidcraft_cam_fixture::pair::words(u, s)).or_else(|| fitted.clone());
+            let how = [said, solidcraft_cam_fixture::reversed::words(u, set)];
             let how: Vec<String> = how.into_iter().flatten().collect();
             sheet::SheetFixture {
                 id: u.use_id().to_string(),

@@ -146,7 +146,13 @@ pub(crate) fn keep_set_to(now: &mut [FixtureUse], before: &[FixtureUse]) {
 /// The jaw bodies of `u` with `fitted` in it (a jaw version by name, else the fixture's own jaws).
 pub(super) fn jaws_of<'a>(u: &'a FixtureUse, fitted: Option<&str>) -> Vec<&'a str> {
     match fitted.and_then(|n| u.def.jaw_sets.iter().find(|s| s.name == n)) {
-        Some(set) => set.fixed_bodies.iter().chain(&set.moving_bodies).map(String::as_str).collect(),
+        Some(set) => {
+            // A jaw the model shows, left on beside a picked one, is a jaw all the same.
+            let left = set.pair.iter().flat_map(|p| [(&p.fixed, PartRole::FixedJaw), (&p.moving, PartRole::MovingJaw)]);
+            let left: Vec<PartRole> = left.filter(|(from, _)| from.is_none()).map(|(_, role)| role).collect();
+            let own = u.def.parts.iter().filter(|p| left.contains(&p.role)).flat_map(|p| &p.bodies);
+            set.fixed_bodies.iter().chain(&set.moving_bodies).chain(own).map(String::as_str).collect()
+        }
         None => {
             let jaws = u.def.parts.iter().filter(|p| matches!(p.role, PartRole::FixedJaw | PartRole::MovingJaw));
             jaws.flat_map(|p| p.bodies.iter().map(String::as_str)).collect()

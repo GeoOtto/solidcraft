@@ -19,7 +19,7 @@
 //! the middle line between them.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawPoint, JawSet, JointMiss, ModelRef, PartRole, QuarterTurn, Seat,
+    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawMix, JawPoint, JawSet, JointMiss, ModelRef, PartRole, QuarterTurn, Seat,
     SetupFinding, SoftJawNote, Stock, StockAxis, StockJoint, Tenon,
 };
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
@@ -166,6 +166,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         let b = stock_bounds(stock, stock_box)?;
         let (set, picked) = pick_jaws(u, stock, &mut findings)?;
         sets[i] = set;
+        findings.extend(set.iter().flat_map(|s| crate::pair::mixes(&u.def, s)).map(|what| SetupFinding::JawsMixed { fixture: u.use_id().to_string(), what }));
         let seat = set.and_then(|s| s.seat).unwrap_or(seat);
         // A set picked for the stock holds it at its own seat, its whole bite: the grip and
         // parallels typed are for the plain jaws.
@@ -369,17 +370,18 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             }));
         }
         if let Some(set) = sets[i] {
-            // The set's own file sits at `set.frame` in the fixture model's frame.
-            let own = match (&set.model, &set.frame) {
-                (Some(_), Some(sf)) => Some(rigid(sf, "jaw set frame")?),
-                _ => None,
+            // A set's own file sits at its frame in the fixture model's frame.
+            let own = |moving: bool| match set.drawn_in(moving) {
+                (Some(_), Some(sf)) => rigid(sf, "jaw set frame").map(Some),
+                _ => Ok(None),
             };
-            let at = |jaw: &Rigid3| own.map_or(*jaw, |o| o.then(jaw));
+            let own = [own(false)?, own(true)?];
+            let at = |jaw: &Rigid3, moving: bool| own[usize::from(moving)].map_or(*jaw, |o| o.then(jaw));
             let body = |b: &String, moving: bool| PlacedBody {
                 fixture: u.use_id().to_string(),
                 body: b.clone(),
-                frame: frame_of(&at(&turn(moving, b, if moving { mv } else { fx }))),
-                model: set.model.clone(),
+                frame: frame_of(&at(&turn(moving, b, if moving { mv } else { fx }), moving)),
+                model: set.drawn_in(moving).0.cloned(),
             };
             bodies.extend(set.fixed_bodies.iter().map(|b| body(b, false)));
             bodies.extend(set.moving_bodies.iter().map(|b| body(b, true)));
@@ -983,13 +985,16 @@ fn jaw_moves(sl: &solidcraft_cam_model::Slide, used: f64, fixture: &Rigid3) -> R
 /// that the fixture lacks, or whose seat is missing or unusable (its bite is never guessed),
 /// leaves the plain jaws and a [`SetupFinding::JawSetMissing`]. True with a set picked so.
 fn pick_jaws<'a>(u: &'a FixtureUse, stock: &Stock, findings: &mut Vec<SetupFinding>) -> Result<(Option<&'a JawSet>, bool), PlaceError> {
-    if u.config.jaw_set.is_some() {
-        return Ok((jaw_set(u)?, false));
-    }
-    if u.config.plain_jaws {
-        return Ok((None, false));
-    }
     let tenon = stock.tenon().is_some();
+    if u.config.jaw_set.is_some() || u.config.plain_jaws {
+        // Jaws a person picked are never swapped: on dovetail stock what is wrong with them is said.
+        let set = jaw_set(u)?;
+        let half = |s: &JawSet| crate::pair::mixes(&u.def, s).iter().any(|m| matches!(m, JawMix::DovetailOnOneSide | JawMix::DovetailsDiffer));
+        if tenon && u.def.kind != FixtureKind::Dovetail && !set.is_some_and(|s| matches!(s.grips, JawGrip::Dovetail { .. }) || half(s)) {
+            findings.push(SetupFinding::TenonDoesNotFit { fixture: u.use_id().to_string(), reason: "the jaws picked for it are not dovetail jaws".into() });
+        }
+        return Ok((set, false));
+    }
     let wanted = if tenon {
         if u.def.kind == FixtureKind::Dovetail {
             return Ok((None, false));
@@ -1006,7 +1011,7 @@ fn pick_jaws<'a>(u: &'a FixtureUse, stock: &Stock, findings: &mut Vec<SetupFindi
         JawGrip::Plain => false,
     };
     let mut why = String::new();
-    for set in u.def.jaw_sets.iter().filter(fits) {
+    for set in u.def.jaw_sets.iter().filter(|s| s.pair.is_none()).filter(fits) {
         match set.seat.as_ref().map(seat_in_band) {
             Some(Ok(())) => {
                 findings.push(SetupFinding::JawSetPicked { fixture: u.use_id().to_string(), set: set.name.clone() });

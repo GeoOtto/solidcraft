@@ -204,6 +204,7 @@ impl JawEdit {
             frame: None,
             replaces: vise_jaws.to_vec(),
             grip_inset: None,
+            pair: None,
         };
         let mut e = JawEdit::of(doc, def, &set);
         // A new version has nothing saved to keep: every row is read.

@@ -635,11 +635,26 @@ fn a_jaw_version_from_its_own_file_is_checked_and_its_file_recorded() {
         frame: None,
         replaces: vec!["Fixed".into(), "Moving".into()],
         grip_inset: None,
+        pair: None,
     }];
     run(&mut s, "cam.fixtures.save", save_params(&dir, &def, None));
     let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
     let sha = listed["fixtures"][0]["jaw_sets"][0]["model"]["sha256"].as_str().unwrap().to_string();
     assert_eq!(sha.len(), 64, "the save records the jaw file's hash: {sha}");
+    // Two different jaws are a setup's pick, never the library's: they are left out, and a saved
+    // setup that names them is refused.
+    let mut picked = def.clone();
+    picked.id = "picked".into();
+    let name = solidcraft_cam_fixture::pair::fit(&mut picked, Some("Soft jaws"), None).flatten().unwrap();
+    assert_eq!(picked.jaw_sets.len(), 2);
+    let mut named = picked.clone();
+    named.configs = vec![FixtureConfig { name: "One of each".into(), jaw_set: Some(name), ..crate::cmd::manufacture_fixture_solids::tests::plain() }];
+    let why = refused(&mut s, "cam.fixtures.save", save_params(&dir, &named, None));
+    assert!(why.contains("two different jaws"), "{why}");
+    run(&mut s, "cam.fixtures.save", save_params(&dir, &picked, None));
+    let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
+    let saved = listed["fixtures"].as_array().unwrap().iter().find(|f| f["id"] == "picked").unwrap();
+    assert_eq!(saved["jaw_sets"].as_array().unwrap().len(), 1, "{saved}");
     // A body the jaw file lacks is refused with the version's name; so is a missing file.
     def.id = "other".into();
     def.jaw_sets[0].moving_bodies = vec!["Moving".into()];

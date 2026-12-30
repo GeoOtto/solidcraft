@@ -84,6 +84,8 @@ pub struct Build {
     pub slides: Option<crate::manufacture_vise_slide::Slides>,
     /// Where the bottom piece stands on the machine's table.
     pub on_machine: crate::manufacture_on_machine::OnMachine,
+    /// The jaw of a vise whose list is open.
+    pub jaw: Option<crate::manufacture_jaw_pick::Open>,
     /// The piece the next joint point clicked is for (a use id).
     pub moving: Option<String>,
     /// Whether the form last saw a click waited for here ([`Build::one_waits`]).

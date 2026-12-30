@@ -306,6 +306,7 @@ fn soft_job() -> (tempfile::TempDir, Session, FixtureDef) {
         frame: None,
         replaces: vec!["Fixed".into(), "Moving".into()],
         grip_inset: None,
+        pair: None,
     }];
     write(dir.path(), vec![def.clone()]);
     (dir, s, def)

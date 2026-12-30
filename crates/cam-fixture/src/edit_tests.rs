@@ -180,6 +180,7 @@ fn the_library_check_names_what_a_fixture_still_lacks() {
         frame: None,
         replaces: vec![],
         grip_inset: Default::default(),
+        pair: None,
     });
     assert!(library_gaps(&v).is_empty(), "{:?}", library_gaps(&v));
     v.datums[0] = datum("Fixed jaw", false);

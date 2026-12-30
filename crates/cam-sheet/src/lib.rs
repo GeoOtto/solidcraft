@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, FixtureUse, JointMiss, LEAST_GRIP, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
+    Compensation, Coolant, Finding, FindingKind, FixtureUse, JawMix, JointMiss, LEAST_GRIP, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
     Tool, ToolKind, Toolpath, Vec3, WorkOffset,
 };
 use solidcraft_math::prelude::*;
@@ -735,6 +735,7 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::PlaceGuessed { fixture }
         | SetupFinding::JawSetMissing { fixture, .. }
         | SetupFinding::JawSetPicked { fixture, .. }
+        | SetupFinding::JawsMixed { fixture, .. }
         | SetupFinding::OpeningNotOnStock { fixture, .. }
         | SetupFinding::ParallelsLeftOut { fixture }
         | SetupFinding::JointMisses { fixture, .. }
@@ -890,6 +891,16 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::JawSetMissing { fixture, wanted, why } => (
             "jaw_set_missing",
             format!("Fixture {fixture}: {why}, so its {wanted} jaws can't be used: it is shown with its plain jaws, so the stock may not sit as cut"),
+        ),
+        SetupFinding::JawsMixed { fixture, what } => (
+            "jaws_mixed",
+            match what {
+                JawMix::LipOnOneSide => format!("{fixture}: gripper jaw on one side only, the other is flat"),
+                JawMix::Floors { by } => format!("{fixture}: one jaw's floor is {} higher, the stock sits on that one", length(*by, units, true)),
+                JawMix::DovetailOnOneSide => format!("{fixture}: dovetail jaw on one side only"),
+                JawMix::DovetailsDiffer => format!("{fixture}: its two dovetail jaws don't match"),
+                JawMix::NoneHeld => format!("{fixture}: one jaw's floor is above the other's top, they can't hold the stock"),
+            },
         ),
         SetupFinding::JointMisses { fixture, miss } => (
             "joint_misses",

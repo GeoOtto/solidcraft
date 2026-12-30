@@ -15,6 +15,7 @@
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_fixture_files::fixture_read_from_design;
 use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
+use solidcraft_engine::cmd::manufacture_jaw_versions::{sides_of, without_picks};
 use solidcraft_engine::cmd::manufacture_new_plate::only_in_design;
 use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
 use solidcraft_engine::cmd::manufacture_stock_holding::CUT_TO_SIZE;
@@ -30,6 +31,7 @@ use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_fixture_build::{self as build, Build};
 use crate::manufacture_fixture_to_library as to_library;
+use crate::manufacture_jaw_pick as jaw_pick;
 use crate::manufacture_my_defaults::{self as my_defaults, Field as Own};
 use crate::manufacture_page as page;
 use crate::manufacture_piece_joint::{self as piece_joint, Asked, Jointed};
@@ -37,7 +39,7 @@ use crate::manufacture_setup_art as art;
 use crate::manufacture_stock_joint::{self as joint, Joined};
 use crate::ui_kit::{self, BackingTooltipExt as _};
 
-const TURNS: [QuarterTurn; 4] = [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270];
+pub(crate) const TURNS: [QuarterTurn; 4] = [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270];
 const TURN_NAMES: [&str; 4] = ["0°", "90°", "180°", "270°"];
 
 /// One fixture in the setup, as typed.
@@ -62,6 +64,8 @@ pub struct UseFields {
     /// 0: the jaws the model shows (picked by themselves where the fixture has gripper or
     /// dovetail jaws); `i`: jaw set `i - 1`.
     pub jaw_set: usize,
+    /// The jaws the model shows, picked on purpose: none are picked for the stock.
+    pub plain_jaws: bool,
     /// Square stock held in the gripper jaws.
     pub gripper: bool,
     /// The jaws cut to the part (soft jaws): how far it goes into each and the room round it.
@@ -277,6 +281,7 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
         jaws: None,
         config: saved,
         jaw_set,
+        plain_jaws: config.plain_jaws,
         gripper: config.gripper,
         cut: config.cut.is_some(),
         cut_into: config.cut.map(|c| len(c.into)).unwrap_or_default(),
@@ -545,7 +550,7 @@ impl UseFields {
 }
 
 /// What a fixture's typed fields make, or why they can't.
-fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
+pub(crate) fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     let mm = |v: &str| length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string());
     let opt = |v: &str| if v.trim().is_empty() { Ok(None) } else { mm(v).map(Some) };
     // A box still showing the jaws' own size is the jaws' own: sent blank.
@@ -570,7 +575,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     let mut config = FixtureConfig {
         name: String::new(),
         jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()),
-        plain_jaws: false,
+        plain_jaws: u.plain_jaws && u.jaw_set == 0,
         gripper: u.gripper && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper),
         opening: match u.opening {
             _ if u.def.slide.is_none() => Opening::ToStock,
@@ -836,7 +841,7 @@ pub fn workholding_param(doc: &Document, f: &WorkholdingFields) -> Result<Option
 /// The definition with its saved setups and nickname left out, to tell a changed fixture from a
 /// new setup saved or a name given.
 fn without_configs(def: &FixtureDef) -> FixtureDef {
-    FixtureDef { configs: Vec::new(), nickname: None, ..def.clone() }
+    FixtureDef { configs: Vec::new(), nickname: None, ..without_picks(def).into_owned() }
 }
 
 /// Ask for the library folder with the host's dialog; the form reads it on its next frame.
@@ -936,7 +941,7 @@ fn reversed_jaws(u: &UseFields) -> Option<ReversedJaws> {
 fn set_of(u: &UseFields) -> Option<&JawSet> {
     match u.jaw_set.checked_sub(1) {
         Some(k) => u.def.jaw_sets.get(k),
-        None => u.def.jaw_sets.iter().find(|j| u.gripper && j.grips == JawGrip::Gripper && j.seat.is_some()),
+        None => u.def.jaw_sets.iter().find(|j| u.gripper && !u.plain_jaws && j.grips == JawGrip::Gripper && j.seat.is_some()),
     }
 }
 
@@ -1176,34 +1181,6 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), o
     remove
 }
 
-/// The vise's jaws as pictures: the ones the library has for it, and the choice made for the stock.
-fn jaw_tiles(ui: &mut egui::Ui, u: &mut UseFields, auto: bool) {
-    let first = if auto {
-        (tr!("ui.cam.fix_jaws_auto_short"), tr!("ui.cam.fix_jaws_auto"))
-    } else {
-        (tr!("ui.cam.fix_jaws_model"), tr!("ui.cam.fix_jaws_model"))
-    };
-    let tile = |k: usize, label, about, draw| page::Tile {
-        art: page::Art::Drawn(draw),
-        label,
-        about,
-        on: u.jaw_set == k,
-        target: format!("cam:fix-jaws:{}:{k}", u.use_id()),
-    };
-    let mut tiles = vec![tile(0, first.0, first.1, art::jaws_plain as fn(&egui::Painter, egui::Rect))];
-    tiles.extend(u.def.jaw_sets.iter().enumerate().map(|(k, j)| {
-        let draw = match j.grips {
-            JawGrip::Plain => art::jaws_plain as fn(&egui::Painter, egui::Rect),
-            JawGrip::Gripper => art::jaws_gripper,
-            JawGrip::Dovetail { .. } => art::jaws_dovetail,
-        };
-        tile(k + 1, j.name.as_str(), j.name.as_str(), draw)
-    }));
-    if let Some(k) = page::tiles(ui, "cam_fix_jaws", 4, &tiles) {
-        u.jaw_set = k;
-    }
-}
-
 /// How deep the stock sits in the jaws, marked while it follows the stock (or, holding none, the
 /// jaws).
 fn grip_row(ui: &mut egui::Ui, u: &mut UseFields, label: &str) {
@@ -1293,7 +1270,13 @@ pub(crate) fn as_in_library(u: &mut UseFields, lib: &FixtureDef) -> Vec<Frame> {
     u.piece = None;
     let configs = std::mem::take(&mut u.def.configs);
     let were = std::mem::take(&mut u.def.stations);
+    let named = u.jaw_set.checked_sub(1).and_then(|k| u.def.jaw_sets.get(k)).map(|j| j.name.clone());
+    let jaws = sides_of(&u.def, named.as_deref()).map(|n| n.map(str::to_string));
     u.def = FixtureDef { configs, ..lib.clone() };
+    // The jaws that were on go on again, as the library has them now.
+    if named.is_some() {
+        jaw_pick::put_on(u, [jaws[0].as_deref(), jaws[1].as_deref()]);
+    }
     were
 }
 
@@ -1439,10 +1422,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         };
     }
     if !u.def.jaw_sets.is_empty() {
-        // With gripper or dovetail jaws, the first choice picks them by itself for the stock.
-        let auto = u.def.jaw_sets.iter().any(|j| !j.grips.is_plain());
-        jaw_tiles(ui, u, auto);
+        jaw_pick::show(ui, u, &mut f.build.jaw, &folder);
         if u.jaw_set == 0
+            && !u.plain_jaws
             && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper)
             && ui_kit::checkbox_row_with_help(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper, tr!("ui.cam.fix_gripper_tip"))
         {

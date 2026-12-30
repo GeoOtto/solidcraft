@@ -230,6 +230,7 @@ fn a_dovetail_and_gripper_lips_are_closed_on_what_they_grip() {
         frame: None,
         replaces: vec![],
         grip_inset,
+        pair: None,
     };
     let def = FixtureDef { jaw_sets: vec![set("lips", JawGrip::Gripper, 3.0, Some(1.5))], ..vise() };
     let c = FixtureConfig { gripper: true, grip: None, ..config(1.0) };

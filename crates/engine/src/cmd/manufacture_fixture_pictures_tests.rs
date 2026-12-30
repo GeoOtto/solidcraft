@@ -86,7 +86,7 @@ fn a_built_fixture_is_pictured_with_every_piece_and_not_without_one() {
     s.execute("cam.fixtures.built.save", &params).unwrap();
 
     let whole = built(&folder, "two-vises").expect("a picture");
-    let alone = fixture(dir.path(), &riser).expect("the riser's picture");
+    let alone = fixture(dir.path(), &riser, None).expect("the riser's picture");
     // The vises stand 90 mm over the riser's 60: the same length, and taller.
     assert!(shape(&whole) < 0.95 * shape(&alone), "{} against {}", shape(&whole), shape(&alone));
     std::fs::remove_file(dir.path().join("vise.step")).unwrap();

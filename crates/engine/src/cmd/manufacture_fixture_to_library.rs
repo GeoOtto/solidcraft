@@ -89,6 +89,9 @@ pub fn changed(s: &Session, folder: &str, setup: &str, use_id: &str) -> Words<Ch
         if let Some(why) = &c.doubt {
             return Err(why.clone());
         }
+        if c.set.is_some() && on.is_some_and(|j| j.pair.is_some()) {
+            return Err("two different jaws are on it: put the changed one on both sides first, so you see what is saved".into());
+        }
         if let Some(set) = c.set.as_ref().filter(|s| Some(*s) != fitted.as_ref()) {
             return Err(format!("its {set} jaws were changed too: fit them first, so you see what is saved"));
         }

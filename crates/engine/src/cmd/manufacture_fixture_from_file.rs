@@ -79,20 +79,20 @@ fn groups(u: &FixtureUse, placed: &Placement) -> Option<Vec<Group>> {
     let swapped = |b: &str| u.def.jaw_sets.iter().map(|s| s.replaces.iter().any(|r| r == b)).collect::<Vec<_>>();
     let mut out = vec![(Vec::new(), Group { names: Vec::new(), jaw: None, set: None, model: u.def.model.clone(), frame: at.frame })];
     for b in placed.bodies.iter().filter(|b| b.fixture == id) {
-        let of_set = set.filter(|s| s.model == b.model && (s.fixed_bodies.contains(&b.body) || s.moving_bodies.contains(&b.body)));
+        let of_set = set.and_then(|s| Some((s, s.side_of(&b.body, b.model.as_ref())?)));
         // A blank jaw is not brought in beside the one cut from it.
         if cut.contains(&b.body.as_str()) && of_set.is_some() == set.is_some() {
             continue;
         }
         let part = u.def.parts.iter().find(|p| p.bodies.contains(&b.body)).map(|p| p.role);
         let jaw = match (of_set, part) {
-            (Some(s), _) => Some(s.moving_bodies.contains(&b.body)),
+            (Some((_, moving)), _) => Some(moving),
             (None, Some(PartRole::MovingJaw)) => Some(true),
             (None, Some(PartRole::FixedJaw)) => Some(false),
             (None, _) => None,
         };
         let swap = if of_set.is_none() && jaw.is_some() { swapped(&b.body) } else { Vec::new() };
-        let set = of_set.map(|s| s.name.clone());
+        let set = of_set.map(|(s, _)| s.name.clone());
         let model = b.model.clone().unwrap_or_else(|| u.def.model.clone());
         match out.iter_mut().find(|(w, g)| *w == swap && g.jaw == jaw && g.set == set && g.model == model && (jaw.is_none() || g.frame == b.frame)) {
             Some((_, g)) => g.names.push(b.body.clone()),
@@ -234,7 +234,7 @@ pub fn to_bring_in(s: &Session, setup: Option<&str>, uses: Option<&[FixtureUse]>
     for u in uses.unwrap_or(has).iter().filter(|u| !super::manufacture_fixture_piece::is_kept(&u.def) && (opens(u) || !as_it_is(u))) {
         // Of the jaws, those that are fitted; one picked by itself may be any of them.
         let fitted = |name: &str| u.config.jaw_set.as_deref().is_none_or(|n| n == name);
-        let jaws = u.def.jaw_sets.iter().filter(|j| fitted(&j.name)).filter_map(|j| j.model.as_ref());
+        let jaws = u.def.jaw_sets.iter().filter(|j| fitted(&j.name)).flat_map(|j| [false, true].map(|m| j.drawn_in(m).0)).flatten();
         for m in std::iter::once(&u.def.model).chain(jaws) {
             if !models.contains(m) {
                 models.push(m.clone());

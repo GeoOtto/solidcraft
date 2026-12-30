@@ -504,6 +504,7 @@ fn the_library_check_lists_each_fixture_still_lacking_something() {
         frame: None,
         replaces: vec![],
         grip_inset: None,
+        pair: None,
     }];
     let mut bare = vise();
     bare.id = "bare".into();

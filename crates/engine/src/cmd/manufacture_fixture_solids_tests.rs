@@ -117,7 +117,19 @@ pub(crate) fn vise(sha256: &str) -> FixtureDef {
 }
 
 pub(crate) fn plain() -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None, cut: None, reversed: None }
+    FixtureConfig {
+        name: String::new(),
+        jaw_set: None,
+        plain_jaws: false,
+        gripper: false,
+        opening: Opening::ToStock,
+        grip: None,
+        turn: QuarterTurn::R0,
+        on: None,
+        parallels: None,
+        cut: None,
+        reversed: None,
+    }
 }
 
 /// A setup with the default WCS (the design's), `stock`, and the vise in `config`.
@@ -635,6 +647,7 @@ pub(crate) fn vise_with_soft_jaws(vise_sha: &str, jaws_sha: &str, up: f64, repla
         frame: Some(Frame { origin: [0.0, 0.0, up], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
         replaces: replaces.iter().map(|s| s.to_string()).collect(),
         grip_inset: None,
+        pair: None,
     }];
     def
 }
@@ -714,6 +727,55 @@ fn a_jaw_version_from_its_own_file_stands_in_for_the_vises_jaws() {
     assert!(solids.solids.iter().any(|s| s.body == "Fixed"));
 }
 
+/// Two different jaws picked one by one, each from its own file, though the files name their bodies
+/// alike: each side comes from the file picked for it, and one side can keep the vise's own jaw.
+#[test]
+fn two_different_jaws_are_each_read_from_their_own_file() {
+    use solidcraft_cam_fixture::pair::fit;
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    // The other set is lower: 20 high, not 30.
+    let low = {
+        let mut s = Session::default();
+        for (name, y) in [("Soft fixed", -20), ("Soft moving", 50)] {
+            run(
+                &mut s,
+                "solid.box",
+                json!({"length": 120, "width": 20, "height": 20, "corner": [-60, y, 0], "operation": "new_body", "body_name": name}),
+            );
+        }
+        let path = dir.path().join("low.step");
+        run(&mut s, "file.export", json!({"path": path.to_string_lossy()}));
+        sha256_hex(&std::fs::read(&path).unwrap())
+    };
+    let mut def = vise_with_soft_jaws(&hash, &write_jaws(dir.path()), 50.0, &["Fixed", "Moving"]);
+    let mut other = def.jaw_sets[0].clone();
+    other.name = "Low".into();
+    other.model = Some(ModelRef { path: "low.step".into(), sha256: low });
+    def.jaw_sets.push(other);
+    let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
+    let high = |fixed, moving| {
+        let mut def = def.clone();
+        let jaw_set = fit(&mut def, fixed, moving).expect("they go together");
+        let st = setup(stock.clone(), def, FixtureConfig { jaw_set, ..plain() });
+        let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+        assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+        let mut out: Vec<(String, f64)> = solids
+            .solids
+            .iter()
+            .filter(|b| b.body != "Body")
+            .map(|b| (b.body.clone(), b.solid.exact_bounds().map(|r| (r.max.z - r.min.z).round()).unwrap()))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    };
+    let both = |a: &str, x, b: &str, y| vec![(a.to_string(), x), (b.to_string(), y)];
+    assert_eq!(high(Some("Soft"), Some("Low")), both("Soft fixed", 30.0, "Soft moving", 20.0));
+    assert_eq!(high(Some("Low"), Some("Soft")), both("Soft fixed", 20.0, "Soft moving", 30.0));
+    assert_eq!(high(None, Some("Low")), both("Fixed", 40.0, "Soft moving", 20.0));
+    assert_eq!(high(Some("Low"), None), both("Moving", 40.0, "Soft fixed", 20.0));
+}
+
 /// A vise's own jaw nut that reaches a little into the soft jaw's slot doesn't leave the whole vise
 /// unchecked: both are checked.
 #[test]
@@ -765,6 +827,7 @@ fn a_jaw_version_in_its_own_file_is_never_read_from_the_vises_model_by_a_shared_
         frame: None,
         replaces: vec!["Fixed".into(), "Moving".into()],
         grip_inset: None,
+        pair: None,
     }];
     let config = FixtureConfig { jaw_set: Some("Soft".into()), ..plain() };
     let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, def, config);

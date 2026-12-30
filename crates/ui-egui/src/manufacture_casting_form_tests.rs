@@ -190,6 +190,7 @@ fn a_castings_vise_draws_with_any_jaws_and_nothing_typed() {
         frame: None,
         replaces: vec![],
         grip_inset: Some(2.5),
+        pair: None,
     });
     let doc = h.app.session.doc.clone();
     change(&mut h, |f| crate::manufacture_fixture_build::add(&doc, &mut f.workholding, &vise));

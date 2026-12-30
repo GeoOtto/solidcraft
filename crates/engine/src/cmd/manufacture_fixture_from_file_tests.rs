@@ -318,6 +318,7 @@ fn a_jaw_set_swapped_brings_only_its_own_plates() {
         frame: None,
         replaces: Vec::new(),
         grip_inset: None,
+        pair: None,
     };
     // Two sets of plates in the vise's own file.
     let mut lib = Session::default();
@@ -813,6 +814,7 @@ fn a_job_opened_with_the_shops_folder_away_has_its_saved_toolpaths() {
         frame: None,
         replaces: vec!["Fixed".into(), "Moving".into()],
         grip_inset: None,
+        pair: None,
     });
     let setup = create(&mut s, &[held("v", &def, plain())]);
     let library = FixtureLibrary { name: "Shop".into(), fixtures: vec![def.clone()], default_fixture: None };

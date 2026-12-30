@@ -45,6 +45,7 @@ fn vise() -> FixtureDef {
             frame: None,
             replaces: vec![],
             grip_inset: None,
+            pair: None,
         }],
         seat: Some(Seat { frame: f([0.0, 0.0, 50.0], X, Z), jaw_height: 40.0, jaw_width: None }),
         mounts: vec![],
@@ -776,6 +777,7 @@ fn vise_with_jaws(dt_seat: bool) -> FixtureDef {
         frame: None,
         replaces: vec![],
         grip_inset: None,
+        pair: None,
     });
     v.jaw_sets.push(JawSet {
         name: "gripper".into(),
@@ -787,6 +789,7 @@ fn vise_with_jaws(dt_seat: bool) -> FixtureDef {
         frame: None,
         replaces: vec![],
         grip_inset: None,
+        pair: None,
     });
     v
 }
@@ -1004,6 +1007,7 @@ fn a_jaw_version_from_its_own_file_must_name_the_jaws_it_replaces_and_only_ones_
         frame: Some(f([0.0, 0.0, 10.0], X, Z)),
         replaces: vec![],
         grip_inset: None,
+        pair: None,
     });
     let err = solidcraft_cam_fixture::check_fixture(&v).unwrap_err();
     assert!(err.contains("must name the fixture's jaw bodies it replaces"), "{err}");
@@ -1060,6 +1064,7 @@ fn a_jaw_version_from_its_own_file_stands_in_for_the_jaws_it_replaces_at_its_own
         frame: Some(f([0.0, 0.0, 10.0], X, Z)),
         replaces: vec!["Fixed".into(), "Moving".into()],
         grip_inset: None,
+        pair: None,
     }];
     let mut c = config(QuarterTurn::R0, None);
     c.jaw_set = Some("DT jaws".into());

@@ -21,11 +21,11 @@ const MAX_BYTES: u64 = 1 << 20;
 /// A kept picture nobody looked at for this long goes.
 const KEEP: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 
-/// Fixture `def` of the library `folder` as its model shows it, as PNG. `None` when its model can't
-/// be read or shows nothing.
-pub fn fixture(folder: &Path, def: &FixtureDef) -> Option<Vec<u8>> {
-    let key = picture_key(def, None);
-    kept(cache().as_deref(), &key, || jaw_version_picture(folder, def, None).ok().flatten())
+/// Fixture `def` of the library `folder` as its model shows it, or with jaw set `jaws` on, as PNG.
+/// `None` when its model can't be read or shows nothing.
+pub fn fixture(folder: &Path, def: &FixtureDef, jaws: Option<&str>) -> Option<Vec<u8>> {
+    let key = picture_key(def, jaws);
+    kept(cache().as_deref(), &key, || jaw_version_picture(folder, def, jaws).ok().flatten())
 }
 
 /// Built fixture `id` of the library `folder`, its pieces as they stand on each other, as PNG.

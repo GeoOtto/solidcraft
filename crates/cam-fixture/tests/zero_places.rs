@@ -114,6 +114,7 @@ fn fitted_jaws_move_the_jaw_face_and_not_the_bed() {
         frame: None,
         replaces: vec![],
         grip_inset: Some(1.5),
+        pair: None,
     };
     let def = FixtureDef { jaw_sets: vec![set], ..vise(false) };
     let c = FixtureConfig { jaw_set: Some("step".into()), ..config() };

@@ -49,24 +49,34 @@ fn jaw_body(name: &str, body: &solidcraft_kernel::Body, to: &Rigid3, up: Vec3) -
     out
 }
 
+/// Whether pick `s` of two jaws leaves the model's own jaw on that side.
+fn own_jaw(s: &JawSet, moving: bool) -> bool {
+    s.pair.as_ref().is_some_and(|p| if moving { p.moving.is_none() } else { p.fixed.is_none() })
+}
+
 /// How the jaws of `def` with `set` fitted turn; `None` when its models can't be read now.
 fn version(folder: &Path, def: &FixtureDef, set: Option<&JawSet>) -> Option<JawsTurned> {
     let (seat, slide) = (set.and_then(|s| s.seat).or(def.seat)?, def.slide?);
-    let model = set.and_then(|s| s.model.as_ref()).unwrap_or(&def.model);
-    let own = set.filter(|s| s.model.is_some()).and_then(|s| s.frame.as_ref());
-    let to = own.map_or(Some(Rigid3::IDENTITY), |f| rigid(f, "jaw set frame").ok())?;
     let up = rigid(&seat.frame, "seat").ok()?.z;
-    let imported = read_model_for_picture(folder, model)?;
+    // Each side by the file it is drawn in: two jaws picked one by one can be of two.
+    let read = |moving: bool| {
+        let (model, frame) = set.map_or((None, None), |s| s.drawn_in(moving));
+        let own = frame.filter(|_| model.is_some());
+        let to = own.map_or(Some(Rigid3::IDENTITY), |f| rigid(f, "jaw set frame").ok())?;
+        Some((read_model_for_picture(folder, model.unwrap_or(&def.model))?, to))
+    };
+    let sides = [read(false)?, read(true)?];
     let jaw = |moving: bool| {
+        let (imported, to) = &sides[usize::from(moving)];
         let of_parts = |role: PartRole| def.parts.iter().filter(move |p| p.role == role).flat_map(|p| &p.bodies).collect::<Vec<_>>();
         let names: Vec<&String> = match (set, moving) {
-            (Some(s), false) => s.fixed_bodies.iter().collect(),
-            (Some(s), true) => s.moving_bodies.iter().collect(),
-            (None, false) => of_parts(PartRole::FixedJaw),
-            (None, true) => of_parts(PartRole::MovingJaw),
+            (Some(s), false) if !own_jaw(s, moving) => s.fixed_bodies.iter().collect(),
+            (Some(s), true) if !own_jaw(s, moving) => s.moving_bodies.iter().collect(),
+            (_, false) => of_parts(PartRole::FixedJaw),
+            (_, true) => of_parts(PartRole::MovingJaw),
         };
         let found = names.into_iter().filter_map(|n| imported.bodies.iter().find(|b| &b.name == n));
-        let bodies: Vec<JawBody> = found.map(|b| jaw_body(&b.name, &b.body, &to, up)).collect();
+        let bodies: Vec<JawBody> = found.map(|b| jaw_body(&b.name, &b.body, to, up)).collect();
         reversed::turn_of(&bodies, &seat, if moving { slide.axis.map(|a| -a) } else { slide.axis }).ok()
     };
     let (fixed, moving) = (jaw(false), jaw(true));

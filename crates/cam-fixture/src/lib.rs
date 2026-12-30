@@ -20,6 +20,7 @@ pub mod joint;
 pub mod left_on;
 pub mod levels;
 pub mod number;
+pub mod pair;
 pub mod place;
 pub mod reversed;
 pub mod saved;
@@ -373,6 +374,20 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         }
         if let Some(f) = &j.frame {
             frame("jaw set frame", f)?;
+        }
+        if let Some(p) = &j.pair {
+            // Two different jaws picked in a setup (`pair`): the moving one can be of a file of its own.
+            for n in p.fixed.iter().chain(&p.moving) {
+                text("jaw set name", n)?;
+            }
+            if let Some(m) = &p.moving_model
+                && !(model_path_is_valid(&m.path) && is_sha256(&m.sha256))
+            {
+                return Err(format!("jaw set `{}`: its moving jaw's model needs a path in the library folder and a sha256", j.name));
+            }
+            if let Some(f) = &p.moving_frame {
+                frame("jaw set's moving frame", f)?;
+            }
         }
         if let Some(d) = j.grip_inset {
             // Below 0 the grip faces stand forward of the jaw faces (stepped soft jaws).

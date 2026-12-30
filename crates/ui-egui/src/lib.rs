@@ -248,6 +248,7 @@ mod manufacture_height_view;
 pub mod manufacture_inspect;
 pub mod manufacture_job;
 mod manufacture_job_setups;
+mod manufacture_jaw_pick;
 mod manufacture_joint_make;
 mod manufacture_label_icons;
 mod manufacture_live;

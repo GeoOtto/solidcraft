@@ -28,6 +28,8 @@ const AT_ONCE: usize = 2;
 #[derive(Clone, Copy)]
 pub(crate) enum What<'a> {
     Library(&'a FixtureDef),
+    /// A vise with one of its jaw sets on.
+    Jaws(&'a FixtureDef, &'a str),
     /// One saved from several pieces: its id, and what [`saved_pictures`] gave.
     Saved {
         id: &'a str,
@@ -39,6 +41,7 @@ impl What<'_> {
     fn key(self, folder: &str) -> String {
         match self {
             What::Library(def) => format!("{folder}|{}", picture_key(def, None)),
+            What::Jaws(def, set) => format!("{folder}|{}", picture_key(def, Some(set))),
             What::Saved { id, picture } => format!("{folder}|{id}|{picture:x}"),
         }
     }
@@ -185,7 +188,11 @@ fn start(ctx: &egui::Context, folder: &str, what: What<'_>, side: Option<u32>) -
     let draw: Box<dyn FnOnce() -> Option<Vec<u8>> + Send> = match what {
         What::Library(def) => {
             let def = def.clone();
-            Box::new(move || pictures::fixture(std::path::Path::new(&folder), &def))
+            Box::new(move || pictures::fixture(std::path::Path::new(&folder), &def, None))
+        }
+        What::Jaws(def, set) => {
+            let (def, set) = (def.clone(), set.to_string());
+            Box::new(move || pictures::fixture(std::path::Path::new(&folder), &def, Some(&set)))
         }
         What::Saved { id, .. } => {
             let id = id.to_string();

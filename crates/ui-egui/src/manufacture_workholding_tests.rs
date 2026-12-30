@@ -524,6 +524,7 @@ fn the_grip_follows_the_jaws_picked() {
         frame: None,
         replaces: vec![],
         grip_inset: None,
+        pair: None,
     }];
     let thin = Some(0.4 * 25.4);
     for height in [thin, None] {

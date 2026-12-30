@@ -1,0 +1,205 @@
+//! Two different jaws on one vise: hand-made jaws, every place worked out by hand.
+
+use solidcraft_cam_fixture::pair::{halves, pair, picked, put_on, sides_of, without_picks, words};
+use solidcraft_cam_fixture::{Placement, place};
+use solidcraft_cam_model::{
+    DovetailRule, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawMix, JawSet, ModelRef, PartRole, Seat,
+    SetupFinding, Slide, Stock, StockAxis, Tenon,
+};
+
+const EPS: f64 = 1e-9;
+const Y: [f64; 3] = [0.0, 1.0, 0.0];
+
+fn up_at(y: f64, z: f64) -> Frame {
+    Frame { origin: [0.0, y, z], ..Frame::IDENTITY }
+}
+
+fn file(name: &str) -> ModelRef {
+    ModelRef { path: name.into(), sha256: "0".repeat(64) }
+}
+
+fn set(name: &str, model: Option<&str>, grips: JawGrip, seat: (f64, f64), inset: f64) -> JawSet {
+    JawSet {
+        name: name.into(),
+        fixed_bodies: vec![format!("{name} A")],
+        moving_bodies: vec![format!("{name} B")],
+        seat: Some(Seat { frame: up_at(0.0, seat.0), jaw_height: seat.1, jaw_width: None }),
+        grips,
+        model: model.map(file),
+        frame: model.map(|_| Frame::IDENTITY),
+        replaces: vec!["Fixed".into(), "Moving".into()],
+        grip_inset: Some(inset),
+        pair: None,
+    }
+}
+
+/// Jaws 40 mm high from 50 mm up, drawn 50 mm open. Its lips are 2.5 mm deep and in, its steps are
+/// 20 mm up and stand 5 mm forward.
+fn vise(centering: bool) -> FixtureUse {
+    let rule = |angle: f64| JawGrip::Dovetail { rule: DovetailRule { angle, height: 3.0, width_min: 10.0, width_max: 90.0 } };
+    let def = FixtureDef {
+        proshop: None,
+        id: "vise".into(),
+        name: "Vise".into(),
+        kind: FixtureKind::Vise,
+        source: "hand-made test vise".into(),
+        model: file("vise.step"),
+        parts: vec![
+            FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::Base },
+            FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
+            FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
+        ],
+        slide: Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0, centering }),
+        jaw_sets: vec![
+            set("lip", Some("lip.step"), JawGrip::Gripper, (87.5, 2.5), 2.5),
+            set("step", Some("step.step"), JawGrip::Plain, (70.0, 20.0), -5.0),
+            set("dove", None, rule(0.2), (87.0, 3.0), 0.0),
+            set("dove 2", None, rule(0.5), (87.0, 3.0), 0.0),
+            set("high", None, JawGrip::Plain, (95.0, 10.0), 0.0),
+        ],
+        seat: Some(Seat { frame: up_at(0.0, 50.0), jaw_height: 40.0, jaw_width: Some(150.0) }),
+        mounts: vec![],
+        stations: vec![],
+        min_grip: Some(3.0),
+        dovetail: None,
+        configs: vec![],
+        datums: vec![],
+        nickname: None,
+    };
+    serde_json::from_value(serde_json::json!({"def": def, "config": {}})).unwrap()
+}
+
+fn placed(u: &FixtureUse) -> Placement {
+    place(std::slice::from_ref(u), &Stock::Box { min: [0.0; 3], max: [100.0, 60.0, 30.0], tenon: None }, None).unwrap()
+}
+
+/// Where `body` went from where its model draws it, and the file it is of.
+fn at(p: &Placement, body: &str) -> ([f64; 3], Option<String>) {
+    let b = p.bodies.iter().find(|b| b.body == body).unwrap_or_else(|| panic!("no {body} in {:?}", p.bodies));
+    (b.frame.origin, b.model.as_ref().map(|m| m.path.clone()))
+}
+
+fn near(a: [f64; 3], b: [f64; 3]) {
+    assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < EPS), "{a:?} is not {b:?}");
+}
+
+fn mixes(p: &Placement) -> Vec<JawMix> {
+    p.findings.iter().filter_map(|f| if let SetupFinding::JawsMixed { what, .. } = f { Some(*what) } else { None }).collect()
+}
+
+/// The lip's tip is on the stock's near side, the plain jaw's face flat on its far side, and the
+/// stock sits on the lip.
+#[test]
+fn a_lip_on_one_side_and_the_vises_own_jaw_on_the_other() {
+    let mut u = vise(false);
+    assert!(put_on(&mut u, Some("lip"), None));
+    let p = placed(&u);
+    // The lip's floor, 87.5 up, is under the stock at 0; its jaw face is 2.5 inside the stock.
+    near(at(&p, "Body").0, [50.0, 2.5, -87.5]);
+    assert_eq!(at(&p, "lip A"), (at(&p, "Body").0, Some("lip.step".into())));
+    // Open 57.5, drawn at 50: the moving face, at 50 in the model, is at 60.
+    assert_eq!(p.fixtures[0].opening, Some(57.5));
+    near(at(&p, "Moving").0, [50.0, 10.0, -87.5]);
+    assert!(p.bodies.iter().all(|b| b.body != "Fixed" && b.body != "lip B"), "{:?}", p.bodies);
+    // Held by the lip's 2.5: less than the vise's least, said by the jaw that has less.
+    assert_eq!(p.fixtures[0].grip, Some(2.5));
+    assert!(p.findings.iter().any(|f| matches!(f, SetupFinding::GripTooShallow { grip, .. } if *grip == 2.5)), "{:?}", p.findings);
+    assert_eq!(mixes(&p), [JawMix::LipOnOneSide]);
+    assert!(p.findings.iter().filter(|f| matches!(f, SetupFinding::JawsMixed { .. })).all(|f| !f.is_red()));
+}
+
+/// Self-centering: each jaw's own face still meets the stock, so the middle between the jaws is
+/// off the stock's middle by half of what they differ.
+#[test]
+fn two_jaws_of_two_files_on_a_centering_vise() {
+    let mut u = vise(true);
+    assert!(put_on(&mut u, Some("step"), Some("lip")));
+    let p = placed(&u);
+    // The step stands 5 forward, so its jaw face is at -5; the lip's is 2.5 inside, at 57.5.
+    assert_eq!(p.fixtures[0].opening, Some(62.5));
+    assert_eq!(at(&p, "step A"), ([50.0, 20.0, -87.5], Some("step.step".into())));
+    assert_eq!(at(&p, "lip B"), ([50.0, 32.5, -87.5], Some("lip.step".into())));
+    assert!(p.bodies.iter().all(|b| b.body != "Fixed" && b.body != "Moving"));
+    assert_eq!(words(&u, &u.def.jaw_sets[5]).as_deref(), Some("-Y jaw: step, +Y jaw: lip"));
+}
+
+/// The same jaws on both sides are that jaw set, as ever, and the vise's own on both are its own.
+#[test]
+fn the_same_jaws_on_both_sides_are_no_pick_of_two() {
+    let mut u = vise(false);
+    let was = u.def.clone();
+    assert_eq!(picked(&u), None, "the stock picks");
+    assert!(put_on(&mut u, Some("lip"), Some("step")));
+    assert_eq!(picked(&u), Some([Some("lip"), Some("step")]));
+    assert_eq!(u.def.jaw_sets.len(), was.jaw_sets.len() + 1);
+    assert_eq!(*without_picks(&u.def), was);
+    assert!(put_on(&mut u, Some("step"), Some("step")));
+    assert_eq!((picked(&u), &u.def), (Some([Some("step"); 2]), &was));
+    assert!(put_on(&mut u, None, None));
+    assert_eq!((picked(&u), &u.def), (Some([None, None]), &was));
+    assert!(!put_on(&mut u, Some("gone"), None) && !put_on(&mut u, Some("gone"), Some("gone")));
+    assert_eq!((picked(&u), &u.def), (Some([None, None]), &was), "nothing changed");
+}
+
+/// Dovetail against anything else is red, and so are two that don't match or can't meet.
+#[test]
+fn jaws_that_cannot_hold_together_are_red() {
+    let said = |fixed, moving| {
+        let mut u = vise(false);
+        assert!(put_on(&mut u, fixed, moving));
+        let p = placed(&u);
+        let red = p.findings.iter().any(|f| matches!(f, SetupFinding::JawsMixed { .. }) && f.is_red());
+        (mixes(&p), red)
+    };
+    assert_eq!(said(Some("dove"), Some("lip")), (vec![JawMix::DovetailOnOneSide, JawMix::Floors { by: 0.5 }], true));
+    assert_eq!(said(Some("dove"), Some("dove 2")), (vec![JawMix::DovetailsDiffer], true));
+    // The high jaw's floor is 5 over the top of the vise's own.
+    assert_eq!(said(None, Some("high")), (vec![JawMix::NoneHeld], true));
+    // Two flat jaws with two floors: on the higher one, a plain line.
+    assert_eq!(said(None, Some("step")), (vec![JawMix::Floors { by: 20.0 }], false));
+}
+
+/// A pick is made again from the library's jaws as they are now.
+#[test]
+fn a_pick_follows_the_library() {
+    let mut u = vise(false);
+    assert!(put_on(&mut u, Some("lip"), None));
+    let [fixed, moving] = sides_of(&u.def, u.config.jaw_set.as_deref()).map(|n| n.map(str::to_string));
+    u.def = vise(false).def;
+    u.def.jaw_sets[0] = set("lip", Some("lip.step"), JawGrip::Gripper, (86.0, 4.0), 2.5);
+    assert!(put_on(&mut u, fixed.as_deref(), moving.as_deref()));
+    assert_eq!(placed(&u).fixtures[0].grip, Some(4.0));
+}
+
+/// Jaws a person picked stay on dovetail stock, and are said not to be dovetail jaws.
+#[test]
+fn picked_jaws_stay_on_dovetail_stock_in_red() {
+    let tenon = Tenon { along: StockAxis::X, width: 40.0, height: 3.0, angle: 0.2 };
+    let stock = Stock::Box { min: [0.0; 3], max: [100.0, 60.0, 30.0], tenon: Some(tenon) };
+    let said = |fixed, moving| {
+        let mut u = vise(false);
+        assert!(put_on(&mut u, fixed, moving));
+        let p = place(std::slice::from_ref(&u), &stock, None).unwrap();
+        assert_eq!(p.fixtures[0].jaw_set, u.config.jaw_set);
+        p.findings.iter().filter(|f| matches!(f, SetupFinding::TenonDoesNotFit { .. }) && f.is_red()).count()
+    };
+    assert_eq!((said(Some("lip"), Some("lip")), said(Some("lip"), None), said(None, None)), (1, 1, 1));
+    assert_eq!((said(Some("dove"), Some("dove")), said(Some("dove"), None)), (0, 0), "the second says so itself");
+}
+
+/// For what reads one file at a time: each side by itself, with only what it takes the place of.
+#[test]
+fn a_pick_comes_apart_into_its_sides() {
+    let def = vise(false).def;
+    let two = pair(&def, Some("lip"), Some("step")).unwrap();
+    assert_eq!(two.side_of("lip A", Some(&file("lip.step"))), Some(false));
+    assert_eq!(two.side_of("step B", Some(&file("step.step"))), Some(true));
+    assert_eq!(two.side_of("step B", Some(&file("lip.step"))), None);
+    let sides = halves(&def, &two);
+    let said: Vec<_> = sides.iter().map(|s| (s.name.as_str(), &s.fixed_bodies[..], &s.moving_bodies[..], &s.replaces[..])).collect();
+    assert_eq!(said, [
+        ("lip", &["lip A".to_string()][..], &[][..], &["Fixed".to_string()][..]),
+        ("step", &[][..], &["step B".to_string()][..], &["Moving".to_string()][..])
+    ]);
+    assert_eq!(halves(&def, &def.jaw_sets[0]), [def.jaw_sets[0].clone()]);
+}

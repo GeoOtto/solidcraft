@@ -183,6 +183,22 @@ pub struct Slide {
     pub centering: bool,
 }
 
+/// How two different jaws on one vise differ ([`SetupFinding::JawsMixed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JawMix {
+    /// A gripper's lip on one side, a flat jaw on the other.
+    LipOnOneSide,
+    /// Their floors are `by` apart, mm: the stock sits on the higher one.
+    Floors { by: f64 },
+    /// A dovetail jaw on one side only.
+    DovetailOnOneSide,
+    /// Dovetail jaws of two different angles or heights.
+    DovetailsDiffer,
+    /// The one's floor is at or above the other's top: they can't hold one stock between them.
+    NoneHeld,
+}
+
 /// A set of jaw plates fitted to the jaws as one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JawSet {
@@ -218,6 +234,50 @@ pub struct JawSet {
     /// stock. `None`: the set grips at the jaw faces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grip_inset: Option<f64>,
+    /// A setup's own pick of two different jaws (George, 2026-12-30: "you can pick the 2 vice
+    /// jaws"): which jaw set each side is from. Only in a setup's copy of a fixture, worked out
+    /// from its other jaw sets (`cam_fixture::pair`), never in a library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<JawPair>,
+}
+
+/// Two different jaws on one vise. The fixed jaw's own file, if it has one, is the set's `model`
+/// and `frame`; the moving jaw's is here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JawPair {
+    /// The jaw set the fixed jaw is from; `None` for the jaw the fixture's model shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<String>,
+    /// The jaw set the moving jaw is from; `None` for the jaw the fixture's model shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving_model: Option<ModelRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving_frame: Option<Frame>,
+}
+
+impl JawSet {
+    /// The file the fixed (`false`) or moving jaw is drawn in, and where that sits in the fixture
+    /// model's frame; no file for one in the fixture's own model.
+    #[must_use]
+    pub fn drawn_in(&self, moving: bool) -> (Option<&ModelRef>, Option<&Frame>) {
+        match &self.pair {
+            Some(p) if moving => (p.moving_model.as_ref(), p.moving_frame.as_ref()),
+            _ => (self.model.as_ref(), self.frame.as_ref()),
+        }
+    }
+
+    /// Which jaw body `name` of file `model` is on: `Some(true)` for the moving one, `None` when
+    /// it is not of this set.
+    #[must_use]
+    pub fn side_of(&self, name: &str, model: Option<&ModelRef>) -> Option<bool> {
+        let on = |moving: bool| {
+            let bodies = if moving { &self.moving_bodies } else { &self.fixed_bodies };
+            self.drawn_in(moving).0 == model && bodies.iter().any(|b| b == name)
+        };
+        [false, true].into_iter().find(|m| on(*m))
+    }
 }
 
 /// What a jaw set grips, for picking it by itself: square stock in gripper jaws (the vise set to
@@ -962,6 +1022,8 @@ pub enum SetupFinding {
     /// The jaw set `set` was picked by itself for this stock (the setup does not name it): the
     /// operator must fit those jaws.
     JawSetPicked { fixture: String, set: String },
+    /// The two jaws picked for `fixture` are not alike, in a way that matters to how they hold.
+    JawsMixed { fixture: String, what: JawMix },
     /// Parallels were typed for `fixture`, but the stock is a dovetail blank: it sits on its
     /// dovetail step, so no parallels are placed under it.
     ParallelsLeftOut { fixture: String },
@@ -1134,6 +1196,7 @@ impl SetupFinding {
             SetupFinding::GripTooShallow { grip, min, .. } => *grip < LEAST_GRIP || (min - GUESSED_GRIP).abs() > 1e-6,
             SetupFinding::JawsOnPartSides { .. } | SetupFinding::StockLeftWhereHeld { .. } | SetupFinding::JawsNotOnStockLeft { .. } => false,
             SetupFinding::JointOnFirstPart { .. } | SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceBodyGone { .. } | SetupFinding::PieceBodyStays { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::ZeroWentWithStock { .. } | SetupFinding::OffsetPlaceDropped { .. } | SetupFinding::ModelFromDesign { .. } => false,
+            SetupFinding::JawsMixed { what, .. } => !matches!(what, JawMix::LipOnOneSide | JawMix::Floors { .. }),
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
