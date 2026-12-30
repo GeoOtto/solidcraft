@@ -34,6 +34,13 @@ impl Motion {
         }
     }
 
+    /// The same moves made `n` times over, once in each vise: as far, `n` times.
+    #[must_use]
+    pub fn times(self, n: usize) -> Motion {
+        let n = n as f64;
+        Motion { cutting_distance: self.cutting_distance * n, rapid_distance: self.rapid_distance * n, feed_time: self.feed_time * n, ..self }
+    }
+
     /// Time at rapid for `rapid_feed` mm/min; `None` when no usable rapid rate is known.
     pub fn rapid_time(&self, rapid_feed: Option<f64>) -> Option<f64> {
         let rate = rapid_feed.filter(|r| r.is_finite() && *r > 0.0)?;

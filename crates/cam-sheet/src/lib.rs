@@ -296,6 +296,7 @@ pub struct SheetSetup {
     /// Lowest and highest tool tip, mm, in this setup's WCS.
     pub min_z: Option<f64>,
     pub max_z: Option<f64>,
+    /// In every vise the setup is cut in, as the times are; so are the operations' and the tools' own.
     pub cutting_distance: f64,
     pub rapid_distance: f64,
     /// Time at the programmed feeds, s.
@@ -490,6 +491,8 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         warnings.push(format!("{}: machine {id:?} is not in the document", setup.name));
     }
     let rapid = machine.map(|m| m.rapid_feed);
+    // In every vise the setup is cut in: the machinist runs them all.
+    let runs = setup.runs().len();
     let mut total = Motion::default();
     let mut operations = Vec::new();
     let mut tools: Vec<SheetTool> = Vec::new();
@@ -524,7 +527,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
                 None => warnings.push(format!("{}: {} calls T{n}, which is not in the tool list", setup.name, op.name)),
             }
         }
-        let m = path.map(motion::of_toolpath).unwrap_or_default();
+        let m = path.map(motion::of_toolpath).unwrap_or_default().times(runs);
         total.add(&m);
         let spindle = path.map_or(op.spindle_rpm, |t| t.spindle_rpm);
         let spindle = finite(spindle).filter(|v| *v > 0.0);
