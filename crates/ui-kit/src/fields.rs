@@ -1689,7 +1689,7 @@ fn dropdown_indexed(ui: &mut Ui, id: &str, selected: &mut usize, options: &[&str
             let response = if pictured {
                 let response = ui.selectable_label(*selected == index, leading_icon_text(words));
                 if let Some(icon) = icons.get(index).copied().flatten() {
-                    paint_dropdown_icon(ui, response.rect, icon);
+                    paint_dropdown_icon(ui, response.rect, icon, true);
                 }
                 if response.clicked() {
                     *selected = index;
@@ -1723,10 +1723,11 @@ pub fn dropdown_icons(ui: &mut Ui, id: &str, selected: &mut usize, options: &[(&
     let before = *selected;
     let (text, icon) = options.get(*selected).copied().unwrap_or(("", ""));
     let row = label(ui).to_owned();
+    let in_color = super::layout::has_label_icons(ui);
     let mut trigger = dropdown_menu_width(ui, id, text, Some(icon), false, egui::PopupCloseBehavior::CloseOnClick, |ui| {
         for (index, (text, icon)) in options.iter().enumerate() {
             let response = ui.selectable_label(*selected == index, leading_icon_text(text));
-            paint_dropdown_icon(ui, response.rect, icon);
+            paint_dropdown_icon(ui, response.rect, icon, in_color);
             solidcraft_ui_registry::publish_target(&format!("dialog:{row}:{text}"), response.rect);
             if response.clicked() {
                 *selected = index;
@@ -1757,9 +1758,15 @@ pub(super) fn leading_icon_rect(ui: &Ui, rect: egui::Rect) -> egui::Rect {
     egui::Rect::from_center_size(egui::pos2(rect.left() + ui.spacing().button_padding.x + t.space_8, rect.center().y), vec2(t.space_16, t.space_16))
 }
 
-fn paint_dropdown_icon(ui: &Ui, rect: egui::Rect, icon: &str) {
+/// `in_color` where the labels round the list have their pictures in color
+/// ([`crate::with_label_icons`]); in the text's ink elsewhere.
+fn paint_dropdown_icon(ui: &Ui, rect: egui::Rect, icon: &str, in_color: bool) {
     let rect = leading_icon_rect(ui, rect);
-    crate::icons::paint_ink(ui.painter(), rect, icon, Tokens::get().form_ink);
+    if in_color {
+        crate::icons::paint_icon(ui.painter(), rect, icon, 1.0);
+    } else {
+        crate::icons::paint_ink(ui.painter(), rect, icon, Tokens::get().form_ink);
+    }
     solidcraft_ui_registry::publish_rect(&format!("dialog:dropdown_icon:{icon}"), rect);
 }
 
@@ -1988,7 +1995,7 @@ fn dropdown_menu_width(
     }
     // An empty icon keeps the room (the list's other options have pictures) but paints nothing.
     if let Some(icon) = leading_icon.filter(|icon| !icon.is_empty()) {
-        paint_dropdown_icon(ui, response.rect, icon);
+        paint_dropdown_icon(ui, response.rect, icon, super::layout::has_label_icons(ui));
     }
     if response.has_focus() && ui.visuals().widgets.active.bg_stroke == ui.visuals().widgets.inactive.bg_stroke {
         ui.painter().rect_stroke(response.rect, t.control_radius, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
