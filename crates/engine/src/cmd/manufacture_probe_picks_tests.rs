@@ -758,6 +758,15 @@ fn toolpath_of(s: &mut Session, op: &str) -> Toolpath {
     serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap()
 }
 
+/// The flat faces of the part that look each way of `out`, as an operation's `target` has them.
+fn part_faces(s: &Session, out: &[Point]) -> Vec<String> {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = face_names(b);
+    let looks = |f: usize, way: Point| matches!(solidcraft_kernel::face_surface(&b.body, f), Some(FaceSurface::Plane { normal, .. }) if near(p(normal.vec()), way));
+    out.iter().map(|way| format!("Part::{}", names[(0..names.len()).find(|f| looks(*f, *way)).unwrap()])).collect()
+}
+
 fn second_of(s: &Session, id: &str) -> Setup {
     s.doc.manufacture.setup(id).unwrap().clone()
 }
@@ -791,6 +800,10 @@ fn a_side_of_the_bar_is_probed_after_the_flip_where_the_first_setup_left_it() {
     // The whole stock, not clicked: the same.
     let (_, whole) = probe_in(&mut s, &second, "web_y", json!({"from_stock": true}));
     assert_eq!(web_at(&whole), web_at(&t));
+    // The part's walls picked and then measured on the stock: still only the stock's.
+    let walls = part_faces(&s, &[[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]]);
+    let (_, on_part) = probe_in(&mut s, &second, "web_y", json!({"from_stock": true, "target": walls}));
+    assert_eq!(on_part.moves, whole.moves);
     // Typed past what is left (the ball's middle at -10, on the part's height): not made.
     let (_, deep) = probe_in(&mut s, &second, "web_y", json!({"picks": picks, "depth": 13.0}));
     assert!(cycles(&deep).is_empty(), "{deep:?}");
@@ -1077,11 +1090,17 @@ fn the_faces_picked_on_the_stock_a_fixture_or_the_part_say_what_is_measured() {
 
 /// The blank of the setup as its component in the design, cut there with a box (design axes).
 fn cut_in_design(s: &mut Session, size: Point, corner: Point) {
+    let taller = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 1.0], tenon: None };
+    cut_blank_in_design(s, &taller, size, corner);
+}
+
+/// [`cut_in_design`] for any blank; `taller` is that blank at another height.
+fn cut_blank_in_design(s: &mut Session, taller: &Stock, size: Point, corner: Point) {
     use crate::cmd::manufacture_fixture_piece::piece_bodies;
     let id = setup(s).id.clone();
-    let stock = serde_json::to_value(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }).unwrap();
+    let stock = serde_json::to_value(&setup(s).stock).unwrap();
     // Saved with a size of its own once, so that the setup makes its component.
-    let taller = serde_json::to_value(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 1.0], tenon: None }).unwrap();
+    let taller = serde_json::to_value(taller).unwrap();
     run(s, "cam.setup.update", json!({"setup": id, "stock": taller}));
     run(s, "cam.setup.update", json!({"setup": id, "stock": stock}));
     let piece = setup(s).stock_piece.clone().unwrap();
@@ -1122,4 +1141,87 @@ fn a_side_of_a_stock_changed_in_design_is_probed_only_where_its_metal_still_is()
         Ok(_) => run(&mut s, "cam.toolpath", json!({"operation": op}))["toolpath"]["findings"].to_string(),
     };
     assert!(words.contains("was cut away in Design"), "{words}");
+}
+
+/// Picked on the part's faces and set to measure the stock, a probing measures only the stock, also
+/// once the stock is changed in Design: a little off one end, or one corner.
+#[test]
+fn a_probing_picked_on_the_part_measures_a_stock_changed_in_design() {
+    let (left, right, front, back, top) = ([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let wants: [(&str, &[Point]); 3] = [("web_x", &[left, right]), ("rect_boss", &[left, right, front, back]), ("surface_z", &[top])];
+    // The width across X its cycle expects.
+    let across = |t: &Toolpath| {
+        cycles(t).iter().find_map(|m| match &m.kind {
+            MoveKind::Probe { cycle: solidcraft_doc::manufacture::model::ProbeCycle::Web { width, .. }, .. } => Some(*width),
+            _ => None,
+        })
+    };
+    for (size, corner, width) in [([20.0, 90.0, 60.0], [58.73, -20.0, -40.0], 58.73), ([20.0, 20.0, 60.0], [59.5, 49.5, -40.0], 60.0)] {
+        for (probe, faces) in wants {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = job(blank(), None, dir.path());
+            let id = setup(&s).id.clone();
+            let target = part_faces(&s, faces);
+            let (op, typed) = probe_in(&mut s, &id, probe, json!({"from_stock": true, "target": target}));
+            assert!(!cycles(&typed).is_empty() && faults(&typed).is_empty(), "{probe}: {typed:?}");
+            cut_in_design(&mut s, size, corner);
+            let changed = toolpath_of(&mut s, &op);
+            assert!(faults(&changed).is_empty(), "{probe}: {:?}", faults(&changed));
+            assert_eq!(cycles(&changed).len(), cycles(&typed).len(), "{probe}: {changed:?}");
+            if probe == "web_x" {
+                assert!((across(&changed).unwrap() - width).abs() < NEAR, "{changed:?}");
+            }
+            // The very probing nothing is picked for.
+            let (_, unpicked) = probe_in(&mut s, &id, probe, json!({"from_stock": true}));
+            assert_eq!(changed.moves, unpicked.moves, "{probe}");
+        }
+    }
+}
+
+/// The same on a round bar, picked on a round face of the part.
+#[test]
+fn a_boss_picked_on_the_part_measures_a_round_bar_changed_in_design() {
+    let bar = |z_max: f64| Stock::Cylinder { center: [30.0, 25.0, 0.0], radius: 28.0, z_min: -30.0, z_max };
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = job(bar(0.0), None, dir.path());
+    let pin = json!({"radius": 8, "height": 3, "base": [30, 25, -5], "axis": [0, 0, 1], "operation": "join", "targets": ["Part"]});
+    run(&mut s, "solid.cylinder", pin);
+    let id = setup(&s).id.clone();
+    // The part grew, and the setup's first stock with it: the bar is given again.
+    run(&mut s, "cam.setup.update", json!({"setup": id, "stock": serde_json::to_value(bar(0.0)).unwrap()}));
+    let round = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = face_names(b);
+        let is_round = |f: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Cylinder { .. }));
+        format!("Part::{}", names[(0..names.len()).find(is_round).unwrap()])
+    };
+    let (op, typed) = probe_in(&mut s, &id, "boss", json!({"from_stock": true, "target": [round]}));
+    cut_blank_in_design(&mut s, &bar(1.0), [20.0, 20.0, 60.0], [48.0, 43.0, -40.0]);
+    let changed = toolpath_of(&mut s, &op);
+    for t in [&typed, &changed] {
+        let whole = |m: &&Move| matches!(&m.kind, MoveKind::Probe { cycle: solidcraft_doc::manufacture::model::ProbeCycle::Boss { diameter, .. }, .. } if (diameter - 56.0).abs() < NEAR);
+        assert!(cycles(t).len() == 1 && cycles(t).iter().all(whole) && faults(t).is_empty(), "{t:?}");
+    }
+    let (_, unpicked) = probe_in(&mut s, &id, "boss", json!({"from_stock": true}));
+    assert_eq!(changed.moves, unpicked.moves);
+}
+
+/// Measured on the stock, the top is touched in the middle of the stock, over whatever face of the
+/// part was picked, before and after the stock is changed in Design.
+#[test]
+fn the_top_of_the_stock_is_touched_in_its_middle_whatever_was_picked_on_the_part() {
+    let long = |z_max: f64| Stock::Box { min: [0.0, 0.0, -30.0], max: [90.0, 50.0, z_max], tenon: None };
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = job(long(0.0), None, dir.path());
+    let id = setup(&s).id.clone();
+    // The part's own top has its middle at x 30.
+    let target = part_faces(&s, &[[0.0, 0.0, 1.0]]);
+    let (op, typed) = probe_in(&mut s, &id, "surface_z", json!({"from_stock": true, "target": target}));
+    cut_blank_in_design(&mut s, &long(1.0), [20.0, 20.0, 60.0], [89.5, 49.5, -40.0]);
+    let changed = toolpath_of(&mut s, &op);
+    for t in [&typed, &changed] {
+        let at = cycles(t)[0].to;
+        assert!((at[0] - 45.0).abs() < 1.0 && (at[1] - 25.0).abs() < 1.0 && faults(t).is_empty(), "{t:?}");
+    }
 }

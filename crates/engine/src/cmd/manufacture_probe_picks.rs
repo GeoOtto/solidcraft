@@ -708,6 +708,8 @@ pub(super) fn by_sides<'a>(setup: &Setup, op: &'a Operation) -> Cow<'a, Operatio
             ProbeKind::RectBoss => &["-x", "+x", "-y", "+y"],
             _ => &[],
         };
+        // The part's faces only said to measure the stock: left in, they would be probed as well.
+        p.target.clear();
         p.picks = sides.iter().map(|name| ZeroPick::Stock { geometry: ZeroGeometry::Face { name: (*name).into() } }).collect();
         if p.probe == ProbeKind::Boss {
             p.picks.push(ZeroPick::Stock { geometry: ZeroGeometry::Axis { name: ROUND_SIDE.into() } });
