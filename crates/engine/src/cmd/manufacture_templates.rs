@@ -59,7 +59,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("folder; template: id → params (for cam.setup.create), preview ({machine?, stock?, stock_rule?, off_center?, wcs, workholding, zero_from} as a setup holds them), findings: [text]"),
+        .params("folder; template: id → params (for cam.setup.create), preview ({machine?, stock?, stock_rule?, off_center?, over_part?, wcs, workholding, zero_from} as a setup holds them), findings: [text]"),
     CommandSpec::new("cam.setup.from_template", "New Setup from Template", crate::checked!("cam.setup.from_template", from_template))
         .icon("cam_template")
         .contract(&FROM)
@@ -71,7 +71,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<SetupTemplateSaved>)
         .noundo()
         .doc_only()
-        .params("folder; setup: id; name; id? (from the name); notes?; default?; replace? → template: id, replaced, left_out: [stock | design_fixtures | joints | zero] (what the setup has that a template can't keep)"),
+        .params("folder; setup: id; name; id? (from the name); notes?; default?; replace? → template: id, replaced, left_out: [stock | stock_place | design_fixtures | joints | zero] (what the setup has that a template can't keep)"),
 ];
 
 fn one() -> u32 {
@@ -126,6 +126,9 @@ pub struct Template {
     /// How far a stock of fixed sizes stands off the middle of the part, in X and Y; `None`: on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_center: Option<[f64; 2]>,
+    /// How far such a stock's top stands over the part's; `None`: level with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_part: Option<f64>,
     /// Which way the part sits: the tool axis and X, in the design. `None`: as the job sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub z_axis: Option<Vec3>,
@@ -273,6 +276,9 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         if let (Some(off), "stock_fixed") = (t.off_center, key) {
             value["off_center"] = json!(off);
         }
+        if let (Some(top), "stock_fixed") = (t.over_part, key) {
+            value["top"] = json!(top);
+        }
         params.insert(key.into(), value);
     }
     // Each fixture from the library as it is now; one the library lacks is left out, and so is
@@ -379,6 +385,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         "stock": t.stock,
         "stock_rule": t.stock_rule,
         "off_center": t.off_center,
+        "over_part": t.over_part,
         "wcs": Value::Object(wcs),
         "workholding": uses,
         "zero_from": zero_from,
@@ -628,19 +635,20 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(reply)
 }
 
-/// How far the setup's stock of fixed sizes stands off the middle of its part, in X and Y.
-fn off_center(cmd: &str, s: &Session, setup: &Setup) -> Option<[f64; 2]> {
+/// How far the setup's stock of fixed sizes stands off the middle of its part in X and Y, and over
+/// its top. `None` for any other stock, and where the part can't be measured.
+fn stands_off(cmd: &str, s: &Session, setup: &Setup) -> Option<[f64; 3]> {
     if setup.stock_rule.is_some() {
         return None;
     }
-    let middle = match &setup.stock {
-        Stock::Box { min, max, .. } => [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0],
-        Stock::Cylinder { center, .. } | Stock::Tube { center, .. } => [center[0], center[1]],
+    let at = match &setup.stock {
+        Stock::Box { min, max, .. } => [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, max[2]],
+        Stock::Cylinder { center, z_max, .. } | Stock::Tube { center, z_max, .. } => [center[0], center[1], *z_max],
         Stock::Body { .. } | Stock::FromSetup { .. } => return None,
     };
     let (lo, hi) = super::manufacture::part_bounds(cmd, s, &setup.wcs, &setup.part_bodies).ok()?;
-    let off = [0, 1].map(|i| middle[i] - (lo[i] + hi[i]) / 2.0);
-    off.iter().any(|v| v.abs() > 1e-6).then_some(off)
+    let part = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, hi[2]];
+    Some([0, 1, 2].map(|i| at[i] - part[i]).map(|v| if v.abs() > 1e-6 { v } else { 0.0 }))
 }
 
 /// The template a setup's choices make.
@@ -659,6 +667,7 @@ fn template_of(setup: &Setup, id: String, name: String) -> Template {
         stock_rule: stock.as_ref().and(setup.stock_rule),
         stock,
         off_center: None,
+        over_part: None,
         z_axis: Some(setup.wcs.z_axis),
         x_axis: Some(setup.wcs.x_axis),
         offset: Some(setup.wcs.offset),
@@ -692,9 +701,16 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let id = template_id(r.id.as_deref().unwrap_or(name))
         .ok_or_else(|| bad(CMD, format!("`id`: use letters and digits (up to {MAX_ID_CHARS}), with - between words")))?;
     let setup = s.doc.manufacture.setups.iter().find(|x| x.id == r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?;
-    let leaves = left_out(setup);
+    let mut leaves = left_out(setup);
     let mut template = template_of(setup, id.clone(), name.to_string());
-    template.off_center = off_center(CMD, s, setup);
+    match stands_off(CMD, s, setup) {
+        Some([x, y, top]) => {
+            template.off_center = (x != 0.0 || y != 0.0).then_some([x, y]);
+            template.over_part = (top != 0.0).then_some(top);
+        }
+        None if template.stock.is_some() && template.stock_rule.is_none() => leaves.push(TemplateLeaves::StockPlace),
+        None => {}
+    }
     template.notes = r.notes.unwrap_or_default().trim().to_string();
     template.default = r.default;
     let dir = templates_dir(CMD, &r.folder)?;

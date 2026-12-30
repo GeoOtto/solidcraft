@@ -106,6 +106,8 @@ pub struct SetupTemplateSaved {
 pub enum TemplateLeaves {
     /// The stock is a body of the design, or what an earlier setup left.
     Stock,
+    /// Where a stock of fixed sizes stands: its part couldn't be measured. It goes on the middle.
+    StockPlace,
     /// Fixtures modeled in the design.
     DesignFixtures,
     /// What a vise is joined to on the part or the stock.

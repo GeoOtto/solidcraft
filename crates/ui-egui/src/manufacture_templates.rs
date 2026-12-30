@@ -104,6 +104,9 @@ pub fn fill(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<Strin
         for (typed, off) in stock.off_center.iter_mut().zip(preview["off_center"].as_array().into_iter().flatten()) {
             *typed = crate::length_input::shown(doc, off.as_f64().unwrap_or_default());
         }
+        if let Some(top) = preview["over_part"].as_f64() {
+            stock.fixed_top = crate::length_input::shown(doc, top);
+        }
         f.stock = stock;
     }
     let axes = &preview["wcs"];
@@ -265,6 +268,12 @@ pub fn save_params(app: &SolveApp, f: &SaveTemplateForm) -> Result<Value, String
     Ok(json!({ "folder": folder, "setup": f.setup, "name": f.name.trim(), "default": f.default, "replace": f.replace }))
 }
 
+/// What a save found the template can't keep, which couldn't be told before it.
+pub(crate) fn not_kept(saved: &Value) -> Option<String> {
+    let left = saved["left_out"].as_array()?;
+    left.iter().any(|l| l == "stock_place").then(|| tr!("ui.cam.template_no_stock_place").to_string())
+}
+
 /// The setup's fixtures with a plate or soft jaws a person changed in the design: a template keeps
 /// the library's fixture, not that change.
 fn changed_in_design(app: &SolveApp, setup: &str) -> Vec<String> {
@@ -294,6 +303,7 @@ pub fn save_form(
     for leaves in app.session.doc.manufacture.setup(&f.setup).map(left_out).unwrap_or_default() {
         let (id, line) = match leaves {
             TemplateLeaves::Stock => ("cam_template_no_stock", tr!("ui.cam.template_no_stock")),
+            TemplateLeaves::StockPlace => ("cam_template_no_stock_place", tr!("ui.cam.template_no_stock_place")),
             TemplateLeaves::DesignFixtures => ("cam_template_no_design_fixtures", tr!("ui.cam.template_no_design_fixtures")),
             TemplateLeaves::Joints => ("cam_template_no_joints", tr!("ui.cam.template_no_joints")),
             TemplateLeaves::Zero => ("cam_template_no_zero", tr!("ui.cam.template_no_zero")),

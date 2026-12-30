@@ -1613,7 +1613,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
     match result {
         Ok(v) => {
             w.error = None;
-            w.note = kept_feeds(&app.session.doc, &v);
+            w.note = kept_feeds(&app.session.doc, &v).or_else(|| crate::manufacture_templates::not_kept(&v));
             w.open_forms.keep(&app.session.doc);
             w.form = match by {
                 AskedBy::Form => None,
