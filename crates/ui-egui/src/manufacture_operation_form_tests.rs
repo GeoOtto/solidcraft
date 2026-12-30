@@ -3388,6 +3388,12 @@ fn tools_suited_to_the_operation_come_first_and_a_new_operation_starts_on_one() 
     // The drill, though listed second in the program, is what a new drilling op starts on.
     assert_eq!(OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill).tool, "dr6");
     assert_eq!(OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket).tool, "em10");
+    // An end mill out of another machine's library, listed after a drill: still before the drill.
+    let (suited, others) = tools_for(&m, "", StrategyChoice::Contour);
+    let drill = tools_for(&m, "", StrategyChoice::Drill).0;
+    let away = [drill[0], suited[0]];
+    assert_eq!(starting_tool(StrategyChoice::Contour, &[], &away).map(|t| t.id.as_str()), Some("em10"));
+    assert_eq!(starting_tool(StrategyChoice::Contour, &[], &others).map(|t| t.id.as_str()), Some("dr6"), "nothing else in the job");
 }
 
 /// A saved Drill opened again has its holes' sizes, and a face left selected in the view is no click
@@ -3674,7 +3680,7 @@ fn the_picked_walls_say_whether_a_bore_cuts_holes_or_bosses() {
         // The other kind goes out again, with a word.
         click(&mut app, &mut form, hole.0, hole.1);
         assert_eq!((form.internal, form.geometry.len()), (false, 1), "{choice:?}");
-        assert!(form.note.as_deref().is_some_and(|n| n.starts_with("1 holes left out")), "{:?}", form.note);
+        assert!(form.note.as_deref().is_some_and(|n| n.starts_with("Holes left out: 1.")), "{:?}", form.note);
         // By size, bosses come with a boss: not the hole, nor the corner's round.
         add_holes(&mut app, &mut form, |d| (d - 8.0).abs() < 1e-6);
         assert_eq!((form.internal, form.geometry.len()), (false, 1), "{choice:?}: {:?}", form.geometry);
@@ -3699,6 +3705,21 @@ fn the_picked_walls_say_whether_a_bore_cuts_holes_or_bosses() {
     let (command, params) = form.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["internal"], false);
     let saved = run(&mut app, &command, params);
+    let id = saved["operation"].as_str().unwrap().to_string();
+    let open = |app: &mut SolveApp| {
+        let p = program(app);
+        let mut form = OperationForm::edit(&app.session.doc, &p, &id).unwrap();
+        form.note = None;
+        read_side(app, &mut form);
+        form
+    };
+    assert_eq!(open(&mut app).note, None, "saved to cut what its walls are");
+    // Saved the wrong way round: put right, with a word.
+    let mut kind = serde_json::to_value(&app.session.doc.manufacture.setups[0].operations[0].kind).unwrap();
+    kind["internal"] = json!(true);
+    run(&mut app, "cam.operation.update", json!({"operation": id, "kind": kind}));
+    let turned = open(&mut app);
+    assert_eq!((turned.internal, turned.note.as_deref()), (false, Some(tr!("ui.cam_op_side_now_bosses"))));
     // A new Drill's holes by size are holes only.
     let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
     assert_eq!(all_holes(&mut app, &form).len(), 1, "{saved}");
@@ -4379,6 +4400,14 @@ fn typed_angles_stand_the_tool_as_the_face_does() {
     pick_plane(&mut app, &mut typed, PlaneChange::Angles);
     assert_eq!(typed.plane_note.as_deref(), Some(tr!("ui.cam_op_axis_unread")));
     assert!(typed.work_plane.is_some() && !crate::manufacture_tool_axis::typed(&typed), "it stands as it did");
+    // Turned about the tool alone, it still points straight down, and it says so.
+    typed.plane_angles = ["0".into(), "30".into()];
+    pick_plane(&mut app, &mut typed, PlaneChange::Angles);
+    assert!((z(&typed)[2] - 1.0).abs() < 1e-9);
+    assert_eq!(typed.plane_note.as_deref(), Some(tr!("ui.cam_op_axis_upright")));
+    typed.plane_angles = by_face.plane_angles.clone();
+    pick_plane(&mut app, &mut typed, PlaneChange::Angles);
+    assert_eq!(typed.plane_note, None);
     typed.plane_angles = ["0".into(), "0".into()];
     pick_plane(&mut app, &mut typed, PlaneChange::Angles);
     assert_eq!((typed.orientation, typed.work_plane), (0, None));
@@ -5786,8 +5815,11 @@ fn the_clearance_to_fixtures_is_the_toolpaths_own_once_it_is_changed() {
     // Less than none is refused by name; none at all is fine.
     let mut form = again;
     form.fixture_clearance = "-.01".into();
-    assert!(form.command(&app.session.doc).unwrap_err().contains("Clearance to fixtures"));
+    assert!(form.command(&app.session.doc).unwrap_err().contains(tr!("ui.cam_op_fixture_wall")));
     form.fixture_clearance = "0".into();
+    form.fixture_floor = "-.01".into();
+    assert!(form.command(&app.session.doc).unwrap_err().contains(tr!("ui.cam_op_fixture_floor")));
+    form.fixture_floor = ".02".into();
     assert_eq!(sent(&form, &app).unwrap()["set"]["radial"], 0.0);
     // A setup's own distance shows in a new form.
     run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_avoid": {"set": {"radial": 1.27, "axial": 5.08}}}));

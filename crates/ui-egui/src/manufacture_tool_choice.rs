@@ -11,7 +11,7 @@ use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::{Machine, Tool};
 
-use crate::manufacture_operation_form::{OperationForm, StrategyChoice, is_code, tool_apart, tool_label, tools_for};
+use crate::manufacture_operation_form::{OperationForm, StrategyChoice, is_code, starting_tool, tool_apart, tool_label, tools_for};
 use crate::manufacture_tool_shelf::{self as shelf, ShopTool};
 use crate::manufacture_tools::list;
 use crate::ui_kit;
@@ -245,7 +245,7 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
     form.tool_row = state;
     match picked {
         Some(Picked::Job(id)) if id == form.tool => None,
-        None if current.is_none() => suited.first().or(others.first()).map(|t| Picked::Job(t.id.clone())),
+        None if current.is_none() => starting_tool(strategy, &suited, &others).map(|t| Picked::Job(t.id.clone())),
         other => other,
     }
 }

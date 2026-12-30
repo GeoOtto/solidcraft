@@ -36,7 +36,7 @@ fn a_chamfer_takes_its_holes_by_diameter() {
     let size = |r: f64| move |d: f64| (d - 2.0 * r).abs() < 1e-3;
     add_by_diameter(&mut app, &mut form, size(2.0));
     assert_eq!(radii(&app, &form), [2.0, 2.0], "{:?} {:?}", form.geometry, form.note);
-    assert!(form.note.as_deref().is_some_and(|n| n.starts_with("2 holes added.") && n.contains("1 holes left out")), "{:?}", form.note);
+    assert!(form.note.as_deref().is_some_and(|n| n.starts_with("Holes added: 2.") && n.contains("Holes left out: 1.")), "{:?}", form.note);
     assert_eq!(form.diameters.len(), 2, "which offers the others of that diameter");
     add_by_diameter(&mut app, &mut form, |d| d > 7.0);
     assert_eq!(radii(&app, &form), [2.0, 2.0, 4.0]);
@@ -54,7 +54,7 @@ fn a_modelled_chamfer_keeps_its_own_size() {
     // Both kinds asked for: the sharp ones, and the other is said.
     add_by_diameter(&mut app, &mut f, |_| true);
     assert_eq!(radii(&app, &f), [2.0], "{:?}", f.note);
-    assert!(f.note.as_deref().is_some_and(|n| n.contains("1 holes left out: some of the holes have a chamfer")), "{:?}", f.note);
+    assert!(f.note.as_deref().is_some_and(|n| n.contains("Holes left out: 1. Some of the holes have a chamfer")), "{:?}", f.note);
     let mut f = form(&mut app, &setup);
     add_by_diameter(&mut app, &mut f, |d| d > 7.0);
     assert_eq!(radii(&app, &f), [4.0]);
@@ -93,4 +93,17 @@ fn a_tap_size_picks_its_holes_and_fills_the_chamfer_in() {
     assert!((width(&form, &app) - 0.02).abs() < 1e-6);
     take_tap(&mut app, &mut form, None);
     assert!(form.geometry.is_empty());
+    // Both sizes picked by diameter: the one chosen takes the place of both.
+    add_by_diameter(&mut app, &mut form, |d| d < 6.0);
+    assert_eq!(radii(&app, &form).len(), 4, "{:?}", form.note);
+    take_tap(&mut app, &mut form, Some(1));
+    assert_eq!((picked_tap(&form), radii(&app, &form).len()), (Some(1), 2));
+    let for_all = |form: &OperationForm| form.note.as_deref().is_some_and(|n| n.ends_with(tr!("ui.cam_op_tap_width_for_all")));
+    assert!(!for_all(&form), "{:?}", form.note);
+    // An edge of another hole stays, and the Width filled in is for it too.
+    form.geometry.clear();
+    add_by_diameter(&mut app, &mut form, |d| d > 7.0);
+    take_tap(&mut app, &mut form, Some(0));
+    assert_eq!(radii(&app, &form).len(), 3, "{:?}", form.note);
+    assert!(for_all(&form), "{:?}", form.note);
 }

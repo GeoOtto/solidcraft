@@ -1,41 +1,45 @@
 {
   "en": {
-    "ui.cam_op_chamfer_holes_closed": "{count} holes left out: they aren't open to the tool on this side.",
-    "ui.cam_op_chamfer_holes_other": "{count} holes left out: some of the holes have a chamfer in the model and some don't. Make another toolpath for those.",
+    "ui.cam_op_chamfer_holes_closed": "Holes left out: {count}. They aren't open to the tool on this side.",
+    "ui.cam_op_chamfer_holes_other": "Holes left out: {count}. Some of the holes have a chamfer in the model and some don't. Make another toolpath for those.",
     "ui.cam_op_tap_drawn_at_major": "These holes are drawn at the thread's outside size, so Width isn't filled in.",
     "ui.cam_op_tap_size": "Tap size",
     "ui.cam_op_tap_size_pick": "Pick a size",
     "ui.cam_op_tap_size_unknown": "None found",
+    "ui.cam_op_tap_width_for_all": "Width is now this tap's for every picked edge.",
     "ui.cam_op_tip_tap_size": "Picks the top edge of every hole tapped this size, and fills Width in: half the pitch plus .010 in. Type over it where a very small or a very big one wants another size.",
     "ui.cam_op_tip_tap_size_unknown": "No hole on this part is known as tapped yet. Holes marked as threaded in the design, a print's thread callouts and holes tapped or thread milled in this job show here."
   },
   "ar": {
-    "ui.cam_op_chamfer_holes_closed": "تُركت {count} ثقوب: ليست مفتوحة للأداة من هذه الجهة.",
-    "ui.cam_op_chamfer_holes_other": "تُركت {count} ثقوب: لبعض الثقوب شطف في النموذج وليس لبعضها الآخر. أنشئ مسار أداة آخر لها.",
+    "ui.cam_op_chamfer_holes_closed": "الثقوب المتروكة: {count}. ليست مفتوحة للأداة من هذه الجهة.",
+    "ui.cam_op_chamfer_holes_other": "الثقوب المتروكة: {count}. لبعض الثقوب شطف في النموذج وليس لبعضها الآخر. أنشئ مسار أداة آخر لها.",
     "ui.cam_op_tap_drawn_at_major": "هذه الثقوب مرسومة بالمقاس الخارجي للسن، لذلك لم يُملأ العرض.",
     "ui.cam_op_tap_size": "مقاس الذكر",
     "ui.cam_op_tap_size_pick": "اختر مقاسًا",
     "ui.cam_op_tap_size_unknown": "لا يوجد",
+    "ui.cam_op_tap_width_for_all": "أصبح العرض الآن عرض هذا اللولب لكل الحواف المختارة.",
     "ui.cam_op_tip_tap_size": "يختار الحافة العليا لكل ثقب مُلولب بهذا المقاس ويملأ العرض: نصف الخطوة زائد ‎.010 بوصة. اكتب قيمة أخرى إذا احتاج مقاس صغير جدًا أو كبير جدًا إلى ذلك.",
     "ui.cam_op_tip_tap_size_unknown": "لا يُعرف بعد أي ثقب مُلولب في هذه القطعة. تظهر هنا الثقوب المعلّمة كأسنان في التصميم، وبيانات الأسنان في الرسم، والثقوب المُلولبة أو المفرّزة الأسنان في هذا العمل."
   },
   "de": {
-    "ui.cam_op_chamfer_holes_closed": "{count} Bohrungen ausgelassen: Sie sind auf dieser Seite nicht zum Werkzeug offen.",
-    "ui.cam_op_chamfer_holes_other": "{count} Bohrungen ausgelassen: Einige haben im Modell eine Fase, andere nicht. Für diese einen weiteren Werkzeugweg anlegen.",
+    "ui.cam_op_chamfer_holes_closed": "Ausgelassene Bohrungen: {count}. Sie sind auf dieser Seite nicht zum Werkzeug offen.",
+    "ui.cam_op_chamfer_holes_other": "Ausgelassene Bohrungen: {count}. Einige haben im Modell eine Fase, andere nicht. Für diese einen weiteren Werkzeugweg anlegen.",
     "ui.cam_op_tap_drawn_at_major": "Diese Bohrungen sind im Außenmaß des Gewindes gezeichnet, daher wird die Breite nicht ausgefüllt.",
     "ui.cam_op_tap_size": "Gewindebohrer",
     "ui.cam_op_tap_size_pick": "Größe wählen",
     "ui.cam_op_tap_size_unknown": "Keine gefunden",
+    "ui.cam_op_tap_width_for_all": "Die Breite gilt jetzt nach diesem Gewinde für alle gewählten Kanten.",
     "ui.cam_op_tip_tap_size": "Wählt die Oberkante jeder Bohrung mit diesem Gewinde und füllt die Breite aus: halbe Steigung plus .010 in. Überschreiben, wo eine sehr kleine oder sehr große eine andere braucht.",
     "ui.cam_op_tip_tap_size_unknown": "An diesem Teil ist noch keine Gewindebohrung bekannt. Hier erscheinen im Entwurf markierte Gewinde, Gewindeangaben einer Zeichnung und in diesem Auftrag gebohrte oder gefräste Gewinde."
   },
   "he": {
-    "ui.cam_op_chamfer_holes_closed": "{count} חורים הושמטו: הם אינם פתוחים לכלי מהצד הזה.",
-    "ui.cam_op_chamfer_holes_other": "{count} חורים הושמטו: לחלק מהחורים יש פאזה במודל ולחלק אין. צרו להם מסלול כלי נוסף.",
+    "ui.cam_op_chamfer_holes_closed": "חורים שהושמטו: {count}. הם אינם פתוחים לכלי מהצד הזה.",
+    "ui.cam_op_chamfer_holes_other": "חורים שהושמטו: {count}. לחלק מהחורים יש פאזה במודל ולחלק אין. צרו להם מסלול כלי נוסף.",
     "ui.cam_op_tap_drawn_at_major": "החורים האלה משורטטים במידה החיצונית של התבריג, ולכן הרוחב לא מולא.",
     "ui.cam_op_tap_size": "מידת מברז",
     "ui.cam_op_tap_size_pick": "בחרו מידה",
     "ui.cam_op_tap_size_unknown": "לא נמצאו",
+    "ui.cam_op_tap_width_for_all": "הרוחב נקבע עכשיו לפי ההברגה הזו לכל הקצוות שנבחרו.",
     "ui.cam_op_tip_tap_size": "בוחר את השפה העליונה של כל חור מוברז במידה הזו וממלא את הרוחב: חצי פסיעה ועוד ‎.010 אינץ'. הקלידו ערך אחר כשמידה קטנה מאוד או גדולה מאוד צריכה זאת.",
     "ui.cam_op_tip_tap_size_unknown": "עדיין לא ידוע על חור מוברז בחלק הזה. כאן מופיעים חורים שסומנו כתבריג בתכנון, ציוני תבריג משרטוט וחורים שהוברזו או כורסמו בתבריג בעבודה הזו."
   },
@@ -46,6 +50,7 @@
     "ui.cam_op_tap_size": "タップサイズ",
     "ui.cam_op_tap_size_pick": "サイズを選択",
     "ui.cam_op_tap_size_unknown": "見つかりません",
+    "ui.cam_op_tap_width_for_all": "幅はこのタップに合わせた値になり、選択したすべてのエッジに適用されます。",
     "ui.cam_op_tip_tap_size": "このサイズでタップ加工する穴すべての上端エッジを選び、幅を「ピッチの半分 + .010 in」で入力します。とても小さいものや大きいもので別の値が必要なときは書き換えてください。",
     "ui.cam_op_tip_tap_size_unknown": "この部品には、タップ穴とわかる穴がまだありません。設計でねじとして指定した穴、図面のねじ指示、このジョブでタップまたはねじ切りフライス加工する穴がここに表示されます。"
   },
@@ -56,6 +61,7 @@
     "ui.cam_op_tap_size": "탭 크기",
     "ui.cam_op_tap_size_pick": "크기 선택",
     "ui.cam_op_tap_size_unknown": "찾지 못함",
+    "ui.cam_op_tap_width_for_all": "폭이 이제 이 탭에 맞는 값으로, 선택한 모든 모서리에 적용됩니다.",
     "ui.cam_op_tip_tap_size": "이 크기로 탭 가공하는 모든 구멍의 위쪽 모서리를 선택하고 폭을 피치의 절반 + .010 in으로 채웁니다. 아주 작거나 큰 구멍에 다른 값이 필요하면 바꿔 입력하세요.",
     "ui.cam_op_tip_tap_size_unknown": "이 부품에서 탭 구멍으로 알려진 구멍이 아직 없습니다. 설계에서 나사로 표시한 구멍, 도면의 나사 표기, 이 작업에서 탭 또는 나사 밀링하는 구멍이 여기에 나타납니다."
   },
@@ -66,6 +72,7 @@
     "ui.cam_op_tap_size": "Cỡ ta rô",
     "ui.cam_op_tap_size_pick": "Chọn cỡ",
     "ui.cam_op_tap_size_unknown": "Không tìm thấy",
+    "ui.cam_op_tap_width_for_all": "Chiều rộng giờ theo cỡ ta-rô này cho mọi cạnh đã chọn.",
     "ui.cam_op_tip_tap_size": "Chọn cạnh trên của mọi lỗ ta rô cỡ này và điền Chiều rộng: nửa bước ren cộng .010 in. Gõ đè lên khi cỡ rất nhỏ hoặc rất lớn cần giá trị khác.",
     "ui.cam_op_tip_tap_size_unknown": "Chưa biết lỗ nào trên chi tiết này được ta rô. Lỗ được đánh dấu ren trong thiết kế, ghi chú ren trên bản vẽ và lỗ được ta rô hoặc phay ren trong công việc này sẽ hiện ở đây."
   },
@@ -76,6 +83,7 @@
     "ui.cam_op_tap_size": "丝锥尺寸",
     "ui.cam_op_tap_size_pick": "选择尺寸",
     "ui.cam_op_tap_size_unknown": "未找到",
+    "ui.cam_op_tap_width_for_all": "宽度现在按此丝锥取值，用于所有已选的边。",
     "ui.cam_op_tip_tap_size": "选取所有此尺寸螺纹孔的上边缘，并填入宽度：螺距的一半加 .010 in。很小或很大的孔需要其他尺寸时，可直接改写。",
     "ui.cam_op_tip_tap_size_unknown": "此零件上还没有已知的螺纹孔。设计中标记为螺纹的孔、图纸上的螺纹标注，以及本作业中攻丝或铣螺纹的孔会显示在这里。"
   }

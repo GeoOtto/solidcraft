@@ -1520,7 +1520,7 @@ impl OperationForm {
             ..Filled::default()
         };
         let (suited, others) = tools_for(&p, setup, strategy);
-        if let Some(tool) = suited.first().or(others.first()) {
+        if let Some(tool) = starting_tool(strategy, &suited, &others) {
             form.take_tool(doc, tool);
         }
         form.stands_off(doc, FixtureAvoid::of(p.setup(setup).and_then(|s| s.fixture_avoid), None));
@@ -3992,15 +3992,17 @@ impl OperationForm {
     /// The clearance to fixtures typed, beside them and over them. A box left as it opened keeps its
     /// exact number; `None` while both do.
     fn own_clearance(&self, doc: &Document) -> Result<Option<FixtureAvoid>, String> {
-        let label = tr!("ui.cam_op_fixture_clearance");
-        let bad = |reason: &str| tr!("ui.cam_op_bad_value", field = label, reason = reason).to_string();
-        let read = |text: &String, was: f64| {
+        let read = |field: &str, text: &String, was: f64| {
+            let bad = |reason: &str| tr!("ui.cam_op_bad_value", field = field, reason = reason).to_string();
             let off = self.eval(doc, text, ValueKind::Length).map_err(|e| bad(&e.to_string()))?;
             let own = if (off - was).abs() > SHOWN_TO { off } else { was };
             if (FixtureAvoid { radial: own, axial: own }).is_valid() { Ok(own) } else { Err(bad(text.trim())) }
         };
         let was = self.fixture_avoid;
-        let own = FixtureAvoid { radial: read(&self.fixture_clearance, was.radial)?, axial: read(&self.fixture_floor, was.axial)? };
+        let own = FixtureAvoid {
+            radial: read(tr!("ui.cam_op_fixture_wall"), &self.fixture_clearance, was.radial)?,
+            axial: read(tr!("ui.cam_op_fixture_floor"), &self.fixture_floor, was.axial)?,
+        };
         Ok((own != was).then_some(own))
     }
 
@@ -4920,6 +4922,12 @@ pub(crate) fn tools_for<'a>(p: &'a Manufacture, setup: &str, strategy: StrategyC
     let machine = p.setup(setup).and_then(|s| s.machine.as_ref()).and_then(|id| p.machines.iter().find(|m| m.id == *id));
     let here = |t: &Tool| t.source.as_ref().is_none_or(|from| !crate::manufacture_tool_shelf::elsewhere(&from.library, machine));
     p.tools.iter().filter(|t| strategy.takes_tool(t)).partition(|t| strategy.suits(t) && here(t))
+}
+
+/// The tool a new toolpath starts with, of [`tools_for`]'s two lists: one of the right type from
+/// another machine's library comes before one of another type.
+pub(crate) fn starting_tool<'a>(strategy: StrategyChoice, suited: &[&'a Tool], others: &[&'a Tool]) -> Option<&'a Tool> {
+    suited.first().or_else(|| others.iter().find(|t| strategy.suits(t))).or(others.first()).copied()
 }
 
 /// One tool in the op form's tool list: its type's drawing, then its label (George 2026-12-20:
@@ -7398,6 +7406,7 @@ fn read_side(app: &SolveApp, form: &mut OperationForm) {
         return;
     }
     let Ok(st) = app.session.world_state() else { return };
+    let opened = form.side_read.is_none() && form.editing.is_some();
     let before = match form.side_read.take() {
         Some((_, _, picks)) => picks,
         None if form.editing.is_some() => form.geometry.clone(),
@@ -7415,6 +7424,10 @@ fn read_side(app: &SolveApp, form: &mut OperationForm) {
         if internal != form.internal {
             form.internal = internal;
             form.thread_series = 0;
+            // Saved to cut the other kind: never turned round without a word.
+            if opened {
+                form.note = Some(if internal { tr!("ui.cam_op_side_now_holes") } else { tr!("ui.cam_op_side_now_bosses") }.to_string());
+            }
         }
         let picks = form.geometry.len();
         let mut each = sides.iter();
@@ -7611,7 +7624,8 @@ pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: P
             form.plane_by_angles = angles;
             form.plane_info = Some(plane_info(&answer));
             form.plane_out_of_reach = answer.get("reachable").and_then(Value::as_bool) == Some(false);
-            form.plane_note = None;
+            let upright = angles.is_some() && z[2] > 1.0 - 1e-9;
+            form.plane_note = upright.then(|| tr!("ui.cam_op_axis_upright").to_string());
             if angles.is_none() {
                 form.plane_angles = angle_texts(&answer);
             }

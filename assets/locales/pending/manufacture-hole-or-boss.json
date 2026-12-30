@@ -1,51 +1,59 @@
 {
   "en": {
-    "ui.cam_op_bosses_added": "{count} bosses added.",
-    "ui.cam_op_bosses_left_out": "{count} bosses left out: this toolpath cuts holes. Make another one for the bosses.",
+    "ui.cam_op_bosses_added": "Bosses added: {count}.",
+    "ui.cam_op_bosses_left_out": "Bosses left out: {count}. This toolpath cuts holes. Make another one for the bosses.",
     "ui.cam_op_bosses_picked": "Bosses: {count}",
     "ui.cam_op_hole_range_bosses": "Add bosses in this range",
-    "ui.cam_op_holes_left_out": "{count} holes left out: this toolpath cuts bosses. Make another one for the holes.",
+    "ui.cam_op_holes_left_out": "Holes left out: {count}. This toolpath cuts bosses. Make another one for the holes.",
     "ui.cam_op_row_boss": "Boss {n}",
     "ui.cam_op_row_boss_d": "Boss {n}: Ø{diameter}",
     "ui.cam_op_row_bosses": "Bosses",
     "ui.cam_op_row_size_boss": "Boss size",
-    "ui.cam_op_same_diameter_bosses": "Add bosses of the same diameter"
+    "ui.cam_op_same_diameter_bosses": "Add bosses of the same diameter",
+    "ui.cam_op_side_now_bosses": "The picked walls are bosses, so this toolpath now cuts round them. It was saved to cut holes.",
+    "ui.cam_op_side_now_holes": "The picked walls are holes, so this toolpath now cuts inside them. It was saved to cut bosses."
   },
   "ar": {
-    "ui.cam_op_bosses_added": "أضيفت {count} نتوءات.",
-    "ui.cam_op_bosses_left_out": "تُركت {count} نتوءات: مسار الأداة هذا يقطع الثقوب. أنشئ مسارًا آخر للنتوءات.",
+    "ui.cam_op_bosses_added": "النتوءات المضافة: {count}.",
+    "ui.cam_op_bosses_left_out": "النتوءات المتروكة: {count}. مسار الأداة هذا يقطع الثقوب. أنشئ مسارًا آخر للنتوءات.",
     "ui.cam_op_bosses_picked": "النتوءات: {count}",
     "ui.cam_op_hole_range_bosses": "إضافة النتوءات ضمن هذا النطاق",
-    "ui.cam_op_holes_left_out": "تُركت {count} ثقوب: مسار الأداة هذا يقطع النتوءات. أنشئ مسارًا آخر للثقوب.",
+    "ui.cam_op_holes_left_out": "الثقوب المتروكة: {count}. مسار الأداة هذا يقطع النتوءات. أنشئ مسارًا آخر للثقوب.",
     "ui.cam_op_row_boss": "نتوء {n}",
     "ui.cam_op_row_boss_d": "نتوء {n}: Ø{diameter}",
     "ui.cam_op_row_bosses": "النتوءات",
     "ui.cam_op_row_size_boss": "مقاس النتوء",
-    "ui.cam_op_same_diameter_bosses": "إضافة النتوءات بالقطر نفسه"
+    "ui.cam_op_same_diameter_bosses": "إضافة النتوءات بالقطر نفسه",
+    "ui.cam_op_side_now_bosses": "الجدران المختارة نتوءات، لذا يقطع مسار الأداة هذا الآن حولها. كان محفوظًا لقطع الثقوب.",
+    "ui.cam_op_side_now_holes": "الجدران المختارة ثقوب، لذا يقطع مسار الأداة هذا الآن داخلها. كان محفوظًا لقطع النتوءات."
   },
   "de": {
     "ui.cam_op_bosses_added": "{count} Zapfen hinzugefügt.",
-    "ui.cam_op_bosses_left_out": "{count} Zapfen ausgelassen: Dieser Werkzeugweg bearbeitet Bohrungen. Für die Zapfen einen weiteren anlegen.",
+    "ui.cam_op_bosses_left_out": "Ausgelassene Zapfen: {count}. Dieser Werkzeugweg bearbeitet Bohrungen. Für die Zapfen einen weiteren anlegen.",
     "ui.cam_op_bosses_picked": "Zapfen: {count}",
     "ui.cam_op_hole_range_bosses": "Zapfen in diesem Bereich hinzufügen",
-    "ui.cam_op_holes_left_out": "{count} Bohrungen ausgelassen: Dieser Werkzeugweg bearbeitet Zapfen. Für die Bohrungen einen weiteren anlegen.",
+    "ui.cam_op_holes_left_out": "Ausgelassene Bohrungen: {count}. Dieser Werkzeugweg bearbeitet Zapfen. Für die Bohrungen einen weiteren anlegen.",
     "ui.cam_op_row_boss": "Zapfen {n}",
     "ui.cam_op_row_boss_d": "Zapfen {n}: Ø{diameter}",
     "ui.cam_op_row_bosses": "Zapfen",
     "ui.cam_op_row_size_boss": "Zapfengröße",
-    "ui.cam_op_same_diameter_bosses": "Zapfen mit gleichem Durchmesser hinzufügen"
+    "ui.cam_op_same_diameter_bosses": "Zapfen mit gleichem Durchmesser hinzufügen",
+    "ui.cam_op_side_now_bosses": "Die gewählten Wände sind Zapfen, darum fräst dieser Werkzeugweg jetzt um sie herum. Gespeichert war er für Bohrungen.",
+    "ui.cam_op_side_now_holes": "Die gewählten Wände sind Bohrungen, darum fräst dieser Werkzeugweg jetzt innen. Gespeichert war er für Zapfen."
   },
   "he": {
-    "ui.cam_op_bosses_added": "נוספו {count} בליטות.",
-    "ui.cam_op_bosses_left_out": "{count} בליטות הושמטו: מסלול הכלי הזה חותך חורים. צרו מסלול נוסף לבליטות.",
+    "ui.cam_op_bosses_added": "בליטות שנוספו: {count}.",
+    "ui.cam_op_bosses_left_out": "בליטות שהושמטו: {count}. מסלול הכלי הזה חותך חורים. צרו מסלול נוסף לבליטות.",
     "ui.cam_op_bosses_picked": "בליטות: {count}",
     "ui.cam_op_hole_range_bosses": "הוספת בליטות בטווח הזה",
-    "ui.cam_op_holes_left_out": "{count} חורים הושמטו: מסלול הכלי הזה חותך בליטות. צרו מסלול נוסף לחורים.",
+    "ui.cam_op_holes_left_out": "חורים שהושמטו: {count}. מסלול הכלי הזה חותך בליטות. צרו מסלול נוסף לחורים.",
     "ui.cam_op_row_boss": "בליטה {n}",
     "ui.cam_op_row_boss_d": "בליטה {n}: Ø{diameter}",
     "ui.cam_op_row_bosses": "בליטות",
     "ui.cam_op_row_size_boss": "מידת בליטה",
-    "ui.cam_op_same_diameter_bosses": "הוספת בליטות באותו קוטר"
+    "ui.cam_op_same_diameter_bosses": "הוספת בליטות באותו קוטר",
+    "ui.cam_op_side_now_bosses": "הקירות שנבחרו הם בליטות, לכן מסלול הכלי הזה חותך עכשיו סביבם. הוא נשמר לחיתוך חורים.",
+    "ui.cam_op_side_now_holes": "הקירות שנבחרו הם חורים, לכן מסלול הכלי הזה חותך עכשיו בתוכם. הוא נשמר לחיתוך בליטות."
   },
   "ja": {
     "ui.cam_op_bosses_added": "ボスを {count} 個追加しました。",
@@ -57,7 +65,9 @@
     "ui.cam_op_row_boss_d": "ボス {n}: Ø{diameter}",
     "ui.cam_op_row_bosses": "ボス",
     "ui.cam_op_row_size_boss": "ボスサイズ",
-    "ui.cam_op_same_diameter_bosses": "同じ直径のボスを追加"
+    "ui.cam_op_same_diameter_bosses": "同じ直径のボスを追加",
+    "ui.cam_op_side_now_bosses": "選択した壁はボスなので、このツールパスはその外側を加工します。保存時は穴の加工でした。",
+    "ui.cam_op_side_now_holes": "選択した壁は穴なので、このツールパスはその内側を加工します。保存時はボスの加工でした。"
   },
   "ko": {
     "ui.cam_op_bosses_added": "보스 {count}개를 추가했습니다.",
@@ -69,7 +79,9 @@
     "ui.cam_op_row_boss_d": "보스 {n}: Ø{diameter}",
     "ui.cam_op_row_bosses": "보스",
     "ui.cam_op_row_size_boss": "보스 크기",
-    "ui.cam_op_same_diameter_bosses": "같은 지름의 보스 추가"
+    "ui.cam_op_same_diameter_bosses": "같은 지름의 보스 추가",
+    "ui.cam_op_side_now_bosses": "선택한 벽이 보스이므로 이 공구 경로는 이제 그 둘레를 가공합니다. 저장된 것은 구멍 가공이었습니다.",
+    "ui.cam_op_side_now_holes": "선택한 벽이 구멍이므로 이 공구 경로는 이제 그 안쪽을 가공합니다. 저장된 것은 보스 가공이었습니다."
   },
   "vi": {
     "ui.cam_op_bosses_added": "Đã thêm {count} trụ lồi.",
@@ -81,7 +93,9 @@
     "ui.cam_op_row_boss_d": "Trụ lồi {n}: Ø{diameter}",
     "ui.cam_op_row_bosses": "Trụ lồi",
     "ui.cam_op_row_size_boss": "Cỡ trụ lồi",
-    "ui.cam_op_same_diameter_bosses": "Thêm trụ lồi cùng đường kính"
+    "ui.cam_op_same_diameter_bosses": "Thêm trụ lồi cùng đường kính",
+    "ui.cam_op_side_now_bosses": "Các vách đã chọn là trụ lồi, nên đường chạy dao này giờ cắt quanh chúng. Trước đó nó được lưu để cắt lỗ.",
+    "ui.cam_op_side_now_holes": "Các vách đã chọn là lỗ, nên đường chạy dao này giờ cắt bên trong chúng. Trước đó nó được lưu để cắt trụ lồi."
   },
   "zh": {
     "ui.cam_op_bosses_added": "已添加 {count} 个凸台。",
@@ -93,6 +107,8 @@
     "ui.cam_op_row_boss_d": "凸台 {n}：Ø{diameter}",
     "ui.cam_op_row_bosses": "凸台",
     "ui.cam_op_row_size_boss": "凸台尺寸",
-    "ui.cam_op_same_diameter_bosses": "添加相同直径的凸台"
+    "ui.cam_op_same_diameter_bosses": "添加相同直径的凸台",
+    "ui.cam_op_side_now_bosses": "所选的壁是凸台，因此此刀具路径现在绕其加工。保存时是加工孔。",
+    "ui.cam_op_side_now_holes": "所选的壁是孔，因此此刀具路径现在在其内部加工。保存时是加工凸台。"
   }
 }

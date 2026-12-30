@@ -212,10 +212,12 @@ pub(crate) fn tap_row(ui: &mut egui::Ui, form: &OperationForm) -> Option<Option<
     (at != was).then(|| at.checked_sub(1))
 }
 
-/// Picks the holes of the tap size chosen in place of the last one's, and fills Width in: half the
+/// Picks the holes of the tap size chosen in place of those of any other, and fills Width in: half the
 /// pitch and .010 in, to be typed over where a very small or a very big one wants another.
 pub(crate) fn take_tap(app: &mut SolveApp, form: &mut OperationForm, chosen: Option<usize>) {
-    if let Some(last) = picked_tap(form).and_then(|i| form.tap_sizes.list.get(i)).map(|t| t.edges.clone()) {
+    let all_in = |t: &&TapSize| t.edges.iter().all(|e| form.geometry.contains(e));
+    let last: Vec<String> = form.tap_sizes.list.iter().filter(all_in).flat_map(|t| t.edges.iter().cloned()).collect();
+    if !last.is_empty() {
         form.geometry.retain(|r| !last.contains(r));
         if form.geometry.is_empty() {
             form.modelled_chamfer_angle = None;
@@ -234,11 +236,16 @@ pub(crate) fn take_tap(app: &mut SolveApp, form: &mut OperationForm, chosen: Opt
         form.chamfer_width = limit_text(&app.session.doc, 0.5 * tap.pitch + PAST_HALF_PITCH, true);
         form.chamfer_width_saved_old = None;
     }
+    let filled = sharp && !tap.drawn_at_major;
     take(app, form, new);
-    if sharp && tap.drawn_at_major {
-        let said = form.note.take().unwrap_or_default();
-        form.note = Some(format!("{said} {}", tr!("ui.cam_op_tap_drawn_at_major")));
-    }
+    let others = form.geometry.iter().any(|r| !tap.edges.contains(r));
+    let more = match (sharp, filled && others) {
+        (true, true) => tr!("ui.cam_op_tap_width_for_all"),
+        (true, false) if !filled => tr!("ui.cam_op_tap_drawn_at_major"),
+        _ => return,
+    };
+    let said = form.note.take().unwrap_or_default();
+    form.note = Some(format!("{said} {more}"));
 }
 
 /// The smallest and the widest hole's diameter, or nothing where there is none: a range to start with.

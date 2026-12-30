@@ -6,6 +6,7 @@
     "ui.cam_op_axis_pick": "Click a flat face",
     "ui.cam_op_axis_setup": "Orientation",
     "ui.cam_op_axis_unread": "That angle doesn't read as a number of degrees.",
+    "ui.cam_op_axis_upright": "At these angles the tool points straight down, the same as the setup's orientation.",
     "ui.cam_op_axis_x_pick": "Click a straight edge",
     "ui.cam_op_by_size": "By size",
     "ui.cam_op_comp_why_3d": "Computer only: these passes touch the part at different places on the tool, so the control can't shift them sideways by one number. On upright walls that need Wear or Control, 2D Contour does it.",
@@ -21,7 +22,7 @@
     "ui.cam_op_tip_fixture_floor": "How far the tool stays over the top of the vise, jaws, parallels and clamps.",
     "ui.cam_op_tip_fixture_wall": "How far the tool and its holder stay off the sides of the vise, jaws and clamps.",
     "ui.cam_op_tip_fixture_wall_floor": "How far the tool and its holder stay off the vise, jaws, parallels and clamps: beside them and over them. They come from the setup until you type here.",
-    "ui.cam_op_tip_ramp_walls": "Goes down the walls in a steady ramp, one stepdown per lap, instead of stepping down level by level. A wall that doesn't close is ramped along its length."
+    "ui.cam_op_tip_ramp_walls": "Goes down along the wall in one long pass instead of a step at each depth. The first and last passes are flat. Walls that don't close ramp too; very short ones are cut flat."
   },
   "ar": {
     "ui.cam_op_axis_angles": "الزوايا",
@@ -30,6 +31,7 @@
     "ui.cam_op_axis_pick": "انقر وجهًا مستويًا",
     "ui.cam_op_axis_setup": "الاتجاه",
     "ui.cam_op_axis_unread": "لا يمكن قراءة هذه الزاوية كعدد من الدرجات.",
+    "ui.cam_op_axis_upright": "عند هذه الزوايا تشير الأداة إلى الأسفل مباشرة، تمامًا كاتجاه الإعداد.",
     "ui.cam_op_axis_x_pick": "انقر حافة مستقيمة",
     "ui.cam_op_by_size": "حسب المقاس",
     "ui.cam_op_comp_why_3d": "الحاسوب فقط: تلامس هذه التمريرات القطعة في مواضع مختلفة من الأداة، فلا يستطيع المتحكم إزاحتها جانبًا بعدد واحد. للجدران القائمة التي تحتاج التآكل أو المتحكم استخدم المحيط ثنائي الأبعاد.",
@@ -45,7 +47,7 @@
     "ui.cam_op_tip_fixture_floor": "المسافة التي تبقاها الأداة فوق أعلى الملزمة والفكوك والمتوازيات والمشابك.",
     "ui.cam_op_tip_fixture_wall": "المسافة التي تبتعدها الأداة وحاملها عن جوانب الملزمة والفكوك والمشابك.",
     "ui.cam_op_tip_fixture_wall_floor": "المسافة التي تبتعدها الأداة وحاملها عن الملزمة والفكوك والمتوازيات والمشابك: بجانبها وفوقها. تأتي من الإعداد حتى تكتب هنا.",
-    "ui.cam_op_tip_ramp_walls": "ينزل على الجدران بانحدار ثابت، خطوة عمق واحدة لكل دورة، بدل النزول مستوى بعد مستوى. الجدار غير المغلق يُنحدر على طوله."
+    "ui.cam_op_tip_ramp_walls": "ينزل على طول الجدار في تمريرة طويلة واحدة بدل خطوة عند كل عمق. التمريرتان الأولى والأخيرة مستويتان. الجدران غير المغلقة تُقطع بنزول مائل أيضًا؛ والقصيرة جدًا تُقطع مستوية."
   },
   "de": {
     "ui.cam_op_axis_angles": "Winkel",
@@ -54,6 +56,7 @@
     "ui.cam_op_axis_pick": "Ebene Fläche anklicken",
     "ui.cam_op_axis_setup": "Ausrichtung",
     "ui.cam_op_axis_unread": "Dieser Winkel ist keine lesbare Gradzahl.",
+    "ui.cam_op_axis_upright": "Bei diesen Winkeln zeigt das Werkzeug senkrecht nach unten, genau wie in der Ausrichtung der Aufspannung.",
     "ui.cam_op_axis_x_pick": "Gerade Kante anklicken",
     "ui.cam_op_by_size": "Nach Größe",
     "ui.cam_op_comp_why_3d": "Nur Computer: Diese Bahnen berühren das Teil an verschiedenen Stellen des Werkzeugs, die Steuerung kann sie nicht mit einer Zahl seitlich versetzen. Für senkrechte Wände mit Verschleiß oder Steuerung ist die 2D-Kontur da.",
@@ -69,7 +72,7 @@
     "ui.cam_op_tip_fixture_floor": "Wie weit das Werkzeug über der Oberkante von Schraubstock, Backen, Parallelen und Spannern bleibt.",
     "ui.cam_op_tip_fixture_wall": "Wie weit Werkzeug und Halter seitlich von Schraubstock, Backen und Spannern wegbleiben.",
     "ui.cam_op_tip_fixture_wall_floor": "Wie weit Werkzeug und Halter von Schraubstock, Backen, Parallelen und Spannern wegbleiben: seitlich und darüber. Die Werte kommen aus der Aufspannung, bis hier etwas eingegeben wird.",
-    "ui.cam_op_tip_ramp_walls": "Fährt in einer gleichmäßigen Rampe an den Wänden hinab, eine Zustellung je Umlauf, statt Ebene für Ebene zuzustellen. Eine offene Wand wird über ihre Länge gerampt."
+    "ui.cam_op_tip_ramp_walls": "Geht an der Wand entlang in einem langen Durchgang nach unten, statt auf jeder Tiefe einen Schritt zu machen. Der erste und der letzte Durchgang sind eben. Auch nicht geschlossene Wände werden schräg gefräst; sehr kurze werden eben gefräst."
   },
   "he": {
     "ui.cam_op_axis_angles": "זוויות",
@@ -78,6 +81,7 @@
     "ui.cam_op_axis_pick": "לחצו על פאה שטוחה",
     "ui.cam_op_axis_setup": "כיוון",
     "ui.cam_op_axis_unread": "לא ניתן לקרוא את הזווית הזו כמספר מעלות.",
+    "ui.cam_op_axis_upright": "בזוויות האלה הכלי פונה ישר למטה, כמו בכיוון של ההגדרה.",
     "ui.cam_op_axis_x_pick": "לחצו על קצה ישר",
     "ui.cam_op_by_size": "לפי מידה",
     "ui.cam_op_comp_why_3d": "מחשב בלבד: המעברים האלה נוגעים בחלק במקומות שונים על הכלי, ולכן הבקר לא יכול להסיט אותם הצידה במספר אחד. לקירות ניצבים שצריכים בלאי או בקר יש קונטור דו-ממדי.",
@@ -93,7 +97,7 @@
     "ui.cam_op_tip_fixture_floor": "המרחק שהכלי שומר מעל חלקם העליון של המלחציים, הלסתות, המקבילים והמהדקים.",
     "ui.cam_op_tip_fixture_wall": "המרחק שהכלי והמחזיק שומרים מצדי המלחציים, הלסתות והמהדקים.",
     "ui.cam_op_tip_fixture_wall_floor": "המרחק שהכלי והמחזיק שומרים מהמלחציים, הלסתות, המקבילים והמהדקים: לצידם ומעליהם. הערכים מגיעים מההצמדה עד שמקלידים כאן.",
-    "ui.cam_op_tip_ramp_walls": "יורד לאורך הקירות בשיפוע קבוע, עומק חיתוך אחד לכל הקפה, במקום לרדת מפלס אחר מפלס. קיר שאינו סגור נחתך בשיפוע לאורכו."
+    "ui.cam_op_tip_ramp_walls": "יורד לאורך הקיר במעבר ארוך אחד במקום מדרגה בכל עומק. המעבר הראשון והאחרון שטוחים. גם קירות שאינם נסגרים נחתכים בירידה; קצרים מאוד נחתכים שטוח."
   },
   "ja": {
     "ui.cam_op_axis_angles": "角度",
@@ -102,6 +106,7 @@
     "ui.cam_op_axis_pick": "平らな面をクリック",
     "ui.cam_op_axis_setup": "姿勢",
     "ui.cam_op_axis_unread": "この角度は度の数値として読み取れません。",
+    "ui.cam_op_axis_upright": "この角度では工具は真下を向き、セットアップの向きと同じです。",
     "ui.cam_op_axis_x_pick": "直線エッジをクリック",
     "ui.cam_op_by_size": "サイズで選択",
     "ui.cam_op_comp_why_3d": "コンピュータのみ:これらのパスは工具のいろいろな位置で部品に触れるため、制御装置が1つの数値で横にずらせません。摩耗や制御が必要な垂直壁には2D輪郭を使います。",
@@ -117,7 +122,7 @@
     "ui.cam_op_tip_fixture_floor": "工具をバイス、口金、パラレル、クランプの上面からどれだけ上に保つか。",
     "ui.cam_op_tip_fixture_wall": "工具とホルダーをバイス、口金、クランプの側面から離す距離。",
     "ui.cam_op_tip_fixture_wall_floor": "工具とホルダーをバイス、口金、パラレル、クランプから離す距離:横と上。ここに入力するまでセットアップの値を使います。",
-    "ui.cam_op_tip_ramp_walls": "段ごとに下げる代わりに、1周で1切込み分ずつ一定の傾斜で壁を下ります。閉じていない壁は長さに沿って傾斜します。"
+    "ui.cam_op_tip_ramp_walls": "各深さで段を付けずに、壁に沿って一続きの長いパスで下ります。最初と最後のパスは水平です。閉じていない壁も下りながら加工し、とても短い壁は水平に加工します。"
   },
   "ko": {
     "ui.cam_op_axis_angles": "각도",
@@ -126,6 +131,7 @@
     "ui.cam_op_axis_pick": "평평한 면 클릭",
     "ui.cam_op_axis_setup": "방향",
     "ui.cam_op_axis_unread": "이 각도는 도 단위 숫자로 읽을 수 없습니다.",
+    "ui.cam_op_axis_upright": "이 각도에서는 공구가 똑바로 아래를 향해 셋업의 방향과 같습니다.",
     "ui.cam_op_axis_x_pick": "직선 모서리 클릭",
     "ui.cam_op_by_size": "크기별",
     "ui.cam_op_comp_why_3d": "컴퓨터만: 이 패스는 공구의 여러 위치에서 부품에 닿으므로 컨트롤이 숫자 하나로 옆으로 옮길 수 없습니다. 마모나 컨트롤 보정이 필요한 수직 벽은 2D 윤곽을 쓰세요.",
@@ -141,7 +147,7 @@
     "ui.cam_op_tip_fixture_floor": "공구가 바이스, 조, 평행대, 클램프의 윗면 위로 떨어지는 거리입니다.",
     "ui.cam_op_tip_fixture_wall": "공구와 홀더가 바이스, 조, 클램프의 옆면에서 떨어지는 거리입니다.",
     "ui.cam_op_tip_fixture_wall_floor": "공구와 홀더가 바이스, 조, 평행대, 클램프에서 떨어지는 거리: 옆과 위. 여기에 입력할 때까지 셋업 값을 씁니다.",
-    "ui.cam_op_tip_ramp_walls": "단계별로 내려가는 대신 한 바퀴에 한 절입 깊이씩 일정한 경사로 벽을 따라 내려갑니다. 닫히지 않은 벽은 길이를 따라 경사집니다."
+    "ui.cam_op_tip_ramp_walls": "깊이마다 단을 두지 않고 벽을 따라 하나의 긴 패스로 내려갑니다. 첫 패스와 마지막 패스는 평평합니다. 닫히지 않은 벽도 내려가며 가공하고, 아주 짧은 벽은 평평하게 가공합니다."
   },
   "vi": {
     "ui.cam_op_axis_angles": "Góc",
@@ -150,6 +156,7 @@
     "ui.cam_op_axis_pick": "Nhấp một mặt phẳng",
     "ui.cam_op_axis_setup": "Hướng gá",
     "ui.cam_op_axis_unread": "Không đọc được góc này thành số độ.",
+    "ui.cam_op_axis_upright": "Với các góc này, dao chỉ thẳng xuống, giống hướng của thiết lập.",
     "ui.cam_op_axis_x_pick": "Nhấp một cạnh thẳng",
     "ui.cam_op_by_size": "Theo kích thước",
     "ui.cam_op_comp_why_3d": "Chỉ máy tính: các đường này chạm chi tiết ở nhiều chỗ khác nhau trên dao, nên bộ điều khiển không thể dời ngang bằng một số. Với thành đứng cần bù mòn hoặc bù ở bộ điều khiển, hãy dùng Biên dạng 2D.",
@@ -165,7 +172,7 @@
     "ui.cam_op_tip_fixture_floor": "Dao ở phía trên mặt trên của ê tô, má kẹp, căn song song và vấu kẹp bao xa.",
     "ui.cam_op_tip_fixture_wall": "Dao và bầu kẹp cách mặt bên của ê tô, má kẹp và vấu kẹp bao xa.",
     "ui.cam_op_tip_fixture_wall_floor": "Dao và bầu kẹp cách ê tô, má kẹp, căn song song và vấu kẹp bao xa: ở bên cạnh và phía trên. Lấy theo lần gá cho đến khi bạn nhập ở đây.",
-    "ui.cam_op_tip_ramp_walls": "Đi xuống theo thành bằng một đường dốc đều, mỗi vòng một bước xuống, thay vì xuống từng mức. Thành không khép kín được đi dốc theo chiều dài."
+    "ui.cam_op_tip_ramp_walls": "Đi xuống dọc theo vách trong một lượt dài thay vì một bậc ở mỗi độ sâu. Lượt đầu và lượt cuối phẳng. Vách không khép kín cũng được cắt dốc xuống; vách rất ngắn được cắt phẳng."
   },
   "zh": {
     "ui.cam_op_axis_angles": "角度",
@@ -174,6 +181,7 @@
     "ui.cam_op_axis_pick": "点击一个平面",
     "ui.cam_op_axis_setup": "方向",
     "ui.cam_op_axis_unread": "无法将该角度读取为度数。",
+    "ui.cam_op_axis_upright": "在这些角度下，刀具垂直向下，与装夹的方向相同。",
     "ui.cam_op_axis_x_pick": "点击一条直边",
     "ui.cam_op_by_size": "按尺寸",
     "ui.cam_op_comp_why_3d": "仅计算机:这些刀路在刀具的不同位置接触零件,控制器无法用一个数值横向偏移。需要磨损或控制器补偿的直壁请用 2D 轮廓。",
@@ -189,6 +197,6 @@
     "ui.cam_op_tip_fixture_floor": "刀具在虎钳、钳口、垫铁和压板顶面上方保持的距离。",
     "ui.cam_op_tip_fixture_wall": "刀具和刀柄与虎钳、钳口和压板侧面保持的距离。",
     "ui.cam_op_tip_fixture_wall_floor": "刀具和刀柄与虎钳、钳口、垫铁和压板保持的距离:侧面和上方。在此输入之前使用装夹设置中的值。",
-    "ui.cam_op_tip_ramp_walls": "沿侧壁以稳定的斜坡下行,每圈一个下切步距,而不是逐层下切。不闭合的侧壁沿其长度斜向下切。"
+    "ui.cam_op_tip_ramp_walls": "沿壁以一条连续的长走刀下降，而不是在每个深度下一级台阶。第一刀和最后一刀是平的。不闭合的壁也斜向下切；很短的壁平切。"
   }
 }
