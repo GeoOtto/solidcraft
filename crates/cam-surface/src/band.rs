@@ -37,7 +37,8 @@ use crate::{Stop, SurfaceError};
 /// times the tool's diameter), finished before the parallel passes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeBand {
-    /// The band's width, mm (flat, from the edge of the steep part).
+    /// The band's width, mm (flat, from the edge of the steep part); infinite, the passes follow the
+    /// edge all the way in, and parallel ones only fill what those leave.
     pub width: f64,
     /// The tool's diameter, mm: parallel pieces shorter than `max(D/2, 2w)` are left out where
     /// other passes cover their ground (George: no micro moves).
@@ -269,7 +270,7 @@ pub(crate) fn plan(
     stop: Stop,
 ) -> Result<Planned, SurfaceError> {
     for (name, v) in [("edge band width", band.width), ("tool diameter", band.tool_diameter)] {
-        if !(v.is_finite() && v >= 0.0) {
+        if !(v >= 0.0) || v.is_infinite() && name != "edge band width" {
             return Err(SurfaceError::Parameter { name, value: v });
         }
     }
@@ -283,7 +284,9 @@ pub(crate) fn plan(
         cb *= 1.25;
     }
     let delta = 0.5 * cb * (1.0 + std::f64::consts::SQRT_2) + 0.5 * tol;
-    let step = w - 2.0 * delta;
+    // All the way in, the passes are as many as straight rows would be: what a loop strays from its
+    // level is far under that bound but where two sides meet, and the parallel passes see to that.
+    let step = if band.width.is_finite() { w - 2.0 * delta } else { w - 0.2 * cb - tol };
     if !(step >= 0.25 * w) {
         return Ok(Planned::TooCoarse);
     }
