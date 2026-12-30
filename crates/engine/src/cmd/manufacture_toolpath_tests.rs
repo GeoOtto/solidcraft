@@ -4760,6 +4760,30 @@ fn through_step(b: &solidcraft_kernel::Body, uncertainty: f64) -> solidcraft_doc
     solidcraft_doc::ModelBody::new("Part".into(), read.bodies[0].body.clone(), 0)
 }
 
+/// Which way is out of the metal, asked of one face alone, is what the whole body answers: a hole's
+/// wall, an outside corner's round, a countersink, a boss and the flats, made here or read from a
+/// STEP with a loose tolerance.
+#[test]
+fn a_faces_own_way_out_of_the_metal_is_the_bodys() {
+    let part = |s: &Session| s.world_state().unwrap().body("Part").unwrap().clone();
+    let (sunk, _) = holed_plate(&[("solid.cone", json!({"radius": 10, "top_radius": 13, "height": 3, "base": [30, 30, 17], "axis": [0, 0, 1]}))]);
+    let (mut bossed, _) = holed_plate(&[]);
+    run(&mut bossed, "solid.cylinder", json!({"radius": 4, "height": 6, "base": [10, 10, 20], "axis": [0, 0, 1], "operation": "join", "targets": ["Part"]}));
+    for b in [plate_from_step(1e-6), plate_from_step(0.01), part(&sunk), part(&bossed)] {
+        let (mut asked, q) = (0, solidcraft_kernel::query::Query::of(&b.body));
+        for (faces, points) in b.edge_points().iter() {
+            let p = points[points.len() / 2];
+            for face in faces.iter().map(|f| *f as usize) {
+                let Ok(Some(whole)) = b.body.face_normal_at(face, p) else { continue };
+                let own = out_of_metal(&b, &q, face, p).unwrap();
+                assert!(dot(arr(own), arr(whole)) > 1.0 - 1e-6, "face {face}: {own:?}, not {whole:?}");
+                asked += 1;
+            }
+        }
+        assert!(asked >= 2 * b.body.face_count(), "{asked}");
+    }
+}
+
 #[test]
 fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     use solidcraft_cam_toolpath::probe::ObstacleKind;

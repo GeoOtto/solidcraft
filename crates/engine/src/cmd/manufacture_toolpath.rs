@@ -52,6 +52,7 @@ use solidcraft_doc::manufacture::model::{
     Wcs,
 };
 use solidcraft_doc::{ModelBody, ModelState};
+use solidcraft_kernel::query::Query as BodyQuery;
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -4925,7 +4926,7 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
             (h, diameter, None)
         }
     };
-    let (is_hole, full) = round_wall(frame, b, face, reference, h.at)?;
+    let (is_hole, full) = round_wall(frame, b, &BodyQuery::of(&b.body), face, reference, h.at)?;
     if is_hole != internal {
         return Err(if is_hole { format!("`{reference}` is a hole: bore it inside") } else { format!("`{reference}` is a boss: bore it outside") });
     }
@@ -5312,12 +5313,11 @@ fn seen_in_metal(b: &ModelBody, frame: &Frame, points: &[Vec3]) -> Vec<Option<bo
 
 /// Whether the round wall `face` about `at` is a hole's (its metal outside it), and whether it
 /// goes all the way round.
-fn round_wall(frame: &Frame, b: &ModelBody, face: usize, reference: &str, at: Vec2) -> std::result::Result<(bool, bool), String> {
+fn round_wall(frame: &Frame, b: &ModelBody, q: &BodyQuery<'_>, face: usize, reference: &str, at: Vec2) -> std::result::Result<(bool, bool), String> {
     // The wall's edges, each read off its own exact curve (never points sampled along it).
     let edges: Vec<Vec<[f64; 3]>> = b
-        .body
-        .edge_faces_and_points()
-        .into_iter()
+        .edge_points()
+        .iter()
         .enumerate()
         .filter(|(_, (fs, _))| fs.iter().any(|f| *f as usize == face))
         .map(|(i, _)| exact_points(b, i, 4).ok_or_else(|| format!("`{reference}`: the wall's edges could not be read")))
@@ -5326,11 +5326,7 @@ fn round_wall(frame: &Frame, b: &ModelBody, face: usize, reference: &str, at: Ve
     // a boss, towards it in a hole.
     let on =
         edges.first().and_then(|pts| pts.get(pts.len() / 2)).copied().ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
-    let normal = b
-        .body
-        .face_normal_at(face, Vec3 { x: on[0], y: on[1], z: on[2] })
-        .ok()
-        .flatten()
+    let normal = out_of_metal(b, q, face, Vec3::from(on))
         .ok_or_else(|| format!("`{reference}`: which side of the wall is metal could not be read"))?;
     let p = frame.point_in(on);
     let out = [p[0] - at.x, p[1] - at.y];
@@ -5358,36 +5354,52 @@ pub enum WallSide {
 #[must_use]
 pub fn round_inside(b: &ModelBody, face: usize) -> Option<bool> {
     let edges = b.edge_points();
-    looks_in(b, face, *edges.iter().find(|(fs, pts)| fs.contains(&(face as u32)) && !pts.is_empty())?.1.first()?)
+    looks_in(b, &BodyQuery::of(&b.body), face, *edges.iter().find(|(fs, pts)| fs.contains(&(face as u32)) && !pts.is_empty())?.1.first()?)
+}
+
+/// The way out of the metal at `on`, a point of `b`'s face `face`, read off that face alone. `q` is
+/// `b`'s own, made once for all of its faces: making it goes over the whole body, as
+/// [`solidcraft_kernel::Body::face_normal_at`] does each time it is asked. That still answers where the
+/// face alone doesn't.
+fn out_of_metal(b: &ModelBody, q: &BodyQuery<'_>, face: usize, on: Vec3) -> Option<Vec3> {
+    let own = q.face_uv(face, on, 1e-3).and_then(|uv| q.face_normal(face, uv));
+    own.or_else(|| b.body.face_normal_at(face, on).ok().flatten())
 }
 
 /// [`round_inside`] at `on`, a point of the face: the way out of the metal there against the way out
 /// from the axis.
-fn looks_in(b: &ModelBody, face: usize, on: Vec3) -> Option<bool> {
+fn looks_in(b: &ModelBody, q: &BodyQuery<'_>, face: usize, on: Vec3) -> Option<bool> {
     let (origin, axis) = match true_shape::face_surface(&b.body, face)? {
         FaceSurface::Cylinder { origin, axis, .. } => (origin, axis),
         FaceSurface::Cone { apex, axis, .. } => (apex, axis),
         _ => return None,
     };
-    let normal = arr(b.body.face_normal_at(face, on).ok().flatten()?);
+    let normal = arr(out_of_metal(b, q, face, on)?);
     let (axis, from) = (arr(axis.vec()), sub(arr(on), arr(origin)));
     let along = dot(from, axis);
     Some(dot(normal, sub(from, scale(axis, along))) < 0.0)
 }
 
-/// Whether the round wall `reference`, along `plane`'s tool axis in `setup` (`None` = its WCS), goes
-/// all the way round: a hole's or a boss's, not a pocket's corner or a slot's end.
+/// Whether each of the round walls `refs`, along `plane`'s tool axis in `setup` (`None` = its WCS),
+/// goes all the way round: a hole's or a boss's, not a pocket's corner or a slot's end.
 #[must_use]
-pub fn goes_round(st: &ModelState, s: &Session, setup: &str, plane: Option<&super::manufacture_plane::Plane>, reference: &str) -> bool {
-    let whole = || {
-        let su = s.doc.manufacture.setup(setup)?;
-        let frame = super::manufacture_plane::frame_of(su, plane)?;
-        let (b, face) = locate(st, &su.part_bodies, reference, RefKind::Face).ok()?;
-        let Some(FaceSurface::Cylinder { origin, .. }) = true_shape::face_surface(&b.body, face) else { return None };
-        let at = frame.point_in(arr(origin));
-        Some(round_wall(&frame, b, face, reference, Vec2::new(at[0], at[1])).ok()?.1)
-    };
-    whole() == Some(true)
+pub fn go_round(st: &ModelState, s: &Session, setup: &str, plane: Option<&super::manufacture_plane::Plane>, refs: &[&str]) -> Vec<bool> {
+    let Some(su) = s.doc.manufacture.setup(setup) else { return vec![false; refs.len()] };
+    let Some(frame) = super::manufacture_plane::frame_of(su, plane) else { return vec![false; refs.len()] };
+    let mut queries: Vec<(&ModelBody, BodyQuery<'_>)> = Vec::new();
+    refs.iter()
+        .map(|reference| {
+            let (b, face) = locate(st, &su.part_bodies, reference, RefKind::Face).ok()?;
+            let Some(FaceSurface::Cylinder { origin, .. }) = true_shape::face_surface(&b.body, face) else { return None };
+            let at = frame.point_in(arr(origin));
+            let known = queries.iter().position(|(o, _)| std::ptr::eq(*o, b)).unwrap_or_else(|| {
+                queries.push((b, BodyQuery::of(&b.body)));
+                queries.len() - 1
+            });
+            Some(round_wall(&frame, b, &queries.get(known)?.1, face, reference, Vec2::new(at[0], at[1])).ok()?.1)
+        })
+        .map(|whole| whole == Some(true))
+        .collect()
 }
 
 /// What each of `refs`, walls along `plane`'s tool axis in `setup` (`None` = its WCS), is to a Bore or
@@ -5399,14 +5411,14 @@ pub fn wall_sides(st: &ModelState, s: &Session, setup: &str, plane: Option<&supe
     let Some(su) = s.doc.manufacture.setup(setup) else { return vec![None; refs.len()] };
     let Some(frame) = super::manufacture_plane::frame_of(su, plane) else { return vec![None; refs.len()] };
     // A point on each face of each body asked about.
-    let mut bodies: Vec<(&ModelBody, HashMap<u32, Vec3>)> = Vec::new();
+    let mut bodies: Vec<(&ModelBody, HashMap<u32, Vec3>, BodyQuery<'_>)> = Vec::new();
     refs.iter()
         .map(|reference| {
             let (b, face) = locate(st, &su.part_bodies, reference, RefKind::Face).ok()?;
             if super::manufacture_plane::flat_wall(&b.body, face, frame.z) {
                 return Some(WallSide::Hole);
             }
-            let known = bodies.iter().position(|(o, _)| std::ptr::eq(*o, b)).unwrap_or_else(|| {
+            let known = bodies.iter().position(|(o, ..)| std::ptr::eq(*o, b)).unwrap_or_else(|| {
                 let mut on = HashMap::new();
                 for (faces, points) in b.edge_points().iter() {
                     let Some(p) = points.get(points.len() / 2) else { continue };
@@ -5414,11 +5426,11 @@ pub fn wall_sides(st: &ModelState, s: &Session, setup: &str, plane: Option<&supe
                         on.entry(*f).or_insert(*p);
                     }
                 }
-                bodies.push((b, on));
+                bodies.push((b, on, BodyQuery::of(&b.body)));
                 bodies.len() - 1
             });
-            let on = *bodies.get(known)?.1.get(&(face as u32))?;
-            if looks_in(b, face, on)? {
+            let (_, on, q) = bodies.get(known)?;
+            if looks_in(b, q, face, *on.get(&(face as u32))?)? {
                 return Some(WallSide::Hole);
             }
             let origin = match true_shape::face_surface(&b.body, face)? {
@@ -5427,7 +5439,7 @@ pub fn wall_sides(st: &ModelState, s: &Session, setup: &str, plane: Option<&supe
                 _ => return None,
             };
             let at = frame.point_in(arr(origin));
-            let (_, whole) = round_wall(&frame, b, face, reference, Vec2::new(at[0], at[1])).ok()?;
+            let (_, whole) = round_wall(&frame, b, q, face, reference, Vec2::new(at[0], at[1])).ok()?;
             whole.then_some(WallSide::Boss)
         })
         .collect()

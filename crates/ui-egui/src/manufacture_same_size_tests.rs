@@ -127,3 +127,78 @@ fn a_chamfer_takes_the_top_edge_of_every_hole_of_the_size() {
     act(&mut app, &mut form, Asked::Turn(true));
     assert_eq!(form.geometry.len(), 3, "{:?}", form.geometry);
 }
+
+/// A new toolpath starts with the switch as it was last set. A drill's own pick by its tool is left
+/// as it is, and what it left of that size shows as left out and can be taken back.
+#[test]
+fn a_new_toolpath_starts_with_the_switch_as_it_was_last_set() {
+    let (mut app, _) = part(&[[10.0, 10.0], [30.0, 10.0], [10.0, 30.0]]);
+    let p = program(&mut app);
+    let start = |app: &mut SolveApp| crate::manufacture_window::new_operation_form(app, &p, Some(StrategyChoice::Drill)).unwrap();
+    let mut form = start(&mut app);
+    assert!(!form.all_of_size.on, "off till it is turned on once");
+    act(&mut app, &mut form, Asked::Turn(true));
+
+    let mut form = start(&mut app);
+    assert!(form.all_of_size.on);
+    form.tool = "drill8".into();
+    crate::manufacture_operation_form::holes_for_tool(&mut app, &mut form);
+    assert!(form.auto_holes && form.geometry.len() == 3, "{:?}", form.geometry);
+    // One it can't reach, as `drop_covered` takes it out.
+    let covered = form.geometry.remove(1);
+    let own = form.geometry.clone();
+    follow(&mut app, &mut form);
+    assert_eq!((form.geometry.clone(), form.all_of_size.kept.left_out.clone()), (own.clone(), vec![covered.clone()]));
+    assert_eq!(form.all_of_size.to_save(&form).sizes.len(), 1, "saved untouched, it is still on");
+    // The first change by hand takes nothing else in or out.
+    form.auto_holes = false;
+    let out = form.geometry.remove(0);
+    follow(&mut app, &mut form);
+    assert_eq!((form.geometry.clone(), form.all_of_size.kept.left_out.clone()), (own[1..].to_vec(), vec![covered, out]));
+    act(&mut app, &mut form, Asked::TakeBack);
+    assert_eq!(form.geometry.len(), 3);
+
+    act(&mut app, &mut form, Asked::Turn(false));
+    assert!(!start(&mut app).all_of_size.on);
+}
+
+/// Opening a saved toolpath whose part hasn't changed changes nothing: the picks, their order, and
+/// whether its toolpath is up to date, saved again or not.
+#[test]
+fn opening_a_saved_toolpath_with_nothing_new_on_the_part_changes_nothing() {
+    use solidcraft_engine::cmd::manufacture_toolpath::{out_of_date_toolpaths, shown_toolpaths};
+    let (mut app, setup) = part(&[[10.0, 10.0], [30.0, 10.0], [10.0, 30.0]]);
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.tool = "drill8".into();
+    form.geometry = all_holes(&mut app, &form).into_iter().map(|(r, _)| r).rev().collect();
+    measure(&mut app, &mut form);
+    let (command, params) = form.command(&app.session.doc).unwrap();
+    app.run(command, params).unwrap();
+    let plain = app.session.doc.manufacture.setups[0].operations[0].clone();
+    app.run("cam.operation.generate", json!({"operation": plain.id})).unwrap();
+    let current = |app: &SolveApp| (shown_toolpaths(&app.session).len(), out_of_date_toolpaths(&app.session).len());
+    assert_eq!(current(&app), (1, 0));
+
+    // Turned on where every hole is in already, it cuts the same: the toolpath stands.
+    for turn in [true, false] {
+        let p = program(&mut app);
+        let mut form = OperationForm::edit(&app.session.doc, &p, &plain.id).unwrap();
+        measure(&mut app, &mut form);
+        let picks = form.geometry.clone();
+        if turn {
+            act(&mut app, &mut form, Asked::Turn(true));
+        }
+        follow(&mut app, &mut form);
+        assert_eq!(form.geometry, picks);
+        assert!(form.all_of_size.on && form.all_of_size.kept.left_out.is_empty());
+        let before = app.session.doc.manufacture.setups[0].operations[0].clone();
+        let (command, params) = form.command(&app.session.doc).unwrap();
+        // The second time there is nothing to save.
+        assert_eq!(app.run(command, params).is_ok(), turn);
+        let after = app.session.doc.manufacture.setups[0].operations[0].clone();
+        assert_eq!((&after.kind, current(&app)), (&plain.kind, (1, 0)));
+        assert!(after.same_size.is_some());
+        assert_eq!(after == before, !turn);
+    }
+}

@@ -85,9 +85,21 @@ fn fill_up(kept: &mut SameSize, before: &[String], picks: &mut Vec<String>, hole
     count
 }
 
+/// The sizes of `picks`, with every other hole of those sizes left out.
+fn left_by_form(picks: &[String], holes: &[(String, f64)]) -> SameSize {
+    let sizes = holes.iter().filter(|(r, _)| picks.contains(r)).map(|(_, d)| *d).collect();
+    let mut kept = SameSize { sizes, left_out: Vec::new() }.usable().unwrap_or_default();
+    kept.left_out = holes.iter().filter(|(r, d)| kept.has(*d) && !picks.contains(r)).map(|(r, _)| r.clone()).collect();
+    kept
+}
+
 /// Fills the picks up when they, the tool's direction or the design changed since the last time.
 pub(crate) fn follow(app: &mut SolveApp, form: &mut OperationForm) {
     if !form.all_of_size.on || !offered(form) {
+        return;
+    }
+    // Nothing picked, nothing to follow: the design isn't read for it.
+    if form.geometry.is_empty() && form.all_of_size.picks.is_empty() && form.all_of_size.kept.sizes.is_empty() {
         return;
     }
     let from = ReadFrom { revision: app.session.revision, plane: form.plane().copied(), strategy: form.strategy, internal: form.internal };
@@ -101,6 +113,15 @@ pub(crate) fn follow(app: &mut SolveApp, form: &mut OperationForm) {
     let holes = if form.strategy == StrategyChoice::Chamfer { chamfer_holes::edges_by_size(app, form, &picks) } else { all_holes(app, form) };
     form.geometry = picks;
     let mut state = std::mem::take(&mut form.all_of_size);
+    if form.auto_holes {
+        // The form's own pick for the tool: what it left of that size, as holes the tool can't reach
+        // or of another thread, stays out till it is taken back.
+        state.kept = left_by_form(&form.geometry, &holes);
+        state.picks.clone_from(&form.geometry);
+        state.from = Some(from);
+        form.all_of_size = state;
+        return;
+    }
     let before = std::mem::take(&mut state.picks);
     let added = fill_up(&mut state.kept, &before, &mut form.geometry, &holes);
     state.picks.clone_from(&form.geometry);
@@ -152,10 +173,13 @@ pub(crate) fn act(app: &mut SolveApp, form: &mut OperationForm, asked: Asked) {
                 // Now a pick of the person's, no longer the one that goes with the tool.
                 form.auto_holes = false;
             }
+            // The next new toolpath starts the same way.
+            app.preferences.cam_same_diameter = on;
             let (sizes, picks) = (form.diameters.clone(), form.geometry.clone());
             form.all_of_size.turn(on, &sizes, &picks);
         }
         Asked::TakeBack => {
+            form.auto_holes = false;
             form.all_of_size.kept.left_out.clear();
             form.all_of_size.from = None;
         }

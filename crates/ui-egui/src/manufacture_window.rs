@@ -409,6 +409,7 @@ pub(crate) fn new_operation_form(
     let start = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
     let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, start);
     let mut form = form.seeded(&app.session.doc, program, shop);
+    form.all_of_size.on = app.preferences.cam_same_diameter;
     if strategy.is_none() {
         form.choosing = crate::manufacture_operation_layout::Choosing::First;
     }

@@ -83,6 +83,9 @@ macro_rules! unpaged_preferences {
             /// The size the print shown beside Print Callouts was dragged to (its page, points); none:
             /// never dragged.
             cam_print_window: Option<[u32; 2]> = None;
+            /// Whether a new toolpath starts with "All holes of the same diameter" on: as it was last
+            /// set in any toolpath's form.
+            cam_same_diameter: bool = false;
             /// What Manufacture calls one cut of a setup: an operation when on, else a toolpath
             /// (George, 2026-12-23: in the shop an operation is a step of the job). The words only;
             /// commands and saved files keep their names.

@@ -2,41 +2,41 @@
   "en": {
     "ui.cam_op_same_diameter_left_out": "Left out: {count}. Take back",
     "ui.cam_op_taken_out": "Taken out. Click it again to put it back.",
-    "ui.cam_op_tip_same_diameter_left_out": "Holes of this size you took out by hand. Press to take them all back."
+    "ui.cam_op_tip_same_diameter_left_out": "Holes of this size that are left out. Press to take them all back."
   },
   "ar": {
     "ui.cam_op_same_diameter_left_out": "المتروكة: {count}. إعادتها",
     "ui.cam_op_taken_out": "أُزيل. انقر عليه مجددًا لإعادته.",
-    "ui.cam_op_tip_same_diameter_left_out": "ثقوب بهذا المقاس أزلتها يدويًا. اضغط لإعادتها كلها."
+    "ui.cam_op_tip_same_diameter_left_out": "ثقوب بهذا المقاس متروكة. اضغط لإعادتها كلها."
   },
   "de": {
     "ui.cam_op_same_diameter_left_out": "Ausgelassen: {count}. Zurückholen",
     "ui.cam_op_taken_out": "Herausgenommen. Klicken Sie noch einmal darauf, um es zurückzuholen.",
-    "ui.cam_op_tip_same_diameter_left_out": "Bohrungen dieser Größe, die Sie von Hand herausgenommen haben. Drücken holt alle zurück."
+    "ui.cam_op_tip_same_diameter_left_out": "Bohrungen dieser Größe, die ausgelassen sind. Drücken holt alle zurück."
   },
   "he": {
     "ui.cam_op_same_diameter_left_out": "הושארו בחוץ: {count}. החזרה",
     "ui.cam_op_taken_out": "הוצא. לחצו עליו שוב כדי להחזיר אותו.",
-    "ui.cam_op_tip_same_diameter_left_out": "חורים בגודל הזה שהוצאתם ידנית. לחצו כדי להחזיר את כולם."
+    "ui.cam_op_tip_same_diameter_left_out": "חורים בגודל הזה שנשארו בחוץ. לחצו כדי להחזיר את כולם."
   },
   "ja": {
     "ui.cam_op_same_diameter_left_out": "除外: {count}。戻す",
     "ui.cam_op_taken_out": "外しました。もう一度クリックすると戻ります。",
-    "ui.cam_op_tip_same_diameter_left_out": "手で外したこの径の穴です。押すとすべて戻ります。"
+    "ui.cam_op_tip_same_diameter_left_out": "この径で除外されている穴です。押すとすべて戻ります。"
   },
   "ko": {
     "ui.cam_op_same_diameter_left_out": "제외됨: {count}. 되돌리기",
     "ui.cam_op_taken_out": "뺐습니다. 다시 클릭하면 되돌아옵니다.",
-    "ui.cam_op_tip_same_diameter_left_out": "직접 뺀 이 크기의 구멍입니다. 누르면 모두 되돌립니다."
+    "ui.cam_op_tip_same_diameter_left_out": "이 크기에서 빠진 구멍입니다. 누르면 모두 되돌립니다."
   },
   "vi": {
     "ui.cam_op_same_diameter_left_out": "Bỏ ra: {count}. Lấy lại",
     "ui.cam_op_taken_out": "Đã bỏ ra. Nhấp lại để đưa vào.",
-    "ui.cam_op_tip_same_diameter_left_out": "Các lỗ cỡ này bạn đã tự bỏ ra. Nhấn để lấy lại tất cả."
+    "ui.cam_op_tip_same_diameter_left_out": "Các lỗ cỡ này đang bị bỏ ra. Nhấn để lấy lại tất cả."
   },
   "zh": {
     "ui.cam_op_same_diameter_left_out": "已排除:{count}。恢复",
     "ui.cam_op_taken_out": "已移除。再次点击即可恢复。",
-    "ui.cam_op_tip_same_diameter_left_out": "您手动移除的这种尺寸的孔。按下即可全部恢复。"
+    "ui.cam_op_tip_same_diameter_left_out": "未包含的这种尺寸的孔。按下即可全部恢复。"
   }
 }

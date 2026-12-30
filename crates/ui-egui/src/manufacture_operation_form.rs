@@ -7575,7 +7575,7 @@ fn read_widest_hole(app: &mut SolveApp, form: &mut OperationForm) {
 /// The smallest (for a chamfer) and the widest of [`all_holes`] (of the bosses, where those are cut), read straight off the round walls' surfaces: this is asked as the
 /// form opens, so it neither names every wall nor measures them.
 fn widest_round(app: &SolveApp, form: &OperationForm) -> [f64; 2] {
-    use solidcraft_engine::cmd::manufacture_toolpath::{goes_round, round_inside};
+    use solidcraft_engine::cmd::manufacture_toolpath::{go_round, round_inside};
     let chamfer = form.strategy == StrategyChoice::Chamfer;
     let none = [f64::INFINITY, 0.0];
     let Ok(st) = app.session.world_state() else { return none };
@@ -7592,7 +7592,7 @@ fn widest_round(app: &SolveApp, form: &OperationForm) -> [f64; 2] {
                 && (!chamfer
                     || solidcraft_engine::doc::naming::face_names(body)
                         .get(face)
-                        .is_some_and(|n| goes_round(&st, &app.session, &form.setup, form.plane(), &format_geometry_ref(name, n))))
+                        .is_some_and(|n| go_round(&st, &app.session, &form.setup, form.plane(), &[&format_geometry_ref(name, n)]) == [true]))
             {
                 (least, widest) = (least.min(size), widest.max(size));
             }

@@ -3,7 +3,7 @@
 
 use solidcraft_engine::cmd::manufacture_plane::{HoleTop, Plane, hole_top};
 use solidcraft_engine::cmd::manufacture_tapped_holes::tapped_holes;
-use solidcraft_engine::cmd::manufacture_toolpath::{format_geometry_ref, goes_round, parse_geometry_ref, round_inside};
+use solidcraft_engine::cmd::manufacture_toolpath::{WallSide, format_geometry_ref, go_round, parse_geometry_ref, wall_sides};
 use solidcraft_engine::doc::{ModelState, naming};
 
 use crate::manufacture_operation_form::{OperationForm, StrategyChoice, all_holes, limit_text, measure, take_chamfer_size};
@@ -49,14 +49,20 @@ struct Tops {
     taken: usize,
 }
 
-fn name_edges(st: &ModelState, body: &str, edges: &[usize]) -> Vec<String> {
-    let names = st.body(body).map(naming::edge_names).unwrap_or_default();
-    edges.iter().filter_map(|e| names.get(*e)).map(|n| format_geometry_ref(body, n)).collect()
+/// The names of each body's edges, read once for all of its holes.
+#[derive(Default)]
+struct EdgeNames(std::collections::HashMap<String, Vec<String>>);
+
+impl EdgeNames {
+    fn of(&mut self, st: &ModelState, body: &str, edges: &[usize]) -> Vec<String> {
+        let names = self.0.entry(body.to_string()).or_insert_with(|| st.body(body).map(naming::edge_names).unwrap_or_default());
+        edges.iter().filter_map(|e| names.get(*e)).map(|n| format_geometry_ref(body, n)).collect()
+    }
 }
 
 /// The edges a chamfer of `holes` (their walls) goes round. `past`: the picks they join are modelled
 /// chamfers' (`Some(true)`) or sharp edges (`Some(false)`), and only their like is taken.
-fn tops(app: &SolveApp, st: &ModelState, form: &OperationForm, holes: &[String], past: Option<bool>) -> Tops {
+fn tops(app: &SolveApp, st: &ModelState, form: &OperationForm, names: &mut EdgeNames, holes: &[String], past: Option<bool>) -> Tops {
     let mut found: Vec<(String, HoleTop)> = Vec::new();
     let mut out = Tops::default();
     for hole in holes {
@@ -75,7 +81,7 @@ fn tops(app: &SolveApp, st: &ModelState, form: &OperationForm, holes: &[String],
         }
         out.taken += 1;
         out.modelled = out.modelled.or(top.modelled);
-        for edge in name_edges(st, &body, &top.edges) {
+        for edge in names.of(st, &body, &top.edges) {
             if !out.edges.contains(&edge) {
                 out.edges.push(edge);
             }
@@ -123,8 +129,10 @@ pub(crate) fn add_by_diameter(app: &mut SolveApp, form: &mut OperationForm, keep
     let holes: Vec<String> = all_holes(app, form).into_iter().filter(|(_, d)| keep(*d)).map(|(r, _)| r).collect();
     let Ok(st) = app.session.world_state() else { return };
     // A pocket's round corner is no hole.
-    let holes: Vec<String> = holes.into_iter().filter(|r| goes_round(&st, &app.session, &form.setup, form.plane(), r)).collect();
-    let new = tops(app, &st, form, &holes, picked_so_far(form));
+    let refs: Vec<&str> = holes.iter().map(String::as_str).collect();
+    let round = go_round(&st, &app.session, &form.setup, form.plane(), &refs);
+    let holes: Vec<String> = holes.into_iter().zip(round).filter(|(_, round)| *round).map(|(r, _)| r).collect();
+    let new = tops(app, &st, form, &mut EdgeNames::default(), &holes, picked_so_far(form));
     drop(st);
     take(app, form, new);
 }
@@ -135,15 +143,19 @@ pub(crate) fn edges_by_size(app: &mut SolveApp, form: &OperationForm, picks: &[S
     let holes = all_holes(app, form);
     let Ok(st) = app.session.world_state() else { return Vec::new() };
     let past = (!picks.is_empty()).then_some(form.modelled_chamfer_angle.is_some());
-    let round = holes.iter().filter(|(r, _)| goes_round(&st, &app.session, &form.setup, form.plane(), r));
-    round.flat_map(|(r, d)| tops(app, &st, form, std::slice::from_ref(r), past).edges.into_iter().map(|e| (e, *d))).collect()
+    let refs: Vec<&str> = holes.iter().map(|(r, _)| r.as_str()).collect();
+    let round = go_round(&st, &app.session, &form.setup, form.plane(), &refs);
+    let mut names = EdgeNames::default();
+    let round = holes.iter().zip(round).filter(|(_, round)| *round).map(|(hole, _)| hole);
+    round.flat_map(|(r, d)| tops(app, &st, form, &mut names, std::slice::from_ref(r), past).edges.into_iter().map(|e| (e, *d))).collect()
 }
 
 /// The diameter of the hole each picked edge goes round, by edge; none for any other edge.
 pub(crate) fn picked_diameters(app: &SolveApp, form: &OperationForm) -> Vec<(String, f64)> {
     use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, face_level};
     let Ok(st) = app.session.world_state() else { return Vec::new() };
-    let mut out = Vec::new();
+    // Each round wall along the tool beside a picked edge: the pick, the wall and its diameter.
+    let mut beside: Vec<(&String, String, f64)> = Vec::new();
     let mut names: Vec<(&str, Vec<String>)> = Vec::new();
     for pick in &form.geometry {
         let (Some(body), name) = parse_geometry_ref(pick) else { continue };
@@ -154,20 +166,26 @@ pub(crate) fn picked_diameters(app: &SolveApp, form: &OperationForm) -> Vec<(Str
         let Some(edge) = names.iter().find(|(n, _)| *n == body).and_then(|(_, all)| all.iter().position(|n| n == name)) else { continue };
         let edges = b.edge_points();
         let Some((faces, _)) = edges.get(edge) else { continue };
-        let wall = faces
-            .iter()
-            .map(|f| *f as usize)
-            .find(|f| face_level(&st, &app.session, &form.setup, form.plane(), body, *f) == FaceLevel::Along && round_inside(b, *f) == Some(true));
-        let size = wall.and_then(|f| match solidcraft_engine::cmd::manufacture_true_shape::face_surface(&b.body, f)? {
-            solidcraft_kernel::FaceSurface::Cylinder { radius, .. } => {
-                let reference = format_geometry_ref(body, naming::face_names(b).get(f)?);
-                goes_round(&st, &app.session, &form.setup, form.plane(), &reference).then_some(2.0 * radius)
+        for f in faces.iter().map(|f| *f as usize) {
+            if face_level(&st, &app.session, &form.setup, form.plane(), body, f) != FaceLevel::Along {
+                continue;
             }
-            _ => None,
-        });
-        out.extend(size.map(|d| (pick.clone(), d)));
+            let surface = solidcraft_engine::cmd::manufacture_true_shape::face_surface(&b.body, f);
+            if let (Some(solidcraft_kernel::FaceSurface::Cylinder { radius, .. }), Some(wall)) = (surface, naming::face_names(b).get(f)) {
+                beside.push((pick, format_geometry_ref(body, wall), 2.0 * radius));
+            }
+        }
     }
-    out
+    let refs: Vec<String> = beside.iter().map(|(_, wall, _)| wall.clone()).collect();
+    let sides = wall_sides(&st, &app.session, &form.setup, form.plane(), &refs);
+    beside.retain({
+        let mut sides = sides.into_iter();
+        move |_| sides.next().flatten() == Some(WallSide::Hole)
+    });
+    beside.dedup_by_key(|(pick, ..)| *pick);
+    let refs: Vec<&str> = beside.iter().map(|(_, wall, _)| wall.as_str()).collect();
+    let round = go_round(&st, &app.session, &form.setup, form.plane(), &refs);
+    beside.iter().zip(round).filter(|(_, round)| *round).map(|((pick, _, d), _)| ((*pick).clone(), *d)).collect()
 }
 
 /// Reads the part's tapped holes again when the design or the way it is looked at changed.
@@ -180,9 +198,9 @@ pub(crate) fn refresh(app: &SolveApp, form: &mut OperationForm) {
         return;
     }
     let Ok(st) = app.session.world_state() else { return };
-    let mut list = Vec::new();
+    let (mut list, mut names) = (Vec::new(), EdgeNames::default());
     for tapped in tapped_holes(&app.session, &st, &form.setup) {
-        let found = tops(app, &st, form, &tapped.holes, None);
+        let found = tops(app, &st, form, &mut names, &tapped.holes, None);
         if found.edges.is_empty() {
             continue;
         }
@@ -240,7 +258,7 @@ pub(crate) fn take_tap(app: &mut SolveApp, form: &mut OperationForm, chosen: Opt
         return;
     };
     let Ok(st) = app.session.world_state() else { return };
-    let new = tops(app, &st, form, &tap.holes, picked_so_far(form));
+    let new = tops(app, &st, form, &mut EdgeNames::default(), &tap.holes, picked_so_far(form));
     drop(st);
     let sharp = new.modelled.is_none() && new.taken > 0;
     if sharp && !tap.drawn_at_major {
