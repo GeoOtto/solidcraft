@@ -14,6 +14,7 @@
     "ui.cam.nc.post_next": "Post as {name}",
     "ui.cam.nc.replace": "Replace It",
     "ui.cam.nc.still_there": "still in the {folder} folder",
+    "ui.cam.nc.still_writing": "Still writing to the folder. It is slow to answer.",
     "ui.cam.nc.tick_folder": "Tick a folder for the program to go to.",
     "ui.cam.nc.try_again": "Try Again",
     "ui.cam.nc.use_machine": "Use the {machine}"
@@ -33,6 +34,7 @@
     "ui.cam.nc.post_next": "أخرجه باسم {name}",
     "ui.cam.nc.replace": "استبدله",
     "ui.cam.nc.still_there": "ما زال في مجلد {folder}",
+    "ui.cam.nc.still_writing": "ما زالت الكتابة إلى المجلد جارية. المجلد بطيء في الاستجابة.",
     "ui.cam.nc.tick_folder": "حدد مجلدًا يذهب إليه البرنامج.",
     "ui.cam.nc.try_again": "أعد المحاولة",
     "ui.cam.nc.use_machine": "استخدم {machine}"
@@ -52,6 +54,7 @@
     "ui.cam.nc.post_next": "Als {name} ausgeben",
     "ui.cam.nc.replace": "Ersetzen",
     "ui.cam.nc.still_there": "noch im Ordner {folder}",
+    "ui.cam.nc.still_writing": "Es wird noch in den Ordner geschrieben. Er antwortet langsam.",
     "ui.cam.nc.tick_folder": "Einen Ordner ankreuzen, in den das Programm kommt.",
     "ui.cam.nc.try_again": "Erneut versuchen",
     "ui.cam.nc.use_machine": "{machine} verwenden"
@@ -71,6 +74,7 @@
     "ui.cam.nc.post_next": "הפקה בשם {name}",
     "ui.cam.nc.replace": "להחליף",
     "ui.cam.nc.still_there": "עדיין בתיקייה {folder}",
+    "ui.cam.nc.still_writing": "עדיין כותב לתיקייה. היא מגיבה לאט.",
     "ui.cam.nc.tick_folder": "סמנו תיקייה שאליה התוכנית תישמר.",
     "ui.cam.nc.try_again": "לנסות שוב",
     "ui.cam.nc.use_machine": "להשתמש ב-{machine}"
@@ -90,6 +94,7 @@
     "ui.cam.nc.post_next": "{name} として出力",
     "ui.cam.nc.replace": "置き換える",
     "ui.cam.nc.still_there": "まだ {folder} フォルダーにあります",
+    "ui.cam.nc.still_writing": "まだフォルダーに書き込んでいます。応答が遅くなっています。",
     "ui.cam.nc.tick_folder": "プログラムの保存先フォルダーにチェックを入れてください。",
     "ui.cam.nc.try_again": "再試行",
     "ui.cam.nc.use_machine": "{machine} を使用"
@@ -109,6 +114,7 @@
     "ui.cam.nc.post_next": "{name}(으)로 출력",
     "ui.cam.nc.replace": "바꾸기",
     "ui.cam.nc.still_there": "아직 {folder} 폴더에 있음",
+    "ui.cam.nc.still_writing": "아직 폴더에 쓰는 중입니다. 폴더의 응답이 느립니다.",
     "ui.cam.nc.tick_folder": "프로그램을 저장할 폴더에 표시하세요.",
     "ui.cam.nc.try_again": "다시 시도",
     "ui.cam.nc.use_machine": "{machine} 사용"
@@ -128,6 +134,7 @@
     "ui.cam.nc.post_next": "Xuất thành {name}",
     "ui.cam.nc.replace": "Thay thế",
     "ui.cam.nc.still_there": "vẫn còn trong thư mục {folder}",
+    "ui.cam.nc.still_writing": "Vẫn đang ghi vào thư mục. Thư mục phản hồi chậm.",
     "ui.cam.nc.tick_folder": "Hãy đánh dấu thư mục để lưu chương trình.",
     "ui.cam.nc.try_again": "Thử lại",
     "ui.cam.nc.use_machine": "Dùng {machine}"
@@ -147,6 +154,7 @@
     "ui.cam.nc.post_next": "输出为 {name}",
     "ui.cam.nc.replace": "替换",
     "ui.cam.nc.still_there": "仍在 {folder} 文件夹中",
+    "ui.cam.nc.still_writing": "仍在写入文件夹。文件夹响应缓慢。",
     "ui.cam.nc.tick_folder": "请勾选程序要保存到的文件夹。",
     "ui.cam.nc.try_again": "重试",
     "ui.cam.nc.use_machine": "使用 {machine}"

@@ -23,7 +23,7 @@
 //! In the browser, or when no thread can start, the command runs at once.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_output::OutputStep;
@@ -356,11 +356,16 @@ pub(crate) struct Running {
     found: Arc<Mutex<Option<Value>>>,
     /// A post has begun writing its files ([`OutputStep::Writing`]).
     writing: Arc<AtomicBool>,
+    /// Since when.
+    writes_since: Arc<OnceLock<web_time::Instant>>,
     /// Until when it stands still, so the window has the computer.
     pub(crate) hold: Hold,
     /// The worker's work, followed to its end after the window has let it go.
     work: Arc<Work>,
 }
+
+/// Past this a folder a post writes into is slow to answer.
+const WRITES_LONG: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -380,6 +385,11 @@ impl Running {
     /// never will, as the worker says it is writing before it looks for a stop the last time.
     fn writing(&self) -> bool {
         self.writing.load(Ordering::SeqCst)
+    }
+
+    /// Whether it has been writing its files for longer than any folder in reach takes.
+    fn writes_long(&self) -> bool {
+        self.writes_since.get().is_some_and(|since| since.elapsed() > WRITES_LONG)
     }
 
     /// Whether Stop was pressed.
@@ -764,6 +774,8 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
         let worker_found = found.clone();
         let writing = Arc::new(AtomicBool::new(false));
         let worker_writing = writing.clone();
+        let writes_since = Arc::new(OnceLock::new());
+        let worker_since = writes_since.clone();
         let hold = Hold::default();
         let worker_hold = hold.clone();
         let name = if command == "cam.post" { "post program" } else { "simulate setup" };
@@ -776,6 +788,7 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
                     return;
                 }
                 if s == OutputStep::Writing {
+                    let _ = worker_since.set(web_time::Instant::now());
                     worker_writing.store(true, Ordering::SeqCst);
                 }
                 if let Ok(mut now) = worker_step.lock() {
@@ -790,7 +803,19 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
         });
         if worker.is_ok() {
             let program = program_of(app, params);
-            return Ok(Some(Running { setup: setup.into(), command: command.into(), program, stop, done: rx, step, found, writing, hold, work }));
+            return Ok(Some(Running {
+                setup: setup.into(),
+                command: command.into(),
+                program,
+                stop,
+                done: rx,
+                step,
+                found,
+                writing,
+                writes_since,
+                hold,
+                work,
+            }));
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -1528,6 +1553,10 @@ pub(crate) fn running_words(r: &Running, setup: &str) -> String {
     let step = r.step();
     if r.setup != setup {
         return tr!("manufacture.output.busy_elsewhere").to_string();
+    }
+    // A machine's folder that hangs is not heard from: said, or the post looks stuck, Stop pressed or not.
+    if r.writes_long() {
+        return tr!("ui.cam.nc.still_writing").to_string();
     }
     if r.stopping() {
         return match step {

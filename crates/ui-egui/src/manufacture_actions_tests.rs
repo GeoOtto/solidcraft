@@ -286,6 +286,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             step: Arc::default(),
             found: Arc::default(),
             writing: Arc::default(),
+            writes_since: Arc::default(),
             hold: Arc::default(),
             work: Work::new("a test's".into()),
         }
@@ -313,6 +314,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             step: Arc::default(),
             found: Arc::default(),
             writing: Arc::default(),
+            writes_since: Arc::default(),
             hold: Arc::default(),
             work: Work::new("a test's".into()),
         }),
@@ -329,8 +331,23 @@ fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, Str
     let (tx, rx) = std::sync::mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let work = Work::new("a test's".into());
-    let (step, found, writing) = (Arc::default(), Arc::default(), Arc::default());
-    (Running { setup: "s".into(), command: command.into(), program: None, stop, done: rx, step, found, writing, hold: Arc::default(), work }, tx)
+    let (step, found, writing, writes_since) = (Arc::default(), Arc::default(), Arc::default(), Arc::default());
+    (
+        Running {
+            setup: "s".into(),
+            command: command.into(),
+            program: None,
+            stop,
+            done: rx,
+            step,
+            found,
+            writing,
+            writes_since,
+            hold: Arc::default(),
+            work,
+        },
+        tx,
+    )
 }
 
 #[test]
@@ -372,6 +389,9 @@ fn a_stopped_simulation_or_post_lets_go_at_once_but_for_a_post_already_writing()
     stop_pressed(&mut state);
     let r = state.running.as_ref().unwrap();
     assert!(r.stopping() && running_words(r, "s") == tr!("manufacture.output.stopping"));
+    // A folder that hangs is said, not left as a post that never ends.
+    r.writes_since.set(web_time::Instant::now().checked_sub(WRITES_LONG * 2).unwrap()).unwrap();
+    assert_eq!(running_words(r, "s"), tr!("ui.cam.nc.still_writing"));
     tx.send(Ok(json!({"program": "/tmp/p.nc", "sheet": "/tmp/s.json"}))).unwrap();
     tick(&mut state);
     let last = state.last.unwrap();
@@ -661,7 +681,8 @@ fn what_simulate_left_unchecked_is_read_per_operation() {
     assert_eq!(left.operations.len(), 1);
     assert!(left.all.is_none());
     // Stopped, failed, or an answer that does not say: nothing is clear.
-    let stopped = left_unchecked(&Ok(json!({"unchecked": ["the part check was stopped before every toolpath was checked"], "unchecked_whole": true})));
+    let stopped =
+        left_unchecked(&Ok(json!({"unchecked": ["the part check was stopped before every toolpath was checked"], "unchecked_whole": true})));
     assert!(stopped.all.is_some_and(|w| w.contains("stopped")));
     assert!(left_unchecked(&Ok(json!({}))).all.is_some());
     assert!(left_unchecked(&Err("lost".into())).all.is_some());
@@ -725,7 +746,8 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     // An answer for a design that has since changed is let go.
     let (run, tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check = Check::default();
-    h.app.manufacture_actions.check.running = Some(Started { run, revision: (at.0, at.1.wrapping_add(1)), toolpaths: Vec::new(), every: false, beside: false });
+    h.app.manufacture_actions.check.running =
+        Some(Started { run, revision: (at.0, at.1.wrapping_add(1)), toolpaths: Vec::new(), every: false, beside: false });
     tx.send(Ok(json!({"issues": []}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert!(h.app.manufacture_actions.check.done.is_none());
