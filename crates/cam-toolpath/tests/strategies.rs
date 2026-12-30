@@ -7559,6 +7559,89 @@ fn a_contour_left_alone_goes_down_in_as_few_even_passes_as_the_flutes_reach() {
     assert_eq!((depths(&tp), notes(&tp)), (vec![-30.0], 1), "{:?}", tp.findings);
 }
 
+/// What `tp` says in red, and how many of its notes are on the flutes or the shank.
+fn on_the_flutes(tp: &Toolpath) -> (Vec<FindingKind>, usize) {
+    let red = tp.findings.iter().filter(|f| f.kind.holds_post()).map(|f| f.kind.clone()).collect();
+    let ours = |k: &FindingKind| matches!(k, FindingKind::Note { text, .. } if text.contains("flute") || text.contains("shank"));
+    (red, tp.findings.iter().filter(|f| ours(&f.kind)).count())
+}
+
+/// A bore goes a pitch down a turn, so its flutes are held against that and not the hole's depth. A shank
+/// as wide as the cutter still runs beside the wall above them.
+#[test]
+fn a_bore_says_when_a_turn_goes_past_the_flutes_or_the_shank_runs_beside_the_wall() {
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    let bored = |pitch: f64, internal: bool, shank: f64, hole: BoreHole| {
+        let s = Strategy::Bore {
+            holes: vec![],
+            internal,
+            passes: passes(0.0, -20.0, 0.0, 4.0),
+            break_through: None,
+            pitch: Some(pitch),
+            radial_passes: None,
+            finishing_passes: 1,
+            spring_pass: false,
+            direction: solidcraft_cam_model::CutDirection::Climb,
+        };
+        let t = Tool { flute_length: 6.0, shoulder_length: 6.0, shaft_diameter: shank, ..tool() };
+        on_the_flutes(&generate(&K, &setup(), &op(s), &t, &Geometry { bores: vec![hole], ..Default::default() }).unwrap())
+    };
+    let hole = BoreHole {
+        at: v(0.0, 0.0),
+        diameter: 20.0,
+        start_diameter: Some(16.0),
+        start_bottom: None,
+        start_top: None,
+        floor: false,
+        full: true,
+        cone: None,
+        bottom: None,
+        past_end: 0.0,
+    };
+    for internal in [true, false] {
+        let hole = BoreHole { start_diameter: Some(if internal { 16.0 } else { 24.0 }), ..hole };
+        assert_eq!(bored(1.0, internal, 9.0, hole), (vec![], 0), "a relieved shank, internal {internal}");
+        assert_eq!(bored(1.0, internal, 10.0, hole), (vec![], 1), "a full shank, internal {internal}");
+        assert_eq!(bored(8.0, internal, 9.0, hole), (vec![FindingKind::DeeperThanFlutes { cut: 8.0, flutes: 6.0 }], 0), "internal {internal}");
+        // The hole's own bottom, above the end of the flutes.
+        assert_eq!(bored(8.0, internal, 10.0, BoreHole { bottom: Some(-5.0), ..hole }), (vec![], 0), "internal {internal}");
+    }
+}
+
+/// A trace and a chamfer go as deep in one pass as they are asked to, the chamfer's tip being its depth.
+#[test]
+fn a_trace_and_a_chamfer_say_when_one_pass_goes_past_the_flutes() {
+    let t = Tool { flute_length: 6.0, shoulder_length: 6.0, shaft_diameter: 9.0, ..tool() };
+    let traced = |stepdown: f64, axial_offset: f64| {
+        let s = Strategy::Trace { curves: vec![], sketch_curves: vec![], passes: passes(0.0, -9.0, stepdown, 1.0), axial_offset, chamfer: None };
+        let geo = Geometry { paths: vec![vec![Seg2::Line { a: v(0.0, 0.0), b: v(50.0, 0.0) }]], ..Default::default() };
+        on_the_flutes(&generate(&K, &setup(), &op(s), &t, &geo).unwrap())
+    };
+    let past = |cut| (vec![FindingKind::DeeperThanFlutes { cut, flutes: 6.0 }], 0);
+    assert_eq!((traced(5.0, 0.0), traced(0.0, 0.0), traced(0.0, 1.0)), ((vec![], 0), past(9.0), past(10.0)));
+
+    let pointed = Tool { kind: ToolKind::ChamferMill, tip_angle: Some(PI / 2.0), flute_length: 3.0, ..tool() };
+    let broken = |width: f64, t: &Tool| {
+        let s = Strategy::Chamfer2d {
+            edges: vec![],
+            width,
+            tip_offset: 1.0,
+            leads: None,
+            profile: EdgeProfile::Chamfer,
+            cusp: 0.0254,
+            past_model: true,
+            open_chain: false,
+        };
+        let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], top: Some(0.0), ..Default::default() };
+        on_the_flutes(&generate(&K, &setup(), &op(s), t, &geo).unwrap())
+    };
+    assert_eq!(broken(1.5, &pointed), (vec![], 0));
+    let (red, notes) = broken(2.5, &pointed);
+    assert!(matches!(red[..], [FindingKind::DeeperThanFlutes { cut, flutes: 3.0 }] if (cut - 3.5).abs() < 1e-9) && notes == 0, "{red:?}");
+    // In steps each pass takes a hair.
+    assert_eq!(broken(3.5, &Tool { kind: ToolKind::BallEndMill, corner_radius: 5.0, flute_length: 3.0, ..tool() }), (vec![], 0));
+}
+
 /// The metal past the flutes can't be cut by a shank: a finish on a wall deeper than they are goes
 /// all the way down in even depths, one finishing pass after the other, on the same line at each
 /// depth, after every roughing depth (Verify Vera, 2026-12-23). A shank as wide as the cutter

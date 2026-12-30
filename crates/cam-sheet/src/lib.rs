@@ -1185,7 +1185,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::DeeperThanFlutes { cut, flutes } => (
             "deeper_than_flutes",
             format!(
-                "Deeper than the flutes: each pass is {} deep and the tool has {} of flute. Type a smaller stepdown",
+                "Deeper than the flutes: each pass is {} deep and the tool has {} of flute. Cut less deep, or use a tool with longer flutes",
                 length(*cut, units, true),
                 length(*flutes, units, true)
             ),

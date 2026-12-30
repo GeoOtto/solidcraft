@@ -1002,7 +1002,7 @@ fn finding_holds_of(
                     format!("{op}: a hole is not open, {} of material may still stand in it where the tool comes down: drill it first", length_in(*stands, units))
                 }
                 FindingKind::DeeperThanFlutes { cut, flutes } => format!(
-                    "{op}: each pass is {} deep and the tool has {} of flute: type a smaller stepdown",
+                    "{op}: each pass is {} deep and the tool has {} of flute: cut less deep, or use a tool with longer flutes",
                     length_in(*cut, units),
                     length_in(*flutes, units)
                 ),

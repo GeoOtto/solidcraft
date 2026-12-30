@@ -1054,6 +1054,8 @@ fn made<K: Regions>(
     // Whether the strategy placed cutter compensation leads for a compensation at the control;
     // elsewhere such an operation is cut as Computer and named (George's go-through rule).
     let mut comp_placed = false;
+    // How deep one pass goes and the wall it goes down beside, where the strategy lays its own passes.
+    let mut own_depth: Option<(f64, f64)> = None;
     // The setup's fixtures (cam-plan "Plan - Fixture keep-out"): unchecked ones are named on
     // every operation; area clearing keeps out of the checked ones, and every other strategy
     // names them as not checked yet, so Post holds the program.
@@ -1571,6 +1573,10 @@ fn made<K: Regions>(
             let plain = leads.filter(|_| comp.is_none()).and_then(comp::plain_leads);
             comp_placed = one_pass && (comp.is_some() || op.compensation == Compensation::Control);
             let mut moves = Vec::new();
+            // One pass goes the tip's depth down; steps take a hair at a time.
+            let widest = |l: &ChamferLevel| solidcraft_cam_model::chamfer_whole_width(*width, l.modelled, *past_model);
+            let tip = |w: f64| chamfer::tip_depth(tool, *profile, w, *tip_offset);
+            own_depth = levels.iter().map(widest).filter_map(tip).reduce(f64::max).filter(|_| one_pass).map(|deep| (deep, 0.0));
             // Highest level first, each picked loop at its own height; every level ends at
             // clearance, so the move to the next comes over everything.
             for ChamferLevel { top, modelled, regions, openings, chains } in &levels {
@@ -1966,6 +1972,13 @@ fn made<K: Regions>(
                 None => geometry.bores.clone(),
             };
             let comp = comp.as_ref().map(|comp| bore::BoreComp { comp, without: &without });
+            // A turn goes a pitch down the wall. A cone's wall opens upward, away from the shank.
+            let round = kept.iter().filter(|h| h.full && h.cone.is_none()).map(|h| h.down_to(passes));
+            let own = |i| geometry.wall_bottoms.get(i).copied().flatten();
+            let loops = (0..geometry.wall_loops.len()).map(own).chain(geometry.open_slots.iter().map(|s| s.bottom));
+            let lowest = round.chain(loops.map(|b| b.unwrap_or(passes.bottom) + passes.axial_stock_to_leave)).reduce(f64::min);
+            let turn = pitch.unwrap_or_else(|| bore::default_pitch(tool.diameter));
+            own_depth = lowest.map(|z| (passes.top - z).max(0.0)).map(|deep| (turn.min(deep), deep));
             // Every hole skipped for a fixture: the operation is still made, with no moves.
             let mut moves = if kept.is_empty() {
                 Vec::new()
@@ -2083,6 +2096,7 @@ fn made<K: Regions>(
                 }
                 None => trace::trace(&geometry.paths, &spec, passes, tool, &feeds, stop)?,
             };
+            own_depth = Some((deepest_pass(passes.top, &trace::levels(&spec, passes, tool)?.1), 0.0));
             findings = found;
             moves
         }
@@ -2158,7 +2172,7 @@ fn made<K: Regions>(
         fixture_findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
     }
     if let Some(m) = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)) {
-        fixture_findings.extend(flute_findings(strategy, tool, m.to)?);
+        fixture_findings.extend(flute_findings(strategy, own_depth, tool, m.to)?);
     }
     if let Some(fx) = fixtures {
         let at = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
@@ -3115,40 +3129,51 @@ pub(crate) fn flute_levels(passes: &Passes, flutes: Option<f64>, corner: f64) ->
     depth_levels(&Passes { stepdown: flutes.map_or(0.0, |f| one_pass(deep, f, corner) + FLUTE_SLACK), ..passes.clone() })
 }
 
+/// The deepest (mm) one of the passes at `levels`, the first from `top`.
+fn deepest_pass(top: f64, levels: &[f64]) -> f64 {
+    let above = std::iter::once(top).chain(levels.iter().copied());
+    above.zip(levels).map(|(a, z)| a - z).fold(0.0, f64::max)
+}
+
 /// What the flutes say about the passes of a cut, at `at`: red where a pass is deeper than they are,
 /// and a note where the tool has no flute length to check against. For a contour also how a finish
-/// goes down in several depths, and how much of the wall a shank as wide as the cutter runs beside.
-fn flute_findings(strategy: &Strategy, tool: &Tool, at: [f64; 3]) -> Result<Vec<Finding>, ToolpathError> {
+/// goes in more depths than one, and for it and a bore where a shank as wide as the cutter runs beside
+/// the wall. `own`: how deep (mm) one pass goes, and the wall the tool runs down beside, for a cut that
+/// lays its own passes.
+fn flute_findings(strategy: &Strategy, own: Option<(f64, f64)>, tool: &Tool, at: [f64; 3]) -> Result<Vec<Finding>, ToolpathError> {
     let passes = match strategy {
         Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
-        | Strategy::Adaptive2d { passes, .. } => passes,
-        _ => return Ok(Vec::new()),
+        | Strategy::Adaptive2d { passes, .. } => Some(passes),
+        _ => None,
+    };
+    let (cut, wall) = match (passes, own) {
+        (Some(p), _) => {
+            let beside = matches!(strategy, Strategy::Contour2d { side: Side::Inside | Side::Outside, .. });
+            (deepest_pass(p.top, &depth_levels(p)?), if beside { p.top - p.bottom - p.axial_stock_to_leave } else { 0.0 })
+        }
+        (None, Some(own)) => own,
+        (None, None) => return Ok(Vec::new()),
     };
     let found = |kind| Finding { at, kind };
     let Some(flutes) = flutes_of(tool) else {
         return Ok(vec![found(FindingKind::note("No flute length on this tool, so the depth of the passes is not checked", &[]))]);
     };
-    let deepest = |levels: &[f64]| {
-        let above = std::iter::once(passes.top).chain(levels.iter().copied());
-        above.zip(levels).map(|(a, z)| a - z).fold(0.0, f64::max)
-    };
-    let cut = deepest(&depth_levels(passes)?);
     if cut > flutes + FLUTE_SLACK + 1e-6 {
         return Ok(vec![found(FindingKind::DeeperThanFlutes { cut, flutes })]);
     }
-    let Strategy::Contour2d { side, finish_passes, .. } = strategy else { return Ok(Vec::new()) };
     let mut out = Vec::new();
-    let finish = flute_levels(passes, Some(flutes), tool.round_end())?;
-    if *finish_passes > 0 && finish.len() > 1 {
-        let text = format!("The finish goes round in {} depths of {{}}: the tool has {{}} of flute", finish.len());
-        out.push(found(FindingKind::note(&text, &[deepest(&finish), flutes])));
+    if let Strategy::Contour2d { finish_passes: 1.., passes, .. } = strategy {
+        let finish = flute_levels(passes, Some(flutes), tool.round_end())?;
+        if finish.len() > 1 {
+            let text = format!("The finish goes round in {} depths of {{}}: the tool has {{}} of flute", finish.len());
+            out.push(found(FindingKind::note(&text, &[deepest_pass(passes.top, &finish), flutes])));
+        }
     }
-    let deep = passes.top - passes.bottom - passes.axial_stock_to_leave;
-    let rubs = rubbing(tool, deep);
-    if *side != Side::On && rubs > FLUTE_SLACK {
+    let rubs = rubbing(tool, wall);
+    if rubs > FLUTE_SLACK {
         let text = "The shank is as wide as the cutter or wider, and runs beside {} of the wall above the flutes: it can rub there";
         out.push(found(FindingKind::note(text, &[rubs])));
     }

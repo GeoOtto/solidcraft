@@ -226,6 +226,12 @@ fn prepare(curves: &[Vec<Seg2>], spec: &TraceSpec, passes: &Passes, tool: &Tool)
     for chain in &chains {
         check_chain(&chain.segs)?;
     }
+    let (at, levels) = levels(spec, passes, tool)?;
+    Ok((chains, at, levels))
+}
+
+/// The passes with the trace's own bottom, and its depth levels.
+pub(crate) fn levels(spec: &TraceSpec, passes: &Passes, tool: &Tool) -> Result<(Passes, Vec<f64>), ToolpathError> {
     if !spec.axial_offset.is_finite() {
         return Err(ToolpathError::Parameter { name: "axial offset", value: spec.axial_offset });
     }
@@ -251,5 +257,5 @@ fn prepare(curves: &[Vec<Seg2>], spec: &TraceSpec, passes: &Passes, tool: &Tool)
     } - spec.axial_offset;
     let at = Passes { bottom, ..passes.clone() };
     let levels = depth_levels(&at)?;
-    Ok((chains, at, levels))
+    Ok((at, levels))
 }
