@@ -1755,6 +1755,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     if let Some(part) = saved.as_ref().filter(|_| !holds_all(s, &setup)) {
         post_notes.extend(super::manufacture_nc_program::part_alerts(s, part));
         warnings.extend(super::manufacture_try_files::same_number(&s.doc.manufacture, part, &setup));
+        warnings.extend(super::manufacture_nc_program::part_not_told(s, part));
     }
     // Said for the op's own folder, where the other setup's program is moved to the archive.
     let files_away = r.path.is_none() || r.keep_earlier;

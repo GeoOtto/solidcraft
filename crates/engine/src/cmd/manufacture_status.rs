@@ -298,6 +298,22 @@ fn was_let_go(s: &Session, st: Option<&ModelState>, op: &Operation, files: &File
     }
 }
 
+/// The job file's toolpath for `op_id` no longer holds: out of date from here on, as one changed
+/// since it was made, and not one never made.
+pub(super) fn file_one_changed(s: &Session, op_id: &str) {
+    let Some(edits) = edits_of(s, op_id) else { return };
+    let mut list = let_go();
+    list.retain(|w| !(w.session == s.uid && w.operation == op_id));
+    if list.len() >= MOST_LET_GO {
+        list.remove(0);
+    }
+    // Of no setup there is: nothing the design becomes makes it hold again.
+    let (setup, key) = (String::new(), 0);
+    list.push(LetGoOf { session: s.uid, operation: op_id.to_string(), setup, key, edits, bodies: Vec::new(), picks: Picks::default() });
+    drop(list);
+    STORE_CHANGES.fetch_add(1, Ordering::Release);
+}
+
 /// Makes room in the store for `op_id`'s new toolpath (`draft`: an open form's), at most `most`
 /// kept: first the older ones of operations that have a newer one, then the oldest, which are
 /// remembered as let go of. A form's is no newer one of the saved one, which is what Cancel goes

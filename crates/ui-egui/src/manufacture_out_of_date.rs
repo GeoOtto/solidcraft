@@ -106,7 +106,7 @@ pub(crate) fn on_post(app: &SolveApp, ui: &egui::Ui, post: egui::Response) -> eg
     let ink = Tokens::get().warning;
     let side = ui_kit::row_height();
     ui.painter().circle_filled(post.rect.right_top() + vec2(-side * 0.08, side * 0.08), side * 0.14, ink);
-    crate::scenario::publish_target("cam:post:out-of-date", post.rect);
+    solidcraft_ui_registry::publish_handle("cam:post:out-of-date", post.rect.right_top());
     let setups = names.join(", ");
     let said = if names.len() == 1 { tr!("ui.cam.since.one", setups = &setups) } else { tr!("ui.cam.since.many", setups = &setups) }.to_string();
     post.on_hover_ui(|ui| {

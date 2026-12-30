@@ -440,8 +440,9 @@ impl Player {
 
     /// Cuts the setup once through, keeping copies of the stock that every later moment is cut
     /// from (see [`Playback::prepare`]); `stop` is asked while cutting. A stock too fine to draw
-    /// many times a second is read again on a grid twice as coarse, twice at most, and played on
-    /// that grid from then on. Slow: for a thread of its own, while the setup plays.
+    /// many times a second is read again on a coarser grid, worked out from that stock, and once
+    /// more on one seen to fit if that is still too fine; it plays on that grid from then on. Slow:
+    /// for a thread of its own, while the setup plays.
     ///
     /// # Errors
     /// Stopped ([`STOPPED`]), or a stock that still has too much detail to play.

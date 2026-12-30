@@ -57,6 +57,7 @@ type Carry = [Option<usize>; 3];
 /// Which faces, edges and corners the picks of a toolpath, and of the toolpaths and setups it
 /// reads, named when it was made. Names follow the design's features, so the same metal made
 /// another way can have them elsewhere, and making the toolpath again would then cut there.
+#[derive(Default)]
 pub(super) struct Picks {
     /// Every text the operations and setups hold, whatever it is: a pick is "<body>::<name>" in
     /// one text (a geometry reference), or the name alone beside its body's (a zero's or a

@@ -130,7 +130,7 @@ fn as_posted(op: &Operation) -> Operation {
 }
 
 /// The names of the fixes the toolpaths of `op`'s kind have in this version.
-fn fixes_of(op: &Operation) -> String {
+pub(super) fn fixes_of(op: &Operation) -> String {
     let kind = serde_json::to_value(&op.kind).ok();
     let named =
         kind.as_ref().and_then(|k| k.get("strategy").and_then(Value::as_str).or_else(|| k.get("kind").and_then(Value::as_str))).unwrap_or_default();

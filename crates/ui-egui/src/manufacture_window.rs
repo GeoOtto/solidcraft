@@ -147,6 +147,8 @@ pub struct ManufactureWindow {
     pub(crate) fixture_files: crate::manufacture_fixture_read::FixtureFiles,
     /// The look at whether the posted programs are still what the design makes.
     pub(crate) posted_looks: crate::manufacture_out_of_date::Looks,
+    /// The toolpaths kept in the job file, being taken in hand.
+    pub(crate) saved_toolpaths: crate::manufacture_saved_toolpaths::Taking,
     /// More operations picked with Ctrl+click or Shift+click, besides `pick`; dragged together.
     pub also: Vec<String>,
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
@@ -241,6 +243,7 @@ pub fn open(app: &mut SolveApp) {
         live_saved: crate::manufacture_live::Saved::default(),
         fixture_files: Default::default(),
         posted_looks: Default::default(),
+        saved_toolpaths: Default::default(),
 
         folded: Vec::new(),
         tabs: Vec::new(),
@@ -1113,6 +1116,9 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         w.live_saved = crate::manufacture_live::Saved::default();
     }
     w.posted_looks.tick(app, ctx);
+    if !w.live_on {
+        w.saved_toolpaths.tick(app, ctx);
+    }
     if let Some(refused) = crate::manufacture_making::tick(app, ctx) {
         w.error = Some(refused);
     }

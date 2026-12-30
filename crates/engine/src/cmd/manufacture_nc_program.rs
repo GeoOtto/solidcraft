@@ -18,8 +18,8 @@ use model::{MoveKind, Setup, Toolpath};
 
 use super::CommandSpec;
 use super::manufacture::{manufacture, new_id};
-pub use super::manufacture_posted_from::Since;
 use super::manufacture_posted_from as posted_from;
+pub use super::manufacture_posted_from::Since;
 use crate::params::bad;
 use crate::schema::manufacture_nc_program::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -325,6 +325,30 @@ pub(super) fn part_alerts(s: &Session, part: &NcProgram) -> Vec<String> {
         |p| state(s, p, &now, found.as_deref()).0 == ProgramState::Changed,
         |id| now.contains_key(id),
     )
+}
+
+/// What is said, not in red, when `part` is posted after programs nobody can tell are still right:
+/// posted before Millmold kept what a program was made from, or with a fixture's file out of reach.
+pub(super) fn part_not_told(s: &Session, part: &NcProgram) -> Vec<String> {
+    let statuses = super::manufacture_toolpath::statuses(s);
+    let now: Made<'_> = statuses.made().iter().map(|(id, t)| (id.as_str(), t.as_ref())).collect();
+    let found = posted_from::found(s, true);
+    let m = &s.doc.manufacture;
+    // Those that say what they were made from, or those that don't.
+    let not_told = |id: &str, says: bool| {
+        let its = |p: &NcProgram| p.id == id && p.last_post.as_ref().is_some_and(|l| l.from.is_empty() != says);
+        m.nc_programs.iter().any(|p| its(p) && state(s, p, &now, found.as_deref()).0 == ProgramState::NotChecked)
+    };
+    let first = super::manufacture_try_files::before(m, part).programs;
+    let line = |says: bool| {
+        let names: Vec<String> = first.iter().filter(|p| not_told(&p.id, says)).map(super::manufacture_try_files::Earlier::short).collect();
+        let (is, was, it) = if names.len() == 1 { ("is", "was", "it") } else { ("are", "were", "them") };
+        let which = names.join(" and ");
+        let why = if says { "a fixture's file couldn't be read".to_string() } else { format!("{was} posted by an older version") };
+        (!names.is_empty())
+            .then(|| format!("couldn't tell whether {which} {is} still what this job makes ({why}): post {it} again if the job was changed since"))
+    };
+    [false, true].into_iter().filter_map(line).collect()
 }
 
 /// What a program of `setup` is made from: everything typed that reaches the file (its toolpaths'
