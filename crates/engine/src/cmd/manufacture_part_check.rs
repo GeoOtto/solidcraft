@@ -475,7 +475,7 @@ struct Fixtures<'a> {
     su: &'a Setup,
     op: &'a Operation,
     t: &'a Toolpath,
-    /// The design's fixture bodies, in the toolpath's frame.
+    /// The design's fixture bodies, in the toolpath's frame: `t` is in it too ([`in_its_plane`]).
     held: Option<&'a Framed<'a>>,
     spindle: Option<&'a solidcraft_cam_sim::SpindleShape>,
     options: &'a PartCheckOptions,
@@ -645,6 +645,7 @@ fn check_inner(
         .and_then(|m| super::manufacture_stock_check::spindle_of(m).ok())
         .map(|(shape, _)| shape);
     let no_spindle = super::manufacture_stock_check::no_spindle(&s.doc.manufacture, su).is_some();
+    let fixture_gone = su.fixture_bodies.iter().any(|n| st.body(n).is_none());
     for (k, (op_id, t)) in toolpaths.iter().enumerate() {
         started(k);
         if cancel() {
@@ -696,9 +697,12 @@ fn check_inner(
             let began = web_time::Instant::now();
             let around = mine.around(false);
             let frame = toolpath_frame(&wcs, t);
+            let in_its_plane = in_its_plane(t);
+            let t = &*in_its_plane;
             let held = held.map(|(f, _)| Framed { inner: f.as_ref(), frame });
             let asked = Fixtures { s, su, op, t, held: held.as_ref(), spindle: spindle.as_ref(), options: &options_of(op, base) };
-            let shortest = asked.shortest(tool, from, around.hits, cancel);
+            // One that is gone from the design can't be looked at, so no length is known to clear it.
+            let shortest = if fixture_gone { None } else { asked.shortest(tool, from, around.hits, cancel) };
             if cancel() {
                 return false;
             }

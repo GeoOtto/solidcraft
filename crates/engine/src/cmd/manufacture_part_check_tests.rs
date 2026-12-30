@@ -234,13 +234,16 @@ fn the_shortest_stick_out_keeps_the_holder_over_a_fixture_beside_the_tool() {
     // Asked with the stock's answer: the flutes' own 12 mm is 48 steps of .254.
     let least = 48.0 * 0.254;
     let options = PartCheckOptions { resolution: 0.5, pose_step: 2.0, tolerance: 0.05, ..PartCheckOptions::default() };
-    let told = |s: &crate::Session, x: f64, from: f64| {
-        let stock = [(op.clone(), Found { shortest: Some(from), hits: false })];
-        let check = super::check_inner(s, &setup, &[(op.clone(), beside(x))], &never, &|_| {}, &options, Some(&stock)).unwrap();
+    let ask = |s: &crate::Session, t: &Arc<Toolpath>, stock: Option<&[(String, Found)]>| {
+        super::check_inner(s, &setup, &[(op.clone(), t.clone())], &never, &|_| {}, &options, stock).unwrap()
+    };
+    let told_of = |s: &crate::Session, t: &Arc<Toolpath>, from: f64| {
+        let check = ask(s, t, Some(&[(op.clone(), Found { shortest: Some(from), hits: false })]));
         let [(id, around)] = &check.stick_outs[..] else { panic!("{:?}", check.stick_outs) };
         assert_eq!(*id, op);
         *around
     };
+    let told = |s: &crate::Session, x: f64, from: f64| told_of(s, &beside(x), from);
     // No fixture: they are not asked.
     assert_eq!(told(&s, -40.0, least), Around::default());
     run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
@@ -254,6 +257,22 @@ fn the_shortest_stick_out_keeps_the_holder_over_a_fixture_beside_the_tool() {
     assert!(told(&s, -40.0, 120.0 * 0.254).shortest.is_some_and(|x| (x - 120.0 * 0.254).abs() < 1e-9));
     // Asked again it is kept, and says the same.
     assert_eq!(told(&s, -40.0, least), near);
+    // The same tool and clamp lying along X, away from the plate: the same answer, asked at once or
+    // of a check that was kept without it.
+    run(&mut s, "solid.box", json!({"length": 30, "width": 10, "height": 10, "corner": [0, -300, 0], "operation": "new", "body_name": "Lying"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Lying"]}));
+    let lying = |up: f64| {
+        let moves = [up, 5.0, up].map(|z| mv(MoveKind::Rapid, [0.0, 0.0, z])).to_vec();
+        let work_plane = Some(([0.0, -310.0, 5.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        Arc::new(Toolpath { moves, work_plane, ..(*through_the_plate(&op, 0.0)).clone() })
+    };
+    assert_eq!(told_of(&s, &lying(80.0), least), near);
+    assert!(ask(&s, &lying(90.0), None).stick_outs.is_empty());
+    assert_eq!(told_of(&s, &lying(90.0), least), near);
+    // A clamp that is gone from the design can't be looked at: no length, beside one that can.
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_bodies.push("Gone".into());
+    assert_eq!(told_of(&s, &lying(80.0), least), Around { shortest: None, ..near });
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
     // Sticking out 20 it hits the clamp, and needs as much.
     let tool = &mut Arc::make_mut(&mut s.doc_mut().manufacture).tools[0];
     tool.body_length = 20.0;
