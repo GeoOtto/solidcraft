@@ -29,6 +29,7 @@ use solidcraft_theme::Tokens;
 use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_fixture_build::{self as build, Build};
+use crate::manufacture_fixture_to_library as to_library;
 use crate::manufacture_my_defaults::{self as my_defaults, Field as Own};
 use crate::manufacture_page as page;
 use crate::manufacture_setup_art as art;
@@ -144,6 +145,8 @@ pub struct WorkholdingFields {
     pub uses: Vec<UseFields>,
     /// "Change in Design" was pressed on this one, by use id, in this frame.
     pub to_design: Option<String>,
+    /// "Save to the library" of a fixture changed in the design.
+    pub to_library: crate::manufacture_fixture_to_library::ToLibrary,
     /// Building a fixture out of library pieces: what is being added, and where it goes.
     pub build: Build,
     /// The last library write's answer, shown under the fixture it was for.
@@ -1264,7 +1267,7 @@ fn jaw_rows(
 
 /// `u` as the library's `lib` again, with the setups saved for it here. A new component comes in when
 /// the setup is saved; one changed in Design stays there. The joint points it had are the answer.
-fn as_in_library(u: &mut UseFields, lib: &FixtureDef) -> Vec<Frame> {
+pub(crate) fn as_in_library(u: &mut UseFields, lib: &FixtureDef) -> Vec<Frame> {
     u.piece = None;
     let configs = std::mem::take(&mut u.def.configs);
     let were = std::mem::take(&mut u.def.stations);
@@ -1552,6 +1555,12 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         crate::scenario::publish_target(&format!("cam:fix-design:{}", u.use_id()), button.rect);
         to_design = button.backing_on_hover_text(tr!("ui.cam.fix_in_design_tip")).clicked();
     }
+    let mut save_there = None;
+    if is_changed && !only_here && can_keep {
+        save_there = to_library::rows(ui, &mut f.to_library, u, library_def.as_ref());
+    } else {
+        to_library::said(ui, &f.to_library, u.use_id());
+    }
     if let Some(lib) = library_def.as_ref().filter(|_| is_changed) {
         let button = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false);
         if button.backing_on_hover_text(tr!("ui.cam.fix_piece_fresh_tip")).clicked() {
@@ -1646,6 +1655,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     }
     if save {
         save_config(app, f, i);
+    }
+    if let Some(ask) = save_there {
+        to_library::start(app, ui.ctx(), f, &id, ask);
     }
     if keep {
         f.build.notes.clear();
@@ -1806,6 +1818,7 @@ fn asked<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 /// Draw the Fixture section.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     refresh(app, f);
+    to_library::finish(app, f);
     let t = Tokens::get();
     let unread = f.folder.is_empty() || f.library_note.is_some();
     if let Some(note) = library_said(f) {

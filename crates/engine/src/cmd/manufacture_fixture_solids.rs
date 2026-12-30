@@ -421,6 +421,26 @@ pub(crate) enum LibrarySays {
     JointGone,
 }
 
+/// Whether a person changed bodies of `u`'s fixture in the design: what it looks like is then the
+/// setup's own, and only what the library says of it in numbers can be newer there.
+pub(super) fn own_bodies(u: &FixtureUse) -> bool {
+    !super::manufacture_fixture_from_file::changed_parts(u).is_empty()
+}
+
+/// Whether the library's `now` says of itself what `copy` does, whatever bodies either has.
+pub(super) fn same_but_bodies(now: &FixtureDef, copy: &FixtureDef) -> bool {
+    let with_its = |(n, c): (&JawSet, &JawSet)| JawSet {
+        model: c.model.clone(),
+        fixed_bodies: c.fixed_bodies.clone(),
+        moving_bodies: c.moving_bodies.clone(),
+        replaces: c.replaces.clone(),
+        ..n.clone()
+    };
+    let jaw_sets = now.jaw_sets.iter().zip(&copy.jaw_sets).map(with_its).collect();
+    now.jaw_sets.len() == copy.jaw_sets.len()
+        && same_fixture(&FixtureDef { model: copy.model.clone(), parts: copy.parts.clone(), jaw_sets, ..now.clone() }, copy)
+}
+
 /// What `library` says of fixture `u` of `workholding`; `None` when it has it as the setup does, or
 /// has no say in it: a piece changed in the design, or a plate only in it, is a person's own.
 pub(crate) fn library_says(
@@ -434,7 +454,7 @@ pub(crate) fn library_says(
     }
     match library.fixtures.iter().find(|f| f.id == u.def.id) {
         None => Some(LibrarySays::Gone),
-        Some(now) if !same_fixture(now, &as_added) => Some(LibrarySays::Newer),
+        Some(now) if !same_fixture(now, &as_added) && !(own_bodies(u) && same_but_bodies(now, &as_added)) => Some(LibrarySays::Newer),
         // Its last joint points may be gone (`same_fixture`), but not one something stands on.
         Some(now) if stood_on(workholding, u.use_id()) > now.stations.len() => Some(LibrarySays::JointGone),
         Some(_) => None,
@@ -744,11 +764,12 @@ fn solids_held(
         }
         // A named place this setup's zero is taken from, whose face was cut away or came out.
         if why.is_none() && !was.is_empty() {
+            let now: Vec<Body> = mine.iter().map(|m| m.solid.clone()).collect();
             for d in u.def.datums.iter().filter(|d| super::manufacture_zero::names_datum(zero, id, &d.id)) {
                 let at = workholding.iter().position(|o| o.use_id() == id);
                 let stands = at.map(|at| super::manufacture_zero::datum_stands(workholding, at, d, &placed));
                 if let Some(Ok(stands)) = stands
-                    && let Some(by) = super::manufacture_fixture_from_file::face_moved(stands, &was, &mine)
+                    && let Some(by) = super::manufacture_fixture_from_file::face_moved(stands, &was, &now)
                 {
                     out.findings.push(SetupFinding::PieceDatumMoved { fixture: id.clone(), datum: d.name.clone(), by });
                 }

@@ -2956,6 +2956,98 @@ fn change_in_design_saves_the_setup_and_opens_the_fixtures_component() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// "Save to the library" on a fixture changed in the design: as a new one, and in place of the
+/// library's own once that is asked again. The setup has the changed one until it is saved.
+#[test]
+fn a_fixture_changed_in_design_is_saved_to_the_library_from_its_card() {
+    crate::i18n::install();
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-changed-to-library-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let folder = root.to_string_lossy().into_owned();
+    let mut h = crate::scenario::Harness::new();
+    h.app.preferences.cam_fixture_library.clone_from(&folder);
+    h.app.session.cam_fixture_folder = Some(folder.clone());
+    h.app.run("solid.box", json!({"length": 43, "width": 33, "height": 23, "body_name": "Bed"})).unwrap();
+    h.app.run("file.export", json!({"path": root.join("bed.step")})).unwrap();
+    h.app.run("body.rename", json!({"body": "Bed", "name": "Part"})).unwrap();
+    let sha = solidcraft_engine::cmd::manufacture_fixture_solids::sha256_hex(&std::fs::read(root.join("bed.step")).unwrap());
+    let def = json!({"id": "bed", "name": "Bed plate", "kind": "custom", "source": "test", "model": {"path": "bed.step", "sha256": sha},
+        "parts": [{"name": "Bed", "bodies": ["Bed"], "role": "base"}], "slide": null, "jaw_sets": [], "seat": null, "mounts": [],
+        "stations": [], "min_grip": null, "dovetail": null, "configs": [], "datums": []});
+    h.app.run("cam.fixtures.add", json!({"folder": folder, "fixture": def})).unwrap();
+    let bed = json!({"id": "b", "def": def, "config": {"name": ""}, "at": {"origin": [0, 0, -100], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}});
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "workholding": [bed]})).unwrap()["setup"].as_str().unwrap().to_string();
+    let component = h.app.session.doc.manufacture.setup(&setup).unwrap().workholding[0].piece.as_ref().unwrap().component;
+    h.app.run("component.activate", json!({"component": component})).unwrap();
+    // Its component stands where the setup has it; a corner of it is cut off there.
+    let at = h.app.session.world_state().unwrap().body("Bed").unwrap().body.exact_bounds().unwrap().max;
+    let corner = [at.x - 5.0, at.y - 5.0, at.z - 5.0];
+    h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": corner, "operation": "cut", "targets": ["Bed"]})).unwrap();
+    h.app.run("component.activate", json!({"component": 0})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.program");
+    let program = program(&mut h.app);
+    let mut w = h.app.manufacture.take().unwrap();
+    row_action(&mut h.app, &program, &mut w, RowAction::EditSetup(setup.clone()), &mut None);
+    h.app.manufacture = Some(w);
+    h.app.session.cam_fixture_files_beside = true;
+    let ctx = egui::Context::default();
+    let frame = |app: &mut SolveApp, events: Vec<egui::Event>| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2400.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| form_content_in_unit(app, ui));
+        out.textures_delta.clear();
+    };
+    let press = |app: &mut SolveApp, name: &str| {
+        for _ in 0..3 {
+            frame(app, Vec::new());
+        }
+        let pos = crate::scenario::handle_at(name).unwrap_or_else(|| panic!("{name} is on the card"));
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(app, vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(app, vec![button(false)]);
+    };
+    let of_row = |app: &SolveApp| match app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+        Some(Form::Setup(f)) => (f.workholding.uses[0].def.clone(), f.workholding.uses[0].piece.is_some(), f.workholding.library.len()),
+        other => panic!("a setup form: {other:?}"),
+    };
+    let wait = |app: &mut SolveApp| {
+        for _ in 0..5000 {
+            frame(app, Vec::new());
+            if !of_row(app).1 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("it was not saved: {:?}", app.manufacture.as_ref().map(|w| &w.form));
+    };
+    let button = |key: &str| format!("dialog:button::{key}");
+    press(&mut h.app, "cam:fix-to-library:b");
+    press(&mut h.app, &button("Save as New"));
+    wait(&mut h.app);
+    let (new, _, count) = of_row(&h.app);
+    assert_eq!((new.name.as_str(), count), ("Bed plate (2)", 2));
+    assert!(new.id != "bed" && new.model.sha256 != sha);
+    // Closed without a Save the setup has the changed one still; opened again, it takes the library's place.
+    let mut w = h.app.manufacture.take().unwrap();
+    w.form = None;
+    row_action(&mut h.app, &program, &mut w, RowAction::EditSetup(setup.clone()), &mut None);
+    h.app.manufacture = Some(w);
+    assert_eq!((of_row(&h.app).0.id.as_str(), of_row(&h.app).1), ("bed", true));
+    press(&mut h.app, "cam:fix-to-library:b");
+    press(&mut h.app, &button("Replace"));
+    assert!(of_row(&h.app).1, "it asks first");
+    press(&mut h.app, &button("Replace for Every Job"));
+    wait(&mut h.app);
+    let (new, _, count) = of_row(&h.app);
+    assert_eq!((new.id.as_str(), new.name.as_str(), count), ("bed", "Bed plate", 2));
+    assert_ne!(new.model.sha256, sha);
+    let read = h.app.run("cam.fixtures.library", json!({"folder": folder})).unwrap();
+    let there = read["fixtures"].as_array().unwrap().iter().find(|f| f["id"] == "bed").unwrap();
+    assert_eq!(there["model"]["sha256"].as_str(), Some(new.model.sha256.as_str()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// "Change in Design" on a vise just picked: the save waits while the vise is read beside the window,
 /// and then goes to its component all the same.
 #[test]

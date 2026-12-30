@@ -585,7 +585,7 @@ pub(super) fn changed_parts(u: &FixtureUse) -> &[ChangedPart] {
 }
 
 /// How little further a face may stand and still be the same place, mm: under what a jaw gives.
-const SAME_PLACE: f64 = 0.0025;
+pub(super) const SAME_PLACE: f64 = 0.0025;
 
 /// Where the metal of a fixture that a person changed no longer meets the stock where the library's
 /// did, at the worst place for the jaws and for what the stock sits on. `was` and `now` are its bodies in
@@ -620,7 +620,7 @@ pub(super) fn grip_moved(fixture: &str, lines: &[GripLine], was: &[Body], now: &
 /// How far the face at `point`, pointing `out`, went back on a fixture a person changed (below 0: came
 /// out), and `None` inside when nothing is left there. Nothing where it stands as it did, or where the
 /// library's bodies, `was`, had no face there to go by.
-pub(super) fn face_moved((point, out): ([f64; 3], [f64; 3]), was: &[Body], now: &[FixtureSolid]) -> Option<Option<f64>> {
+pub(super) fn face_moved((point, out): ([f64; 3], [f64; 3]), was: &[Body], now: &[Body]) -> Option<Option<f64>> {
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     // From 1 mm off the face, straight at it.
     let from = v(point) + v(out);
@@ -628,10 +628,10 @@ pub(super) fn face_moved((point, out): ([f64; 3], [f64; 3]), was: &[Body], now: 
     let nearest = |far: &mut dyn Iterator<Item = f64>| far.min_by(f64::total_cmp);
     let stood = nearest(&mut was.iter().filter_map(far)).filter(|d| (d - 1.0).abs() < SAME_PLACE)?;
     // Metal that came out past where this looks from: as far as it reaches.
-    let over = now.iter().filter(|b| b.solid.contains(from)).filter_map(|b| b.solid.raycast_face(from, v(out)));
+    let over = now.iter().filter(|b| b.contains(from)).filter_map(|b| b.raycast_face(from, v(out)));
     let by = match over.map(|(far, _)| far).max_by(f64::total_cmp) {
         Some(far) => Some(-(far + stood)),
-        None => nearest(&mut now.iter().filter_map(|b| far(&b.solid))).map(|d| d - stood),
+        None => nearest(&mut now.iter().filter_map(far)).map(|d| d - stood),
     };
     by.is_none_or(|by| by.abs() >= SAME_PLACE).then_some(by)
 }
@@ -676,4 +676,4 @@ pub(super) fn put_in(mine: &mut Vec<FixtureSolid>, of: &[&PlacedBody], u: &Fixtu
 #[cfg(test)]
 #[path = "manufacture_fixture_from_file_tests.rs"]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests;
+pub(crate) mod tests;

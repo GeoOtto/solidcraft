@@ -187,7 +187,7 @@ pub fn plate(length: f64, width: f64, thickness: f64, along: u32, across: u32) -
 }
 
 /// A library id made of `name`, not one of `taken`.
-fn id_for(name: &str, taken: &[&str]) -> String {
+pub(super) fn id_for(name: &str, taken: &[&str]) -> String {
     let words: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { ' ' }).collect();
     let id = words.split_whitespace().collect::<Vec<_>>().join("-");
     let id: String = id.chars().take(40).collect();
@@ -248,7 +248,7 @@ fn new_plate(_s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The STEP file's name of the plate called `name`.
-fn file_for(name: &str) -> Option<String> {
+pub(super) fn file_for(name: &str) -> Option<String> {
     safe_file_name(Path::new(&format!("{}.step", name.replace(['/', '\\'], "_"))))
 }
 

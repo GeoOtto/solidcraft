@@ -238,6 +238,7 @@ mod manufacture_fixture_library;
 mod manufacture_fixture_number;
 mod manufacture_fixture_read;
 mod manufacture_fixture_rows;
+mod manufacture_fixture_to_library;
 mod manufacture_fixture_view;
 mod manufacture_formula_boxes;
 mod manufacture_generate;

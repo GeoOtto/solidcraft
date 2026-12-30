@@ -344,6 +344,7 @@ pub mod manufacture_fixture_pictures;
 pub mod manufacture_fixture_piece;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixture_steps;
+pub mod manufacture_fixture_to_library;
 pub mod manufacture_fixture_view;
 mod manufacture_fixtures;
 pub mod manufacture_formulas;
@@ -1128,6 +1129,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture::TYPED_OPERATIONS.iter());
     v.extend(manufacture_built_fixtures::COMMANDS.iter());
     v.extend(manufacture_new_plate::COMMANDS.iter());
+    v.extend(manufacture_fixture_to_library::COMMANDS.iter());
     v.extend(manufacture_casting::COMMANDS.iter());
     v.extend(manufacture_fixture_edit::COMMANDS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());

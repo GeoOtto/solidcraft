@@ -857,6 +857,56 @@ pub fn grip_lines(workholding: &[FixtureUse], placement: &Placement, use_id: &st
     out
 }
 
+/// A line toward what the numbers of a seat were measured on ([`seat_lines`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeatLine {
+    pub from: [f64; 3],
+    pub toward: [f64; 3],
+    /// Which bodies it looks at: those of the moving jaw, all but those, or (`None`) every one.
+    pub moving: Option<bool>,
+}
+
+/// Lines from between the jaws of `seat` to their faces, from the floor to the jaws' top and from end to
+/// end, and down to what the stock sits on, in the fixture's own axes with the jaws as its model has
+/// them. What they meet first is what the seat's numbers say, so a change of the metal that moves
+/// none of it leaves them true. `inset`: how far the jaws' grip faces stand off the faces the opening is
+/// measured at ([`JawSet::grip_inset`]).
+///
+/// # Errors
+/// A seat whose frame is no frame.
+pub fn seat_lines(seat: &Seat, slide: Option<&solidcraft_cam_model::Slide>, inset: f64) -> Result<Vec<SeatLine>, PlaceError> {
+    let at = rigid(&seat.frame, "seat")?;
+    let open = slide.map_or(0.0, |s| s.model_opening.max(0.0));
+    // Toward the moving jaw, and how far from the seat's origin each jaw's face is that way.
+    let across = match slide {
+        Some(s) if v3(s.axis).dot(at.y) < 0.0 => at.y * -1.0,
+        _ => at.y,
+    };
+    let fixed = if slide.is_some_and(|s| s.centering) { -open / 2.0 } else { 0.0 };
+    let clear = inset.abs() + (open / 2.0).max(1.0);
+    let high = seat.jaw_height.max(0.0);
+    let ups = (1..STEPS_UP).map(|k| high * f64::from(k) / f64::from(STEPS_UP)).chain([0.01, high - 0.01]).filter(|up| *up > 0.0 && *up < high);
+    let ups: Vec<f64> = ups.collect();
+    let half = seat.jaw_width.filter(|w| w.is_finite() && *w > 0.0).map(|w| w / 2.0);
+    let along: Vec<f64> = half.map_or_else(|| vec![0.0], |h| vec![0.0, -0.5 * h, 0.5 * h, 0.05 - h, h - 0.05]);
+    let line = |from: Vec3, d: Vec3, moving| SeatLine { from: [from.x, from.y, from.z], toward: [d.x, d.y, d.z], moving };
+    let mut out = Vec::new();
+    for x in along {
+        let on = at.shift + at.x * x;
+        for (moving, face, toward) in [(false, fixed, across * -1.0), (true, fixed + open, across)] {
+            // Without a slide both sides are of the fixture itself.
+            let of = slide.is_some() && moving;
+            let off = |far: f64| on + across * face - toward * far;
+            out.extend(ups.iter().map(|up| line(off(clear) + at.z * *up, toward, Some(of))));
+            out.push(line(off(inset.abs() + 1.0) + at.z * (0.1 * high).max(1.0), at.z * -1.0, None));
+        }
+    }
+    Ok(out)
+}
+
+/// How many steps [`seat_lines`] goes up a jaw in.
+const STEPS_UP: u32 = 16;
+
 /// How far along the line through `point` in the unit direction `along` the ray from `origin`
 /// toward `direction` passes nearest it, mm. `None` when they run too near the same way to tell.
 #[must_use]

@@ -17,7 +17,7 @@ fn run(s: &mut Session, id: &str, params: Value) -> Value {
 }
 
 /// A library folder with a vise, and a design with a part.
-fn job() -> (tempfile::TempDir, Session, FixtureDef) {
+pub(crate) fn job() -> (tempfile::TempDir, Session, FixtureDef) {
     let dir = tempfile::Builder::new().prefix("solidcraft-vise-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
     let def = vise(&write_vise(dir.path()));
     let mut s = Session { cam_fixture_folder: Some(dir.path().to_string_lossy().into_owned()), ..Session::default() };
@@ -36,27 +36,27 @@ fn job_with_its_own_file(mark: &str) -> (tempfile::TempDir, Session, FixtureDef)
     (dir, s, def)
 }
 
-fn held(id: &str, def: &FixtureDef, config: FixtureConfig) -> FixtureUse {
+pub(crate) fn held(id: &str, def: &FixtureDef, config: FixtureConfig) -> FixtureUse {
     FixtureUse { id: id.into(), def: def.clone(), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }
 }
 
-fn open(mm: f64) -> FixtureConfig {
+pub(crate) fn open(mm: f64) -> FixtureConfig {
     FixtureConfig { opening: Opening::Value { mm }, ..plain() }
 }
 
-fn create(s: &mut Session, uses: &[FixtureUse]) -> String {
+pub(crate) fn create(s: &mut Session, uses: &[FixtureUse]) -> String {
     run(s, "cam.setup.create", json!({"part_bodies": ["Part"], "workholding": uses}))["setup"].as_str().unwrap().to_string()
 }
 
-fn uses(s: &Session, setup: &str) -> Vec<FixtureUse> {
+pub(crate) fn uses(s: &Session, setup: &str) -> Vec<FixtureUse> {
     s.doc.manufacture.setup(setup).unwrap().workholding.clone()
 }
 
-fn piece(s: &Session, setup: &str) -> DesignPiece {
+pub(crate) fn piece(s: &Session, setup: &str) -> DesignPiece {
     uses(s, setup)[0].piece.clone().unwrap()
 }
 
-fn jaw(s: &Session, setup: &str, moves: bool) -> u64 {
+pub(crate) fn jaw(s: &Session, setup: &str, moves: bool) -> u64 {
     piece(s, setup).moving.iter().find(|c| c.moves == moves && c.set.is_none()).unwrap().component
 }
 
@@ -65,24 +65,24 @@ fn read(s: &Session, setup: &str) -> Setup {
     manufacture_stock_joint::follow(s, s.doc.manufacture.setup(setup).unwrap()).into_owned()
 }
 
-fn checked(s: &Session, setup: &str, folder: &Path) -> FixtureSolids {
+pub(crate) fn checked(s: &Session, setup: &str, folder: &Path) -> FixtureSolids {
     fixture_solids(&read(s, setup), Some(folder), None, &|| false).unwrap()
 }
 
-fn bodies(s: &Session, component: u64) -> Vec<String> {
+pub(crate) fn bodies(s: &Session, component: u64) -> Vec<String> {
     let st = s.model.state();
     let owners = s.doc.model_body_components(&st);
     st.bodies.iter().zip(owners).filter(|(_, o)| *o == component).map(|(b, _)| b.name.clone()).collect()
 }
 
 /// Where body `name` is in the whole design, low and high corner.
-fn in_design(s: &Session, name: &str) -> ([f64; 3], [f64; 3]) {
+pub(crate) fn in_design(s: &Session, name: &str) -> ([f64; 3], [f64; 3]) {
     let b = s.world_state().unwrap().body(name).unwrap().body.exact_bounds().unwrap();
     ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z])
 }
 
 /// Cuts a block off the end of `body`'s top, working in `component`.
-fn cut_an_end(s: &mut Session, component: u64, body: &str) {
+pub(crate) fn cut_an_end(s: &mut Session, component: u64, body: &str) {
     let (_, max) = in_design(s, body);
     run(s, "component.activate", json!({"component": component}));
     let corner = [max[0] - 10.0, max[1] - 5.0, max[2] - 10.0];
@@ -372,7 +372,7 @@ fn grip_said(s: &Session, setup: &str, folder: &Path) -> Vec<(bool, Option<f64>)
 }
 
 /// Cuts the box from `lo` to `hi`, in the design's axes, off `body` in `component`.
-fn cut_box(s: &mut Session, component: u64, body: &str, lo: [f64; 3], hi: [f64; 3]) {
+pub(crate) fn cut_box(s: &mut Session, component: u64, body: &str, lo: [f64; 3], hi: [f64; 3]) {
     run(s, "component.activate", json!({"component": component}));
     let size = [0, 1, 2].map(|k| hi[k] - lo[k]);
     run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": lo, "operation": "cut", "targets": [body]}));

@@ -271,6 +271,25 @@ pub struct FixturePlateToLibraryParams {
     pub component: Option<u64>,
 }
 
+/// Put a library fixture that was changed in the design in the library: as a new one, or for the one
+/// it was.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureChangedToLibraryParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The setup's id.
+    pub setup: String,
+    /// The fixture's own id in the setup.
+    pub fixture: String,
+    /// A new fixture of this name, numbered when the name is taken. Left out with `replace`.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// It takes the place of the library's fixture for every job. Default: false.
+    #[serde(default)]
+    pub replace: bool,
+}
+
 /// Work out a fixture's seat from two flat faces of its model.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -353,6 +372,23 @@ pub struct FixturePlateInLibrary {
     /// With a component: a digest of its shapes, which are the library's now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub made: Option<String>,
+}
+
+/// The changed fixture put in the library.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureChangedInLibrary {
+    /// The library's fixture as it is now.
+    #[schemars(with = "Value")]
+    pub fixture: Value,
+    /// It took the place of the one it was.
+    pub replaced: bool,
+    /// Its bottom has no flat face to stand by any more.
+    pub bottom_gone: bool,
+    /// Its joint points, counted from 1, with no flat face there any more.
+    pub points_gone: Vec<u32>,
+    /// Saved as a new one while the library's own of the same fixture is another by now: its numbers are
+    /// those of the setup's copy.
+    pub made_from_older: bool,
 }
 
 /// A seat worked out from faces.

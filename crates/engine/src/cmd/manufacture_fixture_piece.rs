@@ -328,7 +328,7 @@ fn bodies_moved_about(u: &FixtureUse, own: Option<&ChangedPart>, design: &from_f
 /// The faces `u` stands on the table or on another fixture by, or that a fixture of `stood_on` stands
 /// on it by, that aren't on its bodies as `model` has them now.
 fn faces_gone(u: &FixtureUse, stood_on: &[(String, u32)], model: &StepImport) -> Vec<SetupFinding> {
-    let flat = flat_faces(model);
+    let flat = flat_faces(model.bodies.iter().map(|b| &b.body));
     let gone = |at: &Frame| !solidcraft_cam_fixture::on_a_flat_face(at, &flat);
     let line = |point| SetupFinding::PieceFaceGone { fixture: u.use_id().to_string(), point };
     let mut points: Vec<u32> = stood_on.iter().filter(|(on, _)| on == u.use_id()).map(|(_, n)| *n).collect();
@@ -339,10 +339,10 @@ fn faces_gone(u: &FixtureUse, stood_on: &[(String, u32)], model: &StepImport) ->
     bottom.into_iter().chain(points.into_iter().filter(|p| at(*p).is_some_and(gone)).map(|p| line(Some(p)))).collect()
 }
 
-/// The flat faces of `model`'s bodies, each as a point on it and the way it faces.
-fn flat_faces(model: &StepImport) -> Vec<([f64; 3], [f64; 3])> {
+/// The flat faces of `bodies`, each as a point on it and the way it faces.
+pub(super) fn flat_faces<'a>(bodies: impl Iterator<Item = &'a Body>) -> Vec<([f64; 3], [f64; 3])> {
     let of = |b: &Body| (0..b.face_count()).filter_map(|n| face_surface(b, n)).collect::<Vec<_>>();
-    let faces = model.bodies.iter().flat_map(|b| of(&b.body));
+    let faces = bodies.flat_map(of);
     faces
         .filter_map(|f| match f {
             FaceSurface::Plane { normal, point } => {
