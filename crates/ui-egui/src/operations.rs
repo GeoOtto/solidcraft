@@ -108,6 +108,8 @@ enum Cancel {
     DeleteCheck,
     /// An import's SMLib check of its parts, or the heal of the parts it failed.
     ImportCheck(u64),
+    /// The same for every import that runs one.
+    ImportChecks,
     /// The SMLib checks of the last features' bodies.
     FeatureChecks,
     /// A saved design's signature check.
@@ -226,11 +228,9 @@ pub fn current(app: &SolveApp) -> Vec<Row> {
     // An import's SMLib check of its parts, then the heal of the parts it failed: both run
     // beside the window after a large import has shown. One row each, since they are two stages
     // of one background run (the check's row fades as the heal's appears).
-    for (id, checks) in app.session.model.running_import_checks() {
-        let Some(progress) = checks.progress() else { continue };
-        let Some(run) = checks.run_id() else { continue };
-        rows.push(import_check_row(id, run, progress));
-    }
+    let running: Vec<_> =
+        app.session.model.running_import_checks().filter_map(|(id, checks)| Some((id, checks.run_id()?, checks.progress()?))).collect();
+    rows.extend(import_check_rows(&running));
     if let Some(check) = app.session.model.running_feature_checks() {
         rows.push(feature_check_row(check));
     }
@@ -362,6 +362,25 @@ pub fn current(app: &SolveApp) -> Vec<Row> {
         rows.push(Row { queued: true, agent: true, cancel: Some(Cancel::AgentQueued(serial)), ..Row::new(format!("{HELD}{serial}"), label) });
     }
     rows
+}
+
+/// The operations panel's rows for the imports `running` a background check or heal. Several at
+/// once share a row a stage: a library vise comes into the design as one import a jaw, and a box
+/// for each hid the view.
+fn import_check_rows(running: &[(u64, u64, solidcraft_engine::kernel::ImportCheckProgress)]) -> Vec<Row> {
+    use solidcraft_engine::kernel::{ImportCheckProgress, ImportCheckStage};
+    if let [(id, run, progress)] = running {
+        return vec![import_check_row(*id, *run, *progress)];
+    }
+    let together = |stage: ImportCheckStage| {
+        let all = || running.iter().map(|(_, _, p)| p).filter(|p| p.stage == stage);
+        all().next()?;
+        let (done, total) = all().fold((0, 0), |(done, total), p| (done + p.done, total + p.total));
+        let row = import_check_row(0, 0, ImportCheckProgress { stage, done, total, cancelled: all().all(|p| p.cancelled) });
+        let key = row.key.trim_end_matches(":0:0").to_string();
+        Some(Row { key, cancel: Some(Cancel::ImportChecks), ..row })
+    };
+    [ImportCheckStage::Checking, ImportCheckStage::Healing].into_iter().filter_map(together).collect()
 }
 
 /// The operations panel's row for an import's background check or heal: one stage each, since
@@ -504,6 +523,12 @@ pub fn cancel(app: &mut SolveApp, key: &str) -> Result<(), String> {
         // It stops at its next check: the import stays as read, nothing it found is kept.
         Cancel::ImportCheck(id) => {
             if !app.session.model.cancel_import_check(id) {
+                return Err(format!("no operation `{}` is under way", row.key));
+            }
+        }
+        Cancel::ImportChecks => {
+            let running: Vec<u64> = app.session.model.running_import_checks().map(|(id, _)| id).collect();
+            if running.iter().filter(|id| app.session.model.cancel_import_check(**id)).count() == 0 {
                 return Err(format!("no operation `{}` is under way", row.key));
             }
         }
@@ -1317,5 +1342,13 @@ mod tests {
         assert_eq!((healing.key.as_str(), healing.label.as_str()), ("import-heal:7:3", tr!("operations.import_heal")));
         assert_eq!(healing.steps, None, "one item: the stripe says it runs");
         assert!(healing.cancelling && !healing.cancellable());
+        // Several at once, as a vise's jaws are, share one box a stage.
+        let on = |stage, done, cancelled| ImportCheckProgress { stage, done, total: 5, cancelled };
+        let running = [(7, 3, on(ImportCheckStage::Healing, 1, true)), (8, 4, on(ImportCheckStage::Healing, 2, false))];
+        let rows = import_check_rows(&running);
+        assert_eq!(rows.iter().map(|r| (r.key.as_str(), r.steps, r.cancelling)).collect::<Vec<_>>(), [("import-heal", Some((3, 10)), false)]);
+        assert_eq!(import_check_rows(&[running[0], (8, 4, on(ImportCheckStage::Checking, 0, false))]).len(), 2);
+        assert_eq!(import_check_rows(&running[..1])[0].key, "import-heal:7:3");
+        assert!(import_check_rows(&[]).is_empty());
     }
 }
