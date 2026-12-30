@@ -303,6 +303,17 @@ const UNDER_FIXTURE_ONE: &str = " is in the way of all there is to cut at height
 /// The note beside the red finding where a flat floor is left high.
 pub const FLOOR_HIGH_NOTE: &str = "Up to {} of stock is left on the flat floor at height {}";
 
+/// The note where the tool fits nowhere on `n` of the part's flat floors, with the height of the widest.
+#[must_use]
+pub fn no_room_note(n: usize) -> String {
+    match n {
+        1 => "The tool doesn't fit down to the flat floor at height {}, so the stock over it stays. A smaller tool has to rough it".to_string(),
+        n => format!(
+            "The tool doesn't fit down to {n} flat floors, the widest at height {{}}, so the stock over them stays. A smaller tool has to rough them"
+        ),
+    }
+}
+
 /// The note where flats are off and the levels leave stock standing on a flat face.
 pub const FLOOR_LEFT_NOTE: &str =
     "Find flats is off: up to {} of stock stays on the flat face at height {}, between two levels. Turn Find flats on, or set a level there";
@@ -1467,6 +1478,9 @@ struct Beside {
     near: Vec<Region2>,
     /// Whether fixtures were there to check.
     checked: bool,
+    /// How much wider than the cutter the tool is where it comes down beside the stock (mm): the shank,
+    /// or the holder once the level lies that deep in it.
+    wider: f64,
 }
 
 /// Where the center of `stack`'s tool would come nearer one of the fixtures `f` than its avoid distance,
@@ -3210,7 +3224,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         stop: Stop<'_>,
     ) -> Result<Option<(Vec<Region2>, Vec<Region2>)>, ToolpathError> {
         let kernel = self.kernel;
-        let Beside { cover, fixture_cover, near, .. } = beside;
+        let Beside { cover, fixture_cover, near, wider, .. } = beside;
         // The air within reach of the boundary, clear of the part at this height.
         let mut near = crate::remaining::meet(kernel, near, here)?;
         // Rest roughing joins the air beside what is cut, with room to come down there, not all of
@@ -3218,9 +3232,13 @@ impl<K: Regions + Sync> Job<'_, K> {
         // stock in one place (George, 2026-12-24).
         let gaps = self.remaining.map(|r| {
             let flutes = self.stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius).fold(0.0, f64::max);
+            // Below the height where the holder is down beside the stock too, the air starts that much
+            // farther out. Not counted, area and air didn't meet: the tool found no way in from outside
+            // at any level from there on, and went down on the stock's edge.
+            let wider = wider.max(flutes - self.cutter.radius).max(0.0);
             let (own, spread) = (r.wall_skin(), r.section_spread(self.s.tolerance));
             let allowed = wall_skin_allowed(own, spread);
-            (allowed + (flutes - self.cutter.radius).max(0.0) + TOL_LINK + self.s.tolerance + ENTRY_JOIN, own + spread, allowed)
+            (allowed + wider + TOL_LINK + self.s.tolerance + ENTRY_JOIN, own + spread, allowed)
         });
         if let Some((gap, skin, _)) = gaps {
             let by = (gap + skin + self.cutter.radius).max(AIR_BESIDE * self.cutter.radius);
@@ -3412,10 +3430,15 @@ impl<K: Regions + Sync> Job<'_, K> {
             Ok(())
         };
         let mut parts: Vec<(Vec<Region2>, f64)> = Vec::new();
+        let mut wider = 0.0f64;
         for p in &self.stack.pieces {
             let low = z + p.lift;
             if low < top {
-                parts.push((section_of(o.stock, low, top, tol)?, p.radius + TOL_LINK + 2.0 * SMOOTH_SAG));
+                let section = section_of(o.stock, low, top, tol)?;
+                if !section.is_empty() {
+                    wider = wider.max(p.radius - self.cutter.radius);
+                }
+                parts.push((section, p.radius + TOL_LINK + 2.0 * SMOOTH_SAG));
             }
         }
         // What the tool must stay out of on its way down: each part grown by its own radius.
@@ -3441,7 +3464,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         } else {
             bounds.to_vec()
         };
-        Ok(Some(Beside { cover, fixture_cover, near, checked }))
+        Ok(Some(Beside { cover, fixture_cover, near, checked, wider }))
     }
 }
 

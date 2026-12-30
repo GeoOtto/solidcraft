@@ -11,7 +11,7 @@ use solidcraft_cam_model::{Move, MoveKind};
 use solidcraft_cam_surface::stack::{Part, Stack};
 use solidcraft_cam_surface::{Stop, SurfaceError, search::Surface};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
-use solidcraft_math::Seg2Geom;
+use solidcraft_math::prelude::*;
 
 use crate::fixtures::Fixtures;
 use crate::remaining::Remaining;
@@ -166,3 +166,106 @@ pub fn floor_left<K: Regions>(
     let left = open.into_iter().filter(|(_, z, lowest)| *lowest > high(*z)).map(|(p, z, lowest)| FloorLeft { at: [p.x, p.y, z], left: lowest - z });
     Ok(left.fold(None, |worst: Option<FloorLeft>, f| if worst.is_none_or(|w| f.left > w.left) { Some(f) } else { worst }))
 }
+
+/// A floor smaller than this share of the tool's own face isn't told of: the bottom of a small hole
+/// is no place for it anyway.
+const FLOOR_LEAST: f64 = 0.25;
+
+/// The flat floors of the part in `centres` the tool fits on nowhere, with stock still over them: how
+/// many, and a place in the middle of the widest, at its height with the stock to leave on it. The
+/// levels stop over such a floor for want of room, and nothing else says so.
+pub fn floors_with_no_room<K: Regions>(
+    kernel: &K,
+    part: &dyn Surface,
+    stack: &Stack,
+    radius: f64,
+    centres: &[Region2],
+    stock: &dyn Remaining,
+    s: &Rough3d,
+    stop: Stop<'_>,
+) -> Result<Option<(usize, [f64; 3])>, Rough3dError> {
+    let Some((lo, hi)) = crate::rough3d::extent_of(centres) else { return Ok(None) };
+    let step = ((hi[0] - lo[0]).max(hi[1] - lo[1]) / (2.0 * ACROSS)).max(0.25 * radius);
+    if !(step.is_finite() && step > 0.0) || s.floors.is_empty() {
+        return Ok(None);
+    }
+    let (nx, ny) = (((hi[0] - lo[0]) / step).ceil().max(1.0) as usize, ((hi[1] - lo[1]) / step).ceil().max(1.0) as usize);
+    let (dx, dy) = ((hi[0] - lo[0]) / nx as f64, (hi[1] - lo[1]) / ny as f64);
+    let place = |cell: usize| Vec2::new(lo[0] + dx * ((cell % nx) as f64 + 0.5), lo[1] + dy * ((cell / nx) as f64 + 0.5));
+    let flag = stop.flag();
+    let needle = Stack { pieces: vec![solidcraft_cam_surface::Piece::cylinder(NEEDLE, 0.0, Part::Flutes)], groups: Vec::new() };
+    let cutter = stack.only(Part::Flutes);
+    // The floor seen from above at each place, and whether the cutter stands on it there.
+    let seen = solidcraft_cam_par::try_map(nx * ny, |cell| -> Result<Option<(usize, bool)>, Rough3dError> {
+        let p = place(cell);
+        if !centres.iter().any(|r| matches!(crate::place::place_of(kernel, r, p), Ok(RegionPlace::Inside))) {
+            return Ok(None);
+        }
+        let quiet = flag.map_or(Stop::NEVER, Stop::on);
+        let Some(z) = part.drop(&needle, p.x, p.y, LEVEL, quiet)?.z else { return Ok(None) };
+        let of = |f: &[f64; 2]| (f[0] - z).abs() <= 2.0 * LEVEL && f[1] < s.top && f[1] >= s.bottom - LEVEL;
+        let Some((k, f)) = s.floors.iter().enumerate().find(|(_, f)| of(f)) else { return Ok(None) };
+        let stands = part.drop(&cutter, p.x, p.y, LEVEL, quiet)?.z.is_some_and(|t| t <= f[1] + s.tolerance + LEVEL);
+        Ok(Some((k, stands)))
+    })?;
+    // Each floor as one piece, from place to place beside it.
+    let mut asked = vec![false; seen.len()];
+    let mut none: Vec<(usize, Vec<usize>)> = Vec::new();
+    for first in 0..seen.len() {
+        let Some(Some((k, _))) = seen.get(first).copied() else { continue };
+        if std::mem::replace(&mut asked[first], true) {
+            continue;
+        }
+        let (mut cells, mut at, mut room) = (vec![first], 0, false);
+        while let Some(&c) = cells.get(at) {
+            at += 1;
+            room |= matches!(seen.get(c), Some(Some((_, true))));
+            let (i, j) = (c % nx, c / nx);
+            let beside = [(i > 0).then(|| c - 1), (i + 1 < nx).then_some(c + 1), (j > 0).then(|| c - nx), (j + 1 < ny).then_some(c + nx)];
+            for b in beside.into_iter().flatten() {
+                if matches!(seen.get(b), Some(Some((o, _))) if *o == k) && !std::mem::replace(&mut asked[b], true) {
+                    cells.push(b);
+                }
+            }
+        }
+        if !room && cells.len() as f64 * dx * dy >= FLOOR_LEAST * std::f64::consts::PI * radius * radius {
+            none.push((k, cells));
+        }
+    }
+    // Only where stock stands over it: cut before by a smaller tool, it needs nothing.
+    none.sort_by_key(|(_, cells)| std::cmp::Reverse(cells.len()));
+    let mut found: (usize, Option<[f64; 3]>) = (0, None);
+    for (k, cells) in none.iter().take(MOST_FLOORS) {
+        if flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(SurfaceError::Cancelled.into());
+        }
+        let Some(f) = s.floors.get(*k) else { continue };
+        let low = f[1] + (FLAT_ABOVE + 1.0) * s.tolerance + LEVEL + stock.floor_skin();
+        let up = stock.top().unwrap_or(s.top).max(s.top);
+        if low >= up {
+            continue;
+        }
+        // Stock that can't be read is taken as standing.
+        let section = stock.section(low, up, s.tolerance).ok();
+        let stands = |c: &usize| {
+            section.as_ref().is_none_or(|on| on.iter().any(|r| matches!(crate::place::place_of(kernel, r, place(*c)), Ok(RegionPlace::Inside))))
+        };
+        let left: Vec<usize> = cells.iter().copied().filter(stands).collect();
+        if 2 * left.len() < cells.len() {
+            continue;
+        }
+        found.0 += 1;
+        if found.1.is_none() {
+            // The place on it nearest its middle: a ring round a boss has its middle on the boss.
+            let n = left.len() as f64;
+            let mid = left.iter().map(|c| place(*c)).fold(Vec2::new(0.0, 0.0), |m, p| m + p * (1.0 / n));
+            let off = |p: Vec2| (p.x - mid.x).det_hypot(p.y - mid.y);
+            let near = left.iter().map(|c| place(*c)).min_by(|a, b| off(*a).total_cmp(&off(*b)));
+            found.1 = near.map(|p| [p.x, p.y, f[1]]);
+        }
+    }
+    Ok(found.1.map(|at| (found.0, at)))
+}
+
+/// The radius (mm) of the needle a floor is seen with from above.
+const NEEDLE: f64 = 1e-3;

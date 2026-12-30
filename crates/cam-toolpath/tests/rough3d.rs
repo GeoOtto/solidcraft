@@ -4127,3 +4127,80 @@ fn a_boss_in_a_little_more_bar_takes_one_lap_a_level() {
     assert!(went > lap && went < 1.1 * lap, "{went:.0} mm, one lap is {lap:.0}");
     verify(&part, &stack, None, &got.moves, None, 0.1, Stop::NEVER).unwrap();
 }
+
+/// A round recess with a boss in it, the ring between them narrower than the tool: its floor is told
+/// of, with a place on the ring. Not with a tool that fits, with no stock over it, or for a small hole.
+#[test]
+fn a_floor_the_tool_does_not_fit_on_is_told_of() {
+    use solidcraft_cam_toolpath::floor_left::floors_with_no_room;
+    struct Block(f64);
+    impl Remaining for Block {
+        fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(if low < self.0 { vec![square(40.0)] } else { Vec::new() })
+        }
+        fn top(&self) -> Option<f64> {
+            Some(self.0)
+        }
+    }
+    let up = |x: f64, r: f64, z: [f64; 2]| ok(solidcraft_kernel::cylinder(Vec3::new(x, 0.0, z[0]), Vec3::new(0.0, 0.0, 1.0), r, z[1] - z[0]));
+    let cut = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body, op: solidcraft_kernel::BoolOp| {
+        ok(solidcraft_kernel::ops::boolean(a, b, op)).expect("one body")
+    };
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 10.0)));
+    let recess = cut(&up(-10.0, 20.0, [2.0, 11.0]), &up(-10.0, 8.0, [1.0, 12.0]), solidcraft_kernel::BoolOp::Cut);
+    let body = cut(&cut(&plate, &recess, solidcraft_kernel::BoolOp::Cut), &up(30.0, 2.0, [6.0, 11.0]), solidcraft_kernel::BoolOp::Cut);
+    let part = facets_of(&[&body], 0.01);
+    let s = Rough3d { top: 12.0, bottom: -5.0, floors: vec![[2.0, 2.0], [6.0, 6.0], [10.0, 10.0]], ..settings() };
+    let told = |d: f64, stock: f64| {
+        let stack = Stack::of(&flat_tool(d), 0.0).unwrap();
+        floors_with_no_room(&K, &part, &stack, 0.5 * d, &[square(40.0)], &Block(stock), &s, Stop::NEVER).unwrap()
+    };
+    let (n, at) = told(16.0, 12.0).expect("the ring is narrower than the tool");
+    let off = (at[0] + 10.0).det_hypot(at[1]);
+    assert!(n == 1 && at[2] == 2.0 && off > 8.0 && off < 20.0, "{n} {at:?}");
+    assert_eq!(told(8.0, 12.0), None);
+    assert_eq!(told(16.0, 2.0), None);
+}
+
+/// A body narrower than its stock, with a block nearly as wide as the stock at its end: once the holder
+/// is down beside the stock, the tool still comes in from outside and never down on the stock's edge. The
+/// air starts farther out there, by as much as the holder is wider, and wasn't joined to what is cut.
+#[test]
+fn below_the_holder_the_tool_still_comes_in_from_outside_the_stock() {
+    let block = |a: [f64; 3], b: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2])));
+    let (body, end) = (block([-30.0, -8.0, 6.0], [10.0, 8.0, 30.0]), block([10.0, -28.0, 0.0], [30.0, 28.0, 28.0]));
+    let part = facets_of(&[&body, &end], 0.02);
+    let tool = flat_tool(20.0);
+    let cutter = Cutter::of(&tool).unwrap();
+    let mut stack = Stack::of(&tool, 0.0).unwrap();
+    // Down beside the stock from height 15 on.
+    stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(18.0, 15.0, solidcraft_cam_surface::Part::Holder));
+    let stock = BoxStock { half: 30.0, top: 30.0 };
+    let s = Rough3d { top: 30.0, bottom: 0.0, stepdown: 5.0, ae: 8.0, retract_height: 35.0, clearance_height: 40.0, ramp_angle: None, ..settings() };
+    {
+        let outside = Outside { stock: &stock, standing: None, past_boundary: true };
+        let got =
+            rough_outside(&K, &part, &stack, cutter, &[square(50.0)], &s, &feeds(), Some(&stock), None, Stop::NEVER, None, Some(outside)).unwrap();
+        // The lowest cut over each place of the stock, millimeter by millimeter.
+        let mut high = vec![30.0f64; 60 * 60];
+        let under = |p: [f64; 3]| {
+            let over = move |k: &usize| (((k % 60) as f64) - 29.5 - p[0]).det_hypot(((k / 60) as f64) - 29.5 - p[1]) < 9.5;
+            (0..60 * 60).filter(over).collect::<Vec<usize>>()
+        };
+        let (mut last, mut deep) = (None::<[f64; 3]>, 0);
+        for m in got.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+            if let Some(from) = last {
+                if m.to[2] < from[2] && m.to[2] < 30.0 {
+                    let on = under(m.to).iter().filter(|k| high[**k] > m.to[2] + 0.05).count();
+                    assert_eq!(on, 0, "down on the stock at {:?}", m.to);
+                    deep += usize::from(m.to[2] < 14.0);
+                }
+                if m.to[2] < 30.0 {
+                    samples(from, m, 1.0).into_iter().for_each(|p| under(p).into_iter().for_each(|k| high[k] = high[k].min(p[2])));
+                }
+            }
+            last = Some(m.to);
+        }
+        assert!(deep > 0, "nothing is cut below the holder");
+    }
+}
