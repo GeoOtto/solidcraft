@@ -867,7 +867,7 @@ pub struct SeatLine {
 }
 
 /// Lines from between the jaws of `seat` to their faces, from the floor to the jaws' top and from end to
-/// end, and down to what the stock sits on, in the fixture's own axes with the jaws as its model has
+/// end, just over their top in the middle, and down to what the stock sits on, in the fixture's own axes with the jaws as its model has
 /// them. What they meet first is what the seat's numbers say, so a change of the metal that moves
 /// none of it leaves them true. `inset`: how far the jaws' grip faces stand off the faces the opening is
 /// measured at ([`JawSet::grip_inset`]).
@@ -898,6 +898,9 @@ pub fn seat_lines(seat: &Seat, slide: Option<&solidcraft_cam_model::Slide>, inse
             let of = slide.is_some() && moving;
             let off = |far: f64| on + across * face - toward * far;
             out.extend(ups.iter().map(|up| line(off(clear) + at.z * *up, toward, Some(of))));
+            if x == 0.0 && high > 0.0 {
+                out.push(line(off(clear) + at.z * (high + 0.01), toward, Some(of)));
+            }
             out.push(line(off(inset.abs() + 1.0) + at.z * (0.1 * high).max(1.0), at.z * -1.0, None));
         }
     }

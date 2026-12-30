@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 use solidcraft_cam_fixture::LIBRARY_FILE;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{DesignPiece, FixtureLibrary, FixtureUse, Frame, JawTurn, JawsTurned, ReversedJaws};
+use solidcraft_doc::manufacture::model::{DesignPiece, FixtureConfig, FixtureLibrary, FixtureUse, Frame, JawTurn, JawsTurned, ReversedJaws};
 
 use super::super::manufacture_fixture_from_file::tests::{
     bodies, checked, create, cut_an_end, cut_box, held, in_design, jaw, job, open, piece, uses,
@@ -143,6 +143,22 @@ fn a_change_that_makes_the_librarys_numbers_wrong_is_not_saved() {
         assert_eq!(on_disk(dir.path()), before, "{what}: nothing is written");
         run(&mut s, "edit.undo", json!({}));
     }
+    // A jaw built up taller, and a component of its own put in the vise.
+    run(&mut s, "component.activate", json!({"component": moving}));
+    let higher = json!({"length": m.1[0] - m.0[0], "width": m.1[1] - m.0[1], "height": 12.0, "corner": [m.0[0], m.0[1], m.1[2] - 2.0],
+        "operation": "join", "targets": ["Moving"]});
+    run(&mut s, "solid.box", higher);
+    let e = ask(&mut s, dir.path(), &setup, json!({"name": "Mine"})).unwrap_err();
+    assert!(e.contains("holding face"), "{e}");
+    run(&mut s, "edit.undo", json!({}));
+    cut_an_end(&mut s, moving, "Moving");
+    run(&mut s, "component.create", json!({"name": "Work stop", "parent": vise}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    let e = ask(&mut s, dir.path(), &setup, json!({"name": "Mine"})).unwrap_err();
+    assert!(e.contains("Work stop"), "{e}");
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(on_disk(dir.path()), before);
     // The history rolled back, and no library there.
     cut_an_end(&mut s, moving, "Moving");
     run(&mut s, "timeline.roll_to", json!({"position": 1}));
@@ -241,7 +257,7 @@ fn jaws_the_setup_turned_round_go_in_as_the_library_has_them() {
         ReversedJaws { fixed: true, moving: true, turns: vec![JawsTurned { set: None, fixed: turn("Fixed", -10.0), moving: turn("Moving", 60.0) }] };
     let (dir, mut s, def) = job();
     write(dir.path(), vec![def.clone()]);
-    let config = solidcraft_doc::manufacture::model::FixtureConfig { reversed: Some(both), ..open(70.0) };
+    let config = FixtureConfig { reversed: Some(both), ..open(70.0) };
     let setup = create(&mut s, &[held("v", &def, config)]);
     let moving = jaw(&s, &setup, true);
     // A notch in the top of one end, between its front and its back, so its box stays as it was.
@@ -271,9 +287,9 @@ fn jaws_the_setup_turned_round_go_in_as_the_library_has_them() {
     assert_eq!(stands(&s), changed);
 }
 
-#[test]
-fn a_jaw_set_in_a_file_of_its_own_gives_only_that_file_again() {
-    let (dir, mut s, mut def) = job();
+/// A job, its library with nothing in it yet, and the vise with soft jaws in a file of their own.
+fn soft_job() -> (tempfile::TempDir, Session, FixtureDef) {
+    let (dir, s, mut def) = job();
     let mut lib = Session::default();
     for (name, corner) in [("Soft A", [-60, -20, 50]), ("Soft B", [-60, 50, 50])] {
         run(&mut lib, "solid.box", json!({"length": 120, "width": 20, "height": 40, "corner": corner, "operation": "new_body", "body_name": name}));
@@ -292,7 +308,13 @@ fn a_jaw_set_in_a_file_of_its_own_gives_only_that_file_again() {
         grip_inset: None,
     }];
     write(dir.path(), vec![def.clone()]);
-    let config = solidcraft_doc::manufacture::model::FixtureConfig { jaw_set: Some("Soft".into()), ..plain() };
+    (dir, s, def)
+}
+
+#[test]
+fn a_jaw_set_in_a_file_of_its_own_gives_only_that_file_again() {
+    let (dir, mut s, def) = soft_job();
+    let config = FixtureConfig { jaw_set: Some("Soft".into()), ..plain() };
     let setup = create(&mut s, &[held("v", &def, config)]);
     let plate = |p: DesignPiece| p.moving.iter().find(|c| c.moves && c.set.is_some()).unwrap().component;
     let component = plate(piece(&s, &setup));
@@ -308,4 +330,39 @@ fn a_jaw_set_in_a_file_of_its_own_gives_only_that_file_again() {
     u[0].config.plain_jaws = true;
     run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": u}));
     assert!(ask(&mut s, dir.path(), &setup, json!({"name": "Mine"})).unwrap_err().contains("fit them first"));
+}
+
+#[test]
+fn what_is_added_to_a_jaw_goes_off_with_it_when_a_set_takes_its_place() {
+    let (dir, mut s, def) = soft_job();
+    let hard = FixtureConfig { plain_jaws: true, ..open(70.0) };
+    let setup = create(&mut s, &[held("v", &def, hard.clone())]);
+    let moving = jaw(&s, &setup, true);
+    let (_, hi) = in_design(&s, "Moving");
+    run(&mut s, "component.activate", json!({"component": moving}));
+    let corner = [hi[0] - 20.0, hi[1], hi[2] - 20.0];
+    run(&mut s, "solid.box", json!({"length": 10, "width": 5, "height": 10, "corner": corner, "operation": "new_body", "body_name": "Stop"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    // With the soft jaws on it can't be seen, so it isn't saved.
+    let soft = FixtureConfig { jaw_set: Some("Soft".into()), ..plain() };
+    let mut u = uses(&s, &setup);
+    u[0].config = soft.clone();
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": u}));
+    let e = ask(&mut s, dir.path(), &setup, json!({"name": "Mine"})).unwrap_err();
+    assert!(e.contains("take those off first"), "{e}");
+    run(&mut s, "edit.undo", json!({}));
+    let new = saved(&ask(&mut s, dir.path(), &setup, json!({"name": "With a stop"})).unwrap());
+    assert_eq!(new.jaw_sets[0].replaces, ["Fixed", "Moving", "Added 1"]);
+    let mut there = |config: FixtureConfig| {
+        let mut u = uses(&s, &setup);
+        (u[0].def, u[0].piece, u[0].config) = (new.clone(), None, config);
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": u}));
+        let solids = checked(&s, &setup, dir.path());
+        assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+        let mut names: Vec<String> = solids.solids.iter().map(|x| x.body.clone()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(there(hard), ["Added 1", "Body", "Fixed", "Moving"]);
+    assert_eq!(there(soft), ["Body", "Soft A", "Soft B"]);
 }

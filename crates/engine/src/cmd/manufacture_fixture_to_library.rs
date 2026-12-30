@@ -80,12 +80,21 @@ pub fn changed(s: &Session, folder: &str, setup: &str, use_id: &str) -> Words<Ch
         return Err("nobody changed it in the design: the library has it already".into());
     }
     let fitted = placement(s, &now).and_then(|p| p.fixtures.into_iter().find(|f| f.id == use_id)).and_then(|f| f.jaw_set);
+    let on = u.def.jaw_sets.iter().find(|j| Some(&j.name) == fitted.as_ref());
+    let own: Vec<u64> = piece.components().collect();
+    if let Some(o) = s.doc.occurrences.iter().find(|o| own.contains(&o.parent) && !own.contains(&o.component)) {
+        return Err(format!("the component {:?} was put in it, and only its own bodies are saved: move that one's bodies into it first", o.name));
+    }
     let part = |c: &ChangedPart| {
         if let Some(why) = &c.doubt {
             return Err(why.clone());
         }
         if let Some(set) = c.set.as_ref().filter(|s| Some(*s) != fitted.as_ref()) {
             return Err(format!("its {set} jaws were changed too: fit them first, so you see what is saved"));
+        }
+        // Jaws of its own that the fitted ones took the place of.
+        if let Some(set) = on.filter(|j| c.set.is_none() && c.names.iter().any(|n| j.replaces.contains(n))) {
+            return Err(format!("the jaws under its {} jaws were changed too: take those off first, so you see what is saved", set.name));
         }
         let import = c.model.as_ref().and_then(kept).unwrap_or_else(|| Err("it was not read".into()))?;
         let is = |m: &&solidcraft_doc::manufacture::model::PieceChild| m.names == c.names && m.made == c.made && m.set == c.set;
@@ -310,7 +319,14 @@ fn put_in(def: &mut FixtureDef, files: &mut [File], part: &Part) -> Words<()> {
         j.moving_bodies.retain(|b| !off.contains(&b));
     }
     if of_set.is_none() {
-        def.jaw_sets.iter_mut().for_each(|j| j.replaces.retain(|b| !off.contains(&b)));
+        // What was added to a jaw goes off with it when a set takes its place.
+        let with_it = if part.jaw.is_some() && c.set.is_none() { new.as_slice() } else { &[] };
+        for j in &mut def.jaw_sets {
+            if j.replaces.iter().any(|b| c.names.contains(b)) {
+                j.replaces.extend(with_it.iter().cloned());
+            }
+            j.replaces.retain(|b| !off.contains(&b));
+        }
     }
     if new.is_empty() {
         return Ok(());
