@@ -461,7 +461,7 @@ impl Player {
                     let whole = drawn(self.tenon, &end);
                     let fits = [3, 9, 27].into_iter().find_map(|by| {
                         let mesh = whole.dexels.thinned(by).solid_mesh(MAX_PLAYED_TRIANGLES).ok()?;
-                        Some(used * by as f64 * (ROOM_TO_SPARE * mesh.triangles.len() as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt())
+                        Some(used * by as f64 * (ROOM_TO_SPARE * mesh.drawn_size() as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt())
                     });
                     let cell = fits.unwrap_or(used * 27.0).max(used * 1.2);
                     let (coarser, ..) = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), self.program.as_deref(), stop)?;

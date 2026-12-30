@@ -20,6 +20,10 @@ fn a_picked_toolpaths_tool_is_shown_where_the_toolpath_starts() {
     let tool = placed(&h.app, &h.ctx).expect("its tool");
     assert_eq!((tool.tip, tool.axis), start);
     assert!(!tool.outline.flutes.is_empty() && scene_key(&h.app) != 0);
+    crate::manufacture_toolpath_view::hide_while_picking(&h.ctx);
+    assert!(placed(&h.app, &h.ctx).is_none(), "out of the way of a click the form waits for");
+    h.frames(3);
+    assert!(placed(&h.app, &h.ctx).is_some(), "and back after it");
     let mut sc = crate::gpu::GpuScene::default();
     add_to_scene(&h.app, &mut sc);
     assert!(!sc.tris.is_empty(), "a solid tool, at its own depth");

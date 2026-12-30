@@ -66,6 +66,12 @@ pub struct ClosedMesh {
 }
 
 impl ClosedMesh {
+    /// How many triangles it takes to draw.
+    #[must_use]
+    pub fn drawn_size(&self) -> usize {
+        self.triangles.len()
+    }
+
     /// The mesh moved by `frame`.
     #[must_use]
     pub fn moved(mut self, frame: &Rigid3) -> ClosedMesh {

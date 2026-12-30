@@ -1,6 +1,6 @@
 //! The tool drawn in the view while a toolpath is picked or its form is open (George, 2026-12-29):
-//! where the toolpath starts, or over the middle of the stock while there is no toolpath. Simulate
-//! draws its own. It goes in the model scene, which a camera move keeps.
+//! where the toolpath starts, or over the middle of the stock for a picked one not made yet.
+//! Simulate draws its own. It goes in the model scene, which a camera move keeps.
 
 use std::hash::{Hash, Hasher};
 
@@ -58,8 +58,8 @@ fn over(app: &SolveApp, setup: &str, gap: f64) -> Option<([f64; 3], [f64; 3])> {
 }
 
 fn placed(app: &SolveApp, ctx: &egui::Context) -> Option<Placed> {
-    // Simulate has the tool itself.
-    if crate::manufacture_playback_view::at(ctx).is_some() {
+    // Simulate has the tool itself, and a click the form waits for must reach the model.
+    if crate::manufacture_playback_view::at(ctx).is_some() || crate::manufacture_toolpath_view::picking_on_model(ctx) {
         return None;
     }
     let (tool, setup, operation) = asked(app, ctx)?;
@@ -72,6 +72,8 @@ fn placed(app: &SolveApp, ctx: &egui::Context) -> Option<Placed> {
     let start = crate::manufacture_toolpath_view::start_of(app, ctx, operation.as_deref());
     let (tip, axis) = match start {
         Some(at) => at,
+        // A form with no toolpath yet has faces and edges to pick under where the tool would be.
+        None if form => return None,
         None => {
             let (tip, axis) = over(app, &setup, tool.diameter * GAP)?;
             (Vec3::new(tip[0], tip[1], tip[2]), Vec3::new(axis[0], axis[1], axis[2]))
