@@ -184,6 +184,7 @@ fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
             tip_through: false,
             break_through: 0.0,
             to_stock_bottom: false,
+            bottom_face: None,
             feed_height: None,
         })
     };
@@ -3775,8 +3776,7 @@ fn engagement_of_a_slot_a_corner_and_air() {
 fn a_drill_goes_its_point_length_and_the_break_through_deeper() {
     // A 10 mm 135° drill: its point is 5 / tan(67.5°) = 2.0711 long. A 5 mm deep hole with tip
     // through and 0.5 break through is drilled 7.5711 deep; a tap ignores the tip (its depth is
-    // the thread's) but still takes the break through; a drill with no tip angle makes nothing
-    // and says why (go-through: never refused).
+    // the thread's) but still takes the break through.
     let geo = Geometry {
         holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth: 5.0, diameter: None, open_depth: 0.0, standing: None }],
         ..Default::default()
@@ -3786,7 +3786,16 @@ fn a_drill_goes_its_point_length_and_the_break_through_deeper() {
     t.diameter = 10.0;
     t.tip_angle = Some(135f64.to_radians());
     let depth = |cycle: DrillCycle, tip_through: bool, break_through: f64, t: &Tool| {
-        let s = Strategy::Drill { holes: vec![], cycle, chamfer: None, tip_through, break_through, to_stock_bottom: false, feed_height: None };
+        let s = Strategy::Drill {
+            holes: vec![],
+            cycle,
+            chamfer: None,
+            tip_through,
+            break_through,
+            to_stock_bottom: false,
+            bottom_face: None,
+            feed_height: None,
+        };
         let made = generate(&K, &setup(), &op(s), t, &geo);
         let cycle = made.as_ref().ok().and_then(|tp| {
             tp.moves.iter().find_map(|m| match m.kind {
@@ -3803,7 +3812,8 @@ fn a_drill_goes_its_point_length_and_the_break_through_deeper() {
     assert!((depth(DrillCycle::Peck { peck: 2.0 }, true, 0.0, &t).unwrap() - (5.0 + point)).abs() < 1e-9);
     assert!((depth(DrillCycle::Tap { rigid: true }, true, 0.5, &t).unwrap() - 5.5).abs() < 1e-9);
     t.tip_angle = None;
-    assert!(depth(drill, true, 0.0, &t).unwrap_err().contains("tip angle"));
+    // A twist drill that gives no angle has the usual 118° point: 5 / tan(59°).
+    assert!((depth(drill, true, 0.0, &t).unwrap() - (5.0 + 5.0 / 59f64.to_radians().det_tan())).abs() < 1e-9);
     assert!((depth(drill, false, 0.5, &t).unwrap() - 5.5).abs() < 1e-9);
     assert!(depth(drill, false, -0.5, &t).unwrap_err().contains("break through"));
 }
@@ -3821,7 +3831,16 @@ fn drilling_deeper_names_a_blind_hole_and_not_what_is_under_the_part() {
             holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth, diameter: None, open_depth: 0.0, standing: None }],
             ..Default::default()
         };
-        let st = Strategy::Drill { holes: vec![], cycle, chamfer: None, tip_through, break_through, to_stock_bottom: false, feed_height: None };
+        let st = Strategy::Drill {
+            holes: vec![],
+            cycle,
+            chamfer: None,
+            tip_through,
+            break_through,
+            to_stock_bottom: false,
+            bottom_face: None,
+            feed_height: None,
+        };
         generate(&K, s, &op(st), &t, &geo).unwrap()
     };
     let drill = DrillCycle::Drill { dwell_s: 0.0 };
@@ -3864,6 +3883,7 @@ fn drilling_deeper_names_a_blind_hole_and_not_what_is_under_the_part() {
         tip_through: true,
         break_through: 0.0,
         to_stock_bottom: false,
+        bottom_face: None,
         feed_height: None,
     };
     let tp = generate(&K, &setup(), &op(st), &t, &geo).unwrap();
@@ -3892,6 +3912,21 @@ fn a_deeper_cycle_into_an_opening_below_is_noted_only_past_the_opening() {
     // Open below and drilled out through the stock's bottom: what was asked for, nothing said.
     let low = Hole { top: -15.0, depth: 4.0, ..hole(10.0) };
     assert!(drill::through_findings(&[low], 3.0, -20.0).is_empty());
+}
+
+/// A flat reamer has no point to put through the bottom: it goes as deep as the hole, and makes a
+/// toolpath. A drill that gives no angle has the usual 118 degree point, as in "Hole depth".
+#[test]
+fn a_tool_with_no_tip_angle_goes_through_with_no_point() {
+    use solidcraft_cam_toolpath::drill::extra_depth;
+    let cycle = DrillCycle::Drill { dwell_s: 0.0 };
+    let with = |kind: ToolKind, tip_angle: Option<f64>| Tool { kind, tip_angle, ..tool() };
+    assert!((extra_depth(cycle, true, 1.5, &with(ToolKind::Reamer, None)).unwrap() - 1.5).abs() < 1e-9);
+    let point = with(ToolKind::Drill, None).diameter / 2.0 / 59f64.to_radians().det_tan();
+    for drill in [with(ToolKind::Drill, None), with(ToolKind::Drill, Some(118f64.to_radians()))] {
+        assert!((extra_depth(cycle, true, 0.0, &drill).unwrap() - point).abs() < 1e-9);
+    }
+    assert!(extra_depth(cycle, true, 0.0, &with(ToolKind::Drill, Some(0.0))).is_err());
 }
 
 #[test]
@@ -3933,6 +3968,7 @@ fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
             tip_through: false,
             break_through: 0.0,
             to_stock_bottom: false,
+            bottom_face: None,
             feed_height: None,
         }),
         &tool(),
@@ -3970,6 +4006,7 @@ fn a_drills_r_plane_is_its_feed_height_and_through_holes_can_reach_the_stocks_bo
             tip_through: false,
             break_through,
             to_stock_bottom,
+            bottom_face: None,
             feed_height,
         };
         generate(&K, &s, &op(st), &tool(), &geo).unwrap()
@@ -4065,6 +4102,7 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
             tip_through: false,
             break_through: 0.0,
             to_stock_bottom: false,
+            bottom_face: None,
             feed_height: None,
         }),
         &tool(),
@@ -7434,6 +7472,7 @@ fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
         tip_through: false,
         break_through: 0.0,
         to_stock_bottom: false,
+        bottom_face: None,
         feed_height: None,
     };
     let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
@@ -7464,6 +7503,7 @@ fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
         tip_through: false,
         break_through: 0.0,
         to_stock_bottom: false,
+        bottom_face: None,
         feed_height: None,
     };
     let none = generate_with(&K, &setup(), &op(s), &tool(), &geo_all, None, Some(&fx), Stop::NEVER).unwrap();
@@ -7499,6 +7539,7 @@ fn a_through_hole_over_a_parallel_is_drilled_and_says_how_far_into_it() {
             tip_through: false,
             break_through,
             to_stock_bottom: false,
+            bottom_face: None,
             feed_height: None,
         };
         let geo = Geometry { holes, ..Default::default() };
@@ -7560,6 +7601,7 @@ fn holes_close_inside_the_jaws_of_a_vise_are_drilled_and_say_nothing() {
             tip_through: false,
             break_through,
             to_stock_bottom: false,
+            bottom_face: None,
             feed_height: None,
         };
         let geo = Geometry { holes: holes.map(hole).to_vec(), ..Default::default() };
@@ -7614,6 +7656,7 @@ fn a_thread_mill_orbit_is_checked_against_a_clamp_not_only_the_hole_axis() {
             tip_through: false,
             break_through: 0.0,
             to_stock_bottom: false,
+            bottom_face: None,
             feed_height: None,
         }),
         &tool(),
@@ -7682,6 +7725,7 @@ fn a_drill_op_with_a_chamfer_plunges_each_hole_as_deep_as_the_chamfer_needs() {
             tip_through: false,
             break_through: 0.0,
             to_stock_bottom: false,
+            bottom_face: None,
             feed_height: None,
         };
         generate(&K, &setup(), &op(s), t, &geo).unwrap()
@@ -7718,6 +7762,7 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
             tip_through: false,
             break_through: 0.0,
             to_stock_bottom: false,
+            bottom_face: None,
             feed_height: None,
         };
         generate(&K, &setup(), &op(s), &t, &Geometry { holes, ..Default::default() })
@@ -7752,6 +7797,7 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
         tip_through: false,
         break_through: 0.0,
         to_stock_bottom: false,
+        bottom_face: None,
         feed_height: None,
     };
     let tp = generate(&K, &setup(), &op(s), &flat, &Geometry { holes: vec![hole(Some(6.0))], ..Default::default() }).unwrap();
@@ -7765,6 +7811,7 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
         tip_through: false,
         break_through: 0.0,
         to_stock_bottom: false,
+        bottom_face: None,
         feed_height: None,
     };
     let holes = vec![hole(Some(6.0)), Hole { at: v(40.0, 20.0), ..hole(Some(9.0)) }];
@@ -7782,6 +7829,7 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
         tip_through: false,
         break_through: 0.0,
         to_stock_bottom: false,
+        bottom_face: None,
         feed_height: None,
     };
     let tp = generate(&K, &setup(), &op(s), &mill, &Geometry { holes: vec![hole(Some(6.0)), hole(Some(8.0))], ..Default::default() }).unwrap();
@@ -8625,6 +8673,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
                 tip_through: false,
                 break_through: 0.0,
                 to_stock_bottom: false,
+                bottom_face: None,
                 feed_height: None,
             },
             Geometry { holes: vec![hole(20.0), hole(50.0)], ..Default::default() },
@@ -8684,6 +8733,7 @@ fn a_through_hole_is_drilled_down_to_another_part_body_it_rests_on() {
         tip_through: false,
         break_through,
         to_stock_bottom: false,
+        bottom_face: None,
         feed_height: None,
     };
     let run = |through: f64| generate(&K, &setup(), &op(drill(through)), &tool(), &geo).unwrap();
