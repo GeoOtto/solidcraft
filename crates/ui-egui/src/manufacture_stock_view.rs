@@ -63,8 +63,8 @@ struct Drawn {
     eye: Option<Vec3>,
     /// The triangles toward the eye, back to front.
     order: Vec<u32>,
-    /// The view and colour the mesh was painted for, and the mesh.
-    painted: Option<(solidcraft_viewport::Mat4, egui::Rect, Color32, Arc<egui::Mesh>)>,
+    /// The view, the colour and its alpha the mesh was painted for, and the mesh.
+    painted: Option<(solidcraft_viewport::Mat4, egui::Rect, (Color32, u8), Arc<egui::Mesh>)>,
 }
 
 fn drawn_id() -> egui::Id {
@@ -300,26 +300,45 @@ fn v(a: [f64; 3]) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
 }
 
-/// How solid one stock face is drawn: light enough that a toolpath under it still reads.
-const FACE_ALPHA: u8 = 50;
+/// The stock's opacity at the start, percent: light enough that a toolpath under it still reads.
+pub(crate) const DEFAULT_OPACITY: u8 = 20;
+
+/// The least the slider gives, so the stock never disappears without its box being unticked.
+const LEAST_OPACITY: u8 = 5;
+
+/// Above this, percent, the stock is a solid to look at: what is in front of it hides it, and it
+/// hides what is behind it. Below, it is a tint over everything.
+const TINT_MOST: u8 = 50;
+
+/// How solid the stock left and the stock in Simulate are drawn, percent (100 opaque), kept in
+/// Preferences (George, 2026-12-29: "Ability to change the opacity of the in-process stock just
+/// like the fixture").
+pub(crate) fn opacity(app: &SolveApp) -> u8 {
+    app.preferences.cam_stock_opacity.clamp(LEAST_OPACITY, 100)
+}
+
+/// How solid one face is at `opacity` percent.
+fn face_alpha(opacity: u8) -> u8 {
+    u8::try_from(u32::from(opacity.min(100)) * 255 / 100).unwrap_or(u8::MAX)
+}
 
 /// How solid a face is drawn that something ran into the stock left: it is what to look at.
 const STRUCK_ALPHA: u8 = 190;
 
 /// The color of face `i` of `stock`, and how solid it is drawn: `red` where a holder, the machine's
 /// spindle or a rapid went through material (George, 2026-12-24).
-fn face_color(stock: &ShownStock, i: usize, color: Color32, red: Color32) -> [u8; 4] {
+fn face_color(stock: &ShownStock, i: usize, color: Color32, red: Color32, alpha: u8) -> [u8; 4] {
     if stock.struck.get(i).copied().unwrap_or(false) {
         let [r, g, b, _] = red.to_array();
-        return [r, g, b, STRUCK_ALPHA];
+        return [r, g, b, STRUCK_ALPHA.max(alpha)];
     }
     let [r, g, b, _] = color.to_array();
-    [r, g, b, FACE_ALPHA]
+    [r, g, b, alpha]
 }
 
 /// The see-through faces toward the eye as one mesh: the last one when the view hasn't moved, else projected
 /// again in the kept order, sorted afresh only once the view has turned past [`RESORT_COS`].
-fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, accent: Color32) -> Arc<egui::Mesh> {
+fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, accent: Color32, alpha: u8) -> Arc<egui::Mesh> {
     let id = stock.triangles.as_ptr() as usize;
     if drawn.stock != id {
         *drawn = Drawn { stock: id, ..Drawn::default() };
@@ -327,7 +346,7 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
     if let Some((vp, rect, painted_in, mesh)) = &drawn.painted
         && *vp == proj.vp
         && *rect == proj.rect
-        && *painted_in == accent
+        && *painted_in == (accent, alpha)
     {
         return mesh.clone();
     }
@@ -356,7 +375,7 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
         let (Some(pa), Some(pb), Some(pc)) = (proj.to_screen(a), proj.to_screen(b), proj.to_screen(c)) else { continue };
         let normals = stock.normals.get(i as usize).copied().unwrap_or_default();
         let base = mesh.vertices.len() as u32;
-        let [r, g, b, alpha] = face_color(stock, i as usize, accent, red);
+        let [r, g, b, alpha] = face_color(stock, i as usize, accent, red, alpha);
         for (p, n) in [pa, pb, pc].into_iter().zip(normals) {
             // Shaded by how squarely the material's surface there faces the eye.
             let facing = -(f64::from(n[0]) * eye.x + f64::from(n[1]) * eye.y + f64::from(n[2]) * eye.z);
@@ -367,7 +386,7 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
         mesh.add_triangle(base, base + 1, base + 2);
     }
     let mesh = Arc::new(mesh);
-    drawn.painted = Some((proj.vp, proj.rect, accent, mesh.clone()));
+    drawn.painted = Some((proj.vp, proj.rect, (accent, alpha), mesh.clone()));
     mesh
 }
 
@@ -386,6 +405,8 @@ struct ScenePlan {
     /// Kept, so that no other stock can take its address while the key is by it.
     stock: Arc<ShownStock>,
     colour: Color32,
+    /// Percent.
+    opacity: u8,
     /// Physical pixels per egui point (the card's line widths are in pixels).
     ppp: f32,
 }
@@ -412,9 +433,10 @@ pub(crate) fn prepare(app: &SolveApp, ctx: &egui::Context) {
     use std::hash::{Hash, Hasher};
     let plan = still(app, ctx).map(|stock| {
         let (colour, ppp) = (crate::prefs::cam_stock_colour(&app.preferences), ctx.pixels_per_point());
+        let opacity = opacity(app);
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (Arc::as_ptr(&stock) as usize, colour, ppp.to_bits()).hash(&mut h);
-        ScenePlan { document: app.session.document_id.clone(), key: h.finish(), stock, colour, ppp }
+        (Arc::as_ptr(&stock) as usize, colour, opacity, ppp.to_bits()).hash(&mut h);
+        ScenePlan { document: app.session.document_id.clone(), key: h.finish(), stock, colour, opacity, ppp }
     });
     SCENE_PLAN.set(plan);
 }
@@ -429,25 +451,59 @@ pub(crate) fn scene_key(app: &SolveApp) -> u64 {
 pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
     SCENE_PLAN.with_borrow(|plan| {
         if let Some(p) = plan.as_ref().filter(|p| p.document == app.session.document_id) {
-            scene_stock(sc, &p.stock, p.colour, EDGE_WIDTH * p.ppp);
+            scene_stock(sc, &p.stock, (p.colour, p.opacity), EDGE_WIDTH * p.ppp);
         }
     });
 }
 
-/// A stock into a scene: its faces see-through ([`GpuScene::skin`](crate::gpu::GpuScene)) and its
-/// edges `width` pixels wide.
-pub(crate) fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, colour: Color32, width: f32) {
+/// A stock into a scene: its faces in a colour, so many percent solid
+/// ([`GpuScene::skin`](crate::gpu::GpuScene)), and its edges `width` pixels wide.
+pub(crate) fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, (colour, opacity): (Color32, u8), width: f32) {
+    let alpha = face_alpha(opacity);
+    sc.skin_solid = opacity > TINT_MOST;
     let point = |k: u32| v(stock.positions.get(k as usize).copied().unwrap_or_default());
     let red = Tokens::get().error;
     for (i, (tri, normals)) in stock.triangles.iter().zip(stock.normals.iter()).enumerate() {
-        let face = sc.color(face_color(stock, i, colour, red));
+        let face = sc.color(face_color(stock, i, colour, red, alpha));
         for (p, n) in tri.map(point).into_iter().zip(normals) {
             sc.skin_tri(p.to_f32(), *n, face);
         }
     }
     let edge = sc.color(crate::viewport::c4(colour));
     for [a, b] in stock.edges.iter() {
-        sc.line(v(*a).to_f32(), v(*b).to_f32(), edge, width, true);
+        let (a, b) = (v(*a).to_f32(), v(*b).to_f32());
+        if sc.skin_solid { sc.skin_line(a, b, edge, width) } else { sc.line(a, b, edge, width, true) }
+    }
+}
+
+/// The slider that sets how solid the stock is, in the view's corner beside the fixtures' own
+/// (`taken` is what stands there already): while a stock left after a toolpath, or one being cut in
+/// Simulate, is drawn.
+pub(crate) fn opacity_row(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, taken: &[egui::Rect]) {
+    use crate::ui_kit;
+    let played = crate::manufacture_playback_view::draws_stock(ui.ctx());
+    if !played && still(app, ui.ctx()).is_none() {
+        return;
+    }
+    let height = Tokens::get().control_height;
+    let mut covers = crate::shell::covered_rects(app);
+    covers.extend(app.viewport.layout.as_ref().map(|l| l.navigation));
+    covers.extend(taken);
+    let row = crate::manufacture_fixture_view::row_spot(painter.clip_rect(), &covers, egui::vec2(192.0, height));
+    let mark = egui::Rect::from_center_size(row.left_center() + egui::vec2(12.0, 0.0), egui::vec2(18.0, 18.0));
+    crate::icons::paint_icon(painter, mark, "cam_stock", 1.0);
+    let place = egui::UiBuilder::new()
+        .id_salt("cam_stock_opacity")
+        .max_rect(egui::Rect::from_min_size(row.left_top() + egui::vec2(32.0, 0.0), egui::vec2(160.0, height)))
+        .layout(egui::Layout::left_to_right(egui::Align::Center));
+    let look = ui_kit::Slider { step: Some(1.0), format: |v| format!("{v:.0}%"), integer: true, ..Default::default() };
+    let mut opacity = opacity(app);
+    let moved =
+        ui.scope_builder(place, |ui| ui_kit::slider(ui, &mut opacity, LEAST_OPACITY..=100, look)).inner.on_hover_text(tr!("ui.cam.stock_opacity"));
+    crate::scenario::publish_target("cam:stock-opacity", moved.rect);
+    if moved.changed() {
+        app.preferences.cam_stock_opacity = opacity;
+        ui.ctx().request_repaint();
     }
 }
 
@@ -457,18 +513,18 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         return;
     }
     let Some(stock) = still(app, painter.ctx()) else { return };
-    paint_stock(painter, proj, &stock, crate::prefs::cam_stock_colour(&app.preferences));
+    paint_stock(painter, proj, &stock, (crate::prefs::cam_stock_colour(&app.preferences), opacity(app)));
 }
 
-/// Draws a stock see-through in `colour`, its faces shaded by how squarely they face the eye,
+/// Draws a stock in a colour, so many percent solid, its faces shaded by how squarely they face the eye,
 /// back to front, and its edges as lines.
-pub(crate) fn paint_stock(painter: &egui::Painter, proj: &Proj, stock: &ShownStock, colour: egui::Color32) {
+pub(crate) fn paint_stock(painter: &egui::Painter, proj: &Proj, stock: &ShownStock, (colour, opacity): (Color32, u8)) {
     let (_, eye) = proj.ray(proj.rect.center());
     if stock.triangles.len() <= MAX_DRAWN_TRIANGLES {
         let ctx = painter.ctx();
         let drawn = ctx.data_mut(|d| d.get_temp_mut_or_insert_with(drawn_id(), || Arc::new(Mutex::new(Drawn::default()))).clone());
         if let Ok(mut drawn) = drawn.lock() {
-            let mesh = faces_mesh(&mut drawn, stock, proj, eye, colour);
+            let mesh = faces_mesh(&mut drawn, stock, proj, eye, colour, face_alpha(opacity));
             painter.add(egui::Shape::mesh(mesh));
         }
     }

@@ -1552,6 +1552,15 @@ fn fs_line_all(i: LOut) -> @location(0) vec4<f32> {
     return out_color(i.c);
 }
 
+/// How much of a line shows where something solid is in front of it.
+const FAINT: f32 = 0.22;
+
+/// A line on top behind something solid (`Behind::Faint`).
+@fragment
+fn fs_line_faint(i: LOut) -> @location(0) vec4<f32> {
+    return out_color(vec4<f32>(i.c.rgb, i.c.a * FAINT));
+}
+
 struct DashOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) @interpolate(flat) c: vec4<f32>,
@@ -1602,6 +1611,15 @@ fn fs_line_dashed(i: DashOut) -> @location(0) vec4<f32> {
     let period = max(i.dash.y, 0.0625);
     if (along - floor(along / period) * period > i.dash.x) { discard; }
     return out_color(i.c);
+}
+
+/// [`fs_line_dashed`] behind something solid (`Behind::Faint`).
+@fragment
+fn fs_line_dashed_faint(i: DashOut) -> @location(0) vec4<f32> {
+    let along = max(dot(i.xy - i.line.xy, i.line.zw), 0.0);
+    let period = max(i.dash.y, 0.0625);
+    if (along - floor(along / period) * period > i.dash.x) { discard; }
+    return out_color(vec4<f32>(i.c.rgb, i.c.a * FAINT));
 }
 
 // A round ink segment on a depth plane. Its screen radius and depth are evaluated at the

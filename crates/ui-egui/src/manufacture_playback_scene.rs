@@ -17,7 +17,7 @@ use solidcraft_kernel::api::Vec3;
 use solidcraft_theme::Tokens;
 
 use super::{TOOL_SIDES, across, machine_faces};
-use crate::gpu::{GpuScene, PlayLayer, SceneSlot};
+use crate::gpu::{Behind, GpuScene, PlayLayer, SceneSlot};
 use crate::viewport::c4;
 
 /// How solid the machine is drawn: the part, the stock and the tool read through it.
@@ -58,6 +58,8 @@ struct ToolOf {
     /// Flutes, shank, holder, machine.
     colours: [Color32; 4],
     tail: Vec<Line>,
+    /// How the tail is drawn behind something solid.
+    behind: Behind,
     /// Physical pixels per egui point (the card's line widths are in pixels).
     ppp: f32,
 }
@@ -67,6 +69,7 @@ impl PartialEq for ToolOf {
         self.tool == o.tool
             && self.colours == o.colours
             && self.tail == o.tail
+            && self.behind == o.behind
             && self.ppp == o.ppp
             && same(self.machine.as_ref(), o.machine.as_ref())
     }
@@ -76,6 +79,8 @@ impl PartialEq for ToolOf {
 struct StockOf {
     stock: Option<Arc<ShownStock>>,
     colour: Color32,
+    /// How solid it is, percent.
+    opacity: u8,
     /// What ran into the stock is drawn in.
     red: Color32,
     /// Physical pixels per egui point (the card's line widths are in pixels).
@@ -84,7 +89,7 @@ struct StockOf {
 
 impl PartialEq for StockOf {
     fn eq(&self, o: &StockOf) -> bool {
-        self.colour == o.colour && self.red == o.red && self.ppp == o.ppp && same(self.stock.as_ref(), o.stock.as_ref())
+        (self.colour, self.opacity) == (o.colour, o.opacity) && self.red == o.red && self.ppp == o.ppp && same(self.stock.as_ref(), o.stock.as_ref())
     }
 }
 
@@ -132,14 +137,20 @@ pub(crate) struct PlayScenes {
 
 impl PlayScenes {
     /// The layer that draws `shown`, its scenes made again only where they changed.
-    pub(crate) fn layer(&mut self, shown: Shown, stock_colour: Color32, ppp: f32) -> PlayLayer {
+    pub(crate) fn layer(&mut self, shown: Shown, (colour, opacity): (Color32, u8), behind: Behind, ppp: f32) -> PlayLayer {
         let t = Tokens::get();
-        let of = ToolOf { tool: shown.tool, machine: shown.machine, colours: [t.warning, t.text, t.border, t.text_dim], tail: shown.tail, ppp };
+        let of =
+            ToolOf { tool: shown.tool, machine: shown.machine, colours: [t.warning, t.text, t.border, t.text_dim], tail: shown.tail, behind, ppp };
         self.tool.show(of, tool_scene);
-        self.stock.show(StockOf { stock: shown.stock, colour: stock_colour, red: t.error, ppp }, |of| {
+        self.stock.show(StockOf { stock: shown.stock, colour, opacity, red: t.error, ppp }, |of| {
             let mut sc = GpuScene::default();
             if let Some(stock) = &of.stock {
-                crate::manufacture_stock_view::scene_stock(&mut sc, stock, of.colour, crate::manufacture_stock_view::EDGE_WIDTH * of.ppp);
+                crate::manufacture_stock_view::scene_stock(
+                    &mut sc,
+                    stock,
+                    (of.colour, of.opacity),
+                    crate::manufacture_stock_view::EDGE_WIDTH * of.ppp,
+                );
             }
             sc
         });
@@ -148,7 +159,7 @@ impl PlayScenes {
 }
 
 fn tool_scene(of: &ToolOf) -> GpuScene {
-    let mut sc = GpuScene::default();
+    let mut sc = GpuScene { behind: of.behind, ..Default::default() };
     let [flutes, shank, holder, machine] = of.colours;
     if let Some(tool) = &of.tool {
         for (profile, colour) in [(&tool.outline.flutes, flutes), (&tool.outline.shank, shank), (&tool.outline.holder, holder)] {

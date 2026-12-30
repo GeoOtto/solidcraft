@@ -1415,11 +1415,14 @@ fn view_button(app: &mut SolveApp, ui: &mut egui::Ui, w: &mut ManufactureWindow)
         item
     };
     let two_lines = app.preferences.cam_two_lines;
+    let behind = app.preferences.cam_lines_behind;
     let browser = app.ui.manufacture_browser;
     let check = !app.manufacture_actions.check.off;
     let items = [
         item("cam_two_lines", tr!("ui.cam.two_lines"), "list", two_lines, tr!("help.cam.two_lines")),
         item("cam_color_by_feed", tr!("ui.cam.color_by_feed"), "appearance", w.feed_colours, ""),
+        item("cam_behind_faint", tr!("ui.cam.behind_faint"), "style_hidden_edges", behind == 1, tr!("help.cam.behind_faint")),
+        item("cam_behind_hidden", tr!("ui.cam.behind_hidden"), "eye", behind == 2, tr!("help.cam.behind_hidden")),
         // The Browser beside the tree, for the prints and annotations.
         item("cam_show_browser", tr!("ui.cam.show_browser"), "document_browser", browser, tr!("help.cam.show_browser")),
         ui_kit::Item::sep(),
@@ -1429,6 +1432,8 @@ fn view_button(app: &mut SolveApp, ui: &mut egui::Ui, w: &mut ManufactureWindow)
     let Some(picked) = ui_kit::Menu::button_items(&button, &items) else { return };
     match picked.id.as_str() {
         "cam_two_lines" => app.preferences.cam_two_lines = !two_lines,
+        "cam_behind_faint" => app.preferences.cam_lines_behind = if behind == 1 { 0 } else { 1 },
+        "cam_behind_hidden" => app.preferences.cam_lines_behind = if behind == 2 { 0 } else { 2 },
         "cam_color_by_feed" => w.feed_colours = !w.feed_colours,
         "cam_show_browser" => {
             app.ui.manufacture_browser = !browser;

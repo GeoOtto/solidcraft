@@ -1,0 +1,58 @@
+{
+  "en": {
+    "help.cam.behind_faint": "Toolpaths behind a wall are drawn faint.",
+    "help.cam.behind_hidden": "Toolpaths behind a wall aren't drawn.",
+    "ui.cam.behind_faint": "Fade Lines Behind the Part",
+    "ui.cam.behind_hidden": "Hide Lines Behind the Part",
+    "ui.cam.stock_opacity": "How solid the stock is drawn"
+  },
+  "ar": {
+    "help.cam.behind_faint": "تُرسم مسارات الأداة الواقعة خلف جدار باهتة.",
+    "help.cam.behind_hidden": "لا تُرسم مسارات الأداة الواقعة خلف جدار.",
+    "ui.cam.behind_faint": "تخفيف الخطوط خلف القطعة",
+    "ui.cam.behind_hidden": "إخفاء الخطوط خلف القطعة",
+    "ui.cam.stock_opacity": "مدى عتامة رسم الخام"
+  },
+  "de": {
+    "help.cam.behind_faint": "Werkzeugwege hinter einer Wand werden blass gezeichnet.",
+    "help.cam.behind_hidden": "Werkzeugwege hinter einer Wand werden nicht gezeichnet.",
+    "ui.cam.behind_faint": "Linien hinter dem Teil abschwächen",
+    "ui.cam.behind_hidden": "Linien hinter dem Teil ausblenden",
+    "ui.cam.stock_opacity": "Deckkraft des Rohteils"
+  },
+  "he": {
+    "help.cam.behind_faint": "מסלולי כלי שמאחורי דופן מצוירים חיוור.",
+    "help.cam.behind_hidden": "מסלולי כלי שמאחורי דופן אינם מצוירים.",
+    "ui.cam.behind_faint": "עמעום קווים שמאחורי החלק",
+    "ui.cam.behind_hidden": "הסתרת קווים שמאחורי החלק",
+    "ui.cam.stock_opacity": "מידת האטימות של חומר הגלם"
+  },
+  "ja": {
+    "help.cam.behind_faint": "壁の後ろにあるツールパスを薄く描きます。",
+    "help.cam.behind_hidden": "壁の後ろにあるツールパスを描きません。",
+    "ui.cam.behind_faint": "部品の後ろの線を薄く表示",
+    "ui.cam.behind_hidden": "部品の後ろの線を隠す",
+    "ui.cam.stock_opacity": "素材の不透明度"
+  },
+  "ko": {
+    "help.cam.behind_faint": "벽 뒤에 있는 툴패스를 흐리게 그립니다.",
+    "help.cam.behind_hidden": "벽 뒤에 있는 툴패스를 그리지 않습니다.",
+    "ui.cam.behind_faint": "부품 뒤의 선 흐리게 표시",
+    "ui.cam.behind_hidden": "부품 뒤의 선 숨기기",
+    "ui.cam.stock_opacity": "소재의 불투명도"
+  },
+  "vi": {
+    "help.cam.behind_faint": "Đường chạy dao phía sau thành được vẽ mờ.",
+    "help.cam.behind_hidden": "Đường chạy dao phía sau thành không được vẽ.",
+    "ui.cam.behind_faint": "Làm mờ đường phía sau chi tiết",
+    "ui.cam.behind_hidden": "Ẩn đường phía sau chi tiết",
+    "ui.cam.stock_opacity": "Độ đậm của phôi"
+  },
+  "zh": {
+    "help.cam.behind_faint": "壁后面的刀具路径以淡色绘制。",
+    "help.cam.behind_hidden": "壁后面的刀具路径不绘制。",
+    "ui.cam.behind_faint": "淡化零件后面的线",
+    "ui.cam.behind_hidden": "隐藏零件后面的线",
+    "ui.cam.stock_opacity": "毛坯的不透明度"
+  }
+}

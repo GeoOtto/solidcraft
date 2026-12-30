@@ -467,6 +467,17 @@ struct ScenePlan {
     by_feed: Option<(f64, f64)>,
     /// Physical pixels per egui point (the card's line widths are in pixels).
     ppp: f32,
+    behind: crate::gpu::Behind,
+}
+
+/// How lines with something solid in front of them are drawn (George, 2026-12-29: the toolpath and
+/// the stock's lines showed through the part): the choice in the Manufacture panel's View menu.
+pub(crate) fn lines_behind(app: &SolveApp) -> crate::gpu::Behind {
+    match app.preferences.cam_lines_behind {
+        1 => crate::gpu::Behind::Faint,
+        2 => crate::gpu::Behind::Hidden,
+        _ => crate::gpu::Behind::Shown,
+    }
 }
 
 thread_local! {
@@ -494,6 +505,7 @@ pub(crate) fn prepare(app: &SolveApp, ctx: &egui::Context) {
     app.session.document_id.hash(&mut h);
     by_feed.map(|(a, b)| (a.to_bits(), b.to_bits())).hash(&mut h);
     ppp.to_bits().hash(&mut h);
+    app.preferences.cam_lines_behind.hash(&mut h);
     let mut drawn = Vec::with_capacity(toolpaths.len());
     // Out of date first, under the current ones.
     for tp in out_of_date_drawn(app, ctx) {
@@ -509,7 +521,7 @@ pub(crate) fn prepare(app: &SolveApp, ctx: &egui::Context) {
     let key = h.finish();
     SCENE_PLAN.with_borrow_mut(|plan| {
         if plan.as_ref().is_none_or(|p| p.key != key) {
-            *plan = Some(ScenePlan { document: app.session.document_id.clone(), key, drawn, by_feed, ppp });
+            *plan = Some(ScenePlan { document: app.session.document_id.clone(), key, drawn, by_feed, ppp, behind: lines_behind(app) });
         }
     });
 }
@@ -523,6 +535,7 @@ pub(crate) fn scene_key(app: &SolveApp) -> u64 {
 /// when drawn on the processor ([`prepare`] says which and how).
 pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
     let Some(plan) = SCENE_PLAN.with_borrow(|plan| plan.clone()).filter(|p| p.document == app.session.document_id) else { return };
+    sc.behind = plan.behind;
     let t = Tokens::get();
     let mut budget = MAX_SCENE_POINTS;
     for (paths, look) in &plan.drawn {

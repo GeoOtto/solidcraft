@@ -977,6 +977,15 @@ pub struct GpuScene {
     /// under the lines on top: one light layer over the model however the view turns, with
     /// nothing sorted (a CAM setup's stock). Never cut away by a section.
     pub skin: Vec<u8>,
+    /// The skin is a solid to look at, not a tint: what is in front of it hides it, it hides what
+    /// is behind it (as far as its colors are opaque) and the lines on top follow that depth where
+    /// [`GpuScene::behind`] says so.
+    pub skin_solid: bool,
+    /// The lines of the skin while it is solid: drawn over it, and hidden by what is in front.
+    pub skin_lines: Vec<u8>,
+    /// How the lines on top ([`GpuScene::overlay`], [`GpuScene::dashed`], a playback's too) are
+    /// drawn where something solid is in front of them.
+    pub behind: Behind,
     /// Dashed lines drawn over everything, the dashes a fixed size on the screen
     /// ([`GpuScene::dashed_line`]; a CAM toolpath's rapids).
     pub dashed: Vec<u8>,
@@ -1037,6 +1046,17 @@ pub struct GpuScene {
     /// that comes back unchanged keeps its buffers: a design changing one body at a time (an
     /// agent adding bodies over MCP) uploads only the blocks that changed, not the whole model.
     pub blocks: Vec<SceneBlock>,
+}
+
+/// How a line on top is drawn where something solid is in front of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Behind {
+    /// As if nothing was.
+    #[default]
+    Shown,
+    /// Much fainter.
+    Faint,
+    Hidden,
 }
 
 impl GpuScene {
@@ -1547,6 +1567,10 @@ impl GpuScene {
     /// A vertex of a see-through skin's triangle (see [`GpuScene::skin`]).
     pub fn skin_tri(&mut self, p: [f32; 3], n: [f32; 3], c: PaletteIndex) {
         push_tri(&mut self.skin, p, n, c, NO_VALUE);
+    }
+    /// A line of a solid skin (see [`GpuScene::skin_lines`]).
+    pub fn skin_line(&mut self, a: [f32; 3], b: [f32; 3], c: PaletteIndex, width: f32) {
+        self.skin_lines.extend_from_slice(&line_record(a, b, c, width.to_bits()));
     }
     /// A line under everything (see [`GpuScene::under`]).
     pub fn under_line(&mut self, a: [f32; 3], b: [f32; 3], c: PaletteIndex, width: f32) {
@@ -2833,6 +2857,9 @@ struct Batches {
     ghost: Option<Batch>,
     xray: Option<Batch>,
     skin: Option<Batch>,
+    skin_solid: bool,
+    skin_lines: Option<Batch>,
+    behind: Behind,
     dashed: Option<Batch>,
     under: Option<Batch>,
     guide_trans: Option<Batch>,
@@ -3063,6 +3090,7 @@ impl Batches {
             let spilled = spilled_lines(sc, spill);
             self.uploads.geometry += uploaded;
             self.hidden_edges = sc.instanced_hidden_edges;
+            (self.skin_solid, self.behind) = (sc.skin_solid, sc.behind);
             self.hover_planned = sc.hover_planned.clone();
             self.selected_planned = sc.selected_planned.clone();
             self.hover_blocks = sc.hover_blocks.clone();
@@ -3136,6 +3164,7 @@ impl Batches {
             self.ghost = own("sc_ghost", &sc.ghost, TRI_SIZE);
             self.xray = own("sc_xray", &sc.xray, TRI_SIZE);
             self.skin = own("sc_skin", &sc.skin, TRI_SIZE);
+            self.skin_lines = own("sc_skin_lines", &sc.skin_lines, LINE_SIZE);
             self.dashed = own("sc_dashed", &sc.dashed, LINE_SIZE);
             self.under = own("sc_under", &sc.under, LINE_SIZE);
             self.guide_trans = own("sc_guide_trans", &sc.guide_trans, TRI_SIZE);
@@ -3712,6 +3741,17 @@ const STENCIL_BASE: u32 = 128;
 /// zero, which a frame starts from, and far from [`STENCIL_BASE`], round which a section counts.
 const PLAY_MARK: u32 = 1;
 
+/// The pipelines of a solid skin ([`GpuScene::skin_solid`]): its nearest side's depth, then that side
+/// alone in color; and of the lines on top behind something solid ([`Behind::Faint`]).
+struct SolidSkin {
+    depth: wgpu::RenderPipeline,
+    near: wgpu::RenderPipeline,
+    faint: wgpu::RenderPipeline,
+    faint_dashed: wgpu::RenderPipeline,
+    /// The dashed lines where nothing is in front of them.
+    dashed: wgpu::RenderPipeline,
+}
+
 /// The pipelines of what the model draws through everything, each as two that share the screen
 /// out by [`PLAY_MARK`]: where the playback's tool is not, as ever; where it is, only in front of
 /// it.
@@ -3834,6 +3874,7 @@ pub struct Renderer {
     xray: wgpu::RenderPipeline,
     /// The faces toward the eye of [`GpuScene::skin`], through everything.
     skin: wgpu::RenderPipeline,
+    solid_skin: SolidSkin,
     /// A playback's tool, opaque, marking its pixels with [`PLAY_MARK`] where there is a stencil.
     play_tool: wgpu::RenderPipeline,
     /// None without a stencil: what is drawn through everything is then drawn over the tool too.
@@ -4531,7 +4572,7 @@ impl Renderer {
         let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
         let see_through_depth = || pushed(wgpu::CompareFunction::LessEqual, false, SEE_THROUGH_BIAS);
         // See-through triangles of one side only (the other, `cull`, left out).
-        let one_side = |label: &str, fs: &str, cull: wgpu::Face, ds: Option<wgpu::DepthStencilState>| {
+        let one_side_in = |label: &str, fs: &str, cull: wgpu::Face, ds: Option<wgpu::DepthStencilState>, blend: Option<wgpu::BlendState>| {
             let (ds, push) = split_push(ds);
             let push = face_push(push);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -4549,13 +4590,14 @@ impl Renderer {
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(fs),
-                    targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: alpha, write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState { format: t.format, blend, write_mask: wgpu::ColorWrites::ALL })],
                     compilation_options: Default::default(),
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
+        let one_side = |label: &str, fs: &str, cull: wgpu::Face, ds: Option<wgpu::DepthStencilState>| one_side_in(label, fs, cull, ds, alpha);
         // See-through instanced meshes: blended, depth tested, not written; `cull` for glass.
         let placed_see_through = [Some(shared_layout()), Some(instance_layout())];
         let see_through = |label: &str, source: TriSource, cull: Option<wgpu::Face>| {
@@ -4994,7 +5036,23 @@ impl Renderer {
                     dashed: sides().map(|ds| pipeline("sc_play_dashed", "vs_line_dashed", "fs_line_dashed", line_layout(), ds, alpha)),
                 }
             });
-            (tool, around)
+            let keep = Some(wgpu::BlendState { color: KEEP, alpha: KEEP });
+            let greater = || depth(wgpu::CompareFunction::Greater, false);
+            let solid_skin = SolidSkin {
+                depth: one_side_in("sc_skin_depth", "fs_tri_all", wgpu::Face::Back, depth(wgpu::CompareFunction::LessEqual, true), keep),
+                near: one_side("sc_skin_near", "fs_tri_all", wgpu::Face::Back, depth(wgpu::CompareFunction::LessEqual, false)),
+                faint: pipeline("sc_overlay_faint", "vs_line", "fs_line_faint", line_layout(), greater(), alpha),
+                faint_dashed: pipeline("sc_dashed_faint", "vs_line_dashed", "fs_line_dashed_faint", line_layout(), greater(), alpha),
+                dashed: pipeline(
+                    "sc_dashed_seen",
+                    "vs_line_dashed",
+                    "fs_line_dashed",
+                    line_layout(),
+                    depth(wgpu::CompareFunction::LessEqual, false),
+                    alpha,
+                ),
+            };
+            (tool, around, solid_skin)
         };
         let cloud_pipes = || clouds::CloudPipes::new(device, &module, &bgl, t, depth(wgpu::CompareFunction::Less, true));
         let guide_trans = || pipeline("sc_guide_trans", "vs_tri", "fs_tri_all", tri_layout(), depth(wgpu::CompareFunction::LessEqual, false), alpha);
@@ -5099,7 +5157,7 @@ impl Renderer {
             let (ink, ink_fractional, overlay, dashed, guide_line) = lines_all.join();
             let (ss_blit, copy_blit, ss_filter) = blits.join();
             let (depth_reset, section_stencil) = resets.join();
-            let (play_tool, play_around) = play.join();
+            let (play_tool, play_around, solid_skin) = play.join();
             let (pbr, pbr_palette, pbr_instanced) = pbr.join();
             let oit = oit.join();
             environment.set(studio.join());
@@ -5193,6 +5251,7 @@ impl Renderer {
                 ink,
                 ink_fractional,
                 guide_trans: guide_trans.join(),
+                solid_skin,
                 play_tool,
                 play_around,
                 guide_line,
@@ -6559,6 +6618,14 @@ impl Renderer {
         if !cb.product && cb.ao_radius > 0.0 {
             tris(pass, &res.ground_ao, &m.ground_ao);
         }
+        // Before what is see-through, which then shows over it where it is in front.
+        let play = res.pic.play.as_ref().filter(|_| !cb.product);
+        for of in [Some(m), play.map(|p| &p.stock)].into_iter().flatten().filter(|b| b.skin_solid && b.skin.is_some()) {
+            pass.set_bind_group(0, scene_bind(of, &res.bind), &[]);
+            tris(pass, &res.solid_skin.depth, &of.skin);
+            tris(pass, &res.solid_skin.near, &of.skin);
+        }
+        pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
         for (id, q) in res.quads.iter().filter(|_| !cb.product) {
             if let Some((_, bind)) = res.textures.get(id) {
                 pass.set_pipeline(&res.image);
@@ -6681,39 +6748,42 @@ impl Renderer {
         pass.set_bind_group(0, scene_bind(pv, &res.bind), &[]);
         tris(pass, &res.xray, &pv.xray);
         pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
-        match res.pic.play.as_ref().filter(|_| !product) {
-            None => {
-                tris(pass, &res.skin, &m.skin);
-                lines(pass, &res.overlay, &m.overlays);
-                lines(pass, &res.dashed, &m.dashed);
-            }
-            // Through everything as ever, but beside the playback's tool, where only what is in
-            // front of it shows.
-            Some(play) => {
-                let around = res.play_around.as_ref();
-                pass.set_stencil_reference(PLAY_MARK);
-                let skins = |pass: &mut wgpu::RenderPass<'static>, b: &Option<Batch>| match around {
-                    Some(a) => a.skin.iter().for_each(|p| tris(pass, p, b)),
-                    None => tris(pass, &res.skin, b),
-                };
-                let over = |pass: &mut wgpu::RenderPass<'static>, b: &Option<Batch>| match around {
-                    Some(a) => a.overlay.iter().for_each(|p| lines(pass, p, b)),
-                    None => lines(pass, &res.overlay, b),
-                };
-                let dashes = |pass: &mut wgpu::RenderPass<'static>, b: &Option<Batch>| match around {
-                    Some(a) => a.dashed.iter().for_each(|p| lines(pass, p, b)),
-                    None => lines(pass, &res.dashed, b),
-                };
-                skins(pass, &m.skin);
-                over(pass, &m.overlays);
-                dashes(pass, &m.dashed);
-                pass.set_bind_group(0, scene_bind(&play.stock, &res.bind), &[]);
-                skins(pass, &play.stock.skin);
-                over(pass, &play.stock.overlays);
-                pass.set_bind_group(0, scene_bind(&play.tool, &res.bind), &[]);
-                over(pass, &play.tool.overlays);
-                dashes(pass, &play.tool.dashed);
-            }
+        let play = res.pic.play.as_ref().filter(|_| !product);
+        // Through everything as ever, but beside a playback's tool, where only what is in front of
+        // it shows.
+        let around = play.and(res.play_around.as_ref());
+        if around.is_some() {
+            pass.set_stencil_reference(PLAY_MARK);
+        }
+        let skins = |pass: &mut wgpu::RenderPass<'static>, b: &Batches| match around {
+            _ if b.skin_solid => lines(pass, &res.guide_line, &b.skin_lines),
+            Some(a) => a.skin.iter().for_each(|p| tris(pass, p, &b.skin)),
+            None => tris(pass, &res.skin, &b.skin),
+        };
+        // The model's scene says how all of them are drawn where something solid is in front.
+        let behind = m.behind;
+        let over = |pass: &mut wgpu::RenderPass<'static>, b: &Option<Batch>| match (behind, around) {
+            (Behind::Shown, Some(a)) => a.overlay.iter().for_each(|p| lines(pass, p, b)),
+            (Behind::Shown, None) => lines(pass, &res.overlay, b),
+            (Behind::Hidden, _) => lines(pass, &res.guide_line, b),
+            (Behind::Faint, _) => [&res.solid_skin.faint, &res.guide_line].iter().for_each(|p| lines(pass, p, b)),
+        };
+        let dashes = |pass: &mut wgpu::RenderPass<'static>, b: &Option<Batch>| match (behind, around) {
+            (Behind::Shown, Some(a)) => a.dashed.iter().for_each(|p| lines(pass, p, b)),
+            (Behind::Shown, None) => lines(pass, &res.dashed, b),
+            (Behind::Hidden, _) => lines(pass, &res.solid_skin.dashed, b),
+            (Behind::Faint, _) => [&res.solid_skin.faint_dashed, &res.solid_skin.dashed].iter().for_each(|p| lines(pass, p, b)),
+        };
+        skins(pass, m);
+        over(pass, &m.overlays);
+        dashes(pass, &m.dashed);
+        if let Some(play) = play {
+            pass.set_bind_group(0, scene_bind(&play.stock, &res.bind), &[]);
+            skins(pass, &play.stock);
+            over(pass, &play.stock.overlays);
+            pass.set_bind_group(0, scene_bind(&play.tool, &res.bind), &[]);
+            over(pass, &play.tool.overlays);
+            dashes(pass, &play.tool.dashed);
         }
         if let Some(mv) = moving {
             pass.set_bind_group(0, scene_bind(mv, &res.moving_bind), &[]);
@@ -9098,6 +9168,90 @@ mod glass_tests {
             assert_ne!(pixel(Some(10.0), None, Some(0.0), None), body, "the stock still shows through a body ({case})");
             let p = pixel(Some(10.0), None, None, Some(0.0));
             assert!(p[0] > 200 && p[2] < 60, "and so does a line: {p:?} ({case})");
+        }
+    }
+
+    /// A solid skin is hidden by what is in front of it and hides what is behind, however its
+    /// triangles come; its own lines show over it. Skipped without a GPU.
+    #[test]
+    fn a_solid_skin_is_at_its_own_depth() {
+        let square = |sc: &mut GpuScene, z: f32, colour: [u8; 4], skin: bool| {
+            let c = sc.color(colour);
+            for [x, y] in [[-9.0, -9.0], [9.0, -9.0], [9.0, 9.0], [-9.0, -9.0], [9.0, 9.0], [-9.0, 9.0]] {
+                if skin { sc.skin_tri([x, y, z], [0.0, 0.0, 1.0], c) } else { sc.tri([x, y, z], [0.0; 3], c) }
+            }
+        };
+        const YELLOW: [u8; 4] = [255, 200, 0, 255];
+        const BLUE: [u8; 4] = [0, 0, 255, 255];
+        for oit in [false, true] {
+            let pixel = |body: Option<f32>, skins: &[(f32, [u8; 4])], line: Option<f32>, solid: bool| {
+                let mut sc = GpuScene { skin_solid: solid, ..GpuScene::default() };
+                if let Some(z) = body {
+                    square(&mut sc, z, [128, 128, 128, 255], false);
+                }
+                for (z, c) in skins {
+                    square(&mut sc, *z, *c, true);
+                }
+                if let Some(z) = line {
+                    let c = sc.color([255, 0, 0, 255]);
+                    sc.skin_line([-9.0, 0.0, z], [9.0, 0.0, z], c, 8.0);
+                }
+                middle_pixel_with_layers(wgpu::TextureFormat::Rgba8Unorm, None, sc, GpuScene::default(), [None, None], oit, 1, [0.0; 4])
+            };
+            let Some(body) = pixel(Some(10.0), &[], None, true) else {
+                crate::test_env::skip_unless_required(crate::test_env::required(), &"no GPU adapter");
+                return;
+            };
+            let yellow = pixel(None, &[(0.0, YELLOW)], None, true);
+            assert_eq!(pixel(Some(10.0), &[(0.0, YELLOW)], None, true), Some(body), "a body in front hides it (oit {oit})");
+            assert_ne!(pixel(Some(10.0), &[(0.0, YELLOW)], None, false), Some(body), "and shows it while it is a tint (oit {oit})");
+            assert_eq!(pixel(Some(-10.0), &[(0.0, YELLOW)], None, true), yellow, "it hides a body behind it (oit {oit})");
+            // The body's face is the skin's too: the part's finished side.
+            assert_eq!(pixel(Some(0.0), &[(0.0, YELLOW)], None, true), yellow, "where they are in one place the skin shows (oit {oit})");
+            for both in [[(0.0, YELLOW), (-5.0, BLUE)], [(-5.0, BLUE), (0.0, YELLOW)]] {
+                assert_eq!(pixel(None, &both, None, true), yellow, "the nearest side alone (oit {oit})");
+            }
+            let line = pixel(None, &[(0.0, YELLOW)], Some(0.5), true);
+            assert_ne!(line, yellow, "its line shows (oit {oit})");
+            assert_eq!(pixel(None, &[(0.0, YELLOW)], Some(-5.0), true), yellow, "but not one behind it (oit {oit})");
+        }
+    }
+
+    /// Lines on top show through a body as ever, faint, or not at all ([`Behind`]), and in front of
+    /// it always. Skipped without a GPU.
+    #[test]
+    fn lines_behind_a_body_are_shown_faint_or_hidden() {
+        for dashed in [false, true] {
+            let red = |body: bool, z: f32, behind: Behind| -> Option<u8> {
+                let mut sc = GpuScene { behind, ..GpuScene::default() };
+                if body {
+                    let c = sc.color([0, 0, 0, 255]);
+                    for [x, y] in [[-9.0, -9.0], [9.0, -9.0], [9.0, 9.0], [-9.0, -9.0], [9.0, 9.0], [-9.0, 9.0]] {
+                        sc.tri([x, y, 0.0], [0.0; 3], c);
+                    }
+                }
+                let c = sc.color([255, 0, 0, 255]);
+                let (a, b) = ([-9.0, 0.0, z], [9.0, 0.0, z]);
+                if dashed {
+                    sc.dashed_line(a, b, c, 8.0, [60.0, 1.0])
+                } else {
+                    sc.line(a, b, c, 8.0, true)
+                }
+                middle_pixel_with_layers(wgpu::TextureFormat::Rgba8Unorm, None, sc, GpuScene::default(), [None, None], false, 1, [0.0; 4])
+                    .map(|p| p[0])
+            };
+            let Some(whole) = red(true, -5.0, Behind::Shown) else {
+                crate::test_env::skip_unless_required(crate::test_env::required(), &"no GPU adapter");
+                return;
+            };
+            assert!(whole > 200, "{whole} (dashed {dashed})");
+            for behind in [Behind::Shown, Behind::Faint, Behind::Hidden] {
+                assert_eq!(red(true, 5.0, behind), Some(whole), "in front it is whole ({behind:?}, dashed {dashed})");
+                assert_eq!(red(false, -5.0, behind), Some(whole), "and with nothing there ({behind:?}, dashed {dashed})");
+            }
+            assert_eq!(red(true, -5.0, Behind::Hidden), Some(0), "dashed {dashed}");
+            let faint = red(true, -5.0, Behind::Faint).unwrap();
+            assert!(faint > 20 && faint < 140, "{faint} (dashed {dashed})");
         }
     }
 

@@ -534,7 +534,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
 
 /// Where a row of `size` goes in `area`: as low, then as far left, as `covers` (what lies over the
 /// view) leave free. In the corner when they leave no room.
-fn row_spot(area: egui::Rect, covers: &[egui::Rect], size: egui::Vec2) -> egui::Rect {
+pub(crate) fn row_spot(area: egui::Rect, covers: &[egui::Rect], size: egui::Vec2) -> egui::Rect {
     const GAP: f32 = 8.0;
     let mut bottoms = vec![area.bottom()];
     bottoms.extend(covers.iter().map(|c| c.top()).filter(|y| *y < area.bottom()));
@@ -556,15 +556,12 @@ fn row_spot(area: egui::Rect, covers: &[egui::Rect], size: egui::Vec2) -> egui::
 /// that shows or hides them, a mark for what to know of their soft jaws and, in words, what of them
 /// is not drawn: a fixture whose model
 /// couldn't be read, a part drawing, or a placement that failed. An empty view never reads as
-/// "no vise".
-pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) {
+/// "no vise". Gives the places it took.
+pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) -> Vec<egui::Rect> {
     if crate::manufacture_fixture_library::model_alone(app) {
-        return;
+        return Vec::new();
     }
-    let Some(setup) = shown_setup(app) else { return };
-    if setup.0.workholding.is_empty() {
-        return;
-    }
+    let Some(setup) = shown_setup(app).filter(|s| !s.0.workholding.is_empty()) else { return Vec::new() };
     let shown = answer(app, painter.ctx(), setup, library_folder(app, false));
     let tokens = Tokens::get();
     let hidden = drawing().hidden.load(Ordering::Acquire);
@@ -630,7 +627,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     }
     ui.ctx().data_mut(|d| d.insert_temp(notes_id(), std::sync::Arc::new(jaws)));
     if missing.is_empty() {
-        return;
+        return vec![row];
     }
     // What is not drawn stays in sight, wrapped to the room there is and over a backing of the
     // panel's color: small gray words over the part ran to the window's edge and were missed
@@ -641,6 +638,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     painter.rect_filled(words.expand2(egui::vec2(6.0, 3.0)), tokens.radius_sm, tokens.panel.gamma_multiply(0.9));
     crate::scenario::publish_target("cam:fixture-missing", words);
     painter.galley(words.min, galley, tokens.text);
+    vec![row, words]
 }
 
 /// The widest the words over `row` get, in points: a longer line is hard to read.

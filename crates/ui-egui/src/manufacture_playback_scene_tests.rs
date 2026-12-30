@@ -15,7 +15,7 @@ fn a_frame_of_the_playback_makes_only_what_changed() {
     let stock = Arc::new(ShownStock::default());
     let mut scenes = PlayScenes::default();
     let mut layer = |x: f64, stock: &Arc<ShownStock>| {
-        let l = scenes.layer(shown(Vec3::new(x, 0.0, 0.0), stock), Color32::YELLOW, 1.0);
+        let l = scenes.layer(shown(Vec3::new(x, 0.0, 0.0), stock), (Color32::YELLOW, 20), crate::gpu::Behind::Shown, 1.0);
         let made = |slot: &SceneSlot| slot.lock().unwrap().take().is_some();
         ((l.tool_key, made(&l.tool_slot)), (l.stock_key, made(&l.stock_slot)))
     };
@@ -38,6 +38,7 @@ fn the_tool_is_solid_and_closed_at_its_top() {
         machine: None,
         colours: [Color32::RED, Color32::WHITE, Color32::GRAY, Color32::GRAY],
         tail: Vec::new(),
+        behind: Behind::default(),
         ppp: 1.0,
     };
     let sc = tool_scene(&of);

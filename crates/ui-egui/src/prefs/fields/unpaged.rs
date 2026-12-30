@@ -61,6 +61,9 @@ macro_rules! unpaged_preferences {
             /// The jobs folder File > Open Job... looks in for a part's folder: a folder per customer,
             /// and in each a folder per part (on the shop's PCs, its jobs drive). Empty: not set yet.
             cam_jobs_folder: String = String::new();
+            /// How the view draws toolpaths and the stock's edges where something solid is in front of
+            /// them: 0 as if nothing was, 1 faint, 2 not at all. Set in the Manufacture panel's view menu.
+            cam_lines_behind: u8 = 0;
             /// The Manufacture panel's Live toolpath updates, as last set there.
             cam_live_toolpaths: bool = true;
             /// The person's own starting values for new toolpaths and setups, set by a right-click on a
@@ -87,6 +90,9 @@ macro_rules! unpaged_preferences {
             /// The address of the shop's own system (ProShop), https and one host. Open Work Order goes
             /// there for a job that came without its own link; empty: only a job's own link opens.
             cam_shop_site: String = "https://millmold.adionsystems.com".to_string();
+            /// How solid the stock left after a toolpath, and the stock in Simulate, are drawn, percent
+            /// (5 to 100; 100 solid). Set by the slider in the view's corner.
+            cam_stock_opacity: u8 = crate::manufacture_stock_view::DEFAULT_OPACITY;
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.

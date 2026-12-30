@@ -944,8 +944,8 @@ pub(crate) fn layer(app: &mut SolveApp, ctx: &egui::Context) -> Option<crate::gp
         app.viewport.play = scene::PlayScenes::default();
         return None;
     };
-    let colour = crate::prefs::cam_stock_colour(&app.preferences);
-    Some(app.viewport.play.layer(shown, colour, ctx.pixels_per_point()))
+    let look = (crate::prefs::cam_stock_colour(&app.preferences), crate::manufacture_stock_view::opacity(app));
+    Some(app.viewport.play.layer(shown, look, crate::manufacture_toolpath_view::lines_behind(app), ctx.pixels_per_point()))
 }
 
 /// Draws the played stock and the tool where there is no graphics card to ([`layer`]), as in
@@ -960,7 +960,8 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         paint_machine(painter, proj, &machine);
     }
     if let Some(stock) = stock {
-        crate::manufacture_stock_view::paint_stock(painter, proj, &stock, crate::prefs::cam_stock_colour(&app.preferences));
+        let look = (crate::prefs::cam_stock_colour(&app.preferences), crate::manufacture_stock_view::opacity(app));
+        crate::manufacture_stock_view::paint_stock(painter, proj, &stock, look);
     }
     for line in tail {
         let points: Vec<egui::Pos2> = line.points.iter().filter_map(|p| proj.to_screen(*p)).collect();
