@@ -7573,30 +7573,40 @@ fn read_widest_hole(app: &mut SolveApp, form: &mut OperationForm) {
 }
 
 /// The smallest (for a chamfer) and the widest of [`all_holes`] (of the bosses, where those are cut), read straight off the round walls' surfaces: this is asked as the
-/// form opens, so it neither names every wall nor measures them.
+/// form opens, so it doesn't measure them.
 fn widest_round(app: &SolveApp, form: &OperationForm) -> [f64; 2] {
-    use solidcraft_engine::cmd::manufacture_toolpath::{go_round, round_inside};
+    use solidcraft_engine::cmd::manufacture_toolpath::{go_round, rounds_inside};
     let chamfer = form.strategy == StrategyChoice::Chamfer;
     let none = [f64::INFINITY, 0.0];
     let Ok(st) = app.session.world_state() else { return none };
     let Some(setup) = app.session.doc.manufacture.setup(&form.setup) else { return none };
     let [mut least, mut widest] = none;
+    // The walls that open the form's way, for a chamfer to be asked whether they go all the way round.
+    let mut open: Vec<(String, f64)> = Vec::new();
     for (name, body) in setup.part_bodies.iter().filter_map(|n| Some((n, st.body(n)?))) {
-        for face in 0..body.body.face_count() {
-            let surface = solidcraft_engine::cmd::manufacture_true_shape::face_surface(&body.body, face);
-            let Some(solidcraft_kernel::FaceSurface::Cylinder { radius, .. }) = surface else { continue };
-            let size = 2.0 * radius;
-            if (size > widest || chamfer && size < least)
-                && face_level(&st, &app.session, &form.setup, form.plane(), name, face) == FaceLevel::Along
-                && round_inside(body, face) != Some(!(form.internal || chamfer))
-                && (!chamfer
-                    || solidcraft_engine::doc::naming::face_names(body)
-                        .get(face)
-                        .is_some_and(|n| go_round(&st, &app.session, &form.setup, form.plane(), &[&format_geometry_ref(name, n)]) == [true]))
-            {
+        let (faces, sizes): (Vec<usize>, Vec<f64>) = (0..body.body.face_count())
+            .filter_map(|face| match solidcraft_engine::cmd::manufacture_true_shape::face_surface(&body.body, face)? {
+                solidcraft_kernel::FaceSurface::Cylinder { radius, .. } => Some((face, 2.0 * radius)),
+                _ => None,
+            })
+            .filter(|(face, _)| face_level(&st, &app.session, &form.setup, form.plane(), name, *face) == FaceLevel::Along)
+            .unzip();
+        let names = solidcraft_engine::doc::naming::face_names(body);
+        for ((face, size), inside) in faces.iter().zip(sizes).zip(rounds_inside(body, &faces)) {
+            if inside == Some(!(form.internal || chamfer)) {
+                continue;
+            }
+            if !chamfer {
                 (least, widest) = (least.min(size), widest.max(size));
+            } else if let Some(n) = names.get(*face) {
+                open.push((format_geometry_ref(name, n), size));
             }
         }
+    }
+    let refs: Vec<&str> = open.iter().map(|(r, _)| r.as_str()).collect();
+    let round = go_round(&st, &app.session, &form.setup, form.plane(), &refs);
+    for ((_, size), _) in open.iter().zip(round).filter(|(_, round)| *round) {
+        (least, widest) = (least.min(*size), widest.max(*size));
     }
     [least, widest]
 }

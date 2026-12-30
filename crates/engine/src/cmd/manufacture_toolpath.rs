@@ -5348,13 +5348,23 @@ pub enum WallSide {
     Boss,
 }
 
-/// Whether the metal is outside the round face `face` of `b` (a hole's wall, a cone in a hole)
-/// rather than inside it (a boss's, an outside corner's round), read off its exact surface. `None`
-/// where it is not round or can't be read.
+/// Whether the metal is outside each of the round faces `faces` of `b` (a hole's wall, a cone in a
+/// hole) rather than inside it (a boss's, an outside corner's round), read off its exact surface.
+/// `None` where it is not round or can't be read.
 #[must_use]
-pub fn round_inside(b: &ModelBody, face: usize) -> Option<bool> {
-    let edges = b.edge_points();
-    looks_in(b, &BodyQuery::of(&b.body), face, *edges.iter().find(|(fs, pts)| fs.contains(&(face as u32)) && !pts.is_empty())?.1.first()?)
+pub fn rounds_inside(b: &ModelBody, faces: &[usize]) -> Vec<Option<bool>> {
+    if faces.is_empty() {
+        return Vec::new();
+    }
+    let q = BodyQuery::of(&b.body);
+    let mut on: HashMap<usize, Vec3> = HashMap::new();
+    for (beside, points) in b.edge_points().iter() {
+        let Some(p) = points.first() else { continue };
+        for f in beside {
+            on.entry(*f as usize).or_insert(*p);
+        }
+    }
+    faces.iter().map(|face| looks_in(b, &q, *face, *on.get(face)?)).collect()
 }
 
 /// The way out of the metal at `on`, a point of `b`'s face `face`, read off that face alone. `q` is
@@ -5366,7 +5376,7 @@ fn out_of_metal(b: &ModelBody, q: &BodyQuery<'_>, face: usize, on: Vec3) -> Opti
     own.or_else(|| b.body.face_normal_at(face, on).ok().flatten())
 }
 
-/// [`round_inside`] at `on`, a point of the face: the way out of the metal there against the way out
+/// [`rounds_inside`] at `on`, a point of the face: the way out of the metal there against the way out
 /// from the axis.
 fn looks_in(b: &ModelBody, q: &BodyQuery<'_>, face: usize, on: Vec3) -> Option<bool> {
     let (origin, axis) = match true_shape::face_surface(&b.body, face)? {
