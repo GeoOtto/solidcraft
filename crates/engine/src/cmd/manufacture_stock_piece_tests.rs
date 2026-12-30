@@ -63,8 +63,10 @@ fn a_typed_stock_is_a_component_as_soon_as_the_setup_is_saved() {
     let (left, names) = crate::cmd::manufacture_fixture_left_out::without_fixtures(&s.doc);
     assert_eq!(names, ["Stock, First side"]);
     assert!(left.occurrences.iter().all(|o| o.component != p.component));
-    // One press of undo takes the setup and its stock.
-    run(&mut s, "edit.undo", json!({}));
+    // One press of undo takes the setup and its stock, after one for each time its eye was turned.
+    for _ in 0..3 {
+        run(&mut s, "edit.undo", json!({}));
+    }
     assert_eq!((s.doc.components.len(), s.doc.features.len(), s.doc.manufacture.setups.len()), (before.0, before.1, 0));
 }
 
@@ -226,6 +228,28 @@ fn a_side_cut_moves_a_zero_in_the_middle_of_it() {
     assert_eq!(the(&s, &setup).wcs.origin.map(f64::round), [30.0, 15.0, 23.0]);
     change(&mut s, &setup, "cut", [20.0, 100.0, 100.0], [52.0, -20.0, -20.0]);
     assert_eq!(went_by(&s, &setup), Some([-5.0, 0.0, 0.0]));
+    // Cut again, it goes along again.
+    change(&mut s, &setup, "cut", [20.0, 100.0, 100.0], [42.0, -20.0, -20.0]);
+    assert_eq!((went_by(&s, &setup), the(&s, &setup).wcs.origin.map(f64::round)), (Some([-5.0, 0.0, 0.0]), [20.0, 15.0, 23.0]));
+}
+
+#[test]
+fn a_second_cut_is_followed_on_both_machines_versions() {
+    let mut s = job();
+    let mut machines = solidcraft_cam_kinematics::haas_verticals();
+    machines.truncate(2);
+    for (m, id) in machines.iter_mut().zip(["one", "two"]) {
+        m.id = id.into();
+    }
+    crate::cmd::manufacture::manufacture(&mut s).machines = machines;
+    let first = create(&mut s, "First side", boxed(3.0));
+    zero_on(&mut s, &first, json!([{"on": "stock", "geometry": {"kind": "point", "name": "-x-y+z"}}]));
+    change(&mut s, &first, "cut", [100.0, 100.0, 20.0], [-20.0, -20.0, 19.0]);
+    let second = run(&mut s, "cam.setup.copy_for_machine", json!({"setup": first, "machine": "two"}))["setup"].as_str().unwrap().to_string();
+    let top = |s: &Session, id: &str| (the(s, id).wcs.origin[2] * 1e6).round() / 1e6;
+    assert_eq!((top(&s, &first), top(&s, &second)), (19.0, 19.0));
+    change(&mut s, &first, "cut", [100.0, 100.0, 20.0], [-20.0, -20.0, 18.0]);
+    assert_eq!((top(&s, &first), top(&s, &second)), (18.0, 18.0));
 }
 
 #[test]

@@ -86,7 +86,8 @@ fn failed(s: &Session) -> Option<&str> {
 /// `before`, the design as it was; every setup where that is not known). Never refuses the change:
 /// a stock that can't be made or that the fixtures can't hold stays as it was, as does every stock
 /// while the history is rolled back or a feature has failed, and that is said ([`stock_finding`]).
-/// Then each setup whose own stock was changed in Design takes it as it is there
+/// Then each setup whose own stock, or its op's version's for another machine, was changed in Design
+/// takes it as it is there
 /// ([`super::manufacture_stock_piece::follow`]). Whether the design changed.
 pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool {
     const CMD: &str = "cam.setup.refit_stock";
@@ -124,7 +125,7 @@ pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool 
         fitted.push((i, next));
     }
     let mut followed = Vec::new();
-    for (i, x) in s.doc.manufacture.setups.iter().enumerate().filter(|(_, x)| x.stock_piece.is_some()) {
+    for (i, x) in s.doc.manufacture.setups.iter().enumerate().filter(|(_, x)| x.stock_piece.is_some() || x.stock_typed.is_some()) {
         let k = fitted.iter().position(|(j, _)| *j == i);
         let as_fitted = k.and_then(|k| fitted.get(k)).map_or(x, |(_, f)| f);
         followed.extend(super::manufacture_stock_piece::follow(s, (&now, before), as_fitted).map(|done| (i, done)));

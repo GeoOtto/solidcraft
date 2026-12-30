@@ -409,8 +409,14 @@ fn model_number(s: &Session) -> u64 {
         return n.number;
     }
     // A vise that is just as it came from the library is no news to a toolpath of another setup, nor is a
-    // jaw that only moved in the design: what a toolpath reads of its own fixtures is in its key.
-    let fixtures = crate::cmd::manufacture_fixture_left_out::as_they_came(s);
+    // jaw that only moved in the design: what a toolpath reads of its own fixtures is in its key. One a
+    // setup or toolpath names itself is: the plate that is the part of another setup.
+    let mut fixtures = crate::cmd::manufacture_fixture_left_out::as_they_came(s);
+    if !fixtures.is_empty() {
+        for name in crate::cmd::manufacture_same_part::named_in(&s.doc.manufacture.setups) {
+            fixtures.remove(&name);
+        }
+    }
     let news = st.bodies.iter().filter(|b| !fixtures.contains(&b.name));
     let bodies: Vec<(String, Body)> = news.map(|b| (b.name.clone(), b.body.clone())).collect();
     let was = at.map(|i| list.remove(i));

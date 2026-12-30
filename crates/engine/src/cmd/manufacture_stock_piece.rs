@@ -11,7 +11,7 @@
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::check_wcs;
 use solidcraft_doc::manufacture::model::zero::{ZERO_AGREE_TOL, ZERO_MOVED_TOL};
-use solidcraft_doc::manufacture::model::{DesignPiece, Frame, Setup, SetupFinding, Stock, StockAxis, StockChange, Tenon, copies};
+use solidcraft_doc::manufacture::model::{DesignPiece, Frame, Setup, SetupFinding, Stock, StockAxis, StockChange, Tenon, TypedStock, copies};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_kernel_api::Vec3;
 
@@ -151,7 +151,10 @@ pub(super) fn follow(s: &Session, (now, before): (&ModelState, Option<&ModelStat
 fn piece_of(s: &Session, setup: &Setup) -> Option<DesignPiece> {
     let shared = || {
         setup.stock_typed.as_ref()?;
-        copies::versions(&s.doc.manufacture.setups, setup).find(|x| x.stock.bodies() == setup.stock.bodies() && x.stock_piece.is_some())?.stock_piece.clone()
+        copies::versions(&s.doc.manufacture.setups, setup)
+            .find(|x| x.stock.bodies() == setup.stock.bodies() && x.stock_piece.is_some())?
+            .stock_piece
+            .clone()
     };
     setup.stock_piece.clone().or_else(shared)
 }
@@ -172,8 +175,10 @@ pub(super) fn hand_over(s: &mut Session, from: &Setup, piece: &DesignPiece) -> b
 fn changed(s: &Session, (now, before): (&ModelState, Option<&ModelState>), setup: &Setup, change: StockChange, gone: bool) -> Option<Followed> {
     const CMD: &str = "cam.setup.update";
     let mut next = setup.clone();
+    let again = matches!(change, StockChange::InDesign { .. });
     next.change_stock(change);
-    if next == *setup {
+    // One changed there before has the same bodies: its box says what is to go along.
+    if next == *setup && !again {
         return None;
     }
     next.findings.retain(|f| !matches!(f, SetupFinding::ChangedStockGone));
@@ -188,6 +193,9 @@ fn changed(s: &Session, (now, before): (&ModelState, Option<&ModelState>), setup
     zero_goes_along(CMD, s, &was, &mut next);
     super::manufacture_on_machine::settle(s, &mut next, None);
     let is = boxed(now, &next).unwrap_or_else(|| next.clone());
+    if next == *setup && was.stock == is.stock {
+        return None;
+    }
     Some(Followed { next, was, now: is })
 }
 
@@ -213,6 +221,10 @@ pub(super) fn as_typed(s: &mut Session, i: usize) -> crate::Result<bool> {
 fn zero_goes_along(cmd: &str, s: &Session, was: &Setup, next: &mut Setup) {
     let Some(picks) = next.zero_from.clone() else { return };
     let off = |x: &Setup| Some(to_wcs(&x.wcs, solve_picks(cmd, s, x, &picks).ok()?));
+    // One changed before was the typed kind with that box's reach, which is what its names go by.
+    let reach = |t: &TypedStock| if let Stock::Box { min, max, .. } = &was.stock { t.reaching((*min, *max)) } else { None };
+    let named = was.stock_typed.as_ref().map(|t| Setup { stock: reach(t).unwrap_or_else(|| was.stock.clone()), stock_typed: None, ..was.clone() });
+    let was = named.as_ref().unwrap_or(was);
     let near = |p: [f64; 3], by: f64| p.iter().all(|v| v.abs() <= by);
     if !off(was).is_some_and(|p| near(p, ZERO_AGREE_TOL)) {
         return;
@@ -255,11 +267,9 @@ fn against_typed(st: &ModelState, setup: &Setup, bodies: &[String]) -> (bool, Op
     let Stock::Box { min, max, tenon: Some(tenon) } = as_typed.stock else { return (added, None) };
     // The tenon stands in the middle of the box, so the box may only have lost its ends.
     let k = if tenon.along == StockAxis::X { 1 } else { 0 };
-    let Some(Stock::Box { min: lo, max: hi, .. }) =
-        box_round(st, &Setup { stock: Stock::Body { body: String::new(), also: bodies.to_vec(), tenon: None }, ..as_typed.clone() })
-    else {
-        return (added, None);
-    };
+    let Some((body, also)) = bodies.split_first() else { return (added, None) };
+    let changed = Stock::Body { body: body.clone(), also: also.to_vec(), tenon: None };
+    let Some(Stock::Box { min: lo, max: hi, .. }) = box_round(st, &Setup { stock: changed, ..as_typed.clone() }) else { return (added, None) };
     let same = |a: f64, b: f64| (a - b).abs() <= SAME_PLACE;
     let stands = same(lo[k] + hi[k], min[k] + max[k]) && same(lo[2], min[2]) && same_below(typed, &is, min[2] + tenon.height);
     (added, stands.then_some(tenon))

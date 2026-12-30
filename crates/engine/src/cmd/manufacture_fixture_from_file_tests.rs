@@ -224,6 +224,9 @@ fn a_part_that_is_gone_or_mixed_up_is_not_checked_but_kept_off() {
 #[test]
 fn a_rolled_back_history_leaves_an_unchanged_vise_checked() {
     let (dir, mut s, def) = job();
+    // A cut that takes every body, made before the vise came in.
+    run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 5, "operation": "cut", "participants": ["*"]}));
+    assert!(s.doc.features.iter().any(|f| f.participants.iter().any(|b| b == "*")));
     let setup = create(&mut s, &[held("v", &def, plain())]);
     run(&mut s, "timeline.roll_to", json!({"position": 1}));
     assert!(checked(&s, &setup, dir.path()).unchecked.is_empty());
@@ -601,4 +604,37 @@ fn change_in_design_opens_the_vise_and_brings_in_one_the_library_didnt_give() {
     run(&mut s, "component.activate", json!({"component": 0}));
     run(&mut s, "timeline.roll_to", json!({"position": 1}));
     assert!(s.execute("cam.setup.fixture_in_design", &json!({"setup": setup, "fixture": "v"})).is_err());
+}
+
+/// A toolpath is held against the bodies of the design: a vise that only moved is no news to it, and
+/// one that is the part of another setup is.
+#[test]
+fn a_fixture_that_is_the_part_of_another_setup_is_news_once_it_moves() {
+    let (_dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, plain())]);
+    let vise = piece(&s, &setup).component;
+    let occurrence = s.doc.occurrences.iter().find(|o| o.component == vise).unwrap().id;
+    run(&mut s, "occurrence.ground", json!({"occurrence": occurrence, "grounded": false}));
+    let tool = json!({
+        "id": "T1", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill", "description": "10 mm",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []
+    });
+    run(&mut s, "cam.tools.add", json!({"tools": [tool]}));
+    let passes = json!({"top": 1.0, "bottom": 0.0, "stepdown": 1.0, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    let mut moved_is_news = |part: &str| {
+        let other = run(&mut s, "cam.setup.create", json!({"part_bodies": [part], "workholding": []}))["setup"].clone();
+        let face = json!({"setup": other, "tool": "T1", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+            "kind": {"kind": "three_axis", "strategy": "face", "passes": passes}});
+        let op = run(&mut s, "cam.operation.create", face)["operation"].as_str().unwrap().to_string();
+        let of = |s: &Session| crate::cmd::manufacture_toolpath::made_from(s).iter().find(|(o, _)| *o == op).map(|(_, m)| m.clone()).unwrap();
+        let before = of(&s);
+        run(&mut s, "occurrence.move", json!({"occurrence": occurrence, "translate": [0, 0, 7], "capture": true}));
+        let news = of(&s) != before;
+        run(&mut s, "edit.undo", json!({}));
+        news
+    };
+    assert_eq!((moved_is_news("Part"), moved_is_news("Body")), (false, true));
 }

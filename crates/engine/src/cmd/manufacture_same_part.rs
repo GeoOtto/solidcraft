@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
-use solidcraft_doc::manufacture::model::{Operation, Setup};
+use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Strategy};
 use solidcraft_doc::naming::{edge_names, face_names, vertex_names};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, WeakBodyIdentity};
@@ -109,20 +109,44 @@ fn name_on<'a>(text: &'a str, body: &str) -> Option<(&'a str, bool)> {
     }
 }
 
+/// Every text in `v`, whatever it is.
+fn texts(v: Value, out: &mut BTreeSet<String>) {
+    match v {
+        Value::String(t) => {
+            out.insert(t);
+        }
+        Value::Array(items) => items.into_iter().for_each(|v| texts(v, out)),
+        Value::Object(fields) => fields.into_iter().for_each(|(_, v)| texts(v, out)),
+        _ => {}
+    }
+}
+
+/// The names of a body `text` can hold: itself, or what it has a pick on.
+fn can_be_a_body(text: &str) -> impl Iterator<Item = &str> {
+    [Some(text), text.rsplit_once("::").map(|(of, _)| of)].into_iter().flatten()
+}
+
+/// Every text of `setups` and their toolpaths that can be the name of a body they name themselves: the
+/// part, a fixture body, the stock, a zero's pick, a toolpath's geometry, model or boundary. Not the
+/// library fixtures' own.
+pub(super) fn named_in(setups: &[Setup]) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for su in setups {
+        let bare = Setup { operations: Vec::new(), workholding: Vec::new(), fixture_links: Vec::new(), findings: Vec::new(), ..su.clone() };
+        // Another program's own moves name no body, and there can be very many.
+        let moves = |o: &&Operation| matches!(&o.kind, OperationKind::ThreeAxis(Strategy::Locked(_)));
+        let operations = su.operations.iter().filter(|o| !moves(o)).map(serde_json::to_value);
+        for v in std::iter::once(serde_json::to_value(bare)).chain(operations).flatten() {
+            texts(v, &mut found);
+        }
+    }
+    found.iter().flat_map(|t| can_be_a_body(t)).map(str::to_string).collect()
+}
+
 impl Picks {
     /// The picks in `setups` (their operations not looked at) and `operations`, as they are on the
     /// bodies those name and on `read`, the bodies the toolpath was made from.
     pub(super) fn named<'a>(st: &ModelState, setups: &[&'a Setup], operations: &[&'a Operation], read: impl Iterator<Item = &'a str>) -> Picks {
-        fn texts(v: Value, out: &mut BTreeSet<String>) {
-            match v {
-                Value::String(t) => {
-                    out.insert(t);
-                }
-                Value::Array(items) => items.into_iter().for_each(|v| texts(v, out)),
-                Value::Object(fields) => fields.into_iter().for_each(|(_, v)| texts(v, out)),
-                _ => {}
-            }
-        }
         let mut found = BTreeSet::new();
         let bare = setups.iter().map(|su| serde_json::to_value(Setup { operations: Vec::new(), ..(*su).clone() }));
         for v in bare.chain(operations.iter().map(serde_json::to_value)).flatten() {
@@ -130,7 +154,7 @@ impl Picks {
         }
         // A setup names its bodies outright, so they are among the texts.
         let mut bodies: BTreeSet<&str> = read.collect();
-        bodies.extend(found.iter().flat_map(|t| [Some(t.as_str()), t.rsplit_once("::").map(|(of, _)| of)]).flatten());
+        bodies.extend(found.iter().flat_map(|t| can_be_a_body(t)));
         let on = bodies.into_iter().filter_map(|n| st.body(n)).map(|b| {
             let names = Names::of(b);
             let named = found.iter().map(|t| name_on(t, &b.name).map_or([None; 3], |(name, _)| names.carry(name))).collect();

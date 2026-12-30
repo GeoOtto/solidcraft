@@ -102,9 +102,17 @@ impl Design {
         let d = &s.doc;
         Weak::ptr_eq(&self.model, &Arc::downgrade(&s.model.state()))
             && self.occurrences == d.occurrences
-            && self.components == d.components
+            && self.components.len() == d.components.len()
+            && self.components.iter().zip(&d.components).all(|(a, b)| self.same_component(a, b))
             && self.body_components == d.body_components
             && self.body_offsets == d.body_offsets
+    }
+
+    /// Whether two components are the same. A setup's stock is called after its setup, and no check
+    /// reads what that is called ([`same_but_named`]).
+    fn same_component(&self, a: &Component, b: &Component) -> bool {
+        let stock = || self.manufacture.setups.iter().filter_map(|x| x.stock_piece.as_ref()).any(|p| p.component == a.id);
+        a == b || a.name != b.name && a.id == b.id && stock() && *a == Component { name: a.name.clone(), ..b.clone() }
     }
 
     /// The same but for what the design has for setups a check of `setup` doesn't read: saving one
@@ -142,7 +150,13 @@ impl Design {
                 .zip(bodies.iter().filter(|b| !now.contains(&b.owner)))
                 .all(|(a, b)| Weak::ptr_eq(&a.shape, &b.shape))
             && self.threads.iter().filter(|t| !was_bodies.contains(&t.body)).eq(model.threads.iter().filter(|t| !now_bodies.contains(&t.body)))
-            && self.components.iter().filter(|c| !was.contains(&c.id)).eq(d.components.iter().filter(|c| !now.contains(&c.id)))
+            && self.components.iter().filter(|c| !was.contains(&c.id)).count() == d.components.iter().filter(|c| !now.contains(&c.id)).count()
+            && self
+                .components
+                .iter()
+                .filter(|c| !was.contains(&c.id))
+                .zip(d.components.iter().filter(|c| !now.contains(&c.id)))
+                .all(|(a, b)| self.same_component(a, b))
             && self.occurrences.iter().filter(|o| !was.contains(&o.component)).eq(d.occurrences.iter().filter(|o| !now.contains(&o.component)))
             && self.body_components.iter().filter(|(_, c)| !was.contains(c)).eq(d.body_components.iter().filter(|(_, c)| !now.contains(c)))
             && self.body_offsets.iter().filter(|(b, _)| !was_bodies.contains(*b)).eq(d.body_offsets.iter().filter(|(b, _)| !now_bodies.contains(*b)))

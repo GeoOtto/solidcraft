@@ -260,6 +260,8 @@ fn a_stock_drawn_from_a_component_goes_back_to_it() {
     app.ui.tab = TAB.into();
     let mut f = new_fields(&app.session.doc, design_bodies(&app), vec![]);
     draw_stock(&mut app, &mut f);
+    let its = app.session.doc.occurrences.iter().find(|o| o.component == app.session.active_component).unwrap();
+    assert_eq!(its.parent, 0, "the stock is no part of what was worked in, which may be a vise");
     app.run("solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Bar"})).unwrap();
     app.ui.tab = TAB.into();
     take_drawn(&mut app, &mut f);

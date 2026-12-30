@@ -1243,7 +1243,8 @@ pub(crate) fn left_to_the_stock(app: &SolveApp) -> Vec<&str> {
 pub(crate) fn draw_stock(app: &mut SolveApp, f: &mut StockFields) {
     let before = crate::manufacture_window::design_bodies(app);
     let from = (app.session.active_component, app.session.active_occurrence_path.clone());
-    if app.run("component.create", json!({ "name": DRAWN_STOCK })).is_err() {
+    // In the design itself: inside a vise being changed there it would be one of the vise's parts.
+    if app.run("component.create", json!({ "name": DRAWN_STOCK, "parent": 0 })).is_err() {
         return;
     }
     f.drawing = Some(before);

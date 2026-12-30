@@ -336,7 +336,9 @@ impl<'a> Design<'a> {
                     || f.participants.iter().any(|b| b == "*" || called.contains(&b.as_str()))
                     || f.kind.input_bodies().iter().any(|b| called.contains(&b.as_str()))
             };
-            return if doc.features.iter().any(on_it) {
+            // What stood in the timeline before it can't have.
+            let since = step.map_or(0, |step| doc.features.iter().position(|f| f.id == step.id).unwrap_or(0) + 1);
+            return if doc.features.iter().skip(since).any(on_it) {
                 PartNow::Lost(super::manufacture_fixture_piece::ROLLED_BACK.into())
             } else {
                 PartNow::AsInLibrary
