@@ -739,7 +739,9 @@ fn parallel_reports_progress_and_stops_at_the_next_pass_once_cancelled() {
             flag.store(true, Ordering::Relaxed);
         }
     };
-    let r = parallel::parallel(&part, &ball(10.0), &square, &set, Stop::on(&flag).with_progress(&cancel));
+    // Four at once at most: a computer with a core for each of the 15 passes starts them all before
+    // the first word of progress, and none is left to cancel.
+    let r = solidcraft_cam_par::with_threads(4, || parallel::parallel(&part, &ball(10.0), &square, &set, Stop::on(&flag).with_progress(&cancel)));
     assert!(matches!(r, Err(SurfaceError::Cancelled)), "{r:?}");
     assert_eq!(*after.borrow(), 0, "a pass started after Cancel");
 }
@@ -1553,5 +1555,201 @@ fn faces_picked_one_inside_another_give_a_boundary_that_can_be_used() {
     // The small block's middle is 8 from its walls, and half way out is far from every wall.
     for (x, inside) in [(0.0, false), (8.0, true), (12.5, true), (30.0, false), (46.0, true), (50.0, true), (54.5, true), (57.0, false)] {
         assert_eq!(at(x), inside, "at {x}: {open:?}");
+    }
+}
+
+/// Parallel on one flat floor picked, its walls round it: the passes stay on the floor, not up the
+/// walls beside it.
+#[test]
+fn passes_on_a_picked_floor_stay_off_the_walls_round_it() {
+    use solidcraft_cam_model::{CutDirection, Move, MoveKind};
+    use solidcraft_cam_surface::parallel::{Parallel, parallel};
+    use solidcraft_cam_surface::picked::Picked;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -20.0, -20.0), Vec3::new(20.0, 20.0, 0.0)));
+    let pocket = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -8.0, -5.0), Vec3::new(10.0, 8.0, 5.0)));
+    let body = ok(solidcraft_kernel::boolean(&block, &pocket, BoolOp::Cut)).unwrap();
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let mut floor = whole.clone();
+    floor.patches.retain(|p| (p.bounds.min[2] + 5.0).abs() < 1e-6 && (p.bounds.max[2] + 5.0).abs() < 1e-6);
+    assert!(!floor.patches.is_empty(), "the pocket has a floor");
+    let t = tool(ToolKind::BallEndMill, 4.0, 2.0);
+    let stack = Stack::of(&t, 0.0).unwrap();
+    let region = solidcraft_cam_surface::silhouette::outline_of_picked(&floor, 2.0 + 0.02, true, Stop::NEVER).unwrap();
+    let set = Parallel {
+        stepover: 1.0,
+        angle: 0.0,
+        floor: -20.0,
+        tolerance: TOL,
+        link_z: 10.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Both,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: None,
+        low_links: false,
+    };
+    // The part as facets, as the app reads it, the picked floor exact.
+    let faceted = facets_of(&body, 0.001, 0);
+    let run = |p: &dyn solidcraft_cam_surface::search::Surface| parallel(p, &stack, &region, &set, Stop::NEVER).unwrap().moves;
+    let high = |moves: &[Move]| moves.iter().filter(|m| m.kind == MoveKind::Linear && m.to[2] > -4.9 && m.feed == set.feed).count();
+    assert!(high(&run(&faceted)) > 0, "without the pick the passes climb the walls: the test needs that");
+    let moves = run(&Picked { whole: &faceted, picked: &floor });
+    assert_eq!(high(&moves), 0, "{moves:?}");
+    let lifts = moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] > 0.0).count();
+    assert!(lifts <= 3, "{lifts} rapids up top");
+    // The whole floor the tool reaches is still passed over.
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for m in moves.iter().filter(|m| m.kind == MoveKind::Linear) {
+        for k in 0..2 {
+            lo[k] = lo[k].min(m.to[k]);
+            hi[k] = hi[k].max(m.to[k]);
+        }
+    }
+    assert!(lo[0] < -7.9 && hi[0] > 7.9 && lo[1] < -5.0 && hi[1] > 5.0, "{lo:?} {hi:?}");
+}
+
+/// A bevel picked, the bottom height just below it: the ball touches it above its tip, so its tip
+/// has to go lower than the bottom. It came out empty; it is cut as low as the bottom lets it, and
+/// one red line names the bottom that finishes it.
+#[test]
+fn a_bevel_the_bottom_height_holds_the_ball_off_is_cut_as_low_as_it_goes() {
+    use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
+    use solidcraft_cam_surface::parallel::{HELD_UP, Parallel, parallel};
+    use solidcraft_cam_surface::picked::Picked;
+    use solidcraft_kernel_api::record::{Loop2, Plane, Region2, Seg2, Vec2};
+    // A 40 x 20 block, its top edge along Y beveled 1 at 45 degrees, from (19, 0) to (20, -1).
+    // (The XZ plane has Z the other way up.)
+    let outline = [(-20.0, 0.0), (19.0, 0.0), (20.0, -1.0), (20.0, -20.0), (-20.0, -20.0)].map(|(x, z)| Vec2::new(x, -z));
+    let segs = (0..5).map(|i| Seg2::Line { a: outline[i], b: outline[(i + 1) % 5] }).collect();
+    let plane = Plane::named("XZ").unwrap();
+    let body = ok(solidcraft_kernel::extrude(&plane, &[Region2 { outer: Loop2 { segs }, holes: vec![] }], 0.0, 20.0)).remove(0);
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let mut bevel = whole.clone();
+    bevel.patches.retain(|p| (p.bounds.min[2] + 1.0).abs() < 1e-6 && p.bounds.max[2].abs() < 1e-6);
+    assert!(!bevel.patches.is_empty(), "the bevel is found");
+    let stack = Stack::of(&tool(ToolKind::BallEndMill, 10.0, 5.0), 0.0).unwrap();
+    let region = solidcraft_cam_surface::silhouette::outline_of_picked(&bevel, 5.0 + 0.02, true, Stop::NEVER).unwrap();
+    let run = |floor: f64| -> (Vec<Move>, Vec<Finding>) {
+        let set = Parallel {
+            stepover: 0.5,
+            angle: std::f64::consts::FRAC_PI_2,
+            floor,
+            tolerance: TOL,
+            link_z: 10.0,
+            plunge_from: 2.0,
+            direction: CutDirection::Both,
+            feed: 1000.0,
+            plunge_feed: 300.0,
+            smoothing: None,
+            low_links: false,
+        };
+        let made = parallel(&Picked { whole: &whole, picked: &bevel }, &stack, &region, &set, Stop::NEVER).unwrap();
+        (made.moves, made.findings)
+    };
+    let cuts = |moves: &[Move]| moves.iter().filter(|m| m.kind == MoveKind::Linear && m.feed == 1000.0).count();
+    let held = |found: &[Finding]| -> Vec<Vec<f64>> {
+        let of = |f: &Finding| match &f.kind {
+            FindingKind::LeftUncut { why, lengths } if why == HELD_UP => Some(lengths.clone()),
+            _ => None,
+        };
+        found.iter().filter_map(of).collect()
+    };
+    // Touching the bevel's low end at 45 degrees, the tip is r (1 - cos 45) = 1.4645 below it.
+    let lowest = -1.0 - 5.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+    let (moves, found) = run(-1.05);
+    assert!(cuts(&moves) > 0, "cut as low as the bottom lets it");
+    assert!(moves.iter().all(|m| m.to[2] >= -1.05 - 1e-9), "never below the bottom");
+    let [lengths] = &held(&found)[..] else { panic!("one red line: {found:?}") };
+    assert!(found.iter().all(|f| !matches!(f.kind, FindingKind::LeftUncut { .. }) || f.kind.holds_post()), "red");
+    assert!((lengths[0] + 1.05).abs() < 1e-12 && (lengths[0] - lengths[1] - lengths[2]).abs() < 1e-9, "{lengths:?}");
+    // It may ask for the few degrees more over the edge that still count as on the bevel (3 and what
+    // the touch is read to: under 5.5 here), never for less than finishes it.
+    let past = -1.0 - 5.0 * (1.0 - 50.5_f64.to_radians().det_cos());
+    assert!(lengths[2] <= lowest + TOL && lengths[2] > past, "{lengths:?} against {lowest} to {past}");
+    // That bottom typed: nothing is left to say, and more is cut.
+    let (moves, found) = run(lengths[2]);
+    assert!(held(&found).is_empty(), "{found:?}");
+    assert!(moves.iter().any(|m| m.to[2] < lowest + 0.05), "down the whole bevel");
+    // A bottom set through the bevel is one set to stop there.
+    let (moves, found) = run(-0.5);
+    assert!(cuts(&moves) > 0 && held(&found).is_empty(), "{found:?}");
+}
+
+/// A holder that keeps the tool off every picked face is named though no pass is left to say it
+/// with: a deep slot's floor under Parallel. A pass held off a face that was not picked says
+/// nothing.
+#[test]
+fn a_holder_that_keeps_every_pass_off_the_picked_faces_is_named() {
+    use solidcraft_cam_model::{CutDirection, FindingKind, MoveKind};
+    use solidcraft_cam_surface::parallel::{Parallel, parallel};
+    use solidcraft_cam_surface::picked::Picked;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -30.0), Vec3::new(40.0, 40.0, 0.0)));
+    let slot = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -8.0, -25.0), Vec3::new(30.0, 8.0, 5.0)));
+    let body = ok(solidcraft_kernel::boolean(&block, &slot, BoolOp::Cut)).unwrap();
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let only = |keep: &dyn Fn(&[f64; 3], &[f64; 3]) -> bool| {
+        let mut some = whole.clone();
+        some.patches.retain(|p| keep(&p.bounds.min, &p.bounds.max));
+        assert!(!some.patches.is_empty());
+        some
+    };
+    let floor = only(&|lo, hi| (lo[2] + 25.0).abs() < 1e-6 && (hi[2] + 25.0).abs() < 1e-6);
+    let faceted = facets_of(&body, 0.001, 0);
+    // The holder, 24 across and 12 above the tip, does not go into the slot, 16 wide.
+    let mut t = tool(ToolKind::BallEndMill, 6.0, 3.0);
+    t.holder = Some(Holder {
+        description: String::new(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 24.0, upper_diameter: 24.0 }],
+    });
+    t.body_length = 12.0;
+    let stack = Stack::of(&t, 0.0).unwrap();
+    let set = Parallel {
+        stepover: 2.0,
+        angle: 0.0,
+        floor: -30.0,
+        tolerance: TOL,
+        link_z: 10.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Both,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: None,
+        low_links: false,
+    };
+    let region = solidcraft_cam_surface::silhouette::outline_of_picked(&floor, 3.0 + 0.02, true, Stop::NEVER).unwrap();
+    let says = |got: &solidcraft_cam_surface::parallel::Planned| got.findings.iter().any(|f| matches!(f.kind, FindingKind::HolderLimited { .. }));
+    let got = parallel(&Picked { whole: &faceted, picked: &floor }, &stack, &region, &set, Stop::NEVER).unwrap();
+    assert!(!got.moves.iter().any(|m| m.kind == MoveKind::Linear), "the holder keeps every pass off the floor: {:?}", got.moves);
+    assert!(says(&got), "{:?}", got.findings);
+    // The top picked instead: over the slot the same tool is held up, and that is not the top's.
+    let top = only(&|lo, hi| lo[2].abs() < 1e-6 && hi[2].abs() < 1e-6);
+    // (The passes keep clear of the slot's rim, which is the top's own edge.)
+    let middle = vec![vec![[-20.0, -4.0], [20.0, -4.0], [20.0, 4.0], [-20.0, 4.0]]];
+    let got = parallel(&Picked { whole: &faceted, picked: &top }, &stack, &middle, &set, Stop::NEVER).unwrap();
+    assert!(!says(&got), "{:?}", got.findings);
+}
+
+/// One upright end face of a bar picked alone: the outline that bounds the tool's centre reaches all the places where the
+/// tool touches the face, whichever side it is on and wherever the bar stands on the grid.
+#[test]
+fn the_outline_of_one_end_face_reaches_the_tool_touching_it() {
+    for (long, wide, at) in [(100.0, 20.0, 0.0), (163.7, 41.3, 0.137), (254.0, 63.5, -31.77)] {
+        let bar = ok(solidcraft_kernel::box_solid(Vec3::new(at, at, 0.0), Vec3::new(at + long, at + wide, 12.7)));
+        let whole = Part3d::read(&[bar.record()], &Frame::IDENTITY).unwrap();
+        let grow = 6.35;
+        for (axis, value, out) in [(0, at, -1.0), (0, at + long, 1.0), (1, at, -1.0), (1, at + wide, 1.0)] {
+            let mut face = whole.clone();
+            face.patches.retain(|p| (p.bounds.min[axis] - value).abs() < 1e-6 && (p.bounds.max[axis] - value).abs() < 1e-6);
+            assert_eq!(face.patches.len(), 1);
+            let region = solidcraft_cam_surface::silhouette::outline_of_picked(&face, grow, true, Stop::NEVER).unwrap();
+            let (lo, hi) = if axis == 0 { (at, at + wide) } else { (at, at + long) };
+            for k in 0..=200 {
+                let along = lo + (hi - lo) * k as f64 / 200.0;
+                let off = value + out * (grow - 1e-3);
+                let q = if axis == 0 { [off, along] } else { [along, off] };
+                assert!(solidcraft_cam_surface::region::holds(&region, q, q, 1e-9), "bar {long}, face {axis} {out}: {q:?} is outside {region:?}");
+            }
+        }
     }
 }
