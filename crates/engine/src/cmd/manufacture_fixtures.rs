@@ -94,6 +94,15 @@ pub(super) struct Read {
     pub(super) bytes: Option<Vec<u8>>,
 }
 
+/// `library` as it is saved over the file it was read from, whose fields this build has no place
+/// for (a fixture's notes) stay in it.
+pub(super) fn library_text(library: &FixtureLibrary, was: Option<&[u8]>) -> std::result::Result<String, fixture::LibraryError> {
+    match was {
+        Some(was) => fixture::kept::write_keeping(library, was),
+        None => fixture::write(library),
+    }
+}
+
 /// The file's bytes as they are now; `None` when there is no file.
 pub(super) fn library_bytes(cmd: &str, path: &Path) -> Result<Option<Vec<u8>>> {
     if !path.exists() {
@@ -133,7 +142,7 @@ fn write_library(cmd: &str, folder: &str, read: &Read, library: &FixtureLibrary)
     if read.imported.newer.is_some() {
         return Err(bad(cmd, format!("{LIBRARY_FILE} was saved by a newer SolidCraft; saving here would drop what it added")));
     }
-    let text = fixture::write(library).map_err(|e| bad(cmd, e.to_string()))?;
+    let text = library_text(library, read.bytes.as_deref()).map_err(|e| bad(cmd, e.to_string()))?;
     let path = library_path(cmd, folder)?;
     let tmp = path.with_extension("json.saving");
     let written = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()));

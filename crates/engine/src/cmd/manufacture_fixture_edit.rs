@@ -18,7 +18,7 @@ use solidcraft_doc::manufacture::model::{FixtureDef, FixtureKind, FixtureLibrary
 
 use super::CommandSpec;
 use super::manufacture_fixture_solids::{MAX_MODEL_TEXT, sha256_hex};
-use super::manufacture_fixtures::{library_bytes, library_path, read_library};
+use super::manufacture_fixtures::{library_bytes, library_path, library_text, read_library};
 use super::manufacture_true_shape as true_shape;
 use crate::params::bad;
 use crate::schema::manufacture_fixtures::*;
@@ -504,7 +504,7 @@ pub(super) fn change_library<T>(cmd: &str, folder: &str, mut change: impl FnMut(
             }
             *f = fixture::pair::without_picks(f).into_owned();
         }
-        let text = fixture::write(&library).map_err(|e| bad(cmd, e.to_string()))?;
+        let text = library_text(&library, read.bytes.as_deref()).map_err(|e| bad(cmd, e.to_string()))?;
         match write_text(cmd, folder, &read.bytes, &text, &DISK)? {
             Wrote::Done => return Ok(out),
             Wrote::ChangedMeanwhile => {}

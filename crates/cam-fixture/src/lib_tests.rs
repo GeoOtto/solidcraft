@@ -170,3 +170,44 @@ fn datums_are_checked_like_the_rest_of_a_fixture() {
     v.datums = vec![FixtureDatum { on_fixed_jaw: true, ..datum("a") }];
     check_fixture(&v).unwrap();
 }
+
+/// The home PC, 2026-12-30: one save of a vise took the notes off nine others.
+#[test]
+fn a_save_keeps_what_this_build_has_no_place_for() {
+    let mut other = vise();
+    other.id = "other".into();
+    other.nickname = Some("Big red".into());
+    let library = FixtureLibrary { name: String::new(), fixtures: vec![vise(), other], default_fixture: None };
+    let mut file: Value = serde_json::from_str(&write(&library).unwrap()).unwrap();
+    file["checked_by"] = "home PC".into();
+    file["fixtures"][0]["notes"] = "GUESSED, not measured".into();
+    file["fixtures"][0]["parts"][0]["steel"] = "hard".into();
+    file["fixtures"][1]["notes"] = "measured".into();
+    let was = file.to_string();
+    let saved = |change: &dyn Fn(&mut FixtureLibrary)| -> Value {
+        let mut library = read(was.as_bytes()).unwrap().library;
+        change(&mut library);
+        let text = kept::write_keeping(&library, was.as_bytes()).unwrap();
+        assert_eq!(read(text.as_bytes()).unwrap().library, library, "what was changed is saved");
+        serde_json::from_str(&text).unwrap()
+    };
+    assert_eq!(saved(&|_| {}), file, "nothing changed, nothing lost");
+    // The changed vise keeps its own notes too, and a field taken out on purpose stays out.
+    let now = saved(&|l| {
+        l.fixtures[0].name = "Renamed".into();
+        l.fixtures[1].nickname = None;
+        l.fixtures.reverse();
+    });
+    assert_eq!(now["checked_by"], "home PC");
+    assert_eq!(now["fixtures"][0]["notes"], "measured");
+    assert!(now["fixtures"][0].get("nickname").is_none());
+    assert_eq!(now["fixtures"][1]["name"], "Renamed");
+    assert_eq!(now["fixtures"][1]["notes"], "GUESSED, not measured");
+    assert_eq!(now["fixtures"][1]["parts"][0]["steel"], "hard");
+    // A fixture taken out takes its notes with it, and gives them to no other.
+    let now = saved(&|l| {
+        l.fixtures.remove(0);
+    });
+    assert_eq!(now["fixtures"].as_array().unwrap().len(), 1);
+    assert_eq!(now["fixtures"][0]["notes"], "measured");
+}

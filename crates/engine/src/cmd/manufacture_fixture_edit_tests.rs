@@ -317,8 +317,15 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
     let setup = setup_holding(&def);
     let checked = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
     assert!(checked.unchecked.is_empty(), "{:?}", checked.unchecked);
+    // Notes written in the file by hand stay through both kinds of save, below.
+    let file = dir.path().join(LIBRARY_FILE);
+    let notes = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap()["fixtures"][0]["notes"].clone();
+    let mut noted: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    noted["fixtures"][0]["notes"] = "GUESSED, not measured".into();
+    std::fs::write(&file, noted.to_string()).unwrap();
     // A saved configuration does not change what the setup holds.
     run(&mut s, "cam.fixtures.config.save", json!({"folder": path(&dir), "fixture": "vise", "config": {"name": "A"}}));
+    assert_eq!(notes(), "GUESSED, not measured", "saving a setup of it");
     assert!(fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap().unchecked.is_empty());
     // Nor do words about it: another name, where its numbers come from, a ProShop link.
     let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
@@ -327,6 +334,7 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
     worded.source = "measured again".into();
     worded.proshop = Some("https://example.com/fixtures/FX-2".into());
     run(&mut s, "cam.fixtures.save", save_params(&dir, &worded, listed["hashes"][0].as_str()));
+    assert_eq!(notes(), "GUESSED, not measured", "saving the vise");
     assert!(fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap().unchecked.is_empty(), "a renamed fixture stays checked");
     // Anything that places or shapes it does.
     let base = vise_def();

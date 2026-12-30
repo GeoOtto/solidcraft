@@ -17,6 +17,7 @@ pub mod built;
 pub mod edit;
 pub mod holding;
 pub mod joint;
+pub mod kept;
 pub mod left_on;
 pub mod levels;
 pub mod number;
@@ -184,6 +185,11 @@ pub fn read(bytes: &[u8]) -> Result<Imported, LibraryError> {
 /// # Errors
 /// [`LibraryError::Invalid`] naming each such fixture.
 pub fn write(library: &FixtureLibrary) -> Result<String, LibraryError> {
+    serde_json::to_string_pretty(&Value::Object(to_json(library)?)).map_err(|e| LibraryError::Damaged(e.to_string()))
+}
+
+/// The library checked and as it is saved, its format tag first.
+fn to_json(library: &FixtureLibrary) -> Result<Map<String, Value>, LibraryError> {
     let mut problems = Vec::new();
     for (index, def) in library.fixtures.iter().enumerate() {
         let id = Some(def.id.clone());
@@ -207,7 +213,7 @@ pub fn write(library: &FixtureLibrary) -> Result<String, LibraryError> {
     if let Value::Object(fields) = body {
         out.extend(fields);
     }
-    serde_json::to_string_pretty(&Value::Object(out)).map_err(|e| LibraryError::Damaged(e.to_string()))
+    Ok(out)
 }
 
 fn length(name: &str, v: f64) -> Result<(), String> {
