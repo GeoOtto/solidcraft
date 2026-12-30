@@ -1599,7 +1599,7 @@ fn passes_on_a_picked_floor_stay_off_the_walls_round_it() {
     assert_eq!(high(&moves), 0, "{moves:?}");
     let lifts = moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] > 0.0).count();
     assert!(lifts <= 3, "{lifts} rapids up top");
-    // The whole floor the tool reaches is still passed over.
+    // The whole floor the tool reaches is passed over, right up to the walls along the passes.
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for m in moves.iter().filter(|m| m.kind == MoveKind::Linear) {
         for k in 0..2 {
@@ -1607,7 +1607,7 @@ fn passes_on_a_picked_floor_stay_off_the_walls_round_it() {
             hi[k] = hi[k].max(m.to[k]);
         }
     }
-    assert!(lo[0] < -7.9 && hi[0] > 7.9 && lo[1] < -5.0 && hi[1] > 5.0, "{lo:?} {hi:?}");
+    assert!(lo[0] < -7.9 && hi[0] > 7.9 && lo[1] < -5.97 && hi[1] > 5.97, "{lo:?} {hi:?}");
     for m in moves.iter().filter(|m| m.to[2] < -1e-6) {
         let clear = m.to[0].abs() <= 8.0 + TOL && m.to[1].abs() <= 6.0 + TOL && m.to[2] >= -5.0 - TOL;
         assert!(clear, "into a wall or the floor: {m:?}");

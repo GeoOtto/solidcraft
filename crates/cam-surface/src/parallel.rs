@@ -95,6 +95,100 @@ pub(crate) fn stretches(region: &[Vec<[f64; 2]>], c: f64) -> Vec<(f64, f64)> {
     xs.as_chunks::<2>().0.iter().map(|w| (w[0], w[1])).collect()
 }
 
+/// From where to where the pass `run` goes along the rows (`turn` lays them along X).
+fn along(run: &[[f64; 3]], turn: &dyn Fn([f64; 2]) -> [f64; 2]) -> Option<(f64, f64)> {
+    let xs = || run.iter().map(|p| turn([p[0], p[1]])[0]);
+    Some((xs().min_by(f64::total_cmp)?, xs().max_by(f64::total_cmp)?))
+}
+
+/// What of `a` none of `cuts` covers.
+fn left_of(a: (f64, f64), cuts: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = vec![a];
+    for &(lo, hi) in cuts {
+        out = out.into_iter().flat_map(|(x0, x1)| [(x0, x1.min(lo)), (x0.max(hi), x1)]).filter(|(x0, x1)| x1 > x0).collect();
+    }
+    out
+}
+
+/// Halvings of the space between two rows in [`between_rows`].
+const HALVINGS: usize = 6;
+
+/// Where only places on the part are cut ([`crate::picked::only_some`]) and one of two rows has a
+/// stretch the other lacks (a wall runs along them there), the last place between the two that
+/// still touches along half of it: a pass each, with the row it comes after and the row whose
+/// stretch it is beside, its points going up the row. Without it up to a stepover beside the wall
+/// kept a taller ridge than the rest.
+/// `cut` is each row's place across and its stretches, `turned` the region, all with the rows
+/// along X.
+fn between_rows(
+    part: &dyn Surface,
+    stack: &Stack,
+    turned: &[Vec<[f64; 2]>],
+    cut: &[(f64, Vec<(f64, f64)>)],
+    s: &Parallel,
+    stop: Stop,
+) -> Result<Vec<(usize, usize, Vec<[f64; 3]>)>, SurfaceError> {
+    struct Gap {
+        after: usize,
+        beside: usize,
+        from: f64,
+        to: f64,
+        x: (f64, f64),
+        /// How far of the way is known to touch, and to touch no more.
+        on: f64,
+        off: f64,
+        best: Vec<Vec<[f64; 3]>>,
+    }
+    let (cs, sn) = (s.angle.det_cos(), s.angle.det_sin());
+    let turn = |p: [f64; 2]| [p[0] * cs + p[1] * sn, -p[0] * sn + p[1] * cs];
+    let back = |q: [f64; 2]| [q[0] * cs - q[1] * sn, q[0] * sn + q[1] * cs];
+    let mut gaps: Vec<Gap> = Vec::new();
+    for (after, pair) in cut.windows(2).enumerate() {
+        let [a, b] = pair else { continue };
+        for (beside, (from, on), (to, other)) in [(after, a, b), (after + 1, b, a)] {
+            let left = on.iter().flat_map(|&run| left_of(run, other)).filter(|(x0, x1)| x1 - x0 > s.stepover);
+            gaps.extend(left.map(|x| Gap { after, beside, from: *from, to: *to, x, on: 0.0, off: 1.0, best: Vec::new() }));
+        }
+    }
+    let flag = stop.flag();
+    for _ in 0..if gaps.is_empty() { 0 } else { HALVINGS } {
+        stop.check()?;
+        // Every gap's next try at once: its lines, and which gap each is of.
+        let mut lines = Vec::new();
+        for (g, gap) in gaps.iter().enumerate() {
+            let c = gap.from + 0.5 * (gap.on + gap.off) * (gap.to - gap.from);
+            for (x0, x1) in stretches(turned, c) {
+                let (x0, x1) = (x0.max(gap.x.0), x1.min(gap.x.1));
+                if x1 - x0 > s.tolerance {
+                    lines.push((g, back([x0, c]), back([x1, c])));
+                }
+            }
+        }
+        let passes = solidcraft_cam_par::try_map(lines.len(), |i| {
+            let Some(&(_, a, b)) = lines.get(i) else { return Ok(Vec::new()) };
+            Ok(follow(part, stack, a, b, s.floor, s.tolerance, Stop::quiet(flag))?.points)
+        })?;
+        let (runs, _) = crate::picked::only_picked_over(part, stack, passes, back([0.0, s.stepover]), s.floor, s.tolerance, stop)?;
+        let mut found: Vec<Vec<Vec<[f64; 3]>>> = gaps.iter().map(|_| Vec::new()).collect();
+        for (&(g, ..), runs) in lines.iter().zip(runs) {
+            if let Some(found) = found.get_mut(g) {
+                found.extend(runs.into_iter().filter(|run| run.len() > 1));
+            }
+        }
+        for (gap, found) in gaps.iter_mut().zip(found) {
+            let half = 0.5 * (gap.on + gap.off);
+            let length: f64 = found.iter().filter_map(|run| along(run, &turn)).map(|(x0, x1)| x1 - x0).sum();
+            if length >= 0.5 * (gap.x.1 - gap.x.0) {
+                (gap.on, gap.best) = (half, found);
+            } else {
+                gap.off = half;
+            }
+        }
+    }
+    // One closer than a tenth of the spacing to its row takes nothing the row hasn't.
+    Ok(gaps.into_iter().filter(|g| g.on > 0.1).flat_map(|g| g.best.into_iter().map(move |run| (g.after, g.beside, run))).collect())
+}
+
 /// Parallel passes over `part` with `stack`, inside `region` (closed loops the tool's centre may be
 /// in, in the toolpath frame's XY: outer loops counter-clockwise, holes clockwise).
 pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: &Parallel, stop: Stop) -> Result<Planned, SurfaceError> {
@@ -150,9 +244,12 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     }
     // The passes' lines, in cutting order.
     let mut lines: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    // Which row each line is on, and every row's place across.
+    let (mut on_row, mut rows) = (Vec::new(), Vec::new());
     let mut forward = true;
     for k in 0..=n {
         let c = (lo + spacing * k as f64).clamp(lo + nudge, hi - nudge);
+        rows.push(c);
         let mut runs = stretches(&turned, c);
         let towards_plus = match s.direction {
             CutDirection::Climb => false,
@@ -166,6 +263,7 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
             if x1 - x0 <= s.tolerance {
                 continue;
             }
+            on_row.push(k);
             lines.push(if towards_plus { (back([x0, c]), back([x1, c])) } else { (back([x1, c]), back([x0, c])) });
         }
         forward = !forward;
@@ -208,18 +306,37 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
                 out.findings.extend(held.take());
             }
         }
-        followed = followed
-            .into_iter()
-            .zip(runs)
-            .flat_map(|((f, held), runs)| {
-                // What was said of the pass is said once, with its first stretch.
-                let mut said = Some((f, held));
-                runs.into_iter().map(move |points| match said.take() {
-                    Some((f, held)) => (crate::path::Followed { points, ..f }, held),
-                    None => (crate::path::Followed { points, ..Default::default() }, None),
-                })
+        // The row each stretch is on, and where along it.
+        let mut cut: Vec<(f64, Vec<(f64, f64)>)> = rows.into_iter().map(|c| (c, Vec::new())).collect();
+        for (&row, runs) in on_row.iter().zip(&runs) {
+            if let Some((_, on)) = cut.get_mut(row) {
+                on.extend(runs.iter().filter_map(|run| along(run, &turn)));
+            }
+        }
+        let between = between_rows(part, stack, &turned, &cut, s, stop)?;
+        let kept = followed.into_iter().zip(runs).zip(on_row).flat_map(|(((f, held), runs), row)| {
+            // What was said of the pass is said once, with its first stretch.
+            let mut said = Some((f, held));
+            runs.into_iter().map(move |points| match said.take() {
+                Some((f, held)) => (row, (crate::path::Followed { points, ..f }, held)),
+                None => (row, (crate::path::Followed { points, ..Default::default() }, None)),
             })
-            .collect();
+        });
+        // One between two rows is cut between them, the other way to the row it finishes beside.
+        let more = between.into_iter().map(|(row, beside, mut points)| {
+            let plus = match s.direction {
+                CutDirection::Climb => false,
+                CutDirection::Conventional => true,
+                CutDirection::Both => beside % 2 == 1,
+            };
+            if !plus {
+                points.reverse();
+            }
+            (row, (crate::path::Followed { points, ..Default::default() }, None))
+        });
+        let mut all: Vec<_> = kept.chain(more).collect();
+        all.sort_by_key(|(row, _)| *row);
+        followed = all.into_iter().map(|(_, f)| f).collect();
     }
     for (f, held) in followed {
         stop.check()?;
