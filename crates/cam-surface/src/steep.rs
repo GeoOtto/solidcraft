@@ -1168,18 +1168,50 @@ fn normals(lp: &[[f64; 2]]) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// Whether a pass that stops at `a` and goes on at `b` leaves a stretch longer than `between` that
-/// none of the other passes (`theirs`) go over.
-fn leaves_a_gap(a: [f64; 3], b: [f64; 3], between: f64, theirs: &dyn Fn([f64; 2]) -> bool) -> bool {
-    let len = (b[0] - a[0]).det_hypot(b[1] - a[1]);
-    let n = (8.0 * len / between).ceil().clamp(1.0, 4096.0);
-    let (mut run, mut most) = (0usize, 0usize);
-    for i in 0..n as usize {
-        let t = (i as f64 + 0.5) / n;
-        run = if theirs([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]) { 0 } else { run + 1 };
-        most = most.max(run);
+/// A move of a pass as proved: where it goes on to, or the stretch left out and whether to name it.
+type Proved = Result<[f64; 3], ([f64; 3], [f64; 3], bool)>;
+
+/// Where a pass loses a stretch to name, longer than `between` along the pass, that none of the other
+/// passes (`theirs`) go over. Stretches lost one after the other are one, also over the start of a
+/// `closed` pass.
+fn gaps_left(steps: &[Proved], closed: bool, between: f64, theirs: &dyn Fn([f64; 2]) -> bool) -> Vec<[f64; 3]> {
+    let mut gaps: Vec<Vec<[f64; 3]>> = Vec::new();
+    let mut open = false;
+    for step in steps {
+        if let Err((a, b, true)) = step {
+            match gaps.last_mut() {
+                Some(way) if open => way.push(*b),
+                _ => gaps.push(vec![*a, *b]),
+            }
+        }
+        open = matches!(step, Err((_, _, true)));
     }
-    most as f64 * len > between * n
+    if closed && open && gaps.len() > 1 && matches!(steps.first(), Some(Err((_, _, true)))) {
+        let start = gaps.remove(0);
+        if let Some(end) = gaps.last_mut() {
+            end.extend(start.into_iter().skip(1));
+        }
+    }
+    gaps.retain(|way| leaves_a_gap(way, between, theirs));
+    gaps.iter().filter_map(|way| way.first().copied()).collect()
+}
+
+/// Whether a lost stretch has more than `between` along it that none of the other passes go over.
+fn leaves_a_gap(way: &[[f64; 3]], between: f64, theirs: &dyn Fn([f64; 2]) -> bool) -> bool {
+    let mut run = 0.0;
+    for w in way.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = (b[0] - a[0]).det_hypot(b[1] - a[1]);
+        let n = (8.0 * len / between).ceil().clamp(1.0, 4096.0);
+        for i in 0..n as usize {
+            let t = (i as f64 + 0.5) / n;
+            run = if theirs([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]) { 0.0 } else { run + len / n };
+            if run > between * (1.0 + 1e-9) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Says how far apart in height the contours are, where there are any.
@@ -1496,27 +1528,14 @@ fn steep_passes(
         for piece in pieces {
             let Some(first) = piece.first() else { continue };
             let mut cur: Vec<[f64; 3]> = vec![[first.p[0], first.p[1], z]];
-            // Where the pass stopped, until it goes on.
-            let mut gap: Option<[f64; 3]> = None;
-            let mut lost = |gap: &mut Option<[f64; 3]>, to: Option<[f64; 3]>| {
-                if let (Some(from), Some(to)) = (gap.take(), to)
-                    && leaves_a_gap(from, to, between, &|p| theirs && sp.shallow_at(p))
-                {
-                    found.push(Finding { at: from, kind: FindingKind::Unreached });
-                }
-            };
-            for step in stretches.by_ref().take(piece.len().saturating_sub(1)).flatten() {
+            let steps: Vec<Proved> = stretches.by_ref().take(piece.len().saturating_sub(1)).flatten().collect();
+            let closed = piece.len() > 2 && piece.last().is_some_and(|last| last.p == first.p);
+            let gaps = gaps_left(&steps, closed, between, &|p| theirs && sp.shallow_at(p));
+            found.extend(gaps.into_iter().map(|at| Finding { at, kind: FindingKind::Unreached }));
+            for step in steps {
                 match step {
-                    Ok(pb) => {
-                        lost(&mut gap, cur.last().copied());
-                        cur.push(pb);
-                    }
-                    Err((pa, pb, name)) => {
-                        if name {
-                            gap.get_or_insert(pa);
-                        } else {
-                            lost(&mut gap, Some(pa));
-                        }
+                    Ok(pb) => cur.push(pb),
+                    Err((_, pb, _)) => {
                         if cur.len() >= 2 {
                             proved.push(std::mem::take(&mut cur));
                         }
@@ -1524,7 +1543,6 @@ fn steep_passes(
                     }
                 }
             }
-            lost(&mut gap, cur.last().copied());
             if cur.len() >= 2 {
                 proved.push(cur);
             }
@@ -3217,15 +3235,37 @@ mod tests {
     /// Just past a sharp edge the ground is cut from the face beside it; out on the open face it is not.
     #[test]
     fn a_stretch_the_passes_skip_is_told_from_a_gap_they_leave_nothing_in() {
-        let (a, none) = ([0.0, 0.0, -3.0], |_: [f64; 2]| false);
-        assert!(!leaves_a_gap(a, [0.7, 0.0, -3.0], 0.75, &none), "no wider than the passes stand apart");
-        assert!(leaves_a_gap(a, [0.8, 0.0, -3.0], 0.75, &none), "wider, on a wall");
-        assert!(leaves_a_gap(a, [30.0, 40.0, -3.0], 0.75, &none), "a whole wall");
-        assert!(!leaves_a_gap(a, [30.0, 40.0, -3.0], 0.75, &|_| true), "all of it under the shallow passes");
+        let none = |_: [f64; 2]| false;
+        let to = |x: f64, y: f64| [[0.0, 0.0, -3.0], [x, y, -3.0]];
+        assert!(!leaves_a_gap(&to(0.7, 0.0), 0.75, &none), "no wider than the passes stand apart");
+        assert!(leaves_a_gap(&to(0.8, 0.0), 0.75, &none), "wider, on a wall");
+        assert!(leaves_a_gap(&to(30.0, 40.0), 0.75, &none), "a whole wall");
+        assert!(!leaves_a_gap(&to(30.0, 40.0), 0.75, &|_| true), "all of it under the shallow passes");
         // The shallow passes only reach into it: what is over between them still counts.
-        assert!(leaves_a_gap(a, [10.0, 0.0, -3.0], 0.75, &|p| p[0] < 9.0), "1 over at the end");
-        assert!(leaves_a_gap(a, [10.0, 0.0, -3.0], 0.75, &|p| (p[0] - 5.0).abs() < 4.0), "1 over at both ends");
-        assert!(!leaves_a_gap(a, [10.0, 0.0, -3.0], 0.75, &|p| p[0] < 9.5), "half over at the end");
+        assert!(leaves_a_gap(&to(10.0, 0.0), 0.75, &|p| p[0] < 9.0), "1 over at the end");
+        assert!(leaves_a_gap(&to(10.0, 0.0), 0.75, &|p| (p[0] - 5.0).abs() < 4.0), "1 over at both ends");
+        assert!(!leaves_a_gap(&to(10.0, 0.0), 0.75, &|p| p[0] < 9.5), "half over at the end");
+    }
+
+    /// What is lost is measured along the pass, not from where it stops to where it goes on.
+    #[test]
+    fn a_ring_lost_whole_and_a_lost_finger_are_named() {
+        let none = |_: [f64; 2]| false;
+        let at = |x: f64, y: f64| [x, y, -3.0];
+        let lost = |a: [f64; 3], b: [f64; 3]| -> Proved { Err((a, b, true)) };
+        // A ring lost all the way round ends where it starts.
+        let ring = [at(0.0, 0.0), at(5.0, 0.0), at(5.0, 5.0), at(0.0, 5.0), at(0.0, 0.0)];
+        let whole: Vec<Proved> = ring.windows(2).map(|w| lost(w[0], w[1])).collect();
+        assert_eq!(gaps_left(&whole, true, 0.75, &none), [ring[0]]);
+        // A finger lost in and out: the pass goes on .1 beside where it stopped.
+        let finger = [Ok(at(4.0, 0.0)), lost(at(4.0, 0.0), at(4.0, 3.0)), lost(at(4.0, 3.0), at(4.1, 0.0)), Ok(at(9.0, 0.0))];
+        assert_eq!(gaps_left(&finger, false, 0.75, &none), [at(4.0, 0.0)]);
+        // Short ones to each side of a ring's start are one; with cut wall between them they are two.
+        let side = [lost(at(0.0, 0.0), at(0.5, 0.0)), Ok(at(5.0, 0.0)), Ok(at(0.0, 5.0)), lost(at(0.0, 0.5), at(0.0, 0.0))];
+        assert_eq!(gaps_left(&side, true, 0.75, &none), [at(0.0, 0.5)]);
+        assert!(gaps_left(&side, false, 0.75, &none).is_empty());
+        // What only leaves the boundary is not named.
+        assert!(gaps_left(&[Err((at(0.0, 0.0), at(9.0, 0.0), false))], false, 0.75, &none).is_empty());
     }
 
     #[test]
