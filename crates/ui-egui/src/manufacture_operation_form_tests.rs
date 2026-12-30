@@ -1,6 +1,7 @@
 //! The operation form: strategies' parameters, geometry picked from the selection by name, the
 //! design's unit, and a saved operation read back into the form.
 
+use cad_geom::det::DetMath;
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::Session;
@@ -1267,7 +1268,7 @@ fn a_drilling_chamfers_its_holes_top_edges() {
     assert!(form.geometry.is_empty(), "an 8 mm spot drill picks no 8 mm holes while it chamfers");
 
     // A click on the hole's top edge picks it, by its wall.
-    let top = |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6;
+    let top = |q: &Vec3| ((q.x - 20.0).det_hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6;
     click_edge(&mut app, top);
     live_pick(&mut app, &mut form, false);
     assert_eq!(form.geometry.len(), 1, "{:?} {:?}", form.geometry, form.note);
@@ -2012,7 +2013,6 @@ fn a_floor_click_not_square_to_the_tool_says_how_far_it_is_turned() {
 /// holes' round walls", the very thing just done.
 #[test]
 fn a_hole_click_not_along_the_tool_says_how_far_it_is_tilted() {
-    use cad_geom::det::DetMath;
     let (app, setup) = job();
     let st = app.session.world_state().unwrap();
     let hole = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Cylinder { .. }))).unwrap().0;
@@ -2031,7 +2031,6 @@ fn a_hole_click_not_along_the_tool_says_how_far_it_is_tilted() {
 /// hole of that size (walked by hand, 2026-12-25).
 #[test]
 fn a_new_drilling_says_when_the_hole_of_its_size_is_tilted() {
-    use cad_geom::det::DetMath;
     let (mut app, setup) = job();
     let mut t = end_mill();
     (t["id"], t["number"], t["kind"], t["diameter"]) = (json!("dr8"), json!(8), json!("drill"), json!(8.0));
@@ -3689,7 +3688,7 @@ fn a_drilled_holes_modelled_countersink_fills_the_chamfer_width() {
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
     form.hole_chamfer = true;
     // The round edge where the countersink meets the hole's wall stands for the hole.
-    click_edge(&mut app, |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 18.73).abs() < 1e-6);
+    click_edge(&mut app, |q: &Vec3| ((q.x - 20.0).det_hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 18.73).abs() < 1e-6);
     live_pick(&mut app, &mut form, false);
     assert_eq!(form.geometry.len(), 1, "{:?} {:?}", form.geometry, form.note);
     assert_eq!((form.hole_chamfer_by, form.hole_chamfer_size.as_str()), (0, "1.27 mm"), "the countersink's width out from the wall");
@@ -3705,7 +3704,7 @@ fn a_countersinks_wide_rim_and_its_cone_stand_for_the_hole() {
     run(&mut app, "solid.cylinder", json!({"radius": 3, "height": 4, "base": [8, 8, 20], "axis": [0, 0, 1], "operation": "join"}));
     run(&mut app, "solid.chamfer", json!({"edges": [[11, 8, 24]], "distance": 0.5, "body": "Part"}));
     let p = program(&mut app);
-    let round = |x: f64, y: f64, r: f64, z: f64| move |q: &Vec3| ((q.x - x).hypot(q.y - y) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6;
+    let round = |x: f64, y: f64, r: f64, z: f64| move |q: &Vec3| ((q.x - x).det_hypot(q.y - y) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6;
     let cone = faces(&app)
         .iter()
         .position(|(_, s)| matches!(s, Some(FaceSurface::Cone { apex, .. }) if (apex.x - 20.0).abs() < 1e-6 && (apex.y - 15.0).abs() < 1e-6))
@@ -3782,7 +3781,7 @@ fn the_picked_walls_say_whether_a_bore_cuts_holes_or_bosses() {
     click(&mut app, &mut form, boss.0, boss.1);
     let (command, params) = form.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["internal"], false);
-    let saved = run(&mut app, &command, params);
+    let saved = run(&mut app, command, params);
     let id = saved["operation"].as_str().unwrap().to_string();
     let open = |app: &mut SolveApp| {
         let p = program(app);
@@ -3847,7 +3846,7 @@ fn a_cone_in_a_hole_stands_for_the_wall_under_it_alone() {
         live_pick(app, &mut form, false);
         (form.geometry.len(), walls(app, &form))
     };
-    let ring = |x: f64, y: f64, r: f64, z: f64| move |q: &Vec3| ((q.x - x).hypot(q.y - y) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6;
+    let ring = |x: f64, y: f64, r: f64, z: f64| move |q: &Vec3| ((q.x - x).det_hypot(q.y - y) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6;
     let click = |app: &mut SolveApp, item: Value| run(app, "select.set", json!({"items": [item]}));
 
     let step = cone(&app, 8.0);
@@ -4846,7 +4845,7 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     assert_eq!(params["kind"]["open_chain"], true, "{params}");
     // A hole's rim is one edge and a whole loop: still cut round (Bill's screen check, 2026-12-23).
     form.geometry.clear();
-    click_edge(&mut app, |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+    click_edge(&mut app, |q: &Vec3| ((q.x - 20.0).det_hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6);
     live_pick(&mut app, &mut form, false);
     refresh_shown(&app, &mut form);
     assert!(form.shown.rows.iter().all(|r| r.kind == super::RowKind::Ring) && form.geometry.len() == 1, "{:?}", form.geometry);
@@ -4893,7 +4892,7 @@ fn a_colour_on_a_contour_picks_its_walls_loops_and_leaves_its_floors_out() {
         .collect();
     assert!(picked.len() >= 5, "outline and ring: {:?} {:?}", form.geometry, form.note);
     assert!(picked.iter().all(|e| e.iter().all(|q| q.z.abs() < 1e-9)), "all at the bottom");
-    assert!(picked.iter().any(|e| e.iter().all(|q| ((q.x - 20.0).powi(2) + (q.y - 15.0).powi(2)).sqrt() < 4.0 + 1e-6)), "the ring");
+    assert!(picked.iter().any(|e| e.iter().all(|q| (q.x - 20.0).det_hypot(q.y - 15.0) < 4.0 + 1e-6)), "the ring");
     let note = form.note.clone().unwrap_or_default();
     assert!(note.contains(&tr!("ui.cam_op_why_floor_for_walls").to_string()), "{note}");
     pick_colour(&mut app, &mut form, [255, 0, 0]);
@@ -6042,7 +6041,7 @@ fn a_cone_bottom_hole_picked_by_its_wall_is_drilled_with_no_note() {
         let depths: Vec<f64> = t["moves"].as_array().unwrap().iter().filter(|m| m.to_string().contains("\"cycle\"")).map(find_depth).collect();
         assert_eq!(depths.len(), 1, "{pick}: {}", t["findings"]);
         // Full size to the foot of the wall: the drill's 118° point goes down into the modelled cone.
-        let point = 2.5 / 59f64.to_radians().tan();
+        let point = 2.5 / 59f64.to_radians().det_tan();
         assert!((depths[0] - 9.0 - point).abs() < 1e-6, "{depths:?}");
     }
 }
@@ -6360,7 +6359,6 @@ fn no_row_name_is_cut_short_in_a_narrow_panel() {
 fn narrow_panel_evidence() {
     use crate::manufacture_window::{Form, form_content, open};
     use StrategyChoice as S;
-    use cad_geom::det::DetMath;
     let Some(dir) = std::env::var_os("SOLIDCRAFT_NARROW_FORM_EVIDENCE").map(std::path::PathBuf::from) else { return };
     let language = std::env::var("SOLIDCRAFT_NARROW_FORM_LANGUAGE").unwrap_or_else(|_| "en".into());
     crate::i18n::install();
@@ -7129,7 +7127,6 @@ fn from_outside_ticks_itself_on_the_parts_top_only() {
 
 /// Clicks the one edge of Part whose points are all at height `z` and `r` from the hole's axis.
 fn click_round(app: &mut SolveApp, r: f64, z: f64) {
-    use cad_geom::det::DetMath;
     click_edge(app, |q: &Vec3| ((q.x - 20.0).det_hypot(q.y - 15.0) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6);
 }
 
@@ -7197,7 +7194,6 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
 /// the part. It starts on the side of the wall the tool can be on; a side chosen by hand stays.
 #[test]
 fn a_new_contour_starts_on_the_air_side_of_its_wall() {
-    use cad_geom::det::DetMath;
     let (mut app, setup) = job();
     run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 10, "corner": [30, 5, 10], "operation": "cut", "targets": ["Part"]}));
     // A boss on the top.

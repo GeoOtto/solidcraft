@@ -56,8 +56,7 @@ fn alike_tools_are_told_apart_and_a_code_typed_whole_comes_first() {
         ],
     )
     .tools;
-    let mut doc = Document::default();
-    doc.units = "in".into();
+    let doc = Document { units: "in".into(), ..Document::default() };
     let look = |find: &str| {
         let found = Found::look(&shop, find, &doc, &Manufacture::default(), None, StrategyChoice::Drill);
         found.tools.into_iter().map(|(_, t)| t.tool).collect::<Vec<Tool>>()

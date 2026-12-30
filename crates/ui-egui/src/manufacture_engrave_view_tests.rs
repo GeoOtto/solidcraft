@@ -1,5 +1,6 @@
 //! The Engrave form's text box: grabbing it, and where a drag puts the text.
 
+use cad_geom::det::DetMath;
 use solidcraft_engine::doc::manufacture::model::{Engrave, EngraveContent};
 
 use super::*;
@@ -130,7 +131,7 @@ fn change(h: &mut crate::scenario::Harness, f: impl FnOnce(&mut OperationForm)) 
 }
 
 fn is_near(a: [f64; 2], b: [f64; 2]) -> bool {
-    (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-3
+    (a[0] - b[0]).det_hypot(a[1] - b[1]) < 1e-3
 }
 
 /// Drags the box so its middle would go to `to`, a little off by `off` screen points, holding

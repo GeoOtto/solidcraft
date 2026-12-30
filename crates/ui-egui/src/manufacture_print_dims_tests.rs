@@ -1,5 +1,6 @@
 //! The callouts on the part, run through the app, on a made-up plate and its print.
 
+use cad_geom::det::DetMath;
 use serde_json::json;
 
 use super::*;
@@ -441,13 +442,13 @@ fn a_prints_picture_never_shows_backward_nor_its_words_upside_down() {
         // The camera whose back is nearest `from`, of the ways square to the model.
         let half = std::f64::consts::FRAC_PI_2;
         let ways = (0..4).flat_map(|y| (-1..=1).map(move |p| (f64::from(y) * half, f64::from(p) * half)));
-        let back = |(yaw, pitch): (f64, f64)| solidcraft_viewport::Camera { yaw, pitch, ..h.app.cam.clone() }.back();
+        let back = |(yaw, pitch): (f64, f64)| solidcraft_viewport::Camera { yaw, pitch, ..h.app.cam }.back();
         let (yaw, pitch) = ways.max_by(|a, b| back(*a).dot(from).total_cmp(&back(*b).dot(from))).unwrap();
         (h.app.cam.yaw, h.app.cam.pitch) = (yaw, pitch);
         let (across, up, _) = h.app.cam.basis();
         let own = view.1[1] - view.1[0];
         // Rolled until the print's right runs across the screen.
-        h.app.cam.roll = own.dot(up).atan2(own.dot(across)) + roll;
+        h.app.cam.roll = own.dot(up).det_atan2(own.dot(across)) + roll;
     };
     look(&mut h, front, 0.0);
     assert!(!upside_down(&h.app.cam, view.1));
@@ -499,7 +500,7 @@ fn only_the_dimensions_of_what_is_pointed_at_show_until_more_are_asked_for() {
     // Square to the side a callout is read from, so nothing stands in front of it.
     let half = std::f64::consts::FRAC_PI_2;
     let ways = (0..4).flat_map(|y| (-1..=1).map(move |p| (f64::from(y) * half, f64::from(p) * half)));
-    let back = |(yaw, pitch): (f64, f64)| solidcraft_viewport::Camera { yaw, pitch, ..h.app.cam.clone() }.back();
+    let back = |(yaw, pitch): (f64, f64)| solidcraft_viewport::Camera { yaw, pitch, ..h.app.cam }.back();
     let (yaw, pitch) = ways.max_by(|a, b| back(*a).dot(toward).total_cmp(&back(*b).dot(toward))).unwrap();
     let tile = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
     // What is written with `pointed` under the pointer.
@@ -509,7 +510,7 @@ fn only_the_dimensions_of_what_is_pointed_at_show_until_more_are_asked_for() {
         let boxes = crate::viewport::body_bounds(&h.app, &h.app.session.model.state());
         let b = boxes.first().unwrap().1;
         h.app.cam.target = (b.min + b.max) * 0.5;
-        let proj = Proj { cam: h.app.cam.clone(), vp: h.app.cam.view_proj(900.0 / 700.0, 100.0), rect: tile, bounds: None };
+        let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(900.0 / 700.0, 100.0), rect: tile, bounds: None };
         DRAWN.with(|d| d.borrow_mut().clear());
         HOVERED.with(|o| *o.borrow_mut() = None);
         let ctx = egui::Context::default();

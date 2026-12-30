@@ -7,6 +7,7 @@
 //! the face's spots from the exact model (`face_spots`) and places the WCS and the work plane in
 //! the design (`plane_to_design`, `plane_ray`), so nothing here measures the model.
 
+use cad_geom::det::DetMath;
 use egui::{Pos2, Shape, Stroke};
 use solidcraft_cam_engrave::snap::{Guide, Snapped, SpotKind, Spots, snap};
 use solidcraft_cam_engrave::{place, shown_text, text_box, text_length};
@@ -65,7 +66,7 @@ fn engraving(app: &SolveApp, f: &OperationForm) -> Option<Engrave> {
 
 /// `p` (WCS X and Y) in the text's own frame: along the baseline and up the letters.
 pub(crate) fn in_text_frame(e: &Engrave, p: [f64; 2]) -> [f64; 2] {
-    let (s, c) = e.angle.sin_cos();
+    let (s, c) = e.angle.det_sin_cos();
     let d = [p[0] - e.start[0], p[1] - e.start[1]];
     [d[0] * c + d[1] * s, -d[0] * s + d[1] * c]
 }
@@ -120,7 +121,7 @@ fn line_up(app: &SolveApp, f: &OperationForm, e: &Engrave, spots: &Spots, proj: 
     let middle = place([length / 2.0, height / 2.0], e.start, angle);
     let at = |p: [f64; 2]| plane_to_design(&app.session, &f.setup, f.plane(), [p[0], p[1], e.top]).and_then(|d| proj.to_screen(d));
     let here = at(middle)?;
-    let (s, c) = angle.sin_cos();
+    let (s, c) = angle.det_sin_cos();
     // Screen points per mm along the text and up the letters.
     let scale = [[c, s], [-s, c]].map(|d| at([middle[0] + d[0], middle[1] + d[1]]).map_or(0.0, |p| f64::from(p.distance(here))));
     if scale.iter().any(|k| !(k.is_finite() && *k > 1e-3)) {

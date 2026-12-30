@@ -1,5 +1,6 @@
 //! A 2D Contour round the outline of the part, of faces or of bodies.
 
+use cad_geom::det::DetMath;
 use serde_json::json;
 use solidcraft_engine::Sel;
 
@@ -196,7 +197,7 @@ fn an_outline_is_cut_outside_and_the_picked_edges_keep_their_own_side() {
     let top_of_the_hole = {
         let st = app.session.world_state().unwrap();
         let b = st.body("Part").unwrap();
-        let round = |p: &cad_values::Vec3| ((p.x - 20.0).hypot(p.y - 15.0) - 4.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-9;
+        let round = |p: &cad_values::Vec3| ((p.x - 20.0).det_hypot(p.y - 15.0) - 4.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-9;
         b.edge_points().iter().position(|(_, points)| points.iter().all(round)).expect("the hole's rim")
     };
     run(&mut app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": top_of_the_hole, "point": [24.0, 15.0, 20.0]}]}));

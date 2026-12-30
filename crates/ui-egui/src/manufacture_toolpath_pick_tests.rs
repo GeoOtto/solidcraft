@@ -1,3 +1,4 @@
+use cad_geom::det::DetMath;
 use egui::{Pos2, Rect, vec2};
 use serde_json::json;
 
@@ -278,8 +279,10 @@ fn a_long_toolpath_is_searched_near_the_pointer_only_and_finds_the_same_point() 
     let proj = proj();
     let first = shown_toolpaths(&h.app.session)[0].clone();
     // A 3D pass of short moves winding over the part.
-    let points: Vec<Vec3> =
-        (0..5000).map(|k| f64::from(k) * 0.02).map(|t| Vec3::new(20.0 + 0.18 * t * t.cos(), 15.0 + 0.14 * t * t.sin(), 20.0 + 0.01 * t)).collect();
+    let points: Vec<Vec3> = (0..5000)
+        .map(|k| f64::from(k) * 0.02)
+        .map(|t| Vec3::new(20.0 + 0.18 * t * t.det_cos(), 15.0 + 0.14 * t * t.det_sin(), 20.0 + 0.01 * t))
+        .collect();
     let path = DisplayPath { moves: (0..points.len()).collect(), points: points.clone(), ..first.paths[0].clone() };
     let long = ShownToolpath { paths: Arc::new(vec![path]), ..first };
     let pieces = stretches(&long.paths);
