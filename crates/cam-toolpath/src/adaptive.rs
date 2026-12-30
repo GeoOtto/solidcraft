@@ -5080,8 +5080,12 @@ fn cut_worked<K: Regions>(
             if piece.seed.is_some() {
                 // Entered from outside the stock: straight down in the air beside it, at the
                 // plunge feed from the retract height (the whole column is air, see
-                // `clear_level_air`).
-                path.retract_and_land(hs, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                // `clear_level_air`). With no place in it clear of a wide shank, that feed all the way.
+                if all_clear(kernel, piece, hs)? {
+                    path.retract_and_land(hs, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                } else {
+                    path.retract_and_enter(hs, z, passes.retract_height, passes.clearance_height);
+                }
             }
             let linked = piece.seed.is_none()
                 && match path.pos() {
@@ -5119,14 +5123,14 @@ fn cut_worked<K: Regions>(
             let air: &[Region2] = piece.seed.as_deref().unwrap_or(&[]);
             let mut last_end: Option<(Vec2, Vec2)> = None;
             let mut last_back = false;
+            // The passes run so far, for a way down onto one ([`pass_beside`]).
+            let mut ran: Vec<Seg2> = Vec::new();
             if let Some((steps, areas)) = orders.get(pi) {
                 // The stock as the passes written so far leave it, for what a link takes of it. The
                 // floor cut before a front holds every pass before it, but not a blended piece's,
                 // which says only where its links may run.
                 let mut standing: Option<(usize, crate::bite::Standing<'_, K>)> = None;
                 let mut written: Vec<Seg2> = Vec::new();
-                // The passes run so far, for a way down onto one ([`pass_beside`]).
-                let mut ran: Vec<Seg2> = Vec::new();
                 for step in steps {
                     let (k, c) = (step.k, step.c);
                     let (Some(front), Some(cleared), Some(before)) = (piece.fronts.get(k), areas.get(step.area), areas.get(step.before)) else {
@@ -5439,11 +5443,15 @@ fn cut_worked<K: Regions>(
                             false,
                             Some(ring_split),
                         )? {
-                            path.retract_and_land(q, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                            let floor = come_down(kernel, &mut path, piece, &ran, (q, q, z), BESIDE_STEPOVERS * ae, passes, &link_feeds)?;
+                            if floor.dist(q) > TOL {
+                                crate::pocket::link_to(kernel, &mut path, ring_split, q, z)?;
+                            }
                         }
                     }
                 }
                 path.segs_at_slowed(&chain.segs, z, slowed);
+                ran.extend_from_slice(&chain.segs);
             }
         }
         z_above = z;
@@ -5952,6 +5960,17 @@ fn pass_beside<K: Regions>(kernel: &K, ran: &[Seg2], within: &[Region2], q: Vec2
     Ok(None)
 }
 
+/// Whether all of the tool is clear at `at`, a place of `piece` where its flutes are ([`Piece::land`]).
+fn all_clear<K: Regions>(kernel: &K, piece: &Piece, at: Vec2) -> Result<bool, ToolpathError> {
+    let Some(land) = &piece.land else { return Ok(true) };
+    for region in land {
+        if crate::place::place_of(kernel, region, at)? != RegionPlace::Outside {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The tool down to `z` at `floor`, beside a pass that starts at `q`, or on a pass it has `ran` near it
 /// (then that place is given back). Fast where the way is known to be clear. With a wide shank or holder
 /// ([`Piece::land`]) that is only where all of it is clear, or where the tool has been at this depth
@@ -5969,18 +5988,11 @@ fn come_down<K: Regions>(
 ) -> Result<Vec2, ToolpathError> {
     let (at, fast) = match &piece.land {
         None => (floor, true),
-        Some(_) if ran.iter().any(|s| s.distance_to(floor) <= TOL) => (floor, true),
-        Some(land) => {
-            let mut clear = false;
-            for region in land {
-                clear = clear || crate::place::place_of(kernel, region, floor)? != RegionPlace::Outside;
-            }
-            match pass_beside(kernel, ran, std::slice::from_ref(&piece.region), q, reach)? {
-                _ if clear => (floor, true),
-                Some(on) => (on, true),
-                None => (floor, false),
-            }
-        }
+        Some(_) if ran.iter().any(|s| s.distance_to(floor) <= TOL) || all_clear(kernel, piece, floor)? => (floor, true),
+        Some(_) => match pass_beside(kernel, ran, std::slice::from_ref(&piece.region), q, reach)? {
+            Some(on) => (on, true),
+            None => (floor, false),
+        },
     };
     if fast {
         path.retract_and_land(at, z, passes.retract_height, passes.clearance_height, links.cutting);
@@ -6996,6 +7008,62 @@ mod tests {
         assert!(climb.1 < 1.0 || climb.0 < 1.0, "one way {climb:?}");
         assert!(both.0.min(both.1) > 0.25 * (both.0 + both.1), "both ways {both:?}");
         assert!((lifted.0 - climb.0).abs() < 1.0 && (lifted.1 - climb.1).abs() < 1.0, "lifted to: {lifted:?}, one way {climb:?}");
+    }
+
+    /// Every link refused, so each pass and each finish ring round an island is come down to: with a
+    /// wide shank fast only where all of it is clear, or where the tool has run. With no such place in
+    /// the air the first way down is at the plunge feed too.
+    #[test]
+    fn with_a_wide_shank_every_way_down_is_fast_only_where_it_is_clear() {
+        let kernel = solidcraft_kernel::backend::Solidcore;
+        let one = |x0: f64, y0: f64, x1: f64, y1: f64| Region2 { outer: rect(x0, y0, x1, y1), holes: vec![] };
+        let (r, ae) = (5.0, 1.5);
+        // Stock 100 by 60 with an island in it, open on all four sides.
+        let islands = |off: f64| rect(40.0 - off, 25.0 - off, 60.0 + off, 35.0 + off).reversed();
+        let tc = vec![Region2 { outer: rect(-15.0, -15.0, 115.0, 75.0), holes: vec![islands(r)] }];
+        let material = vec![Region2 { outer: rect(0.0, 0.0, 100.0, 60.0), holes: vec![islands(0.0)] }];
+        let air = kernel.region_boolean(&tc, &[one(-r - 0.01, -r - 0.01, 105.01, 65.01)], BoolOp::Cut, 1e-6).unwrap();
+        let entry = Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+        let feeds = Feeds {
+            spindle_rpm: 8000.0,
+            cutting: 1000.0,
+            plunge: 300.0,
+            ramp: 500.0,
+            coolant: Default::default(),
+            feed_plane: None,
+            light_cuts: 1.5,
+            both_ways: false,
+            link: None,
+        };
+        let cutter = Cutter { radius: r, centre_cutting: None, corner: 0.0 };
+        for (what, land) in [("a strip", vec![one(110.0, -15.0, 115.0, 75.0)]), ("nowhere", vec![one(300.0, 0.0, 310.0, 10.0)])] {
+            crate::pocket::REFUSE_LINKS.with(|c| c.set(true));
+            let (style, kept) = (FrontStyle::default(), Kept::default());
+            let ways = (Some(&air[..]), Some(&land[..]));
+            let area = Area::ToolCentre(&tc);
+            let made =
+                clear_level_landing(&kernel, area, Some(&material), cutter, -6.0, ae, &feeds, &entry, style, Stop::NEVER, &|_| {}, None, ways, &kept);
+            crate::pocket::REFUSE_LINKS.with(|c| c.set(false));
+            let moves = made.expect("a path").moves;
+            let (mut been, mut downs, mut fast): (Vec<Vec2>, usize, usize) = Default::default();
+            for m in moves.windows(2) {
+                let (a, b) = (Vec2::new(m[0].to[0], m[0].to[1]), Vec2::new(m[1].to[0], m[1].to[1]));
+                if m[1].to[2] > -5.99 {
+                    continue;
+                }
+                if m[0].to[2] > -5.99 {
+                    downs += 1;
+                    let slow = m[0].to[2] > -0.01 && m[1].kind != solidcraft_cam_model::MoveKind::Rapid && m[1].feed <= feeds.plunge + 1e-9;
+                    let clear = depth_in(&crate::place::Places::new(&land[0]), &boundary_segs(&land), b) >= -1e-9;
+                    let was = been.iter().any(|p| p.dist(b) <= 0.3);
+                    assert!(slow || clear || was, "{what}: fast down at {b:?}, way down {downs}");
+                    fast += usize::from(!slow);
+                }
+                let n = (a.dist(b) / 0.5).ceil().max(1.0) as usize;
+                been.extend((0..=n).map(|i| a.lerp(b, i as f64 / n as f64)));
+            }
+            assert!(downs > 3 && fast > 0, "{what}: {downs} ways down, {fast} fast");
+        }
     }
 
     #[test]
