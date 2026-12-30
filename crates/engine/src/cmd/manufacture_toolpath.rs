@@ -4195,7 +4195,8 @@ fn cone_reaches(
     let Ok(part) = solidcraft_cam_part::PartSolid::new(part) else { return };
     let Ok(part) = solidcraft_cam_part::FacetSolid::from_part(part, CONE_FACETS, CLEAR_WITHIN) else { return };
     // What a touching wall may read over its true distance.
-    let over_by = part.over() + CLEAR_WITHIN;
+    let Some(over_by) = part.over() else { return };
+    let over_by = over_by + CLEAR_WITHIN;
     let (r, Some(corner)) = (tool.diameter / 2.0, bore_cone::corner_of(tool)) else { return };
     let flat = (r - corner).max(0.0);
     let turn = 2.0 * std::f64::consts::PI;
@@ -7588,6 +7589,224 @@ pub(crate) fn asked_chamfer(
         }
         all.ok_or_else(|| "no edge was read".to_string())
     })())
+}
+
+/// How far above the hole's wall a thread goes on being the thread's own cut, in thread depths
+/// (major less modelled radius): a hole's modelled countersink narrows onto its wall inside the
+/// major diameter, for one depth up at 90° and under two down to a 60° one.
+const THREAD_LEAD: f64 = 2.0;
+
+/// The least (mm) a cut asked for goes past an open end of its hole, for a tool hardly wider than
+/// the hole.
+const LEAST_REACH: f64 = 0.2;
+
+/// The heights a tool of `radius` is asked to cut `h` between: past the hole's top by the lead a
+/// countersink there needs ([`THREAD_LEAD`]), and past its end by as much where it is open below,
+/// no further than the air goes; a blind hole's own floor. A cut ending level with the part's face
+/// left a tool going on through it touching the part all round the hole's edge, which no place on
+/// its way could be cleared of.
+fn asked_heights(h: &Hole, radius: f64) -> (f64, f64) {
+    let lead = h.diameter.map_or(0.0, |d| THREAD_LEAD * (radius - d / 2.0)).max(LEAST_REACH);
+    (h.top - h.depth - lead.min(h.open_depth.max(0.0)), h.top + lead)
+}
+
+/// The material a tapping, thread milling or hole chamfering operation is asked to take off the
+/// part, in its toolpath's frame, at the holes it picked: the thread out to its major diameter
+/// between the hole's top and floor (or the thread's own heights), and a hole chamfer's own cone
+/// as [`drill::chamfer_holes`] sizes it. Holes are modelled at the tap drill size, so without
+/// this the thread itself reads as a gouge all the way down.
+/// `None` for any other operation. Beside it, why a hole was given no thread: it is then checked
+/// as modelled, and said.
+/// A drill is asked to cut a hole out to its own size where another operation of the setup taps
+/// or thread mills that hole ([`tap_drilled`]).
+pub(crate) fn asked_hole_cuts(
+    st: &ModelState,
+    m: &solidcraft_doc::manufacture::Manufacture,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+) -> Option<(solidcraft_cam_sim::HoleCuts, Vec<String>)> {
+    use solidcraft_doc::manufacture::model::DrillCycle;
+    // A thread's name gives the sizes left blank, as it does for the toolpath.
+    let (named, _) = super::manufacture_thread_name::sized(op);
+    let op = &*named;
+    let strategy = match &op.kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+        OperationKind::MultiAxis(_) => return None,
+    };
+    // Down to a picked face a drill goes on through the part under its hole: only as deep as the
+    // hole itself is metal asked for, so the rest still reads as cutting into the part.
+    let mut own_depth = strategy.clone();
+    if let Strategy::Drill { bottom_face, .. } = &mut own_depth {
+        *bottom_face = None;
+    }
+    let strategy = &own_depth;
+    let (tap, chamfer) = match strategy {
+        Strategy::Drill { cycle: DrillCycle::Tap { .. }, chamfer: None, .. } => (true, None),
+        Strategy::Drill { chamfer: Some(c), .. } => (false, Some(*c)),
+        Strategy::ThreadMill { .. } => (false, None),
+        Strategy::Drill { .. } => return tap_drilled(st, m, setup, op, strategy, tool),
+        _ => return None,
+    };
+    let mut cuts = solidcraft_cam_sim::HoleCuts::default();
+    let mut why = Vec::new();
+    let g = match Frame::of_operation(&setup.wcs, op).and_then(|frame| geometry(st, setup, &frame, strategy, Some(tool))) {
+        Ok((g, _, _)) => g,
+        Err(e) => {
+            why.push(format!("its holes could not be read ({e})"));
+            return Some((cuts, why));
+        }
+    };
+    if tap {
+        let Some(pitch) = tool.thread_pitch.filter(|p| p.is_finite() && *p > 0.0) else {
+            why.push("the tap has no pitch, so its thread could not be told from a gouge".into());
+            return Some((cuts, why));
+        };
+        let small = g.holes.iter().filter(|h| !h.diameter.is_some_and(|d| d >= tool.diameter - DEEPEST_TAP_DRILL * pitch)).count();
+        if small > 0 {
+            let are = if small == 1 { " is" } else { "s are" };
+            why.push(format!("{small} hole{are} too small for this tap, so the tap counts as cutting into the part there"));
+        }
+        for h in g.holes.iter().filter(|h| h.diameter.is_some_and(|d| d >= tool.diameter - DEEPEST_TAP_DRILL * pitch)) {
+            let (bottom, top) = asked_heights(h, tool.diameter / 2.0);
+            if let Err(e) = cuts.thread(h.at, tool.diameter / 2.0, bottom, top) {
+                why.push(e.to_string());
+            }
+        }
+    }
+    if let Some(chamfer) = chamfer {
+        let slope = tool.tip_angle.map(|a| (a / 2.0).det_tan());
+        let flat = tool.tip_diameter.filter(|t| t.is_finite() && *t > 0.0).unwrap_or(0.0);
+        match (solidcraft_cam_toolpath::drill::chamfer_holes(&g.holes, tool, chamfer), slope) {
+            (Ok((holes, _)), Some(slope)) => {
+                for h in holes {
+                    if let Err(e) = cuts.countersink(h.at, flat / 2.0 + h.depth * slope, slope, h.top - h.depth, h.top) {
+                        why.push(e.to_string());
+                    }
+                }
+            }
+            (Err(e), _) => why.push(e.to_string()),
+            // A tool with no point: every hole was left out of the toolpath.
+            (Ok(_), None) => {}
+        }
+    }
+    if let Strategy::ThreadMill { internal, pitch, major_diameter, thread_depth, top, bottom, .. } = strategy {
+        use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH};
+        // The same diameters and heights `thread::thread_mill` cuts to.
+        let depth = thread_depth.unwrap_or(pitch * if *internal { INTERNAL_DEPTH_PER_PITCH } else { EXTERNAL_DEPTH_PER_PITCH });
+        for h in &g.threads {
+            let (high, low) = (top.unwrap_or(h.top), bottom.unwrap_or(h.top - h.depth));
+            let modelled = h.diameter / 2.0;
+            let made = if *internal {
+                let major = major_diameter.map_or(modelled + depth, |d| d / 2.0);
+                // Only a thread that starts at the hole's own top has a countersink over it.
+                let lead = if high >= h.top { THREAD_LEAD * (major - modelled).max(0.0) } else { 0.0 };
+                cuts.thread(h.at, major, low, high + lead)
+            } else {
+                cuts.boss_thread(h.at, major_diameter.map_or(modelled, |d| d / 2.0) - depth, modelled, low, high)
+            };
+            if let Err(e) = made {
+                why.push(e.to_string());
+            }
+        }
+    }
+    Some((cuts, why))
+}
+
+/// The least a tap drill may leave under its thread's major diameter, in pitches: 0.7 of one is
+/// about 54% of a full thread, less than a cutting tap's drill leaves. A form tap's drill leaves
+/// about 0.45, so past the model it stays a gouge: the safe side.
+const SHALLOWEST_TAP_DRILL: f64 = 0.7;
+
+/// The material a drill takes past the modelled hole, out to its own size, at the holes that
+/// another operation of `setup` threads: a hole modelled at its thread's minor diameter (6.647
+/// for an M8) is drilled at the tap drill's (6.75), and that read as a gouge .0021 in into the
+/// wall. `None` where nothing is asked: the drill fits the model,
+/// or no operation threads the hole, or the drill leaves too little for the thread.
+fn tap_drilled(
+    st: &ModelState,
+    m: &solidcraft_doc::manufacture::Manufacture,
+    setup: &Setup,
+    op: &Operation,
+    strategy: &Strategy,
+    tool: &Tool,
+) -> Option<(solidcraft_cam_sim::HoleCuts, Vec<String>)> {
+    let frame = Frame::of_operation(&setup.wcs, op).ok()?;
+    let (g, _, _) = geometry(st, setup, &frame, strategy, Some(tool)).ok()?;
+    let wide: Vec<_> = g.holes.iter().filter(|h| h.diameter.is_some_and(|d| tool.diameter > d)).collect();
+    if wide.is_empty() {
+        return None;
+    }
+    let threads = threaded_holes(st, m, setup);
+    let mut cuts = solidcraft_cam_sim::HoleCuts::default();
+    let mut why = Vec::new();
+    for h in wide {
+        let top = [h.at.x, h.at.y, h.top];
+        let threaded = threads.iter().any(|t| {
+            let p = frame.point_in(t.at);
+            let axis = frame.dir_in(t.axis);
+            // The same hole: its axis stands on this one's and its top within the hole's depth.
+            let across = (p[0] - top[0]).det_powi(2) + (p[1] - top[1]).det_powi(2);
+            across < SAME_HOLE * SAME_HOLE
+                && axis[2].abs() > 1.0 - 1e-6
+                && (p[2] - top[2]).abs() <= h.depth.max(SAME_HOLE)
+                && tool.diameter <= t.major - SHALLOWEST_TAP_DRILL * t.pitch
+        });
+        let (bottom, top) = asked_heights(h, tool.diameter / 2.0);
+        if threaded && let Err(e) = cuts.thread(h.at, tool.diameter / 2.0, bottom, top) {
+            why.push(e.to_string());
+        }
+    }
+    (!cuts.is_empty() || !why.is_empty()).then_some((cuts, why))
+}
+
+/// A hole an operation threads, in design coordinates.
+struct ThreadedHole {
+    at: [f64; 3],
+    axis: [f64; 3],
+    major: f64,
+    pitch: f64,
+}
+
+/// The holes the tapping and internal thread milling operations of `setup` picked, those switched
+/// off left out: they thread nothing. An operation
+/// that cannot be read gives none: its holes are then checked as modelled.
+fn threaded_holes(st: &ModelState, m: &solidcraft_doc::manufacture::Manufacture, setup: &Setup) -> Vec<ThreadedHole> {
+    use solidcraft_doc::manufacture::model::DrillCycle;
+    let mut out = Vec::new();
+    for op in setup.operations.iter().filter(|o| !o.suppressed) {
+        // A thread's name gives the sizes left blank, as it does for the toolpath.
+        let (named, _) = super::manufacture_thread_name::sized(op);
+        let op = &*named;
+        let strategy = match &op.kind {
+            OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+            OperationKind::MultiAxis(_) => continue,
+        };
+        let tap = matches!(strategy, Strategy::Drill { cycle: DrillCycle::Tap { .. }, .. });
+        let milled = match strategy {
+            Strategy::ThreadMill { internal: true, pitch, major_diameter, .. } => Some((*pitch, *major_diameter)),
+            _ => None,
+        };
+        if !tap && milled.is_none() {
+            continue;
+        }
+        let Some(tool) = m.tool(&op.tool) else { continue };
+        let Ok(frame) = Frame::of_operation(&setup.wcs, op) else { continue };
+        let Ok((g, _, _)) = geometry(st, setup, &frame, strategy, Some(tool)) else { continue };
+        let axis = frame.dir_out([0.0, 0.0, 1.0]);
+        if let Some((pitch, major)) = milled {
+            let depth = 2.0 * pitch * solidcraft_cam_toolpath::thread::INTERNAL_DEPTH_PER_PITCH;
+            out.extend(g.threads.iter().map(|h| ThreadedHole {
+                at: frame.point_out([h.at.x, h.at.y, h.top]),
+                axis,
+                major: major.unwrap_or(h.diameter + depth),
+                pitch,
+            }));
+        } else if let Some(pitch) = tool.thread_pitch.filter(|p| p.is_finite() && *p > 0.0) {
+            out.extend(g.holes.iter().map(|h| ThreadedHole { at: frame.point_out([h.at.x, h.at.y, h.top]), axis, major: tool.diameter, pitch }));
+        }
+    }
+    out
 }
 
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.

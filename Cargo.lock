@@ -7245,6 +7245,7 @@ dependencies = [
  "solidcraft-cam-sim",
  "solidcraft-kernel",
  "solidcraft-math",
+ "web-time",
 ]
 
 [[package]]
