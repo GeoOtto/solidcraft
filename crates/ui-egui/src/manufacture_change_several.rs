@@ -235,9 +235,11 @@ fn one(
                 p["feeds_folder_as_read"] = json!(true);
                 p["fill"] = json!(["spindle_rpm", "cutting_feed", "plunge_feed"]);
             }
+            let guessed = nothing_known(copy, id);
             keeps = step(copy, steps, p).err();
-            if keeps.is_none() && nothing_known(copy, id) {
-                // A guess for the new tool is no better than what the toolpath was given.
+            if keeps.is_none() && !guessed && nothing_known(copy, id) {
+                // A guess for the new tool is no better than what the toolpath was given. One that was
+                // itself a guess went by the old tool's size, so there the new tool's own is the better.
                 let own = json!({
                     "operation": id, "spindle_rpm": was.op.spindle_rpm, "cutting_feed": was.op.cutting_feed, "plunge_feed": was.op.plunge_feed,
                 });
@@ -318,7 +320,6 @@ fn value_box(ui: &mut egui::Ui, label: &str, shares: String, typed: &mut Option<
     true
 }
 
-/// The Tool row: the job's tools that suit any of the picked toolpaths.
 /// The Tool list: what they have now first, whatever is picked, so that it puts it back; then the
 /// other tools that suit any of them, by number.
 fn tool_choices<'d>(doc: &'d Document, f: &ChangeForm) -> (String, Vec<&'d Tool>) {
@@ -330,6 +331,7 @@ fn tool_choices<'d>(doc: &'d Document, f: &ChangeForm) -> (String, Vec<&'d Tool>
     (own.map_or_else(|| tr!("ui.cam_several_differ").to_string(), |t| tool_label(doc, t)), tools)
 }
 
+/// The Tool row: the job's tools that suit any of the picked toolpaths.
 fn tool_row(ui: &mut egui::Ui, doc: &Document, f: &mut ChangeForm) {
     let (own, tools) = tool_choices(doc, f);
     let mut names = vec![own];
@@ -439,7 +441,7 @@ fn coolant_row(ui: &mut egui::Ui, f: &mut ChangeForm) {
 }
 
 /// `tools`, the change of a toolpath's tool, with whose speeds and feeds it then has: its own old ones,
-/// the shop's or the new tool's. Nothing more where they were typed.
+/// the shop's, the new tool's or the app's starting ones. Nothing more where they were typed.
 fn with_speeds(a: &After, tools: String) -> String {
     if a.old_speeds {
         return tr!("ui.cam_several_old_speeds", tool = &tools).to_string();
@@ -449,7 +451,8 @@ fn with_speeds(a: &After, tools: String) -> String {
             tr!("ui.cam_several_shop_speeds", tool = &tools).to_string()
         }
         Some(FeedFrom::ToolPreset { .. }) => tr!("ui.cam_several_tool_speeds", tool = &tools).to_string(),
-        Some(FeedFrom::BuiltIn { .. }) | None => tools,
+        Some(FeedFrom::BuiltIn { .. }) => tr!("ui.cam_several_starting_speeds", tool = &tools).to_string(),
+        None => tools,
     }
 }
 

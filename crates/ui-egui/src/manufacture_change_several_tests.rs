@@ -304,3 +304,34 @@ fn the_form_says_where_the_speeds_came_from() {
     after.op.feeds_filled.clear();
     assert_eq!(with_speeds(&after, "T5".into()), "T5", "typed");
 }
+
+/// Where the toolpath's own numbers were the app's starting values too, they went by the old tool's
+/// size: a smaller tool gets its own, still marked as starting values.
+#[test]
+fn starting_values_go_by_the_new_tool() {
+    let (mut app, _) = picked();
+    let bare = [("big", 20, 20.0), ("small", 21, 3.0)].map(|(id, number, diameter)| {
+        let mut t = tool(id, number, "flat_end_mill", diameter, 0.0);
+        t["presets"] = json!([]);
+        t
+    });
+    run(&mut app, "cam.tools.add", json!({"tools": bare}));
+    let folder = std::env::temp_dir().join(format!("solidcraft-several-start-{}", std::process::id())).to_string_lossy().into_owned();
+    let (setup, kind) = {
+        let setup = &app.session.doc.manufacture.setups[0];
+        (setup.id.clone(), serde_json::to_value(&setup.operations[0].kind).unwrap())
+    };
+    let mut made = |tool: &str| {
+        let p = json!({"setup": setup, "tool": tool, "kind": kind, "feeds_folder": folder, "feeds_folder_as_read": true});
+        run(&mut app, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+    };
+    let ids = [made("big"), made("small")];
+    let [big, small] = ids.each_ref().map(|id| find(&app.session.doc, id).unwrap());
+    let speeds = |o: &Operation| (o.spindle_rpm, o.cutting_feed, o.plunge_feed);
+    assert_ne!(speeds(&big), speeds(&small));
+    let out = outcome(&app.session, &ids[..1], &typed(|t| t.tool = Some("small".into())), &folder);
+    let after = &out.after[0];
+    assert_eq!((speeds(&after.op), after.old_speeds), (speeds(&small), false), "as for a new toolpath with it");
+    assert_eq!(after.op.feeds_filled, small.feeds_filled);
+    assert_eq!(with_speeds(after, "T21".into()), tr!("ui.cam_several_starting_speeds", tool = "T21").to_string());
+}
