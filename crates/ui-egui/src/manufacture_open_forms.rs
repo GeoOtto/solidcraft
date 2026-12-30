@@ -2,6 +2,7 @@
 //! what is typed in them, each a line over the form that brings it up.
 
 use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::manufacture::model::{Operation, Setup};
 
 use crate::manufacture_window::{Form, ManufactureWindow, keep_form};
 use crate::{SolveApp, manufacture_rows as rows, tr, ui_kit};
@@ -18,7 +19,26 @@ pub(crate) struct OpenForms {
     count: u64,
     /// The form worked in was brought up again, and not drawn since.
     brought: bool,
+    /// How often the form worked in was drawn, up to [`FILLED`].
+    drawn: u8,
+    /// What the form worked in was opened with.
+    from: Option<From>,
 }
+
+/// After this many draws an opened form's boxes hold what it fills in by itself.
+const FILLED: u8 = 2;
+
+/// What a form was opened with: something else saved since is not to be put back unseen.
+struct From {
+    saved: Saved,
+    /// What it would have saved then; `None` before its boxes were filled.
+    sent: Option<String>,
+}
+
+/// What is saved of a form's toolpath, and its setup without its toolpaths and its name; of a setup's
+/// form its setup alone.
+#[derive(PartialEq)]
+struct Saved(Option<Operation>, Option<Setup>);
 
 struct Waiting {
     form: Form,
@@ -26,6 +46,7 @@ struct Waiting {
     opened: u64,
     /// When it was last worked in: the latest comes up as the one worked in closes.
     left: u64,
+    from: Option<From>,
 }
 
 /// What a form edits: a form is open on it only once.
@@ -96,7 +117,7 @@ pub(crate) fn open(w: &mut ManufactureWindow, form: Form) {
         leave(w);
     }
     w.open_forms.opened = w.open_forms.next();
-    w.open_forms.brought = false;
+    (w.open_forms.brought, w.open_forms.drawn, w.open_forms.from) = (false, 0, None);
     w.form = Some(form);
 }
 
@@ -104,7 +125,8 @@ pub(crate) fn open(w: &mut ManufactureWindow, form: Form) {
 fn leave(w: &mut ManufactureWindow) {
     if let Some(form) = w.form.take().filter(waits) {
         let (opened, left) = (w.open_forms.opened, w.open_forms.next());
-        w.open_forms.waiting.push(Waiting { form, opened, left });
+        let from = w.open_forms.from.take();
+        w.open_forms.waiting.push(Waiting { form, opened, left, from });
     }
 }
 
@@ -115,7 +137,7 @@ fn bring(w: &mut ManufactureWindow, at: usize) {
     let up = w.open_forms.waiting.remove(at);
     leave(w);
     w.open_forms.opened = up.opened;
-    w.open_forms.brought = true;
+    (w.open_forms.brought, w.open_forms.drawn, w.open_forms.from) = (true, FILLED, up.from);
     w.form = Some(up.form);
     w.error = None;
     w.scroll_to_top();
@@ -133,11 +155,79 @@ pub(crate) fn after_close(doc: &Document, w: &mut ManufactureWindow) {
     }
 }
 
-/// Before the form worked in is drawn: brought up again, what was selected in the view for another
-/// form is no pick for it.
+/// Before the form worked in is drawn. Brought up again, what was selected in the view for another
+/// form is no pick for it, and what was saved of its toolpath or setup meanwhile is not put back by
+/// it unseen: with nothing typed in it the form is read again, else it says so.
 pub(crate) fn settle(app: &mut SolveApp, w: &mut ManufactureWindow) {
-    if std::mem::take(&mut w.open_forms.brought) && !app.session.selection.is_empty() {
+    let brought = std::mem::take(&mut w.open_forms.brought);
+    if brought && !app.session.selection.is_empty() {
         let _ = app.run("select.set", serde_json::json!({"items": []}));
+    }
+    let Some(form) = &w.form else { return };
+    let doc = &app.session.doc;
+    if brought && let Some(from) = &mut w.open_forms.from {
+        let now = saved(doc, form);
+        if now != from.saved {
+            let typed = from.sent.is_none() || from.sent != Some(sent(doc, form));
+            // Its own values, or for a toolpath only those of its setup.
+            let own = matches!(form, Form::Setup(_)) || now.0 != from.saved.0;
+            from.saved = now;
+            let again = if typed { None } else { again(app, form) };
+            match again {
+                Some(form) => {
+                    w.form = Some(form);
+                    (w.open_forms.drawn, w.open_forms.from) = (0, None);
+                }
+                None if own => w.error = Some(tr!("ui.cam_open_forms_changed").to_string()),
+                None => w.error = Some(tr!("ui.cam_open_forms_setup_changed").to_string()),
+            }
+        }
+    }
+    let Some(form) = &w.form else { return };
+    let doc = &app.session.doc;
+    let from = w.open_forms.from.get_or_insert_with(|| From { saved: saved(doc, form), sent: None });
+    if w.open_forms.drawn < FILLED {
+        w.open_forms.drawn += 1;
+    } else if from.sent.is_none() && !brought {
+        from.sent = Some(sent(doc, form));
+    }
+}
+
+fn saved(doc: &Document, form: &Form) -> Saved {
+    let mfg = &doc.manufacture;
+    let of_setup = |id: &str, named: bool| {
+        let setup = mfg.setup(id)?;
+        let name = if named { setup.name.clone() } else { String::new() };
+        Some(Setup { operations: Vec::new(), name, ..setup.clone() })
+    };
+    let toolpath = |id: &Option<String>| {
+        let (si, oi) = mfg.find_operation(id.as_deref()?)?;
+        mfg.setups.get(si)?.operations.get(oi).cloned()
+    };
+    match form {
+        Form::Setup(f) => Saved(None, f.editing.as_deref().and_then(|id| of_setup(id, true))),
+        Form::Operation(f) => Saved(toolpath(&f.editing), of_setup(&f.setup, false)),
+        Form::Manual(f) => Saved(toolpath(&f.editing), of_setup(&f.setup, false)),
+        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) => Saved(None, None),
+    }
+}
+
+/// What `form` would save as it stands, or why it can't.
+fn sent(doc: &Document, form: &Form) -> String {
+    match form {
+        Form::Setup(f) => format!("{:?}", crate::manufacture_window::setup_params(doc, f)),
+        Form::Operation(f) => format!("{:?}", f.command(doc)),
+        Form::Manual(f) => format!("{:?}", f.save(doc)),
+        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) => String::new(),
+    }
+}
+
+/// `form` as it opens now; `None` for one of something not saved yet.
+fn again(app: &mut SolveApp, form: &Form) -> Option<Form> {
+    let program = crate::manufacture_window::program(app);
+    match on(form)? {
+        On::Setup(id) => crate::manufacture_window::edit_setup(app, &program, id),
+        On::Toolpath(id) => crate::manufacture_window::edit_toolpath(app, &program, id),
     }
 }
 
@@ -164,6 +254,8 @@ enum Press {
 /// The lines of the open forms, in the order they were opened, over the one worked in: a press on
 /// one brings it up, its X closes it without saving. Nothing while only one is open.
 pub(crate) fn lines(app: &mut SolveApp, ui: &mut egui::Ui, w: &mut ManufactureWindow) {
+    // An undo can have taken away what one was open on.
+    w.open_forms.keep(&app.session.doc);
     if !w.open_forms.any() {
         return;
     }

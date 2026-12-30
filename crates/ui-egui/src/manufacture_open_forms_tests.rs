@@ -169,3 +169,124 @@ fn a_press_on_a_line_brings_its_form_up_and_its_x_closes_it() {
     press(&mut h, "cam:open-form-close:1");
     assert_eq!(open_now(&h), (Some("First".into()), 0));
 }
+
+fn error(h: &Harness) -> Option<String> {
+    h.app.manufacture.as_ref().unwrap().error.clone()
+}
+
+fn name_of(h: &Harness, op: &str) -> String {
+    let mfg = &h.app.session.doc.manufacture;
+    let (si, oi) = mfg.find_operation(op).unwrap();
+    mfg.setups[si].operations[oi].name.clone()
+}
+
+/// Two toolpaths open, the first waiting with its boxes filled, `typed` in it or not.
+fn first_waits(typed: Option<&str>) -> (Harness, String, Vec<String>) {
+    let (mut h, setup, ops) = faced();
+    act(&mut h, RowAction::EditOperation(ops[0].clone()));
+    h.frames(3);
+    if let Some(name) = typed {
+        rename(&mut h, name);
+    }
+    act(&mut h, RowAction::EditOperation(ops[1].clone()));
+    h.frames(3);
+    (h, setup, ops)
+}
+
+fn first_up(h: &mut Harness) -> crate::manufacture_operation_form::OperationForm {
+    bring(h.app.manufacture.as_mut().unwrap(), 0);
+    h.frames(3);
+    match &h.app.manufacture.as_ref().unwrap().form {
+        Some(Form::Operation(f)) => (**f).clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_waiting_toolpath_renamed_meanwhile_is_not_put_back() {
+    let (mut h, _, ops) = first_waits(None);
+    h.app.run("cam.operation.update", json!({"operation": ops[0], "name": "Renamed", "cutting_feed": 777.0})).unwrap();
+    let form = first_up(&mut h);
+    assert_eq!((form.name.as_str(), error(&h)), ("Renamed", None), "read again");
+    let (_, sent) = form.command(&h.app.session.doc).unwrap();
+    assert!(sent.get("cutting_feed").is_none_or(|f| f == 777.0), "{sent}");
+
+    // Changed once more with something typed in it: what is typed stays, and it says so.
+    rename(&mut h, "Typed");
+    act(&mut h, RowAction::EditOperation(ops[1].clone()));
+    h.app.run("cam.operation.update", json!({"operation": ops[0], "cutting_feed": 888.0})).unwrap();
+    assert_eq!(first_up(&mut h).name, "Typed");
+    assert_eq!(error(&h), Some(tr!("ui.cam_open_forms_changed").to_string()));
+    assert_eq!(name_of(&h, &ops[0]), "Renamed", "nothing is saved by itself");
+    // Said once: brought up again with no other change, it says nothing.
+    h.app.manufacture.as_mut().unwrap().error = None;
+    act(&mut h, RowAction::EditOperation(ops[1].clone()));
+    assert_eq!((first_up(&mut h).name.as_str(), error(&h)), ("Typed", None));
+}
+
+#[test]
+fn a_setup_changed_while_its_toolpath_waits_is_said_only_where_something_is_typed() {
+    for typed in [None, Some("Typed")] {
+        let (mut h, setup, ops) = first_waits(typed);
+        // Another toolpath of the setup and the setup's name are no change to this one.
+        h.app.run("cam.operation.update", json!({"operation": ops[2], "cutting_feed": 777.0})).unwrap();
+        h.app.run("cam.setup.update", json!({"setup": setup, "name": "Vise side"})).unwrap();
+        first_up(&mut h);
+        assert_eq!(error(&h), None);
+        act(&mut h, RowAction::EditOperation(ops[1].clone()));
+
+        h.app.run("cam.setup.update", json!({"setup": setup, "material_text": "Steel"})).unwrap();
+        let name = first_up(&mut h).name;
+        assert_eq!(error(&h), typed.map(|_| tr!("ui.cam_open_forms_setup_changed").to_string()));
+        assert_eq!(name, typed.map_or(name_of(&h, &ops[0]), str::to_owned));
+    }
+}
+
+#[test]
+fn a_waiting_setup_changed_meanwhile_is_read_again() {
+    let (mut h, setup, ops) = faced();
+    act(&mut h, RowAction::EditSetup(setup.clone()));
+    h.frames(3);
+    act(&mut h, RowAction::EditOperation(ops[0].clone()));
+    h.app.run("cam.setup.update", json!({"setup": setup, "name": "Vise side"})).unwrap();
+    bring(h.app.manufacture.as_mut().unwrap(), 0);
+    h.frames(3);
+    assert_eq!((open_now(&h).0.as_deref(), error(&h)), (Some("Vise side"), None));
+}
+
+#[test]
+fn an_undo_that_takes_a_waiting_toolpath_away_takes_its_line_too() {
+    let (mut h, _, ops) = faced();
+    act(&mut h, RowAction::EditOperation(ops[2].clone()));
+    rename(&mut h, "Last");
+    act(&mut h, RowAction::EditOperation(ops[0].clone()));
+    assert_eq!(open_now(&h).1, 1);
+    // The last toolpath made is the last step.
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert!(h.app.session.doc.manufacture.find_operation(&ops[2]).is_none());
+    h.frames(1);
+    assert_eq!(open_now(&h).1, 0);
+    assert!(solidcraft_ui_registry::rect_of("cam:open-form:0").is_none());
+}
+
+/// Two forms that each stopped a Generate's work: closed, both toolpaths are asked again.
+#[test]
+fn every_toolpath_open_forms_took_over_is_asked_again() {
+    let (mut h, _, ops) = first_waits(None);
+    let w = h.app.manufacture.as_mut().unwrap();
+    w.live.took_over = vec![ops[0].clone(), ops[1].clone()];
+    for _ in 0..2 {
+        window::close_form(&mut h.app);
+    }
+    let made =
+        |h: &Harness, op: &str| solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == op);
+    for _ in 0..3000 {
+        h.frame();
+        if made(&h, &ops[0]) && made(&h, &ops[1]) {
+            assert!(!made(&h, &ops[2]), "asked by nobody");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("one was left out");
+}

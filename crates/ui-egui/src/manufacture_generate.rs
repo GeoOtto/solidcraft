@@ -822,7 +822,7 @@ pub(crate) mod tests {
         if let Some(w) = h.app.manufacture.as_mut() {
             w.live_on = false;
             w.asked.clear();
-            w.live.took_over = Some(op.clone());
+            w.live.took_over = vec![op.clone()];
         }
         let mut made = false;
         for _ in 0..3000 {
@@ -840,7 +840,7 @@ pub(crate) mod tests {
         let busy_with = another(&mut h, &setup);
         let tx = making::pretend(&mut h.app, &[&busy_with], 0.1);
         if let Some(w) = h.app.manufacture.as_mut() {
-            w.live.took_over = Some(op.clone());
+            w.live.took_over = vec![op.clone()];
         }
         h.frames(3);
         assert_eq!(making::row(&h.app, &op), Some(None), "waits");

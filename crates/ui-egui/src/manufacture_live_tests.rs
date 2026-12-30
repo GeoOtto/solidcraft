@@ -242,7 +242,7 @@ fn the_edited_toolpath_does_not_wait_for_a_generate_of_others() {
     let same = (setup.clone(), saved.clone());
     tick(&h.app, &h.ctx, &mut live, Some(same.clone()), 0.0);
     tick(&h.app, &h.ctx, &mut live, Some(same), PAUSE_S);
-    assert!(live.job.is_none() && live.took_over.is_none());
+    assert!(live.job.is_none() && live.took_over.is_empty());
     assert_eq!(making::row(&h.app, &saved.id), Some(Some(0.4)), "still being made");
     let mut draft = saved.clone();
     draft.cutting_feed = 1500.0;
@@ -250,7 +250,7 @@ fn the_edited_toolpath_does_not_wait_for_a_generate_of_others() {
     let mut now = 10.0;
     for _ in 0..60_000 {
         tick(&h.app, &h.ctx, &mut live, Some(draft.clone()), now);
-        if let Some(op) = live.took_over.clone().filter(|op| making::making(&h.app, op)) {
+        if let Some(op) = live.took_over.first().cloned().filter(|op| making::making(&h.app, op)) {
             let ctx = h.ctx.clone();
             making::taken_over(&mut h.app, &ctx, &op);
         }

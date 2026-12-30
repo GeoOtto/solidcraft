@@ -1073,8 +1073,10 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         Some(draft) => {
             let now = ctx.input(|i| i.time);
             crate::frame_watch::step(app, "the form read for its toolpath");
+            let op = draft.as_ref().map(|(_, op)| op.id.clone());
             crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now);
-            if let Some(op) = w.live.took_over.clone().filter(|op| crate::manufacture_making::making(app, op)) {
+            // The open form's own, never one whose form waits: a later Generate goes on with that.
+            if let Some(op) = op.filter(|op| w.live.took_over.contains(op) && crate::manufacture_making::making(app, op)) {
                 crate::manufacture_making::taken_over(app, ctx, &op);
             }
             crate::frame_watch::step(app, "open form's toolpath");
@@ -1083,9 +1085,12 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             // The form stopped a Generate's work on its operation and is closed: looked at again.
             // With live updates off nothing would, so that Generate's share of it is asked again
             // (Verify Vera): one a person asked for is never left out with nothing said.
-            if let Some(op) = w.live.took_over.take() {
+            let left = std::mem::take(&mut w.live.took_over);
+            if !left.is_empty() {
                 w.live_saved = crate::manufacture_live::Saved::default();
-                if !w.live_on && app.session.doc.manufacture.find_operation(&op).is_some() {
+            }
+            if !w.live_on {
+                for op in left.iter().filter(|op| app.session.doc.manufacture.find_operation(op).is_some()) {
                     w.asked.push(json!({"operation": op}));
                     ctx.request_repaint();
                 }
@@ -1317,7 +1322,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         Some(Then::Stop) => {
             w.live.stop();
             // Nor is anything else made by itself until the design changes.
-            w.live.took_over = None;
+            w.live.took_over.clear();
             w.live_saved = crate::manufacture_live::Saved::held(app.session.work_revision());
         }
         Some(Then::Show) => crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Draft),
@@ -1677,7 +1682,7 @@ fn generate_lines(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mu
         if stop {
             // For the Generates waiting behind this one too, and nothing is made again by itself.
             w.asked.clear();
-            w.live.took_over = None;
+            w.live.took_over.clear();
             crate::manufacture_making::stop(app, ui.ctx());
         }
     } else if let count @ 1.. = crate::manufacture_making::left_unmade(app).len() {
@@ -2090,14 +2095,29 @@ fn row_menu<A>(response: &egui::Response, menu: impl FnOnce() -> Vec<(ui_kit::It
     menu.into_iter().find(|(item, _)| item.id == picked.id).map(|(_, action)| action)
 }
 
+/// The form of the saved setup `id`.
+pub(crate) fn edit_setup(app: &mut SolveApp, program: &Value, id: &str) -> Option<Form> {
+    let setup = program["setups"].as_array()?.iter().find(|s| s["id"] == id)?;
+    let shop = setup_defaults(app);
+    Some(Form::Setup(Box::new(edit_setup_form(app, program, setup).seeded(&app.session.doc, shop))))
+}
+
+/// The form of the saved toolpath `id`; a Manual NC entry has its own short one.
+pub(crate) fn edit_toolpath(app: &mut SolveApp, program: &Value, id: &str) -> Option<Form> {
+    let shop = shop_defaults(app);
+    if let Some(form) = crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, id) {
+        return Some(Form::Manual(Box::new(form)));
+    }
+    let form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, id)?;
+    Some(Form::Operation(Box::new(form.with_shop(shop))))
+}
+
 /// Do what a row asked for: open a form, or leave a command in `run`.
 pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut ManufactureWindow, action: RowAction, run: &mut Option<(&'static str, Value)>) {
     match action {
         RowAction::EditSetup(id) => {
-            let setups = program["setups"].as_array().cloned().unwrap_or_default();
-            if let Some(s) = setups.iter().find(|s| s["id"] == id.as_str()) {
-                let shop = setup_defaults(app);
-                w.open_form(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
+            if let Some(form) = edit_setup(app, program, &id) {
+                w.open_form(form);
             }
         }
         RowAction::NewSetup => {
@@ -2132,15 +2152,8 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             w.open_form(Form::Manual(Box::new(form)));
         }
         RowAction::EditOperation(id) => {
-            let shop = shop_defaults(app);
             w.error = None;
-            // A Manual NC entry has its own short form.
-            let form = match crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, &id) {
-                Some(f) => Some(Form::Manual(Box::new(f))),
-                None => crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id)
-                    .map(|f| Form::Operation(Box::new(f.with_shop(shop)))),
-            };
-            match form {
+            match edit_toolpath(app, program, &id) {
                 Some(form) => w.open_form(form),
                 None => w.form = None,
             }

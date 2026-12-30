@@ -1,42 +1,58 @@
 {
   "en": {
     "ui.cam_open_forms_bring": "Bring this one up. What you typed in it is still there.",
+    "ui.cam_open_forms_changed": "This was changed while its window waited. What you typed is still here, and Save puts this window's values over that change.",
     "ui.cam_open_forms_close": "Close this one without saving it.",
+    "ui.cam_open_forms_setup_changed": "The setup was changed while this toolpath's window waited. What you typed is still here; check that it still fits.",
     "ui.cam_open_forms_this": "The one you are working in. The others stay open with what you typed in them."
   },
   "ar": {
     "ui.cam_open_forms_bring": "أظهر هذا النموذج. ما كتبته فيه لا يزال موجودًا.",
+    "ui.cam_open_forms_changed": "تم تغيير هذا أثناء انتظار نافذته. ما كتبته لا يزال هنا، والحفظ يضع قيم هذه النافذة فوق ذلك التغيير.",
     "ui.cam_open_forms_close": "أغلق هذا النموذج دون حفظه.",
+    "ui.cam_open_forms_setup_changed": "تم تغيير الإعداد أثناء انتظار نافذة مسار الأداة هذا. ما كتبته لا يزال هنا؛ تحقق من أنه لا يزال مناسبًا.",
     "ui.cam_open_forms_this": "النموذج الذي تعمل فيه. تبقى النماذج الأخرى مفتوحة بما كتبته فيها."
   },
   "de": {
     "ui.cam_open_forms_bring": "Dieses Formular hervorholen. Ihre Eingaben sind noch da.",
+    "ui.cam_open_forms_changed": "Dies wurde geändert, während sein Fenster wartete. Ihre Eingaben sind noch da, und Speichern setzt die Werte dieses Fensters über die Änderung.",
     "ui.cam_open_forms_close": "Dieses Formular schließen, ohne zu speichern.",
+    "ui.cam_open_forms_setup_changed": "Die Aufspannung wurde geändert, während das Fenster dieses Werkzeugwegs wartete. Ihre Eingaben sind noch da; prüfen Sie, ob sie noch passen.",
     "ui.cam_open_forms_this": "Das Formular, in dem Sie arbeiten. Die anderen bleiben mit Ihren Eingaben offen."
   },
   "he": {
     "ui.cam_open_forms_bring": "הצג את הטופס הזה. מה שהקלדת בו עדיין שם.",
+    "ui.cam_open_forms_changed": "זה שונה בזמן שהחלון שלו המתין. מה שהקלדת עדיין כאן, ושמירה תחליף את השינוי בערכים של חלון זה.",
     "ui.cam_open_forms_close": "סגור את הטופס הזה בלי לשמור.",
+    "ui.cam_open_forms_setup_changed": "ההגדרה שונתה בזמן שהחלון של מסלול הכלי הזה המתין. מה שהקלדת עדיין כאן; בדקו שזה עדיין מתאים.",
     "ui.cam_open_forms_this": "הטופס שבו אתה עובד. האחרים נשארים פתוחים עם מה שהקלדת בהם."
   },
   "ja": {
     "ui.cam_open_forms_bring": "このフォームを表示します。入力した内容は残っています。",
+    "ui.cam_open_forms_changed": "このウィンドウが待機している間に変更されました。入力した内容は残っており、保存するとこのウィンドウの値でその変更が上書きされます。",
     "ui.cam_open_forms_close": "保存せずにこのフォームを閉じます。",
+    "ui.cam_open_forms_setup_changed": "このツールパスのウィンドウが待機している間に、セットアップが変更されました。入力した内容は残っています。まだ合っているか確認してください。",
     "ui.cam_open_forms_this": "作業中のフォームです。ほかのフォームは入力内容を保ったまま開いています。"
   },
   "ko": {
     "ui.cam_open_forms_bring": "이 양식을 앞으로 가져옵니다. 입력한 내용은 그대로 있습니다.",
+    "ui.cam_open_forms_changed": "이 창이 기다리는 동안 변경되었습니다. 입력한 내용은 그대로 있으며, 저장하면 이 창의 값이 그 변경을 덮어씁니다.",
     "ui.cam_open_forms_close": "저장하지 않고 이 양식을 닫습니다.",
+    "ui.cam_open_forms_setup_changed": "이 공구 경로의 창이 기다리는 동안 셋업이 변경되었습니다. 입력한 내용은 그대로 있습니다. 여전히 맞는지 확인하세요.",
     "ui.cam_open_forms_this": "지금 작업 중인 양식입니다. 다른 양식은 입력한 내용과 함께 열려 있습니다."
   },
   "vi": {
     "ui.cam_open_forms_bring": "Đưa biểu mẫu này lên. Những gì bạn đã nhập vẫn còn.",
+    "ui.cam_open_forms_changed": "Mục này đã được thay đổi trong lúc cửa sổ của nó chờ. Những gì bạn đã nhập vẫn còn, và Lưu sẽ ghi giá trị của cửa sổ này lên thay đổi đó.",
     "ui.cam_open_forms_close": "Đóng biểu mẫu này mà không lưu.",
+    "ui.cam_open_forms_setup_changed": "Thiết lập đã được thay đổi trong lúc cửa sổ của đường chạy dao này chờ. Những gì bạn đã nhập vẫn còn; hãy kiểm tra xem còn phù hợp không.",
     "ui.cam_open_forms_this": "Biểu mẫu bạn đang làm việc. Các biểu mẫu khác vẫn mở với những gì bạn đã nhập."
   },
   "zh": {
     "ui.cam_open_forms_bring": "调出此表单。您输入的内容仍在。",
+    "ui.cam_open_forms_changed": "此窗口等待期间，内容已被更改。您输入的内容仍在，保存会用此窗口的值覆盖该更改。",
     "ui.cam_open_forms_close": "关闭此表单而不保存。",
+    "ui.cam_open_forms_setup_changed": "此刀具路径的窗口等待期间，装夹已被更改。您输入的内容仍在；请检查是否仍然合适。",
     "ui.cam_open_forms_this": "您正在使用的表单。其他表单保持打开，并保留您输入的内容。"
   }
 }

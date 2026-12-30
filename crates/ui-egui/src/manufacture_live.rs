@@ -43,9 +43,9 @@ pub(crate) struct Live {
     files: u64,
     /// Why nothing is made for now: the fixture folder can't be reached, or a file in it is gone.
     away: Option<String>,
-    /// The operation this form stopped a Generate's work on: closed without saving, or with live
-    /// updates switched off, that toolpath is due again.
-    pub(crate) took_over: Option<String>,
+    /// The toolpaths this form and those waiting beside it stopped a Generate's work on: closed without saving, or with live
+    /// updates switched off, those toolpaths are due again.
+    pub(crate) took_over: Vec<String>,
     /// How much longer the form waits for its heights: nothing is made before.
     pub(crate) wait: Option<std::time::Duration>,
     /// The type picked in the form.
@@ -310,7 +310,9 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
         if saved == Some(&op) {
             return;
         }
-        live.took_over = Some(op.id.clone());
+        if !live.took_over.contains(&op.id) {
+            live.took_over.push(op.id.clone());
+        }
     }
     match start(app, ctx, &setup, &op, seen.clone(), crate::manufacture_making::busy(app)) {
         Ok(job) => (live.job, live.ended) = (job, None),
