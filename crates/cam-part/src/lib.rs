@@ -35,7 +35,7 @@ use solidcraft_cam_sim::work;
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{Body, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -153,19 +153,54 @@ impl std::fmt::Debug for PartSolid {
 /// face on a torus or a spline) keeps the most the body states of it (its own tolerance, the
 /// edge's, its own corners' beside them: [`stated_apart`]). A file's stated figure is one for all
 /// its edges (a STEP's uncertainty, 0.01 mm in the shop's big plate), far above what clean geometry is
-/// off by. Measured once, here, the same on any number of cores. `None` when the kernel cannot
-/// walk the edges or name their faces.
+/// off by. Measured once, here, the same on any number of cores. A corner of a looser tolerance
+/// than the body's stands beside its measured edges as a point of its own where a whole tool is
+/// asked for ([`open_corners`]). `None` when the kernel cannot walk the edges, name their faces or
+/// place a corner.
 ///
 /// Tells each face on a cylinder or cone how far along its axis it goes ([`FaceBound::along`]).
 fn seams_of(body: &Body, bounds: &mut [FaceBound], tolerance: f64) -> Option<whole::Seams> {
     let (lines, off) = edges_off(body, bounds, tolerance)?;
     let spans = spans_along(&body.edge_faces_and_points(), &lines, &off, bounds);
+    let corners = open_corners(body, &lines, tolerance)?;
     let (lines, off) = stated_apart(body, lines, &off, tolerance);
-    let seams = whole::Seams::new(lines, &off)?;
+    let seams = whole::Seams::new(lines, &off)?.with_corners(&corners)?;
     for (b, along) in bounds.iter_mut().zip(spans) {
         b.along = along;
     }
     Some(seams)
+}
+
+/// The corners of `body` looser than `tolerance` (its own), each with how loose, whose edges may
+/// leave a gap there: a curved edge ends within that of the corner's point (an imported file's), and
+/// no walked line runs where the faces go on to it. Where only straight edges meet, their walked
+/// `lines` end in one point however loose the corner is stated, and leave no gap; ends further from
+/// each other than the tolerance do. `None` when the kernel cannot place one.
+fn open_corners(body: &Body, lines: &[Vec<Vec3>], tolerance: f64) -> Option<Vec<(Vec3, f64)>> {
+    let loose: BTreeMap<usize, f64> =
+        (0..body.vertex_count()).filter_map(|v| Some((v, body.vertex_tolerance(v).filter(|t| *t > tolerance)?))).collect();
+    let mut open = BTreeSet::new();
+    let mut ends: BTreeMap<usize, Vec<Vec3>> = BTreeMap::new();
+    for (e, line) in body.record().edges.iter().zip(lines) {
+        let straight = matches!(e.curve, solidcraft_kernel::api::record::brep::Curve::Line { .. });
+        for (v, end) in e.vertices.into_iter().zip([line.first(), line.last()]) {
+            let v = v as usize;
+            match end.filter(|_| straight) {
+                Some(p) if loose.contains_key(&v) => {
+                    let others = ends.entry(v).or_default();
+                    if others.iter().any(|q| (*p - *q).length() > tolerance) {
+                        open.insert(v);
+                    }
+                    others.push(*p);
+                }
+                Some(_) => {}
+                None => {
+                    open.insert(v);
+                }
+            }
+        }
+    }
+    loose.into_iter().filter(|(v, _)| open.contains(v)).map(|(v, t)| Some((body.vertex_point(v)?, t))).collect()
 }
 
 /// For each face on a cylinder or cone, the heights along its axis it lies between: those of its
@@ -424,9 +459,10 @@ impl PartSolid {
     pub(crate) fn member_misses_cylinder(&self, member: usize, c: &whole::Cylinder) -> Result<Vec<(usize, Vec3)>, Unsaid> {
         let m = self.members.get(member).ok_or(Unsaid::NoEdges)?;
         let seams = m.seams.as_ref().ok_or(Unsaid::NoEdges)?;
-        // Clear of the body's box by more than any edge of it may be off.
+        // Clear of the body's box by more than any edge of it may be off, and of its loose corners by
+        // as much as each of those.
         let by = seams.most();
-        if c.box_clear_of(m.lo - Vec3::new(by, by, by), m.hi + Vec3::new(by, by, by)) {
+        if c.box_clear_of(m.lo - Vec3::new(by, by, by), m.hi + Vec3::new(by, by, by)) && !seams.beside_a_corner(c) {
             return Ok(Vec::new());
         }
         if let Some(edge) = seams.beside(c) {

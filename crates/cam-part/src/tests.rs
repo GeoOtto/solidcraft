@@ -2497,38 +2497,112 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
     }
 }
 
+/// A block with a round cut out of its upright edge at X20 Y20: an arc ends at (20, 15), top and
+/// bottom.
+fn block_with_a_round_notch() -> solidcraft_kernel::Body {
+    let block = box_solid(Vec3::ZERO, Vec3::new(20.0, 20.0, 20.0)).unwrap();
+    let round = cylinder(Vec3::new(20.0, 20.0, -1.0), Vec3::Z, 5.0, 22.0).unwrap();
+    solidcraft_kernel::boolean(&block, &round, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()
+}
+
+/// A curved edge at a corner of a loose tolerance may end that far from it, so a cylinder within it
+/// of the corner is not said to miss the body, however well its edges' own lines are measured; one
+/// further off still is. Where only straight edges meet, each is the line to the corner itself.
 #[test]
-fn a_cylinder_beside_or_in_a_loose_corner_is_never_said_to_miss_it() {
-    // The corners at both ends of the block's upright edge .1 loose and .05 in each way: its
-    // facets stand .07 short of the true edge seen from above, across the corner of the
-    // cylinder's own box.
-    let (lo, hi) = (Vec3::ZERO, Vec3::new(40.0, 30.0, 20.0));
-    let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
-        for v in r.vertices.iter_mut().filter(|v| v.point[0] == 40.0 && v.point[1] == 30.0) {
-            v.point = [39.95, 29.95, v.point[2]];
-            v.tolerance = 0.1;
+fn a_cylinder_beside_a_loose_corner_is_not_said_to_miss_the_body() {
+    let notched = block_with_a_round_notch();
+    let loose = |at: [f64; 3]| {
+        let body = with_record(&notched, |b| {
+            let v = b.vertices.iter_mut().find(|v| v.point.iter().zip(at).all(|(x, a)| (x - a).abs() < 1e-9)).unwrap();
+            v.tolerance = 0.5;
+        });
+        PartSolid::new(vec![body]).unwrap()
+    };
+    let plain = PartSolid::new(vec![notched.clone()]).unwrap();
+    // Upright, off the corner's edge, over its top.
+    let beside = |x: f64, y: f64| crate::whole::Cylinder::new(Vec3::new(x, y, 0.0), Vec3::new(0.0, 0.0, 1.0), 19.9, 21.0, 0.01);
+    let arc = loose([20.0, 15.0, 20.0]);
+    assert!(plain.member_misses_cylinder(0, &beside(20.1, 14.9)).is_ok());
+    assert!(arc.member_misses_cylinder(0, &beside(20.1, 14.9)).is_err());
+    assert!(arc.member_misses_cylinder(0, &beside(20.6, 14.4)).is_ok());
+    let square = loose([0.0, 0.0, 20.0]);
+    assert!(square.member_misses_cylinder(0, &beside(-0.1, -0.1)).is_ok());
+    // One of its straight edges ends .3 mm short of the other two: the same gap an arc's end leaves.
+    let apart = with_record(&notched, |b| {
+        let v = b.vertices.iter().position(|v| v.point.iter().zip([0.0, 0.0, 20.0]).all(|(x, a)| (x - a).abs() < 1e-9)).unwrap();
+        b.vertices[v].tolerance = 0.5;
+        let e = b.edges.iter_mut().find(|e| e.vertices.contains(&(v as u32))).unwrap();
+        let first = e.vertices[0] as usize == v;
+        let solidcraft_kernel::api::record::brep::Curve::Line { start, end } = &mut e.curve else { panic!("a straight edge") };
+        let (at, from) = if first { (start, *end) } else { (end, *start) };
+        let long = (0..3).map(|i| (at[i] - from[i]) * (at[i] - from[i])).sum::<f64>().sqrt();
+        for i in 0..3 {
+            at[i] += (from[i] - at[i]) * 0.3 / long;
         }
     });
-    let part = crate::FacetSolid::from_part(PartSolid::new(vec![block]).unwrap(), 0.00125, 0.01).unwrap();
-    assert!(part.loose_facets() > 0);
-    let missed = |base: Vec3, h: f64, r: f64| matches!(part.misses_cylinder(base, Vec3::Z, 0.0, h, r), Some(Ok(true)));
-    for degrees in 0..=90 {
-        let (sn, c) = f64::from(degrees).to_radians().sin_cos();
-        for out in [0.5, 3.0, 25.0] {
-            // The axis `out` from the true corner: a hair further round reaches it, whether it
-            // stands beside the whole edge, its middle or only its top.
-            let at = Vec3::new(40.0 + out * c, 30.0 + out * sn, 0.0);
-            for (z, tall) in [(-5.0, 30.0), (2.0, 16.0), (19.96, 30.0)] {
-                assert!(!missed(at + Vec3::Z * z, tall, out + 0.001), "{degrees} degrees, {out} out, from Z{z}");
-                assert!(missed(at + Vec3::Z * z, tall, out - 0.3), "{degrees} degrees, {out} out, from Z{z}: not cleared");
+    let apart = PartSolid::new(vec![apart]).unwrap();
+    assert!(apart.member_misses_cylinder(0, &beside(-0.1, -0.1)).is_err());
+    assert!(apart.member_misses_cylinder(0, &beside(-0.6, -0.6)).is_ok());
+}
+
+/// A point on a facet allowed to stand further off than the rest is not surely off the part, though
+/// it is further from the mesh than the body's own slack.
+#[test]
+fn a_tool_beside_a_loose_corner_is_not_cleared_whole_off_the_facets() {
+    let block = block_with_a_round_notch();
+    let loose = with_record(&block, |b| {
+        for v in &mut b.vertices {
+            v.tolerance = 0.5;
+        }
+    });
+    let read =
+        |b: &solidcraft_kernel::Body| crate::FacetSolid::from_part(PartSolid::new(vec![b.clone()]).unwrap(), 0.00125, 0.01).map_err(|e| e.1).unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let missed =
+        |f: &crate::FacetSolid, gap: f64| f.misses_cylinder(Vec3::new(20.0 + gap, 15.0 - gap, 0.0), up, 19.0, 25.0, 0.05).and_then(Result::ok);
+    assert_eq!(missed(&read(&block), 0.2), Some(true));
+    assert_ne!(missed(&read(&loose), 0.2), Some(true));
+    assert_eq!(missed(&read(&loose), 2.0), Some(true));
+}
+
+#[test]
+fn a_cylinder_beside_or_in_a_loose_corner_is_never_said_to_miss_it() {
+    // The corners at both ends of the block's upright edge stated loose and moved `by` in each way:
+    // its facets stand short of the true edge seen from above, across the corner of the
+    // cylinder's own box.
+    let (lo, hi) = (Vec3::ZERO, Vec3::new(40.0, 30.0, 20.0));
+    for (by, stated) in [(0.05, 0.1), (0.28, 0.5), (0.5, 0.87)] {
+        let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
+            for v in r.vertices.iter_mut().filter(|v| v.point[0] == 40.0 && v.point[1] == 30.0) {
+                v.point = [40.0 - by, 30.0 - by, v.point[2]];
+                v.tolerance = stated;
+            }
+        });
+        let part = crate::FacetSolid::from_part(PartSolid::new(vec![block]).unwrap(), 0.00125, 0.01).unwrap();
+        assert!(part.loose_facets() > 0);
+        let missed = |base: Vec3, h: f64, r: f64| matches!(part.misses_cylinder(base, Vec3::Z, 0.0, h, r), Some(Ok(true)));
+        for degrees in 0..=90 {
+            let (sn, c) = f64::from(degrees).to_radians().sin_cos();
+            for out in [0.5, 3.0, 25.0] {
+                // The axis `out` from the true corner: a hair further round reaches it, whether it
+                // stands beside the whole edge, its middle or only its top.
+                let at = Vec3::new(40.0 + out * c, 30.0 + out * sn, 0.0);
+                for (z, tall) in [(-5.0, 30.0), (2.0, 16.0), (19.96, 30.0)] {
+                    assert!(!missed(at + Vec3::Z * z, tall, out + 0.001), "{stated} loose, {degrees} degrees, {out} out, from Z{z}");
+                    let clear = out - 3.0 * stated;
+                    assert!(
+                        clear <= 0.0 || missed(at + Vec3::Z * z, tall, clear),
+                        "{stated} loose, {degrees} degrees, {out} out, from Z{z}: not cleared"
+                    );
+                }
             }
         }
-    }
-    // One thinner than the corner is loose, all of it in the true corner but out of the facets.
-    for i in 0..1000 {
-        let at = |n: i32| 0.003 + 0.01 * f64::from(i / n % 10);
-        let base = hi - Vec3::new(at(1), at(10), at(100));
-        assert!(!missed(base, 0.001, 0.001), "in the corner at {base:?}");
+        // One thinner than the corner is loose, all of it in the true corner but out of the facets.
+        for i in 0..1000 {
+            let at = |n: i32| (0.06 + 0.2 * f64::from(i / n % 10)) * by;
+            let base = hi - Vec3::new(at(1), at(10), at(100));
+            assert!(!missed(base, 0.001, 0.001), "{stated} loose, in the corner at {base:?}");
+        }
     }
 }
 
@@ -3689,9 +3763,10 @@ fn a_gouge_along_the_line_of_a_loose_corner_stays_red_and_a_clear_pass_there_cle
                     // The part with no facets takes most of a minute a pass there: asked once.
                     let alone = name.starts_with("from STEP") && loosely < 0.1 && at == CORNERS[1] && x[0] < 30.0;
                     let unsure = if x[0] > 30.0 { 2.7 * loosely } else { 0.0 };
-                    // A file's edges run to the corner where it states it: a tool that is clear of
-                    // the part there is further off than it is loose.
-                    let clear = if x[0] > 30.0 && loosely > 0.1 { loosely + clear } else { clear };
+                    // A file's edges run to the corner where it states it, so they end apart from
+                    // each other: a tool that is clear of the part there is further from that point,
+                    // which stands nearly half as far off the faces, than it is loose.
+                    let clear = if x[0] > 30.0 && loosely > 0.1 { 1.5 * loosely + clear } else { clear };
                     clean_then_red(&name, &body, 6.0, [x[0], x[1], 12.0 - clear, 10.0 + clear], &[[FIVE + clear, 0.0], [0.0, -FIVE - clear]], unsure, loosely, alone);
                 }
             }
