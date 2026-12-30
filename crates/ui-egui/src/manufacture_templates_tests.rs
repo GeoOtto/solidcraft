@@ -265,3 +265,25 @@ fn with_no_folder_set_everything_reads_the_shops_own_library() {
     assert_eq!(h.app.session.cam_fixture_folder.as_deref(), Some(shop.as_str()));
     TEST_SHOP.with(|s| *s.borrow_mut() = None);
 }
+
+/// A template's stock of fixed sizes stood somewhere on its own job. On this one the form says how
+/// far off the middle of the part it goes, not where it stood there.
+#[test]
+fn a_templates_fixed_stock_is_placed_by_this_part() {
+    let root = folder("fixed");
+    let t = json!({
+        "id": "a-fixed", "name": "Fixed",
+        "stock": {"kind": "box", "min": [500, 500, -30], "max": [600, 560, 0]},
+        "off_center": [6.0, 0.0],
+    });
+    std::fs::write(root.join("templates/a-fixed.json"), t.to_string()).unwrap();
+    let mut h = harness(&root);
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let mut f = setup_form(&h);
+    fill(&mut h.app, &mut f, "a-fixed").unwrap();
+    assert!(f.stock.stands.is_none());
+    let p = setup_params(&h.app.session.doc, &f).unwrap();
+    assert_eq!(p["stock_fixed"]["off_center"], json!([6.0, 0.0]), "{p}");
+    assert_eq!(p["stock_fixed"]["top"].as_f64().unwrap_or(0.0), 0.0, "{p}");
+}

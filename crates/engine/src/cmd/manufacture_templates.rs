@@ -59,7 +59,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("folder; template: id → params (for cam.setup.create), preview ({machine?, stock?, stock_rule?, wcs, workholding, zero_from} as a setup holds them), findings: [text]"),
+        .params("folder; template: id → params (for cam.setup.create), preview ({machine?, stock?, stock_rule?, off_center?, wcs, workholding, zero_from} as a setup holds them), findings: [text]"),
     CommandSpec::new("cam.setup.from_template", "New Setup from Template", crate::checked!("cam.setup.from_template", from_template))
         .icon("cam_template")
         .contract(&FROM)
@@ -123,6 +123,9 @@ pub struct Template {
     pub stock: Option<Stock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_rule: Option<StockRule>,
+    /// How far a stock of fixed sizes stands off the middle of the part, in X and Y; `None`: on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_center: Option<[f64; 2]>,
     /// Which way the part sits: the tool axis and X, in the design. `None`: as the job sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub z_axis: Option<Vec3>,
@@ -266,7 +269,10 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
     if let Some(o) = t.offset {
         wcs.insert("offset".into(), json!(o));
     }
-    if let Some((key, value)) = t.stock.as_ref().and_then(|st| stock_param(st, t.stock_rule.as_ref())) {
+    if let Some((key, mut value)) = t.stock.as_ref().and_then(|st| stock_param(st, t.stock_rule.as_ref())) {
+        if let (Some(off), "stock_fixed") = (t.off_center, key) {
+            value["off_center"] = json!(off);
+        }
         params.insert(key.into(), value);
     }
     // Each fixture from the library as it is now; one the library lacks is left out, and so is
@@ -372,6 +378,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         "machine": machine,
         "stock": t.stock,
         "stock_rule": t.stock_rule,
+        "off_center": t.off_center,
         "wcs": Value::Object(wcs),
         "workholding": uses,
         "zero_from": zero_from,
@@ -621,6 +628,21 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(reply)
 }
 
+/// How far the setup's stock of fixed sizes stands off the middle of its part, in X and Y.
+fn off_center(cmd: &str, s: &Session, setup: &Setup) -> Option<[f64; 2]> {
+    if setup.stock_rule.is_some() {
+        return None;
+    }
+    let middle = match &setup.stock {
+        Stock::Box { min, max, .. } => [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0],
+        Stock::Cylinder { center, .. } | Stock::Tube { center, .. } => [center[0], center[1]],
+        Stock::Body { .. } | Stock::FromSetup { .. } => return None,
+    };
+    let (lo, hi) = super::manufacture::part_bounds(cmd, s, &setup.wcs, &setup.part_bodies).ok()?;
+    let off = [0, 1].map(|i| middle[i] - (lo[i] + hi[i]) / 2.0);
+    off.iter().any(|v| v.abs() > 1e-6).then_some(off)
+}
+
 /// The template a setup's choices make.
 fn template_of(setup: &Setup, id: String, name: String) -> Template {
     let stock = match &setup.stock {
@@ -636,6 +658,7 @@ fn template_of(setup: &Setup, id: String, name: String) -> Template {
         default: false,
         stock_rule: stock.as_ref().and(setup.stock_rule),
         stock,
+        off_center: None,
         z_axis: Some(setup.wcs.z_axis),
         x_axis: Some(setup.wcs.x_axis),
         offset: Some(setup.wcs.offset),
@@ -671,6 +694,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let setup = s.doc.manufacture.setups.iter().find(|x| x.id == r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?;
     let leaves = left_out(setup);
     let mut template = template_of(setup, id.clone(), name.to_string());
+    template.off_center = off_center(CMD, s, setup);
     template.notes = r.notes.unwrap_or_default().trim().to_string();
     template.default = r.default;
     let dir = templates_dir(CMD, &r.folder)?;

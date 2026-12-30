@@ -235,6 +235,25 @@ fn a_stock_drawn_from_the_form_is_picked_when_the_form_is_back() {
     assert_eq!(app.session.active_component, 0, "back in the whole design");
 }
 
+/// Drawing the stock while a component is worked in goes back to that one, not to the whole design.
+#[test]
+fn a_stock_drawn_from_a_component_goes_back_to_it() {
+    use crate::manufacture_stock::{draw_stock, new_fields, take_drawn};
+    let mut app = SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+    app.run("component.create", json!({"name": "Bracket"})).unwrap();
+    app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let was = (app.session.active_component, app.session.active_occurrence_path.clone());
+    assert_ne!(was.0, 0);
+    app.ui.tab = TAB.into();
+    let mut f = new_fields(&app.session.doc, design_bodies(&app), vec![]);
+    draw_stock(&mut app, &mut f);
+    app.run("solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Bar"})).unwrap();
+    app.ui.tab = TAB.into();
+    take_drawn(&mut app, &mut f);
+    assert_eq!(f.picked.len(), 1);
+    assert_eq!((app.session.active_component, app.session.active_occurrence_path.clone()), was);
+}
+
 #[test]
 fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     use crate::manufacture_stock::{STOCK_TYPES, StockFields, StockType, edit_fields, stock_param};

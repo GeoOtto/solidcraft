@@ -94,6 +94,12 @@ pub fn fill(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<Strin
     if preview["stock"].is_object() {
         let mut stock = crate::manufacture_stock::edit_fields(doc, preview, f.stock.bodies.clone(), f.stock.setups.clone());
         stock.loaded = None;
+        // Where the template's stock stood on its own job says nothing here: only how far off the
+        // middle of the part it was.
+        stock.stands = None;
+        for (typed, off) in stock.off_center.iter_mut().zip(preview["off_center"].as_array().into_iter().flatten()) {
+            *typed = crate::length_input::shown(doc, off.as_f64().unwrap_or_default());
+        }
         f.stock = stock;
     }
     let axes = &preview["wcs"];

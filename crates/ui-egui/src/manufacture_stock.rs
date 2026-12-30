@@ -138,6 +138,8 @@ pub struct StockFields {
     /// The design's bodies when the stock began to be drawn from here: the ones made since are the
     /// stock once the form is on screen again ([`take_drawn`]).
     pub drawing: Option<Vec<String>>,
+    /// The component worked in before that, by its id, and its placement.
+    pub drawing_from: (u64, Option<Vec<u64>>),
     /// Whether the stock's bodies are still exact copies of the part, and the design revision and
     /// the bodies that was read for.
     pub still_part: Option<(u64, Vec<String>, bool)>,
@@ -1207,16 +1209,18 @@ const DRAWN_STOCK: &str = "Stock";
 /// made, the design's tab opened and a sketch started. The setup form stays as it is behind the tab.
 pub(crate) fn draw_stock(app: &mut SolveApp, f: &mut StockFields) {
     let before = crate::manufacture_window::design_bodies(app);
+    let from = (app.session.active_component, app.session.active_occurrence_path.clone());
     if app.run("component.create", json!({ "name": DRAWN_STOCK })).is_err() {
         return;
     }
     f.drawing = Some(before);
+    f.drawing_from = from;
     app.ui.tab = "MODEL".into();
     app.start("sketch.create");
 }
 
-/// Back at the form, the bodies made since [`draw_stock`] are the picked stock, and the whole design
-/// is worked in again. Nothing made yet: it goes on waiting.
+/// Back at the form, the bodies made since [`draw_stock`] are the picked stock, and the component
+/// worked in before is worked in again. Nothing made yet: it goes on waiting.
 pub(crate) fn take_drawn(app: &mut SolveApp, f: &mut StockFields) {
     let Some(before) = &f.drawing else { return };
     if app.ui.tab != crate::manufacture_window::TAB {
@@ -1230,7 +1234,16 @@ pub(crate) fn take_drawn(app: &mut SolveApp, f: &mut StockFields) {
     f.drawing = None;
     f.bodies = now;
     f.picked = made;
-    let _ = app.run("component.activate", json!({ "component": 0 }));
+    let (component, path) = std::mem::take(&mut f.drawing_from);
+    let mut back = json!({ "component": component });
+    if let Some(path) = path {
+        back["occurrence"] = json!(path.last());
+        back["path"] = json!(path);
+    }
+    // Gone meanwhile: the whole design.
+    if app.run("component.activate", back).is_err() {
+        let _ = app.run("component.activate", json!({ "component": 0 }));
+    }
 }
 
 /// The stock grows by the tenon's height when a dovetail blank is picked, and gives it back when

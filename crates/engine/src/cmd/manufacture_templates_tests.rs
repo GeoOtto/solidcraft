@@ -145,6 +145,25 @@ fn what_the_job_types_wins_over_the_template() {
     assert_eq!(s.stock_rule, None);
 }
 
+/// A stock of fixed sizes that stands off the middle of the part stands as far off it on another
+/// part, whatever the part's size and place; one on the middle says nothing of it.
+#[test]
+fn a_fixed_stock_off_center_is_kept_by_its_template() {
+    let dir = folder();
+    let mut a = with_part(40.0);
+    let fixed = json!({"stock_fixed": {"size": [100.0, 60.0, 30.0], "off_center": [6.0, -4.0]}});
+    let made = run(&mut a, "cam.setup.create", fixed)["setup"].as_str().unwrap().to_string();
+    run(&mut a, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "Off"}));
+    let level = run(&mut a, "cam.setup.create", json!({"stock_fixed": {"size": [100.0, 60.0, 30.0]}}))["setup"].as_str().unwrap().to_string();
+    run(&mut a, "cam.setup.save_template", json!({"folder": path(&dir), "setup": level, "name": "Middle"}));
+    assert!(!std::fs::read_to_string(dir.path().join("templates/middle.json")).unwrap().contains("off_center"));
+    let mut b = with_part(70.0);
+    run(&mut b, "cam.setup.from_template", json!({"folder": path(&dir), "template": "off"}));
+    let mut c = with_part(70.0);
+    run(&mut c, "cam.setup.create", json!({"stock_fixed": {"size": [100.0, 60.0, 30.0], "off_center": [6.0, -4.0]}}));
+    assert_eq!(only_setup(&b).stock, only_setup(&c).stock);
+}
+
 #[test]
 fn a_missing_fixture_or_machine_is_a_finding_and_the_setup_is_still_made() {
     let dir = library();
