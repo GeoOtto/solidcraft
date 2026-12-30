@@ -48,9 +48,11 @@ fn in_fan(u: Vec3, ways: &[Vec3], slack: f64) -> bool {
     let close = |v: Vec3| (u - v).length() <= slack;
     ways.iter().enumerate().any(|(i, &a)| {
         close(a)
-            || ways.iter().enumerate().skip(i + 1).any(|(j, &b)| {
-                of_two(u, a, b).is_some_and(close) || ways.iter().skip(j + 1).any(|&c| of_three(u, a, b, c))
-            })
+            || ways
+                .iter()
+                .enumerate()
+                .skip(i + 1)
+                .any(|(j, &b)| of_two(u, a, b).is_some_and(close) || ways.iter().skip(j + 1).any(|&c| of_three(u, a, b, c)))
     })
 }
 
