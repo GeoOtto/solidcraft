@@ -96,15 +96,20 @@ impl InFolder {
 }
 
 /// The name a post of `setup` gets as things are in its `folder`, with the part's: a try of
-/// `letter`, or the setup's own program. `None` when no op or part is known to name it by.
+/// `letter`, or the setup's own program. `None` when no op is known to name it by, or for the
+/// setup's own when no part is.
 pub fn next_name(s: &Session, setup: &str, letter: Option<char>, folder: &InFolder) -> Option<String> {
     let m = &s.doc.manufacture;
     let setup = m.setup(setup)?;
     let whole = m.nc_programs.iter().find(|p| p.setup == setup.id && p.try_as.is_none());
     let typed = whole.and_then(|p| p.name.clone());
-    let own = match &typed {
-        Some(typed) => filing::parse_program_name(typed).name.filter(|n| !n.part.is_empty() && n.to_string() == *typed),
-        None => super::manufacture_program_names::program_names(s, setup, whole.map(|p| p.id.as_str()), None).ok()?.name,
+    let read = typed.as_ref().and_then(|typed| filing::parse_program_name(typed).name.filter(|n| !n.part.is_empty() && n.to_string() == *typed));
+    let own = match read {
+        None if typed.is_none() || letter.is_some() => {
+            let names = super::manufacture_program_names::program_names(s, setup, whole.map(|p| p.id.as_str()), None).ok()?;
+            names.name.or(names.no_part.filter(|_| letter.is_some()))
+        }
+        read => read,
     };
     let Some(own) = own else { return typed.filter(|_| letter.is_none()) };
     let op = super::manufacture_output::op_number(setup, &s.cam_job);

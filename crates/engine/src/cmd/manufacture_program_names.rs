@@ -19,6 +19,8 @@ use crate::Session;
 pub(super) struct ProgramNames {
     /// The shop's program name; `None` when the setup's op or the part isn't known.
     pub name: Option<ProgramName>,
+    /// That name with no part in it, when only the part isn't known: what a try goes by (`OP50T1`).
+    pub no_part: Option<ProgramName>,
     /// The program numbers, one per program the setup is expected to post, never empty.
     pub numbers: Vec<u32>,
     /// The numbers the job's other setups post under.
@@ -229,6 +231,6 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
             other.setup.name, setup.name
         ));
     }
-    out.name = (!name.part.is_empty()).then(|| name.clone());
+    *(if name.part.is_empty() { &mut out.no_part } else { &mut out.name }) = Some(name.clone());
     Ok(out)
 }

@@ -1470,20 +1470,46 @@ pub(crate) fn post_program_as(app: &mut SolveApp, program: &str, only_now: Optio
         post_to(app, &p, None, only_now, machine);
         return;
     }
+    // A try is named by what is in its folder, so that is what it asks for.
+    if p.try_as.is_some() {
+        let known = post_where::folder_known(app, &p);
+        let into = move |app: &mut SolveApp, folder: &str| match app.run("cam.program.update", json!({ "program": p.id, "folder": folder })) {
+            Ok(_) => post_program_as(app, &p.id, only_now, machine),
+            Err(e) => app.set_status(e, true),
+        };
+        match known {
+            Some(folder) => into(app, &folder.to_string_lossy()),
+            None => app.pick_folder("", move |app, path| {
+                if let Some(folder) = path {
+                    into(app, &folder);
+                }
+            }),
+        }
+        return;
+    }
     let ext = ext_of(app, &p);
     if let Some(path) = same_file(&p, ext, app.session.path.as_deref()) {
         post_to(app, &p, Some((path, true)), None, None);
         return;
     }
-    let setup_name = || app.session.doc.manufacture.setup(&p.setup).map(|s| s.name.clone());
-    let name = p.name.clone().or_else(setup_name).unwrap_or_default();
-    let name: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
-    let name = if name.trim().is_empty() { "program".to_string() } else { name.trim().to_string() };
-    app.pick_save(&format!("{name}.{ext}"), &[ext, "txt"], move |app, path| {
-        if let Some(path) = path {
-            post_to(app, &p, Some((path, false)), None, None);
+    let name = post_where::save_as(app, &p, ext);
+    app.pick_save(&name, &[ext, "txt"], move |app, path| {
+        let Some(path) = path else { return };
+        match post_where::posted_there(app, &p, &path) {
+            Some(why) => {
+                let state = &mut app.manufacture_actions;
+                (state.last, state.last_in, state.blocked) = (None, app.session.uid, Some(why));
+            }
+            None => post_to(app, &p, Some((path, false)), None, None),
         }
     });
+}
+
+/// Posts `program` over the file `path`, which a person said may be written over: the program there
+/// goes to the archive first.
+pub(crate) fn post_over(app: &mut SolveApp, program: &str, path: String) {
+    let Some(p) = crate::manufacture_nc_program::find(app, program).filter(|p| can_post(app, &p.setup)).cloned() else { return };
+    post_to(app, &p, Some((path, true)), None, None);
 }
 
 /// The file `p` was last posted to, while it still goes there: a name typed since, or another

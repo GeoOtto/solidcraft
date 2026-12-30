@@ -132,3 +132,99 @@ fn one_toolpath_is_posted_by_itself() {
     let (words, orange) = crate::manufacture_nc_program::state_words(&h.app, &row, &programs(&h)[0]);
     assert!(words.ends_with("tick Square Up in") && orange, "{words}");
 }
+
+/// OP50 in a design with no job: its first program, of the first toolpath, posted into a folder
+/// picked for it or, with none, where Save As was answered. With that folder.
+fn posted_with_no_job(picked: bool) -> (Harness, String, std::path::PathBuf) {
+    let (mut h, setup) = in_a_jobs_folder();
+    h.app.run("cam.job.set", json!({})).unwrap();
+    assert!(h.app.session.cam_job.sheet_folder.is_none());
+    h.app.run("cam.setup.update", json!({"setup": setup, "name": "OP50"})).unwrap();
+    let folder = h.dir.join("programs");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut first = json!({"setup": setup, "operations": [ops(&h)[0]], "try_to": "part"});
+    if picked {
+        first["folder"] = json!(folder.to_string_lossy());
+    } else {
+        answer_save_as(&mut h, folder.join("OP50.nc"));
+    }
+    let first = h.app.run("cam.program.create", first).unwrap()["program"].as_str().unwrap().to_string();
+    crate::manufacture_actions::post_program(&mut h.app, &first, None);
+    wait_for_post(&mut h, &first, None);
+    assert_eq!(programs_in(&folder), ["OP50.nc"]);
+    let_go(&mut h, &setup);
+    (h, setup, folder)
+}
+
+/// Save As is answered with `path`. Given back is every name it was opened with.
+fn answer_save_as(h: &mut Harness, path: std::path::PathBuf) -> std::rc::Rc<std::cell::RefCell<Vec<String>>> {
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let names = opened.clone();
+    h.app.services.pick_save = Some(Box::new(move |name, _| {
+        names.borrow_mut().push(name.to_string());
+        Box::pin(std::future::ready(Some(path.to_string_lossy().into_owned())))
+    }));
+    opened
+}
+
+/// With no job behind the design, the rest goes in the first program's folder under a name of its
+/// own, and never asks where: Save As was offered the first program's name, one folder up.
+#[test]
+fn the_rest_with_no_job_goes_beside_the_first_program() {
+    let (mut h, setup, folder) = posted_with_no_job(true);
+    h.app.services.pick_save = Some(Box::new(|name, _| panic!("asked where to save {name}")));
+    let first = (programs(&h)[0].last_post.clone(), std::fs::read(folder.join("OP50.nc")).unwrap());
+    assert_eq!(press(&h.app, &setup), Press::Asks);
+    assert!(post(&mut h.app, &setup, &Part::Rest).is_none());
+    let rest = programs(&h)[1].clone();
+    assert_eq!(rest.folder.as_deref(), Some(&*folder.to_string_lossy()));
+    wait_for_post(&mut h, &rest.id, None);
+    assert_eq!(programs_in(&folder), ["OP50.nc", "OP50T1.nc"]);
+    assert_eq!((programs(&h)[0].last_post.clone(), std::fs::read(folder.join("OP50.nc")).unwrap()), first);
+    assert_eq!(programs(&h)[1].last_post.as_ref().map(|l| l.name.clone()).as_deref(), Some("OP50T1"));
+    // One saved without the folder, by a build before this, goes there too.
+    h.app.run("cam.program.delete", json!({"program": rest.id})).unwrap();
+    let left = h.app.run("cam.program.create", json!({"setup": setup, "operations": [ops(&h)[1]], "try_as": "T", "try_to": "part"})).unwrap();
+    let left = left["program"].as_str().unwrap().to_string();
+    crate::manufacture_actions::post_program(&mut h.app, &left, None);
+    wait_for_post(&mut h, &left, None);
+    assert_eq!(programs_in(&folder), ["OP50.nc", "OP50T1.nc", "OP50T2.nc"]);
+}
+
+/// With no folder known either, Save As starts where the first program went, never with its name,
+/// and that file picked by hand is written over only when a person says so.
+#[test]
+fn save_as_never_offers_a_program_posted_before_and_asks_when_it_is_picked() {
+    let (mut h, setup, folder) = posted_with_no_job(false);
+    let ctx = h.ctx.clone();
+    let ops = ops(&h);
+    let only = only_item(&mut h.app, &ctx, &setup, &ops[1..]);
+    assert!(!only.enabled && only.tip.is_some_and(|t| t.contains("folder")), "it says why it can't be pressed");
+    let first = std::fs::read(folder.join("OP50.nc")).unwrap();
+    let more = h.app.run("cam.program.create", json!({"setup": setup, "operations": [ops[1]]})).unwrap()["program"].as_str().unwrap().to_string();
+    let opened = answer_save_as(&mut h, folder.join("OP50.nc"));
+    let asks = |h: &mut Harness| wait_for(h, "the question", &|h| h.app.manufacture_actions.blocked.is_some());
+    crate::manufacture_actions::post_program(&mut h.app, &more, None);
+    asks(&mut h);
+    assert_eq!(*opened.borrow(), [folder.join("OP50T1.nc").to_string_lossy()]);
+    assert_eq!((std::fs::read(folder.join("OP50.nc")).unwrap(), programs(&h)[1].last_post.is_none()), (first.clone(), true));
+    // Somewhere else: it asks where once more, and goes there.
+    let _ = answer_save_as(&mut h, folder.join("OP50T1.nc"));
+    click(&mut h, "cam:nc-elsewhere");
+    wait_for_post(&mut h, &more, None);
+    assert_eq!(
+        (programs_in(&folder), std::fs::read(folder.join("OP50.nc")).unwrap()),
+        (vec!["OP50.nc".to_string(), "OP50T1.nc".into()], first.clone())
+    );
+    // Written over when asked to, with the one that was there kept in the archive.
+    let whole = h.app.run("cam.program.create", json!({"setup": setup})).unwrap()["program"].as_str().unwrap().to_string();
+    let _ = answer_save_as(&mut h, folder.join("OP50.nc"));
+    crate::manufacture_actions::post_program(&mut h.app, &whole, None);
+    asks(&mut h);
+    click(&mut h, "cam:nc-replace");
+    wait_for_post(&mut h, &whole, None);
+    assert_ne!(std::fs::read(folder.join("OP50.nc")).unwrap(), first);
+    assert!(h.app.manufacture_actions.blocked.is_none());
+    let kept = programs(&h)[2].last_post.clone().unwrap();
+    assert_eq!(kept.files[0], folder.join("OP50.nc").to_string_lossy());
+}

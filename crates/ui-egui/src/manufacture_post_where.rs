@@ -4,8 +4,11 @@
 //! programmer makes"). A program in a machine's folder may be running, so none is written over
 //! unless a person says so. A machine's folder is picked once and kept on this computer.
 
+use std::path::{Path, PathBuf};
+
 use egui::{Rect, pos2, vec2};
 use solidcraft_engine::cmd::manufacture_machine_folder::{NOT_REACHED, NOT_WRITTEN};
+use solidcraft_engine::cmd::manufacture_try_files::try_letter;
 use solidcraft_engine::doc::manufacture_program::{NcProgram, PostTo};
 use solidcraft_theme::Tokens;
 
@@ -175,6 +178,11 @@ pub(crate) enum Why {
         name: String,
         next: Option<(String, u32)>,
     },
+    /// The file picked in Save As is a program this job posted before.
+    Posted {
+        name: String,
+        path: String,
+    },
     NotReached,
     /// It is there and didn't take the file: the reason.
     Other(String),
@@ -239,6 +247,11 @@ pub(crate) fn show_blocked(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
             all.push((tr!("ui.cam.nc.replace").to_string(), "cam:nc-replace", Do::Replace));
             buttons(ui, &all);
         }),
+        Why::Posted { name, .. } => boxed(ui, t.warning, |ui| {
+            ui_kit::status_line(ui, &tr!("ui.cam.nc.posted_there", name = name), ui_kit::StatusTone::Warning);
+            let elsewhere = (tr!("ui.cam.nc.elsewhere").to_string(), "cam:nc-elsewhere", Do::Elsewhere);
+            buttons(ui, &[elsewhere, (tr!("ui.cam.nc.replace").to_string(), "cam:nc-replace", Do::Replace)]);
+        }),
         Why::NotReached => boxed(ui, t.error, |ui| {
             ui_kit::status_line(ui, &tr!("ui.cam.nc.not_reached", machine = &asked.to.machine), ui_kit::StatusTone::Error);
             buttons(ui, &again);
@@ -247,6 +260,14 @@ pub(crate) fn show_blocked(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
             ui_kit::status_line(ui, why, ui_kit::StatusTone::Error);
             buttons(ui, &again);
         }),
+    }
+    if let (Why::Posted { path, .. }, Some(does)) = (&why, pressed) {
+        app.manufacture_actions.blocked = None;
+        match does {
+            Do::Replace => crate::manufacture_actions::post_over(app, &asked.program, path.clone()),
+            _ => crate::manufacture_actions::post_program(app, &asked.program, asked.only_now),
+        }
+        return;
     }
     let post = |app: &mut SolveApp, to: ToMachine| post_program_as(app, &asked.program, asked.only_now, Some(to));
     match pressed {
@@ -264,6 +285,58 @@ pub(crate) fn show_blocked(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
         }
         None => {}
     }
+}
+
+/// The programs this job posted: which program each file is, as it was last written.
+fn posted_files(app: &SolveApp) -> impl Iterator<Item = (&NcProgram, &String)> {
+    let programs = app.session.doc.manufacture.nc_programs.iter();
+    programs.flat_map(|p| p.last_post.iter().flat_map(move |l| l.files.iter().map(move |f| (p, f))))
+}
+
+/// The name Save As starts with for `program`, which has no folder of its own: its own one, or the
+/// setup's, with a try's mark where that is the name of another program posted already. In the
+/// folder the setup's posts went to, where one is known.
+pub(crate) fn save_as(app: &SolveApp, program: &NcProgram, ext: &str) -> String {
+    let m = &app.session.doc.manufacture;
+    let setup = m.setup(&program.setup);
+    let name = program.name.clone().or_else(|| setup.map(|s| s.name.clone())).unwrap_or_default();
+    let name: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
+    let name = if name.trim().is_empty() { "program".to_string() } else { name.trim().to_string() };
+    let taken = |name: &str| {
+        let stem = |file: &str| Path::new(file.rsplit(['/', '\\']).next().unwrap_or(file)).file_stem().map(|s| s.to_string_lossy().into_owned());
+        posted_files(app).any(|(p, f)| p.id != program.id && stem(f).is_some_and(|s| s.eq_ignore_ascii_case(name)))
+    };
+    let marked = || {
+        let its = setup.into_iter().flat_map(|s| &s.operations).filter(|o| !o.suppressed && program.takes(&o.id));
+        let letter = program.try_as.unwrap_or_else(|| try_letter(its));
+        (1..=u32::MAX).map(|n| format!("{name}{letter}{n}")).find(|n| !taken(n))
+    };
+    let name = if program.try_as.is_some() || taken(&name) { marked().unwrap_or(name) } else { name };
+    let file = format!("{name}.{ext}");
+    folder_known(app, program).map_or_else(|| file.clone(), |d| d.join(&file).to_string_lossy().into_owned())
+}
+
+/// The folder `program` went to last, else one picked for another program of its setup or where
+/// that one went.
+pub(crate) fn folder_known(app: &SolveApp, program: &NcProgram) -> Option<PathBuf> {
+    let mut of_setup = app.session.doc.manufacture.nc_programs.iter().filter(|p| p.setup == program.setup);
+    let posted = |p: &NcProgram| {
+        let last = p.last_post.as_ref()?;
+        let file = last.files.first().filter(|f| !last.at_machine.contains(f))?;
+        Path::new(file).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf)
+    };
+    posted(program).or_else(|| of_setup.find_map(|p| p.folder.as_ref().map(PathBuf::from).or_else(|| posted(p))))
+}
+
+/// What to ask before `program` is written to `path`, picked in Save As: a program this job posted
+/// is there, and it may be running. Whether Windows asks too is not known.
+pub(crate) fn posted_there(app: &SolveApp, program: &NcProgram, path: &str) -> Option<(Asked, Why)> {
+    let plain = |p: &str| p.replace('\\', "/").to_lowercase();
+    let picked = plain(path);
+    let (_, file) = posted_files(app).find(|(_, f)| plain(f) == picked)?;
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file).to_string();
+    let asked = Asked { setup: program.setup.clone(), program: program.id.clone(), only_now: None, to: ToMachine::default() };
+    Some((asked, Why::Posted { name, path: path.to_string() }))
 }
 
 /// The choice (of [`post_as::CHOICES`]) a post of `program` goes out as: `only_now`, its own letter's

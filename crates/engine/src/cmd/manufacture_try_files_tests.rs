@@ -46,7 +46,11 @@ fn the_next_name_goes_by_what_is_in_the_folder_and_its_archive() {
     let part = scratch("next-name").join("700001");
     let (op50, archive) = (part.join("G-Code").join("OP50"), part.join("G-Code").join("Archive G-code"));
     let next = |s: &Session, letter| next_name(s, &setup, letter, &InFolder::read(&op50).unwrap());
-    assert_eq!(next(&s, None), None, "no part number yet");
+    // With no part number a try is still told by its number; a typed name is the program's only.
+    assert_eq!((next(&s, None), next(&s, Some('R')).as_deref()), (None, Some("OP50R1")));
+    let typed = s.execute("cam.program.create", &json!({"setup": setup, "name": "PLATE"})).unwrap()["program"].clone();
+    assert_eq!((next(&s, None).as_deref(), next(&s, Some('R')).as_deref()), (Some("PLATE"), Some("OP50R1")));
+    s.execute("cam.program.delete", &json!({"program": typed})).unwrap();
     let sheet_folder = part.join("G-Code").to_string_lossy().into_owned();
     s.execute("cam.job.set", &json!({"op": 50, "sheet_folder": sheet_folder})).unwrap();
     assert_eq!((next(&s, None).as_deref(), next(&s, Some('R')).as_deref()), (Some("700001_OP50"), Some("700001_OP50R1")), "no folder yet");

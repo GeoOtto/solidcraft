@@ -1665,6 +1665,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         }
         (asked, _) => asked,
     };
+    // A try is told from what is in its folder by its number, with a part's in front of it or not.
+    if matches!(post_as, PostAs::Try { .. }) && names.name.is_none() && typed.is_none() {
+        names.name = names.no_part.take();
+    }
     let mut named = None;
     // The next try's name beside the ones in the machine's folder, should this one be there.
     let mut free = None;

@@ -57,10 +57,14 @@ pub(crate) fn new_toolpaths(app: &SolveApp, setup: &str) -> Vec<String> {
     cutting(app, setup).filter(|o| !its(app, setup).any(|p| p.takes(&o.id))).map(|o| o.id.clone()).collect()
 }
 
+/// The folder picked for one of `setup`'s programs.
+fn typed_folder(app: &SolveApp, setup: &str) -> Option<String> {
+    its(app, setup).find_map(|p| p.folder.clone())
+}
+
 /// The folder `setup`'s tries go to; with none they have no name.
 fn folder(app: &SolveApp, setup: &str) -> Option<String> {
-    let typed = its(app, setup).find_map(|p| p.folder.clone());
-    typed.or_else(|| first_program(&app.session, setup).folder).filter(|_| can_have_tries(app, setup))
+    typed_folder(app, setup).or_else(|| first_program(&app.session, setup).folder).filter(|_| can_have_tries(app, setup))
 }
 
 /// Whether a part of `setup` can be posted as a try: they are named by what is in the folder.
@@ -113,7 +117,8 @@ pub(crate) fn only_item(app: &mut SolveApp, ctx: &egui::Context, setup: &str, op
         tr!("ui.cam.nc.post_only_several", count = &operations.len().to_string()).to_string()
     };
     let name = if can { next_short(app, ctx, setup, Some(letter_of(app, setup, operations))) } else { String::new() };
-    Item::action("cam:post_only", &label, "cam_program").on(can).key(&name).off_because(not_here(app, setup))
+    let no_folder = || (!can_have_tries(app, setup)).then(|| tr!("ui.cam.nc.post_part_folder").to_string());
+    Item::action("cam:post_only", &label, "cam_program").on(can).key(&name).off_because(not_here(app, setup).or_else(no_folder))
 }
 
 /// Why a part of `setup` can't be posted by itself on its machine: the Mazak post doesn't say yet
@@ -170,6 +175,10 @@ fn save(app: &mut SolveApp, setup: &str, part: &Part) -> Result<String, String> 
     };
     let mut params = params;
     if command == "cam.program.create" {
+        // The folder its first post went to: with no job behind it, nothing else says where.
+        if let Some(folder) = typed_folder(app, setup) {
+            params["folder"] = json!(folder);
+        }
         // Where the setup's posts go was picked at its first one.
         let last = its(app, setup).last();
         for (key, to) in [("try_to", last.and_then(|p| p.try_to)), ("proven_to", last.and_then(|p| p.proven_to))] {
