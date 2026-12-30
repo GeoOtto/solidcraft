@@ -177,6 +177,14 @@ fn measured_part(bodies: Vec<Body>, tolerance: f64) -> std::result::Result<Arc<M
     Ok(part)
 }
 
+/// Lets go of the part measured last: a design was closed, whose bodies it holds, or the computer
+/// is nearly out of memory. Never waits: one being made now stays.
+pub(super) fn let_go_part() {
+    if let Ok(mut last) = LAST_PART.try_lock() {
+        *last = None;
+    }
+}
+
 fn clearance_of(bodies: Vec<Body>, frame: Frame, op: &Operation, tool: &Tool, t: &Toolpath, i: usize, stop: &AtomicBool) -> Clearance {
     let m = t.moves.get(i).ok_or_else(|| format!("the toolpath has no move {i}"))?;
     if bodies.is_empty() {

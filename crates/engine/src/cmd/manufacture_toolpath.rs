@@ -10341,9 +10341,9 @@ pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
 
 /// Lets go of what is kept only to be quicker next time: the in-process stocks but each design's
 /// newest (`all`: that too), the finishing toolpaths before they were fed down to the stock, and
-/// the toolpaths open forms tried and moved on from (each form's newest stays), and the setups'
-/// fixtures as read. Any of it is made again when it is wanted. For a computer nearly out of memory;
-/// `only`: that session's.
+/// the toolpaths open forms tried and moved on from (each form's newest stays), the setups'
+/// fixtures as read, and the part measured for the last pick. Any of it is made again when it is
+/// wanted. For a computer nearly out of memory; `only`: that session's.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn let_go_of_kept(only: Option<u64>, all: bool) {
     let theirs = |session: u64| only.is_some_and(|o| o != session);
@@ -10365,6 +10365,7 @@ pub(crate) fn let_go_of_kept(only: Option<u64>, all: bool) {
     if only.is_none() {
         super::manufacture_fixture_keepout::let_go();
         let_go_sections();
+        super::manufacture_toolpath_inspect::let_go_part();
     }
 }
 
@@ -10378,6 +10379,7 @@ pub fn design_closed(uid: u64) {
     status::design_closed(uid);
     super::manufacture_fixture_keepout::let_go();
     let_go_sections();
+    super::manufacture_toolpath_inspect::let_go_part();
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and

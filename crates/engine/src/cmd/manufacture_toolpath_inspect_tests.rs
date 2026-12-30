@@ -178,3 +178,19 @@ fn a_toolpath_point_or_move_measures_against_the_part() {
         s.execute("inspect.measure", &json!({"items": [{"type": "toolpath_point", "operation": long, "index": 0, "point": [0, 0, 0]}]})).is_err()
     );
 }
+
+/// The part kept for the next pick is not held once the design it's of is closed.
+#[test]
+fn the_part_measured_last_goes_with_its_design() {
+    let (s, _) = pocket();
+    let bodies = super::part_bodies(&s.world_state().unwrap(), &s.doc.manufacture.setups[0].part_bodies).unwrap();
+    let part = super::measured_part(bodies, 0.01).unwrap();
+    assert!(std::sync::Arc::strong_count(&part) <= 2);
+    // Another test may be measuring its own part just then, which takes this one's place.
+    let gone = (0..1000).any(|_| {
+        crate::cmd::manufacture_toolpath::design_closed(s.uid);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::sync::Arc::strong_count(&part) == 1
+    });
+    assert!(gone);
+}
