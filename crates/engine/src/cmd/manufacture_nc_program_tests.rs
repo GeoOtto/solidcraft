@@ -252,6 +252,13 @@ fn a_try_without_the_setups_angle_probe_stops_where_the_angle_is_missing() {
     let has = |t: &str| (stops(t, false), stops(t, true));
     let (both, one, none) = (text(&[&above, &below]), text(&[&below]), text(&[&above]));
     assert_eq!((has(&both).0, has(&one), has(&none)), (true, (false, true), (false, false)), "{both}\n{one}\n{none}");
+    // The setup's own program, with the probe not ticked, asks just the same and says so.
+    let id = run(&mut s, "cam.program.create", json!({"setup": setup, "operations": [below]}));
+    let r = post(&mut s, &setup, id["program"].as_str());
+    let own = std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap();
+    assert_eq!(has(&own), (false, true), "{own}");
+    let said = |words: &str| r["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains(words));
+    assert!(said("Square Up"), "{r}");
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 

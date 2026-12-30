@@ -1687,7 +1687,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // inside it (George, 2026-12-22).
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
-    let rest = saved.as_ref().filter(|p| p.try_as.is_some() && !holds_all(s, &setup)).map(|p| super::manufacture_try_files::rest_of(s, p));
+    let rest = saved.as_ref().filter(|_| !holds_all(s, &setup)).map(|p| super::manufacture_try_files::rest_of(s, p));
     let part_file = rest.as_ref().map(|(run_first, left_out)| cam_post::PartFile { run_first, left_out });
     // What it leaves out is judged by where it stands in the whole setup.
     let whole = Setup { operations: part_file.and(s.doc.manufacture.setup(&setup.id)).unwrap_or(&setup).operations.clone(), ..setup.clone() };
@@ -1716,7 +1716,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         super::manufacture_machine_check::name_operations(t, &setup, &posted);
     }
     post_notes.extend(on_machine.alerts);
-    if let Some(part) = saved.as_ref().filter(|p| p.try_as.is_some()) {
+    if let Some(part) = saved.as_ref().filter(|_| !holds_all(s, &setup)) {
         post_notes.extend(super::manufacture_nc_program::part_alerts(s, part));
         warnings.extend(super::manufacture_try_files::same_number(&s.doc.manufacture, part, &setup));
     }

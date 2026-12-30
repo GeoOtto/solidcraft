@@ -119,11 +119,12 @@ pub fn next_name(s: &Session, setup: &str, letter: Option<char>, folder: &InFold
     Some(limit.map_or_else(|| named.name.to_string(), |c| tries::control_name(&named.name, c, None)))
 }
 
-/// What has to be cut before `program`, a try of a part of its setup; nothing for any other. A
+/// What has to be cut before `program`, one of a part of its setup: a try, or a program ticked by
+/// hand. Nothing for one that holds all of it. A
 /// toolpath is looked up in the program it was last posted in, so a rough posted twice is run once.
 pub fn before(m: &Manufacture, program: &NcProgram) -> Before {
     let mut out = Before::default();
-    let Some(setup) = m.setup(&program.setup).filter(|_| program.try_as.is_some()) else { return out };
+    let Some(setup) = m.setup(&program.setup) else { return out };
     let ops: Vec<&Operation> = setup.operations.iter().filter(|o| !o.suppressed).collect();
     let Some(last) = ops.iter().rposition(|o| program.takes(&o.id)) else { return out };
     // The setup's other programs as they were last posted, the newest of them last.

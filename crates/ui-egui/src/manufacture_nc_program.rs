@@ -525,7 +525,6 @@ impl ProgramForm {
         post_where::folder_of(app, &id).is_none().then(|| tr!("ui.cam.nc.pick_folder", machine = &name).to_string())
     }
 
-    /// The command that saves the form and its parameters, or why it can't.
     /// The probe of the part's angle that its toolpaths turn by, when it is not ticked.
     fn angle_left_out(&self, app: &SolveApp) -> Option<String> {
         let m = &app.session.doc.manufacture;
@@ -540,6 +539,7 @@ impl ProgramForm {
         before(m, &draft).angle.map(|(_, probe)| probe)
     }
 
+    /// The command that saves the form and its parameters, or why it can't.
     fn save(&self, app: &SolveApp) -> Result<(&'static str, Value), String> {
         let [name, _, folder] = &self.standard;
         // As the box shows it is left to the standard: an empty text, or 0.
