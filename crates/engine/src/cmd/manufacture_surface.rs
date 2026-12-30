@@ -175,9 +175,6 @@ pub(crate) fn generate_3d_with(
         }
         .into());
     }
-    if !faces.is_empty() && matches!(strategy, Strategy::SteepShallow3d { .. }) {
-        return Err("choosing faces to machine is not built yet for Steep and Shallow: leave the face list empty to machine the whole part, and use surface groups to keep the tool off faces".into());
-    }
     if !(tolerance.is_finite() && tolerance > 0.0) {
         return Err(format!("the tolerance {tolerance} is not usable"));
     }
@@ -595,6 +592,15 @@ pub(crate) fn generate_3d_with(
                 // George's "Blend": a band this share of the tool's diameter wide along the
                 // fillets, chamfers and walls, finished first by passes that follow them.
                 edge_band: (*edge_band > 0.0).then_some(EdgeBand { width: edge_band * tool.diameter, tool_diameter: tool.diameter }),
+                wall_left: setup
+                    .operations
+                    .iter()
+                    .take_while(|o| o.id != op.id)
+                    .filter(|o| !o.suppressed)
+                    .filter_map(|o| super::manufacture_heights::passes_of(&o.kind))
+                    .map(|p| p.radial_stock_to_leave)
+                    .filter(|l| l.is_finite())
+                    .fold(0.0, f64::max),
                 low_links,
             };
             let got = steep::steep_shallow(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;

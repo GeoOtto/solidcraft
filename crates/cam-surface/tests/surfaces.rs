@@ -1393,6 +1393,7 @@ fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
         plunge_feed: 300.0,
         smoothing: Some(0.005),
         edge_band: None,
+        wall_left: 0.0,
         low_links: false,
     };
     for (axis, value) in [(0, -0.5 * lx), (0, 0.5 * lx), (1, -0.5 * ly), (1, 0.5 * ly)] {
@@ -1606,6 +1607,10 @@ fn passes_on_a_picked_floor_stay_off_the_walls_round_it() {
         }
     }
     assert!(lo[0] < -7.9 && hi[0] > 7.9 && lo[1] < -5.0 && hi[1] > 5.0, "{lo:?} {hi:?}");
+    for m in moves.iter().filter(|m| m.to[2] < -1e-6) {
+        let clear = m.to[0].abs() <= 8.0 + TOL && m.to[1].abs() <= 6.0 + TOL && m.to[2] >= -5.0 - TOL;
+        assert!(clear, "into a wall or the floor: {m:?}");
+    }
 }
 
 /// A bevel picked, the bottom height just below it: the ball touches it above its tip, so its tip
