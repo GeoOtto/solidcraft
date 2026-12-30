@@ -45,6 +45,15 @@ const LONGEST: Duration = Duration::from_secs(60);
 /// What is said of one given up.
 const TOO_LONG: &str = "The outline takes too long on this part. Pick the edges instead.";
 
+/// What is said of a body whose outline can't be read; `why`, the kernel's words often, goes in the log.
+fn unread(b: &ModelBody, why: &str) -> String {
+    log::warn!("the outline of a body can't be read: {why}");
+    format!("The outline of {} can't be read. Pick the edges instead.", b.name)
+}
+
+/// The shortest side an outline keeps where the kernel refused it as it is, mm.
+const SHORT: f64 = 1e-4;
+
 /// The fewest sides of facets in a row read as one line or arc: a part's own corners are left alone.
 const LEAST_SIDES: usize = 6;
 
@@ -134,7 +143,7 @@ fn read_seen(st: &ModelState, machined: &[String], around: &BoundaryAround, fram
         out.bodies.push(b.name.clone());
         let read = areas(b, faces.as_deref(), frame, &mut out.z, until);
         until.going()?;
-        let (found, reached, facets) = read.map_err(|e| format!("the outline of {} can't be read: {e}", b.name))?;
+        let (found, reached, facets) = read.map_err(|e| unread(b, &e))?;
         fine.extend(facets.map(|f| (b.name.as_str(), f)));
         reaches.extend(reached.into_iter().map(|r| (b, r)));
         for area in found {
@@ -207,7 +216,7 @@ fn read_seen(st: &ModelState, machined: &[String], around: &BoundaryAround, fram
         until.going()?;
         if !covered(&all, &reach.sides, OFF) {
             let why = reach.why.unwrap_or_else(|| "a face of it stands out past the rest".into());
-            return Err(format!("the outline of {} can't be read: {why}", b.name));
+            return Err(unread(b, &why));
         }
     }
     out.regions = all.into_iter().map(|a| Region2 { outer: on_curves(a.outer), holes: Vec::new() }).collect();
@@ -227,10 +236,37 @@ fn join(all: &mut Vec<Area>, area: &Area) -> Result<(), String> {
     }
     let whole = |outer: &Loop2| Region2 { outer: outer.clone(), holes: Vec::new() };
     let had: Vec<Region2> = all.iter().map(|a| whole(&a.outer)).collect();
-    let made = combine(&Solidcore, &had, &[whole(&area.outer)], BoolOp::Union).map_err(|e| e.to_string())?;
+    let add = whole(&area.outer);
+    let made = combine(&Solidcore, &had, std::slice::from_ref(&add), BoolOp::Union).or_else(|e| {
+        // An arc or a hair of a side the kernel can't take: once more by the lines they are read as.
+        let lines = |a: &Area| plain(&a.points).map(|outer| Region2 { outer, holes: Vec::new() });
+        let had: Vec<Region2> = all.iter().zip(&had).map(|(a, r)| lines(a).unwrap_or_else(|| r.clone())).collect();
+        combine(&Solidcore, &had, &[lines(area).unwrap_or(add)], BoolOp::Union).map_err(|_| e.to_string())
+    })?;
+    let filled = made.iter().any(|r| !r.holes.is_empty());
     let read = |r: Region2| as_lines(&r.outer, FINE).map(|points| Area { outer: r.outer, points });
     *all = made.into_iter().map(read).collect::<Option<_>>().ok_or("a curve of it can't be read")?;
+    // What stood in a hole now covered over is inside the rest.
+    let mut at = 0;
+    while filled && at < all.len() {
+        let a = all.remove(at);
+        if !all.iter().any(|b| well_inside(&b.points, &a.points)) {
+            all.insert(at, a);
+            at += 1;
+        }
+    }
     Ok(())
+}
+
+/// The loop of straight lines through `points`, without its shortest sides; `None` where too little is left.
+fn plain(points: &[[f64; 2]]) -> Option<Loop2> {
+    let mut kept = points.to_vec();
+    kept.dedup_by(|a, b| Vec2::new(a[0], a[1]).dist(Vec2::new(b[0], b[1])) < SHORT);
+    while kept.len() > 1 && kept.first().zip(kept.last()).is_some_and(|(a, b)| Vec2::new(a[0], a[1]).dist(Vec2::new(b[0], b[1])) < SHORT) {
+        kept.pop();
+    }
+    thin(&mut kept);
+    (kept.len() > 2).then(|| Loop2 { segs: sides(&kept).map(|(a, b)| line(a, b)).collect() })
 }
 
 fn line(a: [f64; 2], b: [f64; 2]) -> Seg2 {
@@ -882,5 +918,25 @@ mod tests {
         assert_eq!(read(Stop::NEVER, LONGEST), Ok(1));
         assert_eq!(read(Stop::NEVER, Duration::ZERO), Err(TOO_LONG.to_string()));
         assert_eq!(read(Stop::on(&stopped), Duration::ZERO), Err(STOPPED.to_string()));
+    }
+
+    /// A side doubling back on itself by a hair, which the kernel refuses, is left out; and what stood
+    /// in a hole covered over is one with the rest.
+    #[test]
+    fn a_loop_the_kernel_refuses_is_joined_by_its_lines() {
+        let of = |outer: Loop2| Area { points: as_lines(&outer, FINE).unwrap(), outer };
+        let through = |p: &[[f64; 2]]| of(Loop2 { segs: sides(p).map(|(a, b)| line(a, b)).collect() });
+        let mut all = vec![through(&[[0.0, 0.0], [60.0, 0.0], [60.0, 40.0], [50.0, 40.0], [50.0, 10.0], [10.0, 10.0], [10.0, 40.0], [0.0, 40.0]])];
+        join(&mut all, &through(&[[20.0, 20.0], [40.0, 20.0], [40.0, 30.0], [20.0, 30.0]])).unwrap();
+        assert_eq!(all.len(), 2);
+        join(&mut all, &through(&[[0.0, 35.0], [60.0, 35.0], [60.0, 50.0], [0.0, 50.0]])).unwrap();
+        assert_eq!(all.len(), 1);
+        let (x, h) = (60.0, 4e-5);
+        let refused = through(&[[x, 10.0], [70.0, 10.0], [70.0, 20.0], [x, 20.0], [x + h, 20.0], [x, 20.0 - h], [x + h, 20.0 - h]]);
+        let whole = |a: &Area| Region2 { outer: a.outer.clone(), holes: Vec::new() };
+        let had: Vec<Region2> = all.iter().map(whole).collect();
+        assert!(combine(&Solidcore, &had, &[whole(&refused)], BoolOp::Union).is_err(), "the kernel takes it now: find another");
+        join(&mut all, &refused).unwrap();
+        assert!((area2(&all[0].points).abs() / 2.0 - 3100.0).abs() < 0.01, "{}", area2(&all[0].points));
     }
 }
