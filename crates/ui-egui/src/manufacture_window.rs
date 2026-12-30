@@ -1597,22 +1597,34 @@ fn view_button(app: &mut SolveApp, ui: &mut egui::Ui, w: &mut ManufactureWindow)
 const FOOT_MOST: f32 = 0.45;
 
 /// Under the list and always in sight: what is being made or checked with its Stop, else how the
-/// setup stands, and the last post's answer. Its height, for the list above it.
-fn foot(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut ManufactureWindow) {
+/// setup stands, and the last post's answer. Returns the room it kept, for this frame only, for a
+/// line that went away.
+fn foot(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut ManufactureWindow) -> f32 {
     let t = solidcraft_theme::Tokens::get();
     ui.painter().hline(ui.clip_rect().x_range(), ui.min_rect().top(), egui::Stroke::new(1.0, t.border));
     ui.add_space(t.space_4);
+    let top = ui.cursor().top();
     generate_lines(app, ui, program, w);
     if let Some(note) = crate::manufacture_stock_view::status(ui.ctx()) {
         ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
     }
+    // One of these going away would lift the buttons under it for the frame it goes in, and a press
+    // or a release just then missed them: its room is kept for that frame.
+    let high = ui.cursor().top() - top;
+    let was = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(egui::Id::unique("cam_foot_lines"), high), high));
+    let kept = (was - high).max(0.0);
+    ui.add_space(kept);
     // For the setup the buttons at the top act on. With several setups and none picked a running
     // Simulate or Post keeps its line and Stop.
     let setups = program["setups"].as_array().map(Vec::as_slice).unwrap_or_default();
     let target = target_setup(w, setups);
     if !setups.is_empty() || app.manufacture_actions.running.is_some() {
-        crate::manufacture_actions::show(app, ui, target.as_deref(), w.nc.as_deref());
+        // An id of its own: a button's would else change with the count of lines over it, and a
+        // press on it then ends with that line.
+        let own = egui::UiBuilder::new().scope_id(egui::Id::unique("cam_foot_actions"));
+        ui.scope_builder(own, |ui| crate::manufacture_actions::show(app, ui, target.as_deref(), w.nc.as_deref()));
     }
+    kept
 }
 
 fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -1647,10 +1659,11 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui_kit::with_label_icons(ui, icons, |ui| program_view(app, ui, &program, &mut w, &mut run));
         });
     });
+    let mut kept = 0.0;
     let drawn = egui::ScrollArea::vertical().id_salt("cam_foot").max_height(all * FOOT_MOST).auto_shrink([false, true]).show(ui, |ui| {
-        side_room(ui, |ui| ui_kit::with_label_icons(ui, icons, |ui| foot(app, ui, &program, &mut w)));
+        side_room(ui, |ui| ui_kit::with_label_icons(ui, icons, |ui| kept = foot(app, ui, &program, &mut w)));
     });
-    let foot_now = drawn.content_size.y + ui.spacing().item_spacing.y;
+    let foot_now = drawn.content_size.y + ui.spacing().item_spacing.y - kept;
     if (foot_now.min(all * FOOT_MOST) - foot_was).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(foot_id, foot_now));
         ui.ctx().request_repaint();
