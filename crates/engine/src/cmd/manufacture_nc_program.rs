@@ -120,6 +120,8 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         folder: r.folder,
         operations: r.operations,
         try_as: r.try_as,
+        try_to: r.try_to,
+        proven_to: r.proven_to,
     };
     fill(CMD, s, &mut program, typed)?;
     let id = add(CMD, s, program)?;
@@ -164,6 +166,8 @@ fn fill(cmd: &str, s: &Session, next: &mut NcProgram, r: ProgramUpdateParams) ->
     if let Some(folder) = r.folder {
         next.folder = text(folder);
     }
+    next.try_to = r.try_to.or(next.try_to);
+    next.proven_to = r.proven_to.or(next.proven_to);
     if let Some(letter) = r.try_as {
         let mut letters = letter.trim().chars();
         next.try_as = letters.next();
@@ -248,7 +252,7 @@ fn posted(s: &mut Session, p: &Value) -> Result<Value> {
     // The parts it was proven from are in the archive now. One in another folder is a file that is
     // still there to be run: its row stays until a person clears it (Verify Vera, 2026-12-27).
     let gone = |p: &NcProgram| {
-        let last = p.last_post.as_ref().filter(|l| its_folder(l) == folder);
+        let last = p.last_post.as_ref().filter(|l| l.at_machine.is_empty() && its_folder(l) == folder);
         last.and_then(|l| l.files.first()).is_some_and(|f| r.archived.iter().any(|a| a.eq_ignore_ascii_case(file_name(f))))
     };
     let setup = r.setup;
@@ -287,10 +291,16 @@ fn folder_of(path: &str) -> &str {
     path.rsplit_once(['/', '\\']).map_or("", |(folder, _)| folder)
 }
 
-/// The names of the files `program`'s last post wrote.
+/// The names of the files `program`'s last post wrote with the part.
 fn file_names(program: &NcProgram) -> Vec<String> {
-    let files = program.last_post.iter().flat_map(|l| &l.files);
+    let files = program.last_post.iter().flat_map(|l| l.files.iter().filter(|f| !l.at_machine.contains(f)));
     files.map(|f| file_name(f).to_string()).collect()
+}
+
+/// The names of the programs of `setup` last posted into a machine's own folder.
+pub(super) fn at_machine(m: &Manufacture, setup: &str) -> Vec<String> {
+    let last = m.nc_programs.iter().filter(|p| p.setup == setup).filter_map(|p| p.last_post.as_ref());
+    last.flat_map(|l| &l.at_machine).map(|f| file_name(f).to_string()).collect()
 }
 
 /// The files last posted of `setup`: its tries of a part of it, and its own program when that was
@@ -430,9 +440,12 @@ pub fn number_taken(s: &Session, setup: &str, program: Option<&str>, number: u32
     super::manufacture_program_names::program_names(s, setup, program, Some(number)).ok()?.taken
 }
 
-/// The folder a program's last post went into.
+/// The part's folder a program's last post went into; a machine's own is none of the op's.
 pub(super) fn posted_folder(p: &NcProgram) -> Option<&Path> {
-    Path::new(p.last_post.as_ref()?.files.first()?).parent()
+    let last = p.last_post.as_ref()?;
+    // The setup sheet, last of the files, is in a folder of its own inside the op's.
+    let programs = last.files.split_last().map_or(&[][..], |(_, programs)| programs);
+    programs.iter().find(|f| !last.at_machine.contains(f)).and_then(|f| Path::new(f).parent())
 }
 
 /// The toolpaths made as the design is now, by their operation.

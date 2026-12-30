@@ -1311,6 +1311,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     // Every form scrolls in the same place: another one opens at its top, not where the last was left.
     let top = std::mem::take(&mut w.opened);
+    let mut to_setup = None;
     let pressed = with_pinned_checks(ui, "cam_form", top, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
         // Every form's headings and field labels carry their picture (George, 2026-12-17).
         let icons = crate::manufacture_label_icons::for_label;
@@ -1331,7 +1332,9 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
                 }
                 Some(Form::Program(mut f)) => {
                     let mut pressed = None;
-                    w.form = crate::manufacture_nc_program::show_form(app, ui, &program, &mut f, &mut pressed, &mut w.error).then_some(Form::Program(f));
+                    let open = crate::manufacture_nc_program::show_form(app, ui, &program, &mut f, &mut pressed, &mut w.error);
+                    to_setup = f.to_setup.then(|| f.setup.clone());
+                    w.form = open.then_some(Form::Program(f));
                     if let Some(p) = pressed {
                         (run, w.nc_pressed) = (Some(p.run), Some((p.post_as, p.post)));
                     }
@@ -1362,6 +1365,9 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     if w.form.is_none() {
         w.error = None;
+    }
+    if let Some(setup) = to_setup {
+        row_action(app, &program, &mut w, RowAction::EditSetup(setup), &mut run);
     }
     let ctx = ui.ctx().clone();
     apply(app, &ctx, &mut w, run, AskedBy::Form);
@@ -2207,7 +2213,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             }
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
-        RowAction::PostProgram { program, post_as } => match crate::manufacture_nc_program::first_asked(app, "", Some(&program), Some(&program)) {
+        RowAction::PostProgram { program, post_as } => match crate::manufacture_nc_program::first_asked(app, "", Some(&program), Some(&program), post_as) {
             Some((form, why)) => {
                 w.open_form(Form::Program(Box::new(form)));
                 w.error = why;

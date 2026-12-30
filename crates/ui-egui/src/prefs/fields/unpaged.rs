@@ -66,6 +66,9 @@ macro_rules! unpaged_preferences {
             cam_lines_behind: u8 = 0;
             /// The Manufacture panel's Live toolpath updates, as last set there.
             cam_live_toolpaths: bool = true;
+            /// The folder each machine reads its programs from, by the machine's id: where Post puts a
+            /// try. Picked in the program form the first time something is posted for that machine.
+            cam_machine_folders: std::collections::BTreeMap<String, String> = Default::default();
             /// The person's own starting values for new toolpaths and setups, set by a right-click on a
             /// form's box and listed under Preferences > Manufacture > My defaults, which resets them
             /// one by one or all together; the page's Defaults, which is the shop's, leaves them.

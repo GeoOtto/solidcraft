@@ -9,7 +9,10 @@ fn ops(h: &Harness) -> Vec<String> {
 
 /// The names of the programs in the made-up part's op folder.
 fn there(h: &Harness) -> Vec<String> {
-    let folder = h.dir.join("TEST-1").join("G-Code").join("OP50");
+    programs_in(&h.dir.join("TEST-1").join("G-Code").join("OP50"))
+}
+
+fn programs_in(folder: &std::path::Path) -> Vec<String> {
     let mut names: Vec<String> =
         std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).filter(|f| f.ends_with(".nc")).collect();
     names.sort();
@@ -27,7 +30,7 @@ fn let_go(h: &mut Harness, setup: &str) {
 fn the_rest_goes_out_as_a_try_and_then_the_whole_setup() {
     let (mut h, setup) = in_a_jobs_folder();
     let ops = ops(&h);
-    let part = json!({"setup": setup, "operations": [ops[0]], "try_as": "R"});
+    let part = json!({"setup": setup, "operations": [ops[0]], "try_to": "part", "try_as": "R"});
     let rough = h.app.run("cam.program.create", part).unwrap()["program"].as_str().unwrap().to_string();
     assert_eq!(press(&h.app, &setup), Press::Again, "one not posted yet goes first");
     click(&mut h, "cam:post");
@@ -70,7 +73,10 @@ fn the_rest_goes_out_as_a_try_and_then_the_whole_setup() {
 fn a_rough_posted_as_the_setup_is_written_over_only_when_asked() {
     let (mut h, setup) = in_a_jobs_folder();
     let ops = ops(&h);
-    let own = h.app.run("cam.program.create", json!({"setup": setup, "operations": [ops[0]]})).unwrap()["program"].as_str().unwrap().to_string();
+    let own = h.app.run("cam.program.create", json!({"setup": setup, "operations": [ops[0]], "try_to": "part"})).unwrap()["program"]
+        .as_str()
+        .unwrap()
+        .to_string();
     click(&mut h, "cam:post");
     wait_for_post(&mut h, &own, None);
     let first = programs(&h)[0].last_post.clone().unwrap();
@@ -88,11 +94,15 @@ fn a_rough_posted_as_the_setup_is_written_over_only_when_asked() {
     assert_eq!(there(&h), ["TEST-1_OP50.nc", "TEST-1_OP50T1.nc"]);
 }
 
-/// One toolpath by its right-click, and once more: the same try, one number on.
+/// One toolpath by its right-click, and once more: the same try, one number on, beside the one that
+/// may be running.
 #[test]
 fn one_toolpath_is_posted_by_itself() {
     let (mut h, _) = in_a_jobs_folder();
     let ops = ops(&h);
+    let machine = h.dir.join("CNC");
+    std::fs::create_dir_all(&machine).unwrap();
+    h.app.preferences.cam_machine_folders.insert("haas-vf-2ss".into(), machine.to_string_lossy().into_owned());
     for n in 1..=2 {
         let was = programs(&h).first().and_then(|p| p.last_post.as_ref()).map(|l| l.at.clone());
         crate::scenario::clear_handles();
@@ -103,7 +113,7 @@ fn one_toolpath_is_posted_by_itself() {
         assert_eq!((programs(&h).len(), programs(&h)[0].operations.clone()), (1, Some(vec![ops[1].clone()])));
         let id = programs(&h)[0].id.clone();
         wait_for_post(&mut h, &id, was.as_deref());
-        assert_eq!(there(&h), [format!("TEST-1_OP50T{n}.nc")]);
+        assert_eq!(programs_in(&machine), (1..=n).map(|n| format!("TEST-1_OP50T{n}.nc")).collect::<Vec<_>>());
         std::thread::sleep(std::time::Duration::from_millis(1100));
     }
     // The one above it was never posted: its row says so of nothing to run first.
@@ -111,4 +121,14 @@ fn one_toolpath_is_posted_by_itself() {
     let (words, orange) = crate::manufacture_nc_program::state_words(&h.app, &row, &programs(&h)[0]);
     let name = &h.app.session.doc.manufacture.setups[0].operations[1].name;
     assert!(words.starts_with(name.as_str()) && !orange, "{words}");
+    // An angle probe put above it, which it turns by, is asked for on its row.
+    let setup = &mut std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).setups[0];
+    let mut probe = setup.operations[1].clone();
+    (probe.id, probe.name) = ("square-up".into(), "Square Up".into());
+    probe.kind =
+        serde_json::from_value(json!({"kind": "three_axis", "strategy": "probe", "probe": "angle_x", "target": [], "angle": {"use": "rotate"}}))
+            .unwrap();
+    setup.operations.insert(1, probe);
+    let (words, orange) = crate::manufacture_nc_program::state_words(&h.app, &row, &programs(&h)[0]);
+    assert!(words.ends_with("tick Square Up in") && orange, "{words}");
 }

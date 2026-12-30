@@ -187,6 +187,18 @@ pub struct PostParams {
     /// in the op's folder. Only for a post into the job's sheet folder (not with `path`).
     #[serde(default)]
     pub post_as: PostAsParam,
+    /// The folder the machine reads its programs from: the program is written there. One of the same
+    /// name that is there already may be running, so nothing is written then and `in_the_way` says so.
+    #[serde(default)]
+    pub machine_folder: Option<String>,
+    /// With `machine_folder`: write the program into the op's folder of the part too. The setup
+    /// sheet goes there either way.
+    #[serde(default)]
+    pub part_too: bool,
+    /// With `machine_folder`: write over the program of the same name there. The part's archive keeps
+    /// the old one.
+    #[serde(default)]
+    pub replace: bool,
     /// The try's number, for a `try_...` post. Without it: one more than the highest used.
     #[serde(default)]
     pub try_number: Option<u32>,
@@ -226,6 +238,17 @@ pub struct OperationTime {
     pub rotary: f64,
     pub tool_change: f64,
     pub dwell: f64,
+}
+
+/// A program in the machine's folder that a post did not write over.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct InTheWay {
+    /// Its name without the ending.
+    pub name: String,
+    /// The next try that is free there, and its number (`cam.post`'s `try_number`); `null` for a program
+    /// that isn't a try.
+    pub next: Option<String>,
+    pub next_number: Option<u32>,
 }
 
 /// The result of `cam.post`.
@@ -278,6 +301,8 @@ pub struct PostResult {
     /// The programs of the op's folder that went to the archive for this one, by file name: the
     /// tries it was proven from, the try or revision before (`cam.program.posted`'s `archived`).
     pub archived: Vec<String>,
+    /// Set when nothing was written because the machine's folder has a program of that name already.
+    pub in_the_way: Option<InTheWay>,
 }
 
 /// Set the job the design is being programmed for. Every field left out is cleared.

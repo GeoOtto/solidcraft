@@ -357,6 +357,7 @@ mod manufacture_job_import;
 pub mod manufacture_joint_point;
 mod manufacture_looks;
 mod manufacture_machine_check;
+pub mod manufacture_machine_folder;
 mod manufacture_machines;
 mod manufacture_materials;
 pub mod manufacture_memory;

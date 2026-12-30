@@ -48,6 +48,9 @@ pub struct Filed<'a> {
     /// The setup's own program, when it was posted and never as proven: a try of a part of it is for
     /// the same revision still.
     pub unproven: &'a [String],
+    /// The setup's programs in a machine's own folder: a number used there isn't used again, and
+    /// what is proven has the revision that was tried there.
+    pub at_machine: &'a [String],
 }
 
 impl Filed<'_> {
@@ -153,6 +156,7 @@ pub fn name_post(
     let read = |files: &[String]| -> Vec<Tried> { files.iter().filter_map(|f| same_program(f, own, control)).collect() };
     let there = read(folder);
     let before = read(archived);
+    let at_machine = read(filed.at_machine);
     let newest =
         |tries: bool| there.iter().map(|t| &t.name).filter(|n| n.try_mark.is_some() == tries).map(|n| n.rev.as_str()).max_by_key(|r| rank(r));
     let (mut notes, mut alerts) = (Vec::new(), Vec::new());
@@ -197,7 +201,7 @@ pub fn name_post(
                 name.rev = rev;
             }
             let of_letter = |n: &ProgramName| n.try_mark.filter(|(c, _)| *c == letter && n.rev == name.rev).map(|(_, n)| n);
-            let used = there.iter().chain(&before).filter_map(|t| of_letter(&t.name)).max().unwrap_or(0);
+            let used = there.iter().chain(&before).chain(&at_machine).filter_map(|t| of_letter(&t.name)).max().unwrap_or(0);
             let number = match number {
                 Some(0) => return Err("a try's number starts at 1".into()),
                 Some(n) => n,
@@ -210,7 +214,8 @@ pub fn name_post(
             earlier
         }
         PostAs::Proven => {
-            match newest(true) {
+            let tried = at_machine.iter().map(|t| &t.name).filter(|n| n.try_mark.is_some()).map(|n| n.rev.as_str());
+            match tried.chain(newest(true)).max_by_key(|r| rank(r)) {
                 Some(rev) if rank(rev) >= rank(&name.rev) => name.rev = rev.to_string(),
                 _ => notes.push(format!("no try for revision {} was in the folder", name.rev)),
             }

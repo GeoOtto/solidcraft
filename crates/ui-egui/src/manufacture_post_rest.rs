@@ -133,7 +133,7 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, part: &Part) -> Option<(Prog
         Ok(id) => id,
         Err(why) => return Some((ProgramForm::first(app, setup), Some(why))),
     };
-    let asked = first_asked(app, setup, Some(&id), Some(&id));
+    let asked = first_asked(app, setup, Some(&id), Some(&id), None);
     if asked.is_none() {
         crate::manufacture_actions::post_program(app, &id, None);
     }
@@ -168,6 +168,16 @@ fn save(app: &mut SolveApp, setup: &str, part: &Part) -> Result<String, String> 
             ("cam.program.create", json!({ "setup": setup, "operations": ids, "try_as": letter }))
         }
     };
+    let mut params = params;
+    if command == "cam.program.create" {
+        // Where the setup's posts go was picked at its first one.
+        let last = its(app, setup).last();
+        for (key, to) in [("try_to", last.and_then(|p| p.try_to)), ("proven_to", last.and_then(|p| p.proven_to))] {
+            if let Some(to) = to {
+                params[key] = json!(to);
+            }
+        }
+    }
     let made = app.run(command, params)?;
     made["program"].as_str().map(str::to_string).ok_or_else(|| tr!("ui.cam.no_setup").to_string())
 }

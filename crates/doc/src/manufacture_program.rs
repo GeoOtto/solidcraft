@@ -43,12 +43,39 @@ pub struct NcProgram {
     /// setup's own name and number, with the try's mark. `None`: the setup's program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub try_as: Option<char>,
+    /// Where it goes until it is proven. `None`: the machine's own folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_to: Option<PostTo>,
+    /// Where it goes proven, or as a new revision. `None`: the part's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proven_to: Option<PostTo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_post: Option<LastPost>,
 }
 
 /// What a try is of: rough, semi-finish, finish, drill, anything else.
 pub const TRY_LETTERS: [char; 5] = ['R', 'S', 'F', 'D', 'T'];
+
+/// Which folders a program is written into. The setup sheet always stays with the part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostTo {
+    /// The folder its machine reads programs from.
+    Machine,
+    /// The op's folder of the part.
+    Part,
+    Both,
+}
+
+impl PostTo {
+    pub fn machine(self) -> bool {
+        self != PostTo::Part
+    }
+
+    pub fn part(self) -> bool {
+        self != PostTo::Machine
+    }
+}
 
 /// What the last post wrote.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -61,6 +88,9 @@ pub struct LastPost {
     /// The files written, the program run first; the setup sheet last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Those of `files` that are in a machine's own folder, where one may be running.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub at_machine: Vec<String>,
     /// What it was made from, as one number: another one now says it was changed since.
     pub made_from: String,
     /// The toolpaths in it, by id. None saved: posted by a version that didn't say.
@@ -89,6 +119,14 @@ pub struct LastPost {
 }
 
 impl NcProgram {
+    /// Where a post of it goes: `proven` for a proven program or a new revision. One posted by a
+    /// version that knew only the part's folder goes on there.
+    pub fn goes_to(&self, proven: bool) -> PostTo {
+        let before = self.last_post.as_ref().is_some_and(|l| l.at_machine.is_empty());
+        let try_to = || self.try_to.unwrap_or(if before { PostTo::Part } else { PostTo::Machine });
+        if proven { self.proven_to.unwrap_or(PostTo::Part) } else { try_to() }
+    }
+
     /// Whether toolpath `id` of its setup goes in it.
     pub fn takes(&self, id: &str) -> bool {
         self.operations.as_ref().is_none_or(|ids| ids.iter().any(|x| x == id))

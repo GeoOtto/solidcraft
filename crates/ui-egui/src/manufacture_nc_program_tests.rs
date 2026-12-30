@@ -30,6 +30,13 @@ pub(crate) fn click(h: &mut Harness, at: &str) {
     h.frames(2);
 }
 
+/// The open form posts into the part's folder, whatever it is posted as.
+pub(crate) fn with_part(h: &mut Harness) {
+    if let Some(Form::Program(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        f.to = [PostTo::Part.into(); 2];
+    }
+}
+
 pub(crate) fn form(h: &Harness) -> Option<&ProgramForm> {
     match h.app.manufacture.as_ref()?.form.as_ref()? {
         Form::Program(f) => Some(f),
@@ -59,6 +66,7 @@ fn post_opens_the_form_once_and_then_writes_the_program_again() {
     let f = form(&h).expect("it asks first");
     assert!(f.editing.is_none() && f.setup == setup && !f.name.is_empty() && f.number.starts_with('O'), "{f:?}");
     assert!(h.app.manufacture_actions.running.is_none() && programs(&h).is_empty());
+    with_part(&mut h);
     click(&mut h, "cam:form-first");
     assert!(form(&h).is_none(), "{:?}", h.app.manufacture.as_ref().and_then(|w| w.error.clone()));
     let id = programs(&h)[0].id.clone();
@@ -88,18 +96,20 @@ fn post_asks_for_a_machine_when_none_is_picked() {
     let said = |h: &Harness| h.app.manufacture.as_ref().and_then(|w| w.error.clone());
     click(&mut h, "cam:post");
     assert_eq!((form(&h).is_some(), said(&h)), (true, None));
+    with_part(&mut h);
     click(&mut h, "cam:form-first");
-    assert_eq!((form(&h).is_some(), said(&h).as_deref()), (true, Some("Pick a machine to post for.")));
+    assert_eq!((form(&h).is_some(), said(&h).as_deref()), (true, Some("Pick the machine in the setup first.")));
     assert!(programs(&h).is_empty() && h.app.manufacture_actions.running.is_none());
     // One saved without a machine opens its form again too, and posts once it has one.
-    let made = h.app.run("cam.program.create", json!({ "setup": setup })).unwrap();
+    let made = h.app.run("cam.program.create", json!({ "setup": setup, "try_to": "part" })).unwrap();
     let id = made["program"].as_str().unwrap().to_string();
     h.app.manufacture.as_mut().unwrap().form = None;
     click(&mut h, "cam:post");
     assert_eq!(form(&h).and_then(|f| f.editing.clone()), Some(id.clone()));
-    assert_eq!(said(&h).as_deref(), Some("Pick a machine to post for."));
+    assert_eq!(said(&h).as_deref(), Some("Pick the machine in the setup first."));
     let Some(Form::Program(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) else { panic!("the form") };
     f.machine = Some("haas-vf-2ss".into());
+    with_part(&mut h);
     click(&mut h, "cam:form-first");
     assert!(form(&h).is_none(), "{:?}", said(&h));
     wait_for_post(&mut h, &id, None);
@@ -137,6 +147,7 @@ fn the_form_says_a_program_number_is_taken_while_it_is_typed() {
         crate::test_support::each_shape(&s.shape, &mut |s| shown |= matches!(s, egui::Shape::Text(t) if t.galley.text() == words));
     }
     assert!(shown, "in the form");
+    with_part(&mut h);
     click(&mut h, "cam:form-first");
     assert_eq!((form(&h).is_none(), programs(&h)[0].number), (true, Some(taken)));
 }
@@ -151,6 +162,7 @@ fn the_form_picks_the_try_and_leaves_a_toolpath_out() {
     let Some(Form::Program(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) else { panic!("the form") };
     f.post_as = 1;
     f.left.push(op.clone());
+    with_part(&mut h);
     click(&mut h, "cam:form-first");
     let saved = programs(&h)[0].clone();
     assert!(saved.setup == setup && !saved.takes(&op), "{saved:?}");
@@ -170,7 +182,7 @@ fn the_form_picks_the_try_and_leaves_a_toolpath_out() {
 #[test]
 fn a_program_is_picked_in_place_of_its_setup() {
     let (mut h, setup) = in_a_jobs_folder();
-    let made = h.app.run("cam.program.create", json!({ "setup": setup })).unwrap();
+    let made = h.app.run("cam.program.create", json!({ "setup": setup, "try_to": "part" })).unwrap();
     let id = made["program"].as_str().unwrap().to_string();
     let picked = |h: &Harness| h.app.manufacture.as_ref().and_then(|w| w.nc.clone());
     click(&mut h, &format!("cam:nc:{id}"));
@@ -187,7 +199,7 @@ fn a_program_is_picked_in_place_of_its_setup() {
 #[test]
 fn a_copy_of_a_program_opens_its_form() {
     let (mut h, setup) = in_a_jobs_folder();
-    let made = h.app.run("cam.program.create", json!({ "setup": setup })).unwrap();
+    let made = h.app.run("cam.program.create", json!({ "setup": setup, "try_to": "part" })).unwrap();
     let id = made["program"].as_str().unwrap().to_string();
     crate::scenario::clear_handles();
     h.frames(2);
@@ -235,6 +247,7 @@ fn a_program_renamed_since_its_post_never_goes_over_its_old_file() {
 fn a_program_posted_again_with_no_job_keeps_the_earlier_one() {
     let (mut h, _) = in_a_jobs_folder();
     click(&mut h, "cam:post");
+    with_part(&mut h);
     click(&mut h, "cam:form-first");
     let id = programs(&h)[0].id.clone();
     wait_for_post(&mut h, &id, None);
@@ -263,7 +276,7 @@ fn a_toolpath_in_no_program_is_named() {
     let (mut h, setup) = in_a_jobs_folder();
     assert_eq!(in_no_program(&h.app, &setup).len(), 2);
     let ops: Vec<(String, String)> = h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| (o.id.clone(), o.name.clone())).collect();
-    let made = h.app.run("cam.program.create", json!({"setup": setup, "operations": [ops[0].0]})).unwrap();
+    let made = h.app.run("cam.program.create", json!({"setup": setup, "try_to": "part", "operations": [ops[0].0]})).unwrap();
     assert_eq!(in_no_program(&h.app, &setup), [ops[1].1.clone()]);
     h.frames(2);
     h.app.run("cam.program.update", json!({"program": made["program"], "operations": [ops[0].0, ops[1].0]})).unwrap();
@@ -275,7 +288,7 @@ fn a_toolpath_in_no_program_is_named() {
 #[test]
 fn post_with_new_toolpaths_asks_and_never_writes_the_posted_file_again() {
     let (mut h, setup) = in_a_jobs_folder();
-    let made = h.app.run("cam.program.create", json!({ "setup": setup })).unwrap();
+    let made = h.app.run("cam.program.create", json!({ "setup": setup, "try_to": "part" })).unwrap();
     let first = made["program"].as_str().unwrap().to_string();
     click(&mut h, "cam:post");
     wait_for_post(&mut h, &first, None);
@@ -296,23 +309,26 @@ fn post_with_new_toolpaths_asks_and_never_writes_the_posted_file_again() {
     // A press opens the menu, and nothing is written until something is picked in it.
     click(&mut h, "cam:post");
     assert!(form(&h).is_none() && solidcraft_ui_registry::handle_at("menu:cam:post_rest").is_some());
-    let (f, said) = first_asked(&h.app, &setup, Some(&first), None).expect("outside a folder its form asks");
+    let (f, said) = first_asked(&h.app, &setup, Some(&first), None, None).expect("outside a folder its form asks");
     assert_eq!((f.editing.as_deref(), f.left.as_slice()), (Some(first.as_str()), [new.clone()].as_slice()));
     assert!(said.is_some_and(|said| said.contains(&left[0])));
     assert!(h.app.manufacture_actions.running.is_none() && programs(&h)[0].last_post.as_ref() == Some(&last));
     // Picked by itself, or from its menu, it is posted as asked.
-    assert!(first_asked(&h.app, &setup, Some(&first), Some(&first)).is_none());
+    assert!(first_asked(&h.app, &setup, Some(&first), Some(&first), None).is_none());
     // With the rest in a program of its own, that is what Post writes, then the changed one.
-    let rest = h.app.run("cam.program.create", json!({"setup": setup, "operations": [new]})).unwrap()["program"].as_str().unwrap().to_string();
+    let rest = h.app.run("cam.program.create", json!({"setup": setup, "try_to": "part", "operations": [new]})).unwrap()["program"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(to_post(&h.app, &setup, None), Some(rest.clone()));
-    assert!(first_asked(&h.app, &setup, Some(&rest), None).is_none());
+    assert!(first_asked(&h.app, &setup, Some(&rest), None, None).is_none());
     assert_eq!(to_post(&h.app, &setup, Some(&first)), Some(first.clone()));
     // None of its toolpaths left, it asks too.
     h.app.run("cam.program.delete", json!({"program": rest})).unwrap();
     for (id, _) in &ops {
         h.app.run("cam.operation.delete", json!({"operation": id})).unwrap();
     }
-    assert!(first_asked(&h.app, &setup, Some(&first), None).is_some_and(|(_, why)| why.is_some()));
+    assert!(first_asked(&h.app, &setup, Some(&first), None, None).is_some_and(|(_, why)| why.is_some()));
 }
 
 /// When a program was posted, on this computer's clock.
@@ -334,7 +350,7 @@ fn a_setup_without_an_op_number_is_named_by_its_own_name() {
     h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "body_name": "Part"})).unwrap();
     let setup = h.app.run("cam.setup.create", json!({"name": "Side 1"})).unwrap()["setup"].as_str().unwrap().to_string();
     assert_eq!(ProgramForm::first(&h.app, &setup).name, "Side 1");
-    let made = h.app.run("cam.program.create", json!({ "setup": setup })).unwrap();
+    let made = h.app.run("cam.program.create", json!({ "setup": setup, "try_to": "part" })).unwrap();
     assert_eq!(ProgramForm::edit(&h.app, made["program"].as_str().unwrap()).unwrap().name, "Side 1");
     // Saved as it stands it goes on following the setup.
     let form = ProgramForm::first(&h.app, &setup);

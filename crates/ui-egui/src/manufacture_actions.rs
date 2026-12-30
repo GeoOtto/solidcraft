@@ -33,7 +33,7 @@ use solidcraft_engine::doc::manufacture_program::NcProgram;
 use crate::manufacture_check_reads::Reads;
 use crate::manufacture_playback_view::PlayMark;
 use crate::manufacture_stopping::{Ends, Work};
-use crate::{SolveApp, manufacture_post_rest as post_rest, tr, ui_kit};
+use crate::{SolveApp, manufacture_post_rest as post_rest, manufacture_post_where as post_where, tr, ui_kit};
 
 /// What the last press of either button gave, for the setup it was pressed on, and the one
 /// running now.
@@ -61,6 +61,10 @@ pub(crate) struct State {
     pub(crate) posted: Option<String>,
     /// The folder picked for the open program form.
     pub(crate) folder_picked: Option<String>,
+    /// The post running into a machine's folder, as it was asked for.
+    asked: Option<post_where::Asked>,
+    /// The last one that wrote nothing, and why, until something is posted again.
+    pub(crate) blocked: Option<(post_where::Asked, post_where::Why)>,
 }
 
 /// What a post of a saved program wrote (`cam.post`'s `posted`).
@@ -415,6 +419,7 @@ pub(crate) fn stop_pressed(state: &mut State) {
         return;
     }
     if let Some(r) = state.running.take() {
+        state.asked = None;
         state.last = Some(if post {
             // As the worker's own answer to a stop says it: nothing was written.
             posted(&r.setup, &json!({ "held": true }))
@@ -804,6 +809,7 @@ fn post_answered(state: &mut State, setup: &str, program: Option<&(String, Strin
         crate::manufacture_post_as::answered(&mut state.post_as, id, answer);
     }
     state.to_keep.extend(ToKeep::of(setup, program, answer));
+    state.blocked = state.asked.take().and_then(|asked| Some((asked, post_where::blocked(answer)?)));
 }
 
 /// Starts `command` with `params` beside the window; in the browser, or when no thread can
@@ -823,7 +829,9 @@ fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
             if command == "cam.post" {
                 post_answered(&mut app.manufacture_actions, setup, program.as_ref(), &answer);
             }
-            app.manufacture_actions.last = Some(outcome_of(setup, command, answer));
+            // What a person settles has its own box in place of the answer's line.
+            let blocked = command == "cam.post" && app.manufacture_actions.blocked.is_some();
+            app.manufacture_actions.last = (!blocked).then(|| outcome_of(setup, command, answer));
         }
         Err(e) => app.manufacture_actions.last = Some(failed(setup, e)),
     }
@@ -842,7 +850,8 @@ pub(crate) fn tick(state: &mut State) {
         if r.command == "cam.post" {
             post_answered(state, &r.setup, r.program.as_ref(), &answer);
         }
-        state.last = Some(outcome_of(&r.setup, &r.command, answer));
+        let blocked = r.command == "cam.post" && state.blocked.is_some();
+        state.last = (!blocked).then(|| outcome_of(&r.setup, &r.command, answer));
     }
 }
 
@@ -1395,14 +1404,25 @@ fn has_operations(app: &SolveApp, setup: &str) -> bool {
 /// Posts saved program `program` again with its own choices, or this once as `only_now`: into its
 /// folder or the job's, else over its last file, or the first time where the person saves it.
 pub(crate) fn post_program(app: &mut SolveApp, program: &str, only_now: Option<&'static str>) {
+    post_program_as(app, program, only_now, None);
+}
+
+/// [`post_program`] into `machine`'s folder as asked there; `None`: where its own ticks say.
+pub(crate) fn post_program_as(app: &mut SolveApp, program: &str, only_now: Option<&'static str>, machine: Option<post_where::ToMachine>) {
     let Some(p) = crate::manufacture_nc_program::find(app, program).filter(|p| can_post(app, &p.setup)).cloned() else { return };
     if has_sheet_folder(app) || p.folder.is_some() {
-        post_to(app, &p, None, only_now);
+        let its_own = || {
+            let (id, name) = post_where::machine_of(app, &p.setup, p.machine.as_deref())?;
+            let to = post_where::to_machine(app, &p, post_where::choice_of(app, &p, only_now));
+            Some(post_where::ToMachine { machine: name, folder: post_where::folder_of(app, &id).filter(|_| to)?, ..Default::default() })
+        };
+        let machine = machine.or_else(its_own);
+        post_to(app, &p, None, only_now, machine);
         return;
     }
     let ext = ext_of(app, &p);
     if let Some(path) = same_file(&p, ext, app.session.path.as_deref()) {
-        post_to(app, &p, Some((path, true)), None);
+        post_to(app, &p, Some((path, true)), None, None);
         return;
     }
     let setup_name = || app.session.doc.manufacture.setup(&p.setup).map(|s| s.name.clone());
@@ -1411,7 +1431,7 @@ pub(crate) fn post_program(app: &mut SolveApp, program: &str, only_now: Option<&
     let name = if name.trim().is_empty() { "program".to_string() } else { name.trim().to_string() };
     app.pick_save(&format!("{name}.{ext}"), &[ext, "txt"], move |app, path| {
         if let Some(path) = path {
-            post_to(app, &p, Some((path, false)), None);
+            post_to(app, &p, Some((path, false)), None, None);
         }
     });
 }
@@ -1436,7 +1456,14 @@ pub(crate) fn same_file(p: &NcProgram, ext: &str, design: Option<&str>) -> Optio
 /// checking the stock"): what the background check found on these same toolpaths goes on the
 /// program's sheet, and with no such check the post says in red that they were not checked. `path`:
 /// the file, and whether the program there goes to the archive first (nobody was asked about it).
-fn post_to(app: &mut SolveApp, program: &NcProgram, path: Option<(String, bool)>, only_now: Option<&'static str>) {
+/// `machine`: the machine's folder it goes to, beside the part's when that is ticked too.
+fn post_to(
+    app: &mut SolveApp,
+    program: &NcProgram,
+    path: Option<(String, bool)>,
+    only_now: Option<&'static str>,
+    machine: Option<post_where::ToMachine>,
+) {
     let mut params = json!({
         "setup": program.setup, "program": program.id,
         "check_every_operation": app.preferences.cam_check_every_operation, "skip_checks": true,
@@ -1447,9 +1474,18 @@ fn post_to(app: &mut SolveApp, program: &NcProgram, path: Option<(String, bool)>
     if let Some((path, keep_earlier)) = &path {
         (params["path"], params["keep_earlier"]) = (json!(path), json!(keep_earlier));
     } else {
+        let choice = post_where::choice_of(app, program, only_now);
         crate::manufacture_post_as::add_to(app, &program.id, only_now, &mut params);
+        if let Some(to) = &machine {
+            (params["machine_folder"], params["replace"]) = (json!(to.folder), json!(to.replace));
+            params["part_too"] = json!(program.goes_to(post_where::is_final(choice)).part());
+            if let Some(number) = to.number {
+                params["try_number"] = json!(number);
+            }
+        }
     }
-    app.manufacture_actions.posted = None;
+    let asked = machine.map(|to| post_where::Asked { setup: program.setup.clone(), program: program.id.clone(), only_now, to });
+    (app.manufacture_actions.posted, app.manufacture_actions.blocked, app.manufacture_actions.asked) = (None, None, asked);
     launch(app, &program.setup, "cam.post", params);
 }
 
@@ -1467,7 +1503,10 @@ fn keep_posted(app: &mut SolveApp) {
         if crate::manufacture_nc_program::find(app, &p.program).is_none() {
             continue;
         }
-        match app.run("cam.program.posted", json!({ "setup": p.setup, "program": p.program, "posted": p.posted, "toolpaths": p.toolpaths, "archived": p.archived })) {
+        match app.run(
+            "cam.program.posted",
+            json!({ "setup": p.setup, "program": p.program, "posted": p.posted, "toolpaths": p.toolpaths, "archived": p.archived }),
+        ) {
             Ok(_) => app.manufacture_actions.posted = Some(p.program),
             Err(e) => log::warn!("what was posted is not kept with its program: {e}"),
         }
@@ -1581,7 +1620,7 @@ pub(crate) fn buttons(
             return post_rest::post(app, id, &post_rest::Part::Whole);
         }
         let program = crate::manufacture_nc_program::to_post(app, id, picked);
-        let asked = crate::manufacture_nc_program::first_asked(app, id, program.as_deref(), picked);
+        let asked = crate::manufacture_nc_program::first_asked(app, id, program.as_deref(), picked, None);
         if let Some(program) = program.filter(|_| asked.is_none()) {
             post_program(app, &program, None);
         }
@@ -1641,6 +1680,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>, p
         ui_kit::status_line(ui, &tr!("ui.cam.simulate_off", operation = &name), ui_kit::StatusTone::Warning);
     }
     crate::manufacture_post_as::show(app, ui, setup);
+    post_where::show_blocked(app, ui, setup);
     // One line for each answer and one for all the problems: the list itself is in a pop-up. A
     // long one here ran off the panel and hid everything under it (George, 2026-12-22 and 23).
     check_lines(app, ui, setup);

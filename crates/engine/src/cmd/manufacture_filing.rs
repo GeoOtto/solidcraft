@@ -109,6 +109,20 @@ pub(super) fn archive_programs(op: Option<u32>, op_folder: &Path, files: &[Strin
     notes
 }
 
+/// Copies `file`, a program in a machine's folder that is about to be written over, into the archive
+/// beside the part's `op_folder`. Returns where it is kept.
+pub(super) fn copy_to_archive(op: Option<u32>, op_folder: &Path, file: &Path) -> Result<std::path::PathBuf> {
+    let sheet_folder = archive_beside(op_folder);
+    let archive = sheet_folder.join(find_archive_folder(&listing(sheet_folder)?).unwrap_or_else(|| ARCHIVE_FOLDER.into()));
+    let failed = |e: std::io::Error| super::manufacture_output::io_error(&archive, e);
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    std::fs::create_dir_all(&archive).map_err(failed)?;
+    let to = archive.join(archive_name(&op.unwrap_or(0).to_string(), &name, now(), &listing(&archive)?));
+    let old = std::fs::read(file).map_err(|e| super::manufacture_output::io_error(file, e))?;
+    super::manufacture_output::write_file(&to, &old)?;
+    Ok(to)
+}
+
 /// The setup sheet of `program` and its pictures, moved into a folder of their own beside the
 /// archived program `archived`, under their own names, which the sheet gives its pictures by.
 /// Returns a line for each that could not be moved.

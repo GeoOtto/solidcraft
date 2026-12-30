@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use solidcraft_doc::manufacture_program::PostTo;
 
 /// Save a program for a setup. A field left out follows the setup and the shop's standard.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -29,6 +30,15 @@ pub struct ProgramCreateParams {
     /// `R` rough, `S` semi-finish, `F` finish, `D` drill, `T` anything else.
     #[serde(default)]
     pub try_as: Option<String>,
+    /// Where it is posted until it is proven: `machine` (its machine's own folder), `part` (the op's
+    /// folder) or `both`. Without it: the machine's.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub try_to: Option<PostTo>,
+    /// The same for a proven program or a new revision. Without it: the part's.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub proven_to: Option<PostTo>,
 }
 
 /// Change a saved program. A field left out keeps what it has.
@@ -55,6 +65,15 @@ pub struct ProgramUpdateParams {
     /// A try of a part of the setup, by its letter (`R`, `S`, `F`, `D` or `T`); empty for the setup's program.
     #[serde(default)]
     pub try_as: Option<String>,
+    /// Where it is posted until it is proven: `machine` (its machine's own folder), `part` (the op's
+    /// folder) or `both`. Without it: the machine's.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub try_to: Option<PostTo>,
+    /// The same for a proven program or a new revision. Without it: the part's.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub proven_to: Option<PostTo>,
 }
 
 /// One saved program.

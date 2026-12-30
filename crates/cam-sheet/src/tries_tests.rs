@@ -47,6 +47,25 @@ fn a_part_of_a_setup_is_tried_for_the_revision_of_a_program_not_proven_yet() {
     assert_eq!((proven.name.to_string().as_str(), proven.archive.as_slice()), ("P1_OP50", rough));
 }
 
+/// Tries that went straight to a machine's folder are not with the part: their numbers and revision
+/// count all the same, and none of them goes to the archive.
+#[test]
+fn tries_in_a_machines_folder_count_and_are_left_there() {
+    let (own, at_machine) = (own("P1_OP50"), files(&["P1_OP50R2.nc"]));
+    let post = |post_as, there: &[&str], at_machine| {
+        name_post(post_as, &own, &files(there), &[], None, Filed { at_machine, ..Filed::default() }).expect("a name")
+    };
+    let next = post(rough(), &[], &at_machine);
+    assert_eq!((next.name.to_string().as_str(), next.archive.len()), ("P1_OP50R3", 0));
+    let finish = PostAs::Try { letter: 'F', number: None };
+    assert_eq!(post(finish, &[], &at_machine).name.to_string(), "P1_OP50F1");
+    // B was tried at the machine: it is B that is proven, and A beside it that goes to the archive.
+    let tried = files(&["P1_OP50BR1.nc"]);
+    assert_eq!(post(rough(), &["P1_OP50.nc"], &tried).name.to_string(), "P1_OP50BR2");
+    let proven = post(PostAs::Proven, &["P1_OP50.nc"], &tried);
+    assert_eq!((proven.name.to_string().as_str(), proven.archive, proven.notes.len()), ("P1_OP50B", files(&["P1_OP50.nc"]), 0));
+}
+
 #[test]
 fn a_program_is_tried_proven_and_revised() {
     let first = post(rough(), &[], &[]);

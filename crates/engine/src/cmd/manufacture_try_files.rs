@@ -111,7 +111,9 @@ pub fn next_name(s: &Session, setup: &str, letter: Option<char>, folder: &InFold
     let lettered = naming::lettered_op(&s.cam_job, &setup.name, op).and_then(|o| o.letter.as_deref());
     let limit = super::manufacture_output::name_limit(m, setup, lettered);
     let (parts, unproven) = super::manufacture_nc_program::filed(m, &setup.id);
-    let filed = tries::Filed { same_toolpaths: &[], parts: &parts, unproven: if letter.is_some() { &unproven } else { &[] } };
+    let at_machine = super::manufacture_nc_program::at_machine(m, &setup.id);
+    let unproven: &[String] = if letter.is_some() { &unproven } else { &[] };
+    let filed = tries::Filed { same_toolpaths: &[], parts: &parts, unproven, at_machine: &at_machine };
     let post_as = letter.map_or(PostAs::Program, |letter| PostAs::Try { letter, number: None });
     let named = tries::name_post(post_as, &own, &folder.there, &folder.archived, limit, filed).ok()?;
     Some(limit.map_or_else(|| named.name.to_string(), |c| tries::control_name(&named.name, c, None)))

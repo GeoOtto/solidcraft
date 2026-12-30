@@ -224,6 +224,37 @@ fn the_rest_of_a_setup_is_posted_as_a_try_that_says_what_runs_first() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// The post judges a left-out angle probe by where it stands in the whole setup: a try with a cut from
+/// above it and one from below can't turn both, so it stops; with only the one below it asks for the angle.
+#[test]
+fn a_try_without_the_setups_angle_probe_stops_where_the_angle_is_missing() {
+    use super::super::manufacture_toolpath::tests::{face_named, probe_tool};
+    let (mut s, setup, above) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-angle");
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let side = face_named(&s, |f| matches!(f, solidcraft_kernel::FaceSurface::Plane { normal, .. } if normal.x > 0.99));
+    let mut made = |tool: &str, name: &str, kind: Value| {
+        let p = json!({"setup": setup, "tool": tool, "name": name, "kind": kind,
+            "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+        run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+    };
+    let probe = json!({"kind": "three_axis", "strategy": "probe", "probe": "angle_x", "target": [side], "angle": {"use": "rotate"}});
+    made("P", "Square Up", probe);
+    let below = made("em10", "Finish", face());
+    let mut text = |ids: &[&String]| {
+        let id = run(&mut s, "cam.program.create", json!({"setup": setup, "operations": ids, "try_as": "T"}));
+        let r = post(&mut s, &setup, id["program"].as_str());
+        std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap()
+    };
+    // Whether it stops whatever the control holds, and whether it stops only without an angle.
+    let stops = |t: &str, asks: bool| t.lines().any(|l| l.contains("#3000=1(PROBE THE ANGLE FIRST)") && l.contains("IF[") == asks);
+    let has = |t: &str| (stops(t, false), stops(t, true));
+    let (both, one, none) = (text(&[&above, &below]), text(&[&below]), text(&[&above]));
+    assert_eq!((has(&both).0, has(&one), has(&none)), (true, (false, true), (false, false)), "{both}\n{one}\n{none}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
 /// The name is found when it is posted, not when its form opened, and undo leaves the file alone.
 #[test]
 fn a_file_that_turned_up_since_is_never_written_over_and_undo_never_reuses_a_name() {
@@ -478,4 +509,126 @@ fn a_program_for_another_machine_or_with_a_taken_number_says_so() {
     }
     assert!(alerts(&mut s).contains("another NC program is named rough too"));
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Posts `program` into the machine's folder `into`, with `more` parameters, and keeps what came of it.
+fn post_at(s: &mut Session, setup: &str, program: &str, into: &std::path::Path, more: Value) -> Value {
+    let mut p = json!({"setup": setup, "program": program, "machine_folder": into.to_string_lossy()});
+    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    let r = run(s, "cam.post", p);
+    if r["held"] != json!(true) {
+        run(s, "cam.program.posted", json!({"setup": setup, "program": program, "posted": r["posted"], "archived": r["archived"]}));
+    }
+    r
+}
+
+fn names_in(folder: &std::path::Path) -> Vec<String> {
+    let mut all: Vec<String> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok().filter(|e| e.path().is_file())?.file_name().to_string_lossy().into_owned()))
+        .collect();
+    all.sort();
+    all
+}
+
+/// A try goes straight to the machine's folder; its sheet stays with the part. What is there may be
+/// running: nothing of it is written over, moved or deleted by itself.
+#[test]
+fn a_try_goes_to_the_machines_folder_and_never_over_a_file_there() {
+    let (mut s, setup, op) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-machine-folder");
+    let part = gcode.parent().unwrap().parent().unwrap().to_path_buf();
+    let machine = part.join("CNC").join("MILL");
+    std::fs::create_dir_all(&machine).unwrap();
+    let p = json!({"setup": setup, "operations": [op], "try_as": "R"});
+    let rough = run(&mut s, "cam.program.create", p)["program"].as_str().unwrap().to_string();
+
+    let r = post_at(&mut s, &setup, &rough, &machine, json!({}));
+    assert_eq!((file_of(&r).as_str(), names_in(&machine)), ("700001_OP50R1.nc", vec!["700001_OP50R1.nc".to_string()]), "{r}");
+    let op50 = gcode.join("OP50");
+    assert!(names_in(&op50).is_empty(), "the program is not with the part");
+    assert!(std::path::Path::new(r["sheet"].as_str().unwrap()).starts_with(&op50), "its sheet is: {r}");
+    let last = s.doc.manufacture.nc_programs[0].last_post.clone().unwrap();
+    assert_eq!(last.at_machine, last.files[..1], "{last:?}");
+    assert_eq!(state(&s), ProgramState::Posted);
+    assert!(!program_rows(&s)[0].folder.as_deref().unwrap().contains("CNC"), "its own folder is the part's");
+
+    // The next one goes on from the number at the machine, with none in the part's folder.
+    let r = post_at(&mut s, &setup, &rough, &machine, json!({}));
+    assert_eq!((file_of(&r).as_str(), names_in(&machine).len()), ("700001_OP50R2.nc", 2), "R1 stays: {r}");
+
+    // Somebody's file has the next name.
+    let theirs = machine.join("700001_op50r3.NC");
+    std::fs::write(&theirs, "%\nO05001 (theirs)\n%\n").unwrap();
+    let before = s.doc.manufacture.nc_programs.clone();
+    let r = post_at(&mut s, &setup, &rough, &machine, json!({}));
+    assert_eq!((&r["held"], &r["program"]), (&json!(true), &Value::Null), "{r}");
+    assert_eq!(r["in_the_way"], json!({"name": "700001_op50r3", "next": "700001_OP50R4", "next_number": 4}), "{r}");
+    assert!(std::fs::read_to_string(&theirs).unwrap().contains("theirs"));
+    assert_eq!(s.doc.manufacture.nc_programs, before, "nothing was posted");
+
+    // The next number is one press; so is writing over it, and the part's archive keeps the old one.
+    let r = post_at(&mut s, &setup, &rough, &machine, json!({"try_number": 4}));
+    assert_eq!(file_of(&r), "700001_OP50R4.nc", "{r}");
+    let r = post_at(&mut s, &setup, &rough, &machine, json!({"try_number": 3, "replace": true}));
+    assert!(file_of(&r).eq_ignore_ascii_case("700001_OP50R3.nc"), "{r}");
+    let kept = names_in(&gcode.join("Archive G-code"));
+    assert!(kept.iter().any(|f| f.to_lowercase().contains("op50r3")), "{kept:?} {r}");
+    assert_eq!(names_in(&machine).iter().filter(|f| f.to_lowercase().contains("r3")).count(), 1);
+    let _ = std::fs::remove_dir_all(part);
+}
+
+/// The proven program is the part's, and the machine's too when asked; the tries at the machine stay
+/// where they are. A folder that doesn't answer is told, and nothing looks posted.
+#[test]
+fn proven_goes_with_the_part_and_a_machine_out_of_reach_posts_nothing() {
+    let (mut s, setup, _) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-machine-proven");
+    let part = gcode.parent().unwrap().parent().unwrap().to_path_buf();
+    let machine = part.join("CNC").join("MILL");
+    let id =
+        run(&mut s, "cam.program.create", json!({"setup": setup, "try_to": "machine", "proven_to": "both"}))["program"].as_str().unwrap().to_string();
+
+    let why = refused(&mut s, "cam.post", json!({"setup": setup, "program": id, "machine_folder": machine.to_string_lossy(), "part_too": true}));
+    assert!(why.contains("not posted") && why.contains(crate::cmd::manufacture_machine_folder::NOT_REACHED), "{why}");
+    assert!(!machine.exists() && names_in(&gcode.join("OP50")).is_empty(), "nothing was written, nor a folder made");
+    assert_eq!(state(&s), ProgramState::NotPosted);
+
+    std::fs::create_dir_all(&machine).unwrap();
+    post_at(&mut s, &setup, &id, &machine, json!({"post_as": "try_finish"}));
+    assert_eq!(names_in(&machine), ["700001_OP50F1.nc"]);
+    let r = post_at(&mut s, &setup, &id, &machine, json!({"post_as": "proven", "part_too": true}));
+    assert_eq!(names_in(&machine), ["700001_OP50.nc", "700001_OP50F1.nc"], "the try stays: {r}");
+    assert_eq!(names_in(&gcode.join("OP50")), ["700001_OP50.nc"], "{r}");
+    let last = s.doc.manufacture.nc_programs[0].last_post.clone().unwrap();
+    assert_eq!((last.files.len(), last.at_machine.len()), (3, 1), "{last:?}");
+    assert!(last.at_machine[0].contains("CNC") && !last.files[0].contains("CNC"), "{last:?}");
+
+    // The whole program has no next number: only writing over it is offered.
+    let r = post_at(&mut s, &setup, &id, &machine, json!({"post_as": "proven", "part_too": true}));
+    assert_eq!(r["in_the_way"], json!({"name": "700001_OP50", "next": null, "next_number": null}), "{r}");
+    // Nor does the part's folder alone need the machine.
+    let r = post(&mut s, &setup, Some(&id));
+    assert!(r["program"].as_str().unwrap().contains("G-Code"), "{r}");
+    refused(&mut s, "cam.program.update", json!({"program": id, "try_to": "shelf"}));
+    let _ = std::fs::remove_dir_all(part);
+}
+
+/// A design from before the machine's folder goes on into the part's.
+#[test]
+fn a_program_posted_before_the_machines_folder_goes_on_with_the_part() {
+    let (mut s, setup, _) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-machine-older");
+    let new = NcProgram::default();
+    assert!(new.goes_to(false).machine() && !new.goes_to(false).part() && !new.goes_to(true).machine());
+    post(&mut s, &setup, None);
+    let old = s.doc.manufacture.nc_programs[0].clone();
+    assert!(old.try_to.is_none() && !old.goes_to(false).machine(), "{old:?}");
+    let json = serde_json::to_string(&*s.doc.manufacture).unwrap();
+    assert!(!["at_machine", "try_to", "proven_to"].iter().any(|key| json.contains(key)), "{json}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }

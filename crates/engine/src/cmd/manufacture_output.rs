@@ -31,6 +31,7 @@ use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
 
 use super::CommandSpec;
+use super::manufacture_machine_folder::MachineFolder;
 use super::manufacture_pictures::Pictures;
 use super::manufacture_toolpath::fixture_stock_box;
 use crate::params::bad;
@@ -1581,6 +1582,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     if !setup.operations.iter().any(|o| !o.suppressed) {
         return Err(bad(CMD, format!("{} has no toolpaths to post", setup.name)));
     }
+    let at_machine = r.machine_folder.as_deref().map(|f| MachineFolder::open(CMD, f, r.replace)).transpose()?;
+    if at_machine.is_some() && r.path.is_some() {
+        return Err(bad(CMD, "`machine_folder` goes with the job's own folder and name: leave `path` out"));
+    }
     let op = op_number(&setup, &s.cam_job);
     let units = sheet_units(s, r.dual_units);
     let lettered = naming::lettered_op(&s.cam_job, &setup.name, op).cloned();
@@ -1612,6 +1617,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         (asked, _) => asked,
     };
     let mut named = None;
+    // The next try's name beside the ones in the machine's folder, should this one be there.
+    let mut free = None;
     match (&names.name, ops_folder.clone().filter(|_| r.path.is_none())) {
         (Some(own), Some(folder)) => {
             let there = super::manufacture_filing::listing(&folder)?;
@@ -1620,7 +1627,13 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             let (parts, unproven) = super::manufacture_nc_program::filed(&s.doc.manufacture, &setup.id);
             // Only a try of a part of the setup goes on with the revision of a program not proven yet.
             let unproven = if saved.as_ref().is_some_and(|p| p.try_as.is_some()) { unproven } else { Vec::new() };
-            let filed = tries::Filed { same_toolpaths: &same_toolpaths, parts: &parts, unproven: &unproven };
+            let posted_there = super::manufacture_nc_program::at_machine(&s.doc.manufacture, &setup.id);
+            let filed = tries::Filed { same_toolpaths: &same_toolpaths, parts: &parts, unproven: &unproven, at_machine: &posted_there };
+            if let (Some(machine), PostAs::Try { letter, .. }) = (&at_machine, post_as) {
+                let at_machine = [&posted_there, machine.there()].concat();
+                let filed = tries::Filed { at_machine: &at_machine, ..filed };
+                free = tries::name_post(PostAs::Try { letter, number: None }, own, &there, &archived, limit, filed).ok().map(|n| n.name);
+            }
             named = Some(tries::name_post(post_as, own, &there, &archived, limit, filed).map_err(|e| bad(CMD, e))?);
         }
         _ if post_as != PostAs::Program => {
@@ -1659,14 +1672,27 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         ));
     }
     let (folder, file) = destination(CMD, r.path.as_deref(), ops_folder, &stem, program_ext(&s.doc.manufacture, &setup))?;
+    // Asked before the slow checks, and once more when it is written: it may be running.
+    let in_the_way = |files: &[String]| -> Result<Option<PostResult>> {
+        let Some(name) = at_machine.as_ref().map(|m| m.in_the_way(files)).transpose()?.flatten() else { return Ok(None) };
+        let name = Path::new(&name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+        let next = free.as_ref().map(|n| limit.map_or_else(|| n.to_string(), |c| tries::control_name(n, c, None)));
+        let next_number = free.as_ref().and_then(|n| n.try_mark).map(|(_, n)| n);
+        Ok(Some(PostResult { setup: setup.id.clone(), held: true, in_the_way: Some(InTheWay { name, next, next_number }), ..PostResult::default() }))
+    };
+    if let Some(out) = in_the_way(&file.file_name().map(|n| n.to_string_lossy().into_owned()).into_iter().collect::<Vec<_>>())? {
+        return on_screen(CMD, out, units);
+    }
     // The program sits on its own in the op's folder; the sheet and its pictures go in a folder
     // inside it (George, 2026-12-22).
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
     let rest = saved.as_ref().filter(|p| p.try_as.is_some() && !holds_all(s, &setup)).map(|p| super::manufacture_try_files::rest_of(s, p));
     let part_file = rest.as_ref().map(|(run_first, left_out)| cam_post::PartFile { run_first, left_out });
+    // What it leaves out is judged by where it stands in the whole setup.
+    let whole = Setup { operations: part_file.and(s.doc.manufacture.setup(&setup.id)).unwrap_or(&setup).operations.clone(), ..setup.clone() };
     let (mut programs, refused) =
-        post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &full, &toolpaths, part_file).map_err(|e| bad(CMD, e))?;
+        post_what_can_be(&s.doc.manufacture, &whole, &names.numbers, &names.others, &full, &toolpaths, part_file).map_err(|e| bad(CMD, e))?;
     let cuts_nothing = nothing_posted(&toolpaths, &programs, &refused);
     let (mut not_posted, refused): (Vec<String>, Vec<String>) = refused.into_iter().unzip();
     let in_file = |id: &str| {
@@ -1811,18 +1837,36 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record), units)).map_err(|e| bad(CMD, e))?;
     ensure_folder(CMD, &folder, r.path.is_none())?;
     ensure_folder(CMD, &sheet_folder, true)?;
+    let by_name: Vec<(String, &str)> =
+        files.iter().zip(&programs).filter_map(|(f, p)| Some((f.file_name()?.to_string_lossy().into_owned(), p.text.as_str()))).collect();
+    // The machine's folder first: when it fails nothing is posted, and nothing of the part is moved.
+    let mut there = Vec::new();
+    if let Some(machine) = at_machine.as_ref().filter(|_| !programs.is_empty()) {
+        let names: Vec<String> = by_name.iter().map(|(n, _)| n.clone()).collect();
+        if let Some(out) = in_the_way(&names)? {
+            return on_screen(CMD, out, units);
+        }
+        let (written, kept) = machine.write(op, &folder, &by_name)?;
+        there = written;
+        warnings.extend(kept);
+    }
+    let with_part = at_machine.is_none() || r.part_too;
+    // Said when the part's side fails after that: the program is in the machine's folder already.
+    let posted_there = |e: EngineError| match there.is_empty() {
+        true => e,
+        false => EngineError::Other(format!("{full} is in the machine's folder, but not all of it is with the part: {e}")),
+    };
     // In the op's folder, or asked to, a different program of the same name goes to the archive
     // first; else a file named in `path` is written as asked.
-    if files_away {
-        let named: Vec<(String, &str)> =
-            files.iter().zip(&programs).filter_map(|(f, p)| Some((f.file_name()?.to_string_lossy().into_owned(), p.text.as_str()))).collect();
-        warnings.extend(super::manufacture_filing::file_programs(op, &folder, &named)?);
-    } else {
+    if with_part && files_away {
+        warnings.extend(super::manufacture_filing::file_programs(op, &folder, &by_name).map_err(posted_there)?);
+    } else if with_part {
         for (path, program) in files.iter().zip(&programs) {
             write_file(path, program_file(&program.text).as_bytes())?;
         }
     }
     let lines = programs.iter().map(|p| p.text.lines().count()).sum();
+    let files = if with_part { files } else { there.clone() };
     for (path, program) in files.iter().zip(&programs) {
         if let Some(t) = program.hand_loaded_tool {
             warnings.push(format!("T{t} is loaded by hand: its program is {}", path.display()));
@@ -1849,17 +1893,21 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     built.warnings.splice(0..0, try_mark.map(tries::try_line).into_iter().chain(alerts.iter().map(|a| format!("WARNING: {a}"))));
     let sheet_path = sheet_folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
     let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
-    write_file(&sheet_path, json.as_bytes())?;
+    write_file(&sheet_path, json.as_bytes()).map_err(posted_there)?;
     // The earlier try or revision last, once this program and its sheet are there.
     let mut archived = Vec::new();
-    if let Some(n) = &named {
+    if let Some(n) = named.as_ref().filter(|_| with_part) {
         let old: Vec<String> =
             n.archive.iter().filter(|f| !files.iter().any(|w| w.file_name().is_some_and(|w| w.eq_ignore_ascii_case(f.as_str())))).cloned().collect();
         warnings.extend(super::manufacture_filing::archive_programs(op, &folder, &old));
         // One that couldn't be moved is still there to be run.
         archived = old.into_iter().filter(|f| !folder.join(f).exists()).collect();
     }
-    let written: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+    let as_text = |f: &PathBuf| f.to_string_lossy().into_owned();
+    let mut written: Vec<String> = files.iter().map(as_text).collect();
+    let there: Vec<String> = there.iter().map(as_text).collect();
+    written.extend(there.iter().filter(|_| with_part).cloned());
+    let folder = files.first().and_then(|f| f.parent()).map_or(folder, Path::to_path_buf);
     let cycle_time = (!written.is_empty()).then(|| built.setups.first().and_then(|x| x.cycle_time)).flatten();
     // The setup as the design has it, so that the panel's look at it later compares like with like.
     let mut as_kept = s.doc.manufacture.setup(&setup.id).cloned().unwrap_or_else(|| setup.clone());
@@ -1871,6 +1919,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         name: full,
         number: program_record.number.unwrap_or_default(),
         files: written.iter().cloned().chain([sheet_path.to_string_lossy().into_owned()]).collect(),
+        at_machine: there,
         made_from: super::manufacture_nc_program::made_from(&s.doc.manufacture, &as_kept, &shared),
         toolpaths: setup.operations.iter().map(|o| o.id.clone()).collect(),
         alerts: alerts.clone(),
@@ -1899,6 +1948,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         posted,
         toolpaths: it_had,
         archived,
+        in_the_way: None,
     };
     on_screen(CMD, out, units)
 }
