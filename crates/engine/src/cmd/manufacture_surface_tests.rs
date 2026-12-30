@@ -990,7 +990,8 @@ fn the_stock_left_on_a_big_plate_is_read_at_a_fine_tolerance() {
 
 /// The part's outline as the boundary (George, 2026-12-08: "It should just be the profile of the
 /// part"): a 10 mm block in stock 20 mm bigger all round is cut only within its outline grown by
-/// a tool width, never out over the rest of the stock; the stock boundary goes out to it.
+/// a tool width, never out over the rest of the stock but for the one lane it comes in along from the
+/// stock's edge, which it says; the stock boundary goes out to it.
 #[test]
 fn the_part_outline_boundary_keeps_the_tool_round_the_part_not_over_the_whole_stock() {
     let mut s = Session::default();
@@ -1011,9 +1012,12 @@ fn the_part_outline_boundary_keeps_the_tool_round_the_part_not_over_the_whole_st
     let part = add_op(&mut s, &setup, part);
     let (t, _) = made(&s, &part).unwrap().expect("a 3D strategy");
     assert!(t.moves.iter().any(|m| m.kind == MoveKind::Linear), "it cuts");
-    // The block is 15..25 square like the boss; the outline grown by 10 mm, plus a cell or two.
-    let d = farthest(&t);
-    assert!(d <= 10.0 + 1.0, "a cut {d} mm off the block, outside its outline grown by a tool width");
+    // The block is 15..25 square like the boss; the outline grown by 10 mm, plus a cell or two. Past it
+    // only the lane: a tool diameter wide for the center, on one side.
+    let past: Vec<[f64; 3]> = t.moves.iter().filter(|m| m.kind == MoveKind::Linear && off_boss(m.to) > 11.0).map(|m| m.to).collect();
+    let wide = |k: usize| past.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max) - past.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+    assert!(!past.is_empty() && wide(0).min(wide(1)) <= 10.0 + 0.5, "{} by {} mm past the outline grown by a tool width", wide(0), wide(1));
+    assert!(t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("lane"))), "{:?}", t.findings);
     let stock = add_op(&mut s, &setup, op);
     let (all, _) = made(&s, &stock).unwrap().expect("a 3D strategy");
     assert!(farthest(&all) > 15.0, "the stock boundary goes out over the stock: {}", farthest(&all));

@@ -143,6 +143,7 @@ fn settings() -> Rough3d {
         foot_cut: None,
         steered: TRIAL.get(),
         between: solidcraft_cam_model::BetweenPasses::StayDown,
+        lane: true,
     }
 }
 
@@ -729,6 +730,7 @@ fn time_big_plate(stepped: bool, steered: bool) {
         foot_cut: None,
         steered,
         between: solidcraft_cam_model::BetweenPasses::StayDown,
+        lane: true,
     };
     let t0 = std::time::Instant::now();
     let all =
@@ -1059,10 +1061,11 @@ fn stock_far_past_the_boundary_is_come_into_down_a_lane_from_its_edge() {
         let (x, y) = (along(0), along(1));
         assert!((x.1 - x.0).min(y.1 - y.0) < 10.0 + 0.1, "{x:?} {y:?}");
         assert!(verify(&part, &stack, None, &got.moves, None, 0.1, Stop::NEVER).is_ok());
-        // Not past a boundary the person drew.
-        let drawn = run(&s, false, left);
-        assert_eq!(drawn.findings.iter().filter(lane).count(), 0);
-        assert!(drawn.moves.iter().all(|m| m.to[2] >= 16.0 || m.to[0].abs().max(m.to[1].abs()) < 30.0 + 1e-6));
+        // Not past a boundary the person drew, nor the outline of the faces they picked.
+        for drawn in [run(&s, false, left), run(&Rough3d { lane: false, ..s.clone() }, true, left)] {
+            assert_eq!(drawn.findings.iter().filter(lane).count(), 0);
+            assert!(drawn.moves.iter().all(|m| m.to[2] >= 16.0 || m.to[0].abs().max(m.to[1].abs()) < 30.0 + 1e-6));
+        }
     }
 }
 
@@ -4595,5 +4598,84 @@ fn wall_and_floor_clearances_are_kept_apart_in_3d() {
         assert!((pass(4.0) - (5.0 + radial)).abs() < 0.3, "wall {radial}, floor {axial}: {}", pass(4.0));
         let over = pass(8.0);
         assert!(if axial > 1.0 { (over - (5.0 + radial)).abs() < 0.3 } else { (over + 12.0).abs() < 1e-6 }, "wall {radial}, floor {axial}: {over}");
+    }
+}
+
+/// A tall blank already cut in part above 24: one side of it gone (0), or roughed inside (1), so that
+/// the levels up there don't need a lane, or cut nothing.
+struct Shelf(u8);
+impl Remaining for Shelf {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        let rect = |a: [f64; 2], b: [f64; 2]| {
+            let c = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]].map(|p| Vec2::new(p[0], p[1]));
+            Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }
+        };
+        if low >= 40.0 - 1e-9 {
+            return Ok(Vec::new());
+        }
+        let outer = match self.0 {
+            // One side already cut away above 24.
+            0 if low >= 24.0 - 1e-9 => rect([-45.0, -45.0], [24.0, 45.0]),
+            _ => rect([-45.0, -45.0], [45.0, 45.0]),
+        };
+        // The inside roughed down to 24 before, the outside stands.
+        let holes = if self.0 == 1 && low >= 24.0 - 1e-9 { vec![rect([-34.0, -34.0], [34.0, 34.0]).reversed()] } else { Vec::new() };
+        Ok(vec![Region2 { outer, holes }])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(40.0)
+    }
+}
+
+/// A level takes a lane only where the levels above left no more than its own step over it: with a side
+/// already cut away it comes in there, and roughed out inside a wall still standing it ramps as before.
+#[test]
+fn a_lane_is_no_deeper_than_a_step() {
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    for kind in [0u8, 1] {
+        for steered in [false, true] {
+            let stock = Shelf(kind);
+            let s = Rough3d { steered, top: 40.0, retract_height: 45.0, clearance_height: 50.0, ramp_angle: Some(3f64.to_radians()), ..settings() };
+            let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+            let got = rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside))
+                .unwrap();
+            // The lowest pass over each place past the boundary, in the order cut.
+            let mut seen: std::collections::BTreeMap<(i64, i64), f64> = Default::default();
+            let mut worst = (0.0, [0.0; 3]);
+            let mut from: Option<[f64; 3]> = None;
+            for m in &got.moves {
+                if let Some(a) = from
+                    && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })
+                    && (a[2] - m.to[2]).abs() < 1e-6
+                {
+                    let p = m.to;
+                    // The place itself, under the tool's middle.
+                    if p[0].abs().max(p[1].abs()) > 36.0 && p[0].abs().max(p[1].abs()) < 44.0 {
+                        let top =
+                            if stock.section(24.0, 40.0, 0.1).unwrap().iter().any(|g| g.outer.contains(Vec2::new(p[0], p[1]))) { 40.0 } else { 24.0 };
+                        let near =
+                            seen.iter().filter(|(k, _)| ((k.0 as f64 - p[0]).hypot(k.1 as f64 - p[1])) < 5.0).map(|(_, z)| *z).fold(top, f64::min);
+                        if near - p[2] > worst.0 {
+                            worst = (near - p[2], p);
+                        }
+                        let e = seen.entry((p[0].round() as i64, p[1].round() as i64)).or_insert(p[2]);
+                        *e = e.min(p[2]);
+                    }
+                }
+                from = Some(m.to);
+            }
+            assert!(worst.0 <= s.stepdown + 0.05, "{} deep past the boundary at {:?}, stock {kind}, new passes {steered}", worst.0, worst.1);
+            let lanes: Vec<_> =
+                got.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == LANE_NOTE)).map(|f| f.at).collect();
+            let ramps = descents(&got.moves).iter().filter(|(p, q)| p[2] - q[2] > 0.01 && (p[0] - q[0]).hypot(p[1] - q[1]) > 1e-6).count();
+            println!("stock {kind}, new passes {steered}: lanes {lanes:?}, {ramps} ramps, deepest {}", worst.0);
+            if kind == 0 {
+                assert!(ramps == 0 && !lanes.is_empty() && lanes.iter().all(|p| p[0] > 29.0), "{lanes:?}, {ramps} ramps");
+            } else {
+                assert!(ramps > 0 && lanes.is_empty(), "{lanes:?}, {ramps} ramps");
+            }
+        }
     }
 }
