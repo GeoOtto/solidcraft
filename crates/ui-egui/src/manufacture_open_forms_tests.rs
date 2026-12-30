@@ -290,3 +290,26 @@ fn every_toolpath_open_forms_took_over_is_asked_again() {
     }
     panic!("one was left out");
 }
+
+#[test]
+fn a_new_setup_asked_for_twice_is_one_unless_something_is_typed_in_it() {
+    let (mut h, _, ops) = faced();
+    act(&mut h, RowAction::NewSetup);
+    h.frames(4);
+    act(&mut h, RowAction::EditOperation(ops[0].clone()));
+    assert_eq!(open_now(&h).1, 1, "the new setup waits");
+    act(&mut h, RowAction::NewSetup);
+    let on_setup = |h: &Harness| matches!(&h.app.manufacture.as_ref().unwrap().form, Some(Form::Setup(f)) if f.editing.is_none());
+    assert!(on_setup(&h));
+    assert_eq!(open_now(&h).1, 1, "the toolpath waits, and no second setup");
+    // Asked for with one up, what is typed in it stays.
+    rename(&mut h, "Side two");
+    act(&mut h, RowAction::NewSetup);
+    assert_eq!(open_now(&h), (Some("Side two".into()), 1));
+    // Waiting with something typed in it, it is not taken for the new one.
+    act(&mut h, RowAction::EditOperation(ops[1].clone()));
+    act(&mut h, RowAction::NewSetup);
+    assert!(on_setup(&h) && open_now(&h).0.as_deref() != Some("Side two"));
+    assert_eq!(open_now(&h).1, 3);
+    place(&h, "Side two");
+}

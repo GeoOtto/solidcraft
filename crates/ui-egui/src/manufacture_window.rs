@@ -2392,6 +2392,9 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             }
         }
         RowAction::NewSetup => {
+            if crate::manufacture_open_forms::new_setup_again(&app.session.doc, w) {
+                return;
+            }
             let form = started_setup_form(app, program);
             w.open_form(Form::Setup(Box::new(form)));
         }

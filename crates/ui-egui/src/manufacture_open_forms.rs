@@ -126,6 +126,22 @@ pub(crate) fn open(w: &mut ManufactureWindow, form: Form) {
     w.form = Some(form);
 }
 
+/// A press for a new setup while one not saved yet is open: that one stays, or comes up where it
+/// waits with nothing typed in it. False where a new one is to be opened.
+pub(crate) fn new_setup_again(doc: &Document, w: &mut ManufactureWindow) -> bool {
+    let new = |form: &Form| matches!(form, Form::Setup(f) if f.editing.is_none());
+    if w.form.as_ref().is_some_and(new) {
+        return true;
+    }
+    let untouched = |o: &Waiting| {
+        let opened_with = o.from.as_ref().and_then(|from| from.sent.as_ref());
+        new(&o.form) && opened_with.is_none_or(|opened| *opened == sent(doc, &o.form))
+    };
+    let Some(at) = w.open_forms.waiting.iter().position(untouched) else { return false };
+    bring(w, at);
+    true
+}
+
 /// The form worked in waits, where it does.
 fn leave(w: &mut ManufactureWindow) {
     if let Some(form) = w.form.take().filter(waits) {
