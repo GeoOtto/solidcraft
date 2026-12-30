@@ -2219,6 +2219,35 @@ fn a_floor_left_high_is_found_from_the_moves() {
     assert!(left(&s, &got.moves, s.top, true).is_some());
 }
 
+/// A slot the tool fits with a hair to spare, on a plate so big the places looked at stand far apart,
+/// and a ledge narrower than the tool, open to one side: both are cut, so neither is told of. A slot too
+/// narrow is, unless the moves go over it all the same.
+#[test]
+fn a_floor_the_tool_fits_snugly_or_hangs_over_is_not_told_of() {
+    use solidcraft_cam_toolpath::floor_left::floors_with_no_room;
+    let block = |a: [f64; 3], b: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2])));
+    let plate = |half: f64, less: &solidcraft_kernel::Body| {
+        ok(solidcraft_kernel::ops::boolean(&block([-half, -half, -5.0], [half, half, 10.0]), less, solidcraft_kernel::BoolOp::Cut)).expect("one body")
+    };
+    let slot = |half: f64, w: f64| plate(half, &block([-30.0, 3.1, 2.0], [30.0, 3.1 + w, 11.0]));
+    let told = |body: &solidcraft_kernel::Body, half: f64, d: f64, moves: &[solidcraft_cam_model::Move]| {
+        let part = facets_of(&[body], 0.01);
+        let s = Rough3d { top: 12.0, bottom: -5.0, floors: vec![[2.0, 2.0], [10.0, 10.0]], ..settings() };
+        let stack = Stack::of(&flat_tool(d), 0.0).unwrap();
+        let stock = BoxStock { half, top: 12.0 };
+        floors_with_no_room(&K, &part, &stack, 0.5 * d, &[square(half + d)], &stock, &s, moves, Stop::NEVER).unwrap()
+    };
+    for (half, d, w) in [(40.0, 12.7, 12.8), (40.0, 12.7, 14.2), (150.0, 12.7, 13.5), (400.0, 12.7, 15.9), (400.0, 6.35, 9.5)] {
+        assert_eq!(told(&slot(half, w), half, d, &[]), None, "slot {w} in a plate of {half}, tool {d}");
+    }
+    let ledge = plate(40.0, &block([-41.0, 35.0, 2.0], [41.0, 41.0, 11.0]));
+    assert_eq!(told(&ledge, 40.0, 25.4, &[]), None, "a ledge at the plate's side");
+    let narrow = slot(40.0, 11.0);
+    assert!(told(&narrow, 40.0, 12.7, &[]).is_some());
+    let over = [[-25.0, 8.6, 2.0], [25.0, 8.6, 2.0]].map(|p| solidcraft_cam_model::Move::linear(p, 1000.0, solidcraft_cam_model::MoveRole::Cut));
+    assert_eq!(told(&narrow, 40.0, 12.7, &over), None, "gone over");
+}
+
 /// A slot drilled at both ends first: the roughing comes down a drilled hole it fits in, not
 /// into solid stock in the middle of the slot (2026-12-22).
 #[test]
@@ -4153,7 +4182,7 @@ fn a_floor_the_tool_does_not_fit_on_is_told_of() {
     let s = Rough3d { top: 12.0, bottom: -5.0, floors: vec![[2.0, 2.0], [6.0, 6.0], [10.0, 10.0]], ..settings() };
     let told = |d: f64, stock: f64| {
         let stack = Stack::of(&flat_tool(d), 0.0).unwrap();
-        floors_with_no_room(&K, &part, &stack, 0.5 * d, &[square(40.0)], &Block(stock), &s, Stop::NEVER).unwrap()
+        floors_with_no_room(&K, &part, &stack, 0.5 * d, &[square(40.0)], &Block(stock), &s, &[], Stop::NEVER).unwrap()
     };
     let (n, at) = told(16.0, 12.0).expect("the ring is narrower than the tool");
     let off = (at[0] + 10.0).det_hypot(at[1]);

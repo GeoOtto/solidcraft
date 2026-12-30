@@ -488,9 +488,9 @@ pub(crate) fn generate_3d_with(
             }
             // One the tool fits on nowhere has no level that could be missed: told, or a finish later
             // runs into the stock over it with nothing said here.
-            if let Some(standing) = standing
-                && let Some((n, at)) =
-                    floors_with_no_room(&Solidcore, part, &stack, cutter.radius, &regions, standing, &s, stop).map_err(|e| e.to_string())?
+            if let Some(standing) = known
+                && let Some((n, at)) = floors_with_no_room(&Solidcore, part, &stack, cutter.radius, &regions, standing, &s, &got.moves, stop)
+                    .map_err(|e| e.to_string())?
             {
                 found.push(Finding { at, kind: FindingKind::note(rough3d::no_room_note(n), &[at[2]]) });
             }
