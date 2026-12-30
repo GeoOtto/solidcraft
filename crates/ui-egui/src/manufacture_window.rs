@@ -3141,9 +3141,14 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     for extra in [&mut probe.stock.side, &mut probe.stock.top, &mut probe.stock.bottom, &mut probe.stock.round_to] {
         extra.clone_from(&none);
     }
+    probe.stock.extra = [none.clone(), none];
     let part_from = params_without_picks(&app.session.doc, &probe).map(|p| json!([app.session.work_revision(), p]));
     if part_from.is_none() || f.stock.filled.part_from != part_from {
-        f.stock.filled.part = part_from.as_ref().and_then(|p| read(&p[1])).as_ref().and_then(crate::manufacture_stock::part_size);
+        let part = part_from.as_ref().and_then(|p| read(&p[1]));
+        f.stock.filled.part = part.as_ref().and_then(crate::manufacture_stock::part_size);
+        if let Some(at) = part.as_ref().and_then(crate::manufacture_stock::middle_and_top) {
+            crate::manufacture_stock::say_where_it_stands(&app.session.doc, &mut f.stock, at);
+        }
         f.stock.filled.part_from = part_from;
     }
     if let Some(stock) = read(&params) {

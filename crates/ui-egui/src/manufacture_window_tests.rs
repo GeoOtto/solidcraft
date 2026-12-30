@@ -179,6 +179,37 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert!(!panel_available(&h.app));
 }
 
+/// George (2026-12-29): "Place stock asymmetrically in the setup". A saved fixed stock says how it
+/// stands over the part, so changing its size leaves it there.
+#[test]
+fn a_stock_to_one_side_of_the_part_is_sent_and_read_back() {
+    use crate::manufacture_stock::{StockType, edit_fields, index_of, middle_and_top, new_fields, say_where_it_stands, stock_param};
+    let doc = inch_doc();
+    let close = |v: &Value, mm: f64| (v.as_f64().unwrap_or(f64::NAN) - mm).abs() < 1e-9;
+    let mut around = new_fields(&doc, vec![], vec![]);
+    around.extra = ["0.5".into(), "-0.25".into()];
+    let (_, p) = stock_param(&doc, &around).unwrap().unwrap();
+    assert!(close(&p["extra"][0], 12.7) && close(&p["extra"][1], -6.35), "{p}");
+    around.kind = index_of(StockType::RelativeCylinder);
+    assert!(stock_param(&doc, &around).unwrap().unwrap().1.get("extra").is_none(), "only a box has sides");
+    let ruled = json!({"stock": {"kind": "box", "min": [0, 0, 0], "max": [50.8, 25.4, 25.4]},
+        "stock_rule": {"kind": "relative_box", "side": 0.0, "top": 0.0, "bottom": 0.0, "extra": [12.7, 0.0]}});
+    let e = edit_fields(&doc, &ruled, vec![], vec![]);
+    assert_eq!(e.extra[0], length_input::shown(&doc, 12.7));
+    assert_eq!(stock_param(&doc, &e).unwrap(), None);
+    // A fixed box half an inch off the part's middle in X and .05 over it.
+    let fixed = json!({"stock": {"kind": "box", "min": [0, 0, 0], "max": [50.8, 25.4, 25.4]}});
+    let part = middle_and_top(&json!({"kind": "box", "min": [2.7, 2.7, 4.13], "max": [22.7, 22.7, 24.13]})).unwrap();
+    let mut e = edit_fields(&doc, &fixed, vec![], vec![]);
+    say_where_it_stands(&doc, &mut e, part);
+    assert_eq!(e.off_center, [length_input::shown(&doc, 12.7), length_input::shown(&doc, 0.0)]);
+    assert_eq!(e.fixed_top, length_input::shown(&doc, 1.27));
+    assert_eq!(stock_param(&doc, &e).unwrap(), None, "saying it changes nothing");
+    e.size[0] = "3".into();
+    let (_, p) = stock_param(&doc, &e).unwrap().unwrap();
+    assert!(close(&p["size"][0], 76.2) && close(&p["off_center"][0], 12.7) && close(&p["top"], 1.27), "{p}");
+}
+
 #[test]
 fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     use crate::manufacture_stock::{STOCK_TYPES, StockFields, StockType, edit_fields, stock_param};

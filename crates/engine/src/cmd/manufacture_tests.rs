@@ -573,6 +573,41 @@ fn fixed_stock_is_centred_on_the_part_with_its_top_above() {
     assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err());
 }
 
+/// George (2026-12-29): "Place stock asymmetrically in the setup". The part is 40 x 30 x 20 with
+/// its corner at zero.
+#[test]
+fn stock_can_stand_to_one_side_of_the_part() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"size": [50.0, 40.0, 30.0], "top": 2.0, "off_center": [4.0, -3.0]}}));
+    let (min, max) = stock_box(&mut s, 0);
+    assert!(close(min, [-1.0, -8.0, -8.0]) && close(max, [49.0, 32.0, 22.0]), "{min:?} {max:?}");
+    run(&mut s, "cam.setup.create", json!({"stock_fixed": {"shape": "cylinder", "diameter": 60.0, "length": 25.0, "off_center": [4.0, -3.0]}}));
+    let st = stock_of(&mut s, 1);
+    assert!(close([num(&st["center"][0]), num(&st["center"][1]), num(&st["z_max"])], [24.0, 12.0, 20.0]), "{st}");
+    // Around the part: 1 mm on every side, 10 more on the plus X side and 6 more on the minus Y side.
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0, "extra": [10.0, -6.0]}}));
+    let (min, max) = stock_box(&mut s, 2);
+    assert!(close(min, [-1.0, -7.0, 0.0]) && close(max, [51.0, 31.0, 20.0]), "{min:?} {max:?}");
+    // Sized again after the part changes, it still has more on those sides.
+    let setup = &program(&mut s)["setups"][2];
+    assert_eq!(setup["stock_rule"]["extra"], json!([10.0, -6.0]));
+    let id = setup["id"].clone();
+    let mut wider = s.doc.manufacture.setups[2].clone();
+    let solidcraft_doc::manufacture::model::Stock::Box { max, .. } = &mut wider.stock else { panic!("a box") };
+    max[0] = 45.0;
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[2] = wider;
+    run(&mut s, "cam.setup.refit_stock", json!({"setup": id}));
+    let (min, max) = stock_box(&mut s, 2);
+    assert!(close(min, [-1.0, -7.0, 0.0]) && close(max, [51.0, 31.0, 20.0]), "{min:?} {max:?}");
+    for bad in [
+        json!({"stock_around": {"shape": "cylinder", "side": 1.0, "extra": [1.0, 0.0]}}),
+        json!({"stock_around": {"extra": [1e300, 0.0]}}),
+        json!({"stock_fixed": {"size": [50.0, 40.0, 30.0], "off_center": [0.0, -1e300]}}),
+    ] {
+        assert!(s.execute("cam.setup.create", &bad).is_err(), "{bad}");
+    }
+}
+
 /// George (2026-12-22): the stock can be any bodies or components picked, not one body.
 #[test]
 fn a_stock_of_several_bodies_is_all_of_them() {

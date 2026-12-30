@@ -628,7 +628,12 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
 
 /// Checks how a stock was sized: offsets finite lengths of at least 0, a rounding step above 0.
 pub fn check_stock_rule(r: &StockRule) -> Result<(), Refusal> {
-    let (StockRule::RelativeBox { side, top, bottom, round_to } | StockRule::RelativeCylinder { side, top, bottom, round_to }) = r;
+    if let StockRule::RelativeBox { extra: Some(extra), .. } = r
+        && !extra.iter().all(|v| v.is_finite() && v.abs() <= MAX_LENGTH)
+    {
+        return Err("`stock_rule.extra` must be finite lengths".into());
+    }
+    let (StockRule::RelativeBox { side, top, bottom, round_to, .. } | StockRule::RelativeCylinder { side, top, bottom, round_to }) = r;
     non_negative_length("stock_rule.side", *side)?;
     non_negative_length("stock_rule.top", *top)?;
     non_negative_length("stock_rule.bottom", *bottom)?;
@@ -2401,7 +2406,7 @@ mod tests {
         }
         let rule = |side: f64, round_to: Option<f64>| StockRule::RelativeCylinder { side, top: 1.0, bottom: 0.0, round_to };
         assert!(check_stock_rule(&rule(2.0, Some(5.0))).is_ok());
-        assert!(check_stock_rule(&StockRule::RelativeBox { side: 0.0, top: 0.0, bottom: 0.0, round_to: None }).is_ok());
+        assert!(check_stock_rule(&StockRule::RelativeBox { side: 0.0, top: 0.0, bottom: 0.0, round_to: None, extra: None }).is_ok());
         for (side, round_to) in [(-1.0, None), (f64::NAN, None), (1e300, None), (1.0, Some(0.0)), (1.0, Some(-5.0)), (1.0, Some(f64::NAN))] {
             assert!(check_stock_rule(&rule(side, round_to)).is_err(), "rule {side} {round_to:?}");
         }

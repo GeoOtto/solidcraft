@@ -656,10 +656,14 @@ fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut S
 
 /// The stock `around` asks for, with the rule the setup keeps.
 pub(super) fn stock_around(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], around: StockAround) -> Result<(Stock, model::StockRule)> {
-    let StockAround { shape, side, top, bottom, inner_diameter, round_to, ref tenon } = around;
+    let StockAround { shape, side, top, bottom, inner_diameter, round_to, extra, ref tenon } = around;
     let (tenon, blank) = read_tenon(cmd, "stock_around", shape, tenon.as_ref())?;
+    let extra = extra.filter(|e| *e != [0.0; 2]);
+    if extra.is_some() && shape != StockShape::Box {
+        return Err(bad(cmd, "`stock_around.extra` is only for a box"));
+    }
     let rule = match shape {
-        StockShape::Box => model::StockRule::RelativeBox { side, top, bottom, round_to },
+        StockShape::Box => model::StockRule::RelativeBox { side, top, bottom, round_to, extra },
         StockShape::Cylinder | StockShape::Tube => model::StockRule::RelativeCylinder { side, top, bottom, round_to },
     };
     mfg::check_stock_rule(&rule).map_err(|e| bad(cmd, e.replace("stock_rule.", "stock_around.")))?;
@@ -722,7 +726,11 @@ fn tenon_width_from_stock(cmd: &str, stock: &mut Stock, blank: bool) -> Result<(
 
 /// The stock `fixed` asks for, centred on the part bodies.
 fn stock_fixed(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], fixed: StockFixed) -> Result<Stock> {
-    let StockFixed { shape, size, diameter, length, inner_diameter, top, ref tenon } = fixed;
+    let StockFixed { shape, size, diameter, length, inner_diameter, top, off_center, ref tenon } = fixed;
+    let [off_x, off_y] = off_center.unwrap_or_default();
+    if ![off_x, off_y].iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) {
+        return Err(bad(cmd, "`stock_fixed.off_center` must be finite lengths"));
+    }
     let (tenon, blank) = read_tenon(cmd, "stock_fixed", shape, tenon.as_ref())?;
     let wrong = |what: &str| {
         bad(
@@ -741,7 +749,7 @@ fn stock_fixed(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String], fixed: Stoc
         return Err(bad(cmd, "`stock_fixed.top` must be a finite length"));
     }
     let (min, max) = part_bounds(cmd, s, wcs, bodies)?;
-    let (cx, cy, z_max) = ((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, max[2] + top);
+    let (cx, cy, z_max) = ((min[0] + max[0]) / 2.0 + off_x, (min[1] + max[1]) / 2.0 + off_y, max[2] + top);
     let mut stock = match shape {
         StockShape::Box => {
             if diameter.is_some() || length.is_some() || inner_diameter.is_some() {

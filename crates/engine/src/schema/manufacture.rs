@@ -101,6 +101,10 @@ pub struct StockAround {
     /// extra goes evenly on the sides and below the part.
     #[serde(default)]
     pub round_to: Option<f64>,
+    /// More stock on one side of a box, in X and Y: above 0 on the plus side, below 0 on the minus
+    /// side. The part keeps `side` everywhere.
+    #[serde(default)]
+    pub extra: Option<[f64; 2]>,
     /// A dovetail blank's tenon on a box: `{"width", "height", "angle" (radians), "along": "x"|"y"}`
     /// (mm), its foot at the box's bottom. "Update Stock" keeps it. Left out (or null), `width` is
     /// 2/3 of the stock across the tenon, set once when the stock is made.
@@ -109,8 +113,8 @@ pub struct StockAround {
     pub tenon: Option<Value>,
 }
 
-/// Stock of fixed sizes, centred on the part bodies in X and Y with its top `top` above theirs
-/// (mm, WCS).
+/// Stock of fixed sizes, centred on the part bodies in X and Y (or `off_center` from there) with
+/// its top `top` above theirs (mm, WCS).
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct StockFixed {
@@ -132,6 +136,9 @@ pub struct StockFixed {
     /// How far the stock's top is above the part's top (may be 0).
     #[serde(default)]
     pub top: f64,
+    /// How far the stock's middle is from the part's, in X and Y.
+    #[serde(default)]
+    pub off_center: Option<[f64; 2]>,
     /// A dovetail blank's tenon on a box (see `stock_around`).
     #[serde(default)]
     #[schemars(with = "Option<Value>")]

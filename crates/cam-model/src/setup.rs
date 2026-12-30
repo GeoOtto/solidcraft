@@ -351,13 +351,16 @@ pub struct SawCut {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StockRule {
     /// A box around the part bodies' exact bounds in the WCS: `side` added on X and Y, `top`
-    /// above, `bottom` below; each size rounded up to a whole `round_to` when set.
+    /// above, `bottom` below; each size rounded up to a whole `round_to` when set. `extra` is more
+    /// on one side only, in X and Y: above 0 on the plus side, below 0 on the minus side.
     RelativeBox {
         side: f64,
         top: f64,
         bottom: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         round_to: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extra: Option<[f64; 2]>,
     },
     /// A cylinder (or a tube, which keeps its inner radius) along the WCS Z about the centre of
     /// the bounds in X and Y: radius half the bounds' XY diagonal plus `side`, `top` above,
@@ -384,7 +387,7 @@ impl StockRule {
             return Err("the part's bounds are not a box: each min must be finite and at most its max".into());
         }
         let (side, top, bottom, round_to) = match *self {
-            StockRule::RelativeBox { side, top, bottom, round_to } | StockRule::RelativeCylinder { side, top, bottom, round_to } => {
+            StockRule::RelativeBox { side, top, bottom, round_to, .. } | StockRule::RelativeCylinder { side, top, bottom, round_to } => {
                 (side, top, bottom, round_to)
             }
         };
@@ -398,9 +401,14 @@ impl StockRule {
         let z_max = max[2] + top;
         let z_min = z_max - round_up(z_max - (min[2] - bottom), round_to);
         match self {
-            StockRule::RelativeBox { .. } => {
-                let w = round_up(max[0] - min[0] + 2.0 * side, round_to);
-                let d = round_up(max[1] - min[1] + 2.0 * side, round_to);
+            StockRule::RelativeBox { extra, .. } => {
+                let [ex, ey] = extra.unwrap_or_default();
+                if !(ex.is_finite() && ey.is_finite()) {
+                    return Err("extra must be finite".into());
+                }
+                let w = round_up(max[0] - min[0] + 2.0 * side + ex.abs(), round_to);
+                let d = round_up(max[1] - min[1] + 2.0 * side + ey.abs(), round_to);
+                let (cx, cy) = (cx + ex / 2.0, cy + ey / 2.0);
                 Ok(Stock::Box { min: [cx - w / 2.0, cy - d / 2.0, z_min], max: [cx + w / 2.0, cy + d / 2.0, z_max], tenon })
             }
             StockRule::RelativeCylinder { .. } => {

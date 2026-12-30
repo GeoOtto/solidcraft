@@ -106,6 +106,14 @@ pub struct StockFields {
     pub inner_diameter: String,
     /// A fixed stock's top above the part's top.
     pub fixed_top: String,
+    /// More of a box around the part on one side only, in X and Y ("0.5" on the plus side, "-0.5"
+    /// on the minus side).
+    pub extra: [String; 2],
+    /// How far a fixed stock's middle is from the part's, in X and Y.
+    pub off_center: [String; 2],
+    /// Where a saved fixed stock stands (the middle in X and Y and the top, in the setup's WCS),
+    /// until the part's own place is read and `off_center` and `fixed_top` can say it.
+    pub stands: Option<[f64; 3]>,
     /// What the form put in the sizes above itself.
     pub filled: FilledSizes,
     /// The stock sizes ProShop has for the part.
@@ -370,6 +378,8 @@ pub fn new_fields(doc: &Document, bodies: Vec<String>, setups: Vec<(String, Stri
         top: zero.clone(),
         bottom: zero.clone(),
         round_to: zero.clone(),
+        extra: [zero.clone(), zero.clone()],
+        off_center: [zero.clone(), zero.clone()],
         fixed_top: zero,
         tenon_height: length_input::shown(doc, TENON_HEIGHT_MM),
         tenon_angle: format!("{} deg", trim_number(TENON_ANGLE_DEG)),
@@ -390,6 +400,7 @@ pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(
         f.top = len(&rule["top"]);
         f.bottom = len(&rule["bottom"]);
         f.round_to = if rule["round_to"].is_number() { len(&rule["round_to"]) } else { length_input::shown(doc, 0.0) };
+        f.extra = [0, 1].map(|i| length_input::shown(doc, rule["extra"][i].as_f64().unwrap_or(0.0)));
     }
     let num = |k: &str| stock[k].as_f64().unwrap_or(0.0);
     let tenon = &stock["tenon"];
@@ -439,10 +450,52 @@ pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(
         }
         _ => {}
     }
-    // A fixed stock's top above the part is not stored; it is shown as 0 and only used when the
-    // stock is made again.
+    // How a fixed stock stands over the part is not stored: it is worked out once the part's place
+    // is read ([`say_where_it_stands`]).
+    f.stands = (!rule.is_object()).then(|| middle_and_top(stock)).flatten();
     f.loaded = stock_param(doc, &f).ok().flatten();
     f
+}
+
+/// The middle in X and Y and the top of a box or round stock as saved, in the setup's WCS.
+pub(crate) fn middle_and_top(stock: &Value) -> Option<[f64; 3]> {
+    let at = |v: &Value| v.as_f64().filter(|v| v.is_finite());
+    match stock["kind"].as_str()? {
+        "box" => {
+            let middle = |i: usize| Some((at(&stock["min"][i])? + at(&stock["max"][i])?) / 2.0);
+            Some([middle(0)?, middle(1)?, at(&stock["max"][2])?])
+        }
+        "cylinder" | "tube" => Some([at(&stock["center"][0])?, at(&stock["center"][1])?, at(&stock["z_max"])?]),
+        _ => None,
+    }
+}
+
+/// Shows a saved fixed stock's place over the part, once the part's own (`part`, as
+/// [`middle_and_top`]) is read: a size changed after that leaves the stock where it stood.
+pub(crate) fn say_where_it_stands(doc: &Document, f: &mut StockFields, part: [f64; 3]) {
+    let Some(stands) = f.stands.take() else { return };
+    let off = [0, 1, 2].map(|i| stands[i] - part[i]).map(|mm| if mm.abs() < 1e-6 { 0.0 } else { mm });
+    f.off_center = [0, 1].map(|i| length_input::shown(doc, off[i]));
+    f.fixed_top = length_input::shown(doc, off[2]);
+    // Nothing was changed by saying it: an edit that leaves the stock alone still makes none.
+    let mut saved = f.loaded.take();
+    if let Some((name, p)) = &mut saved
+        && name == "stock_fixed"
+        && let (Ok(top), Ok(off)) = (length_input::eval(doc, &f.fixed_top, Kind::Length), side_pair(doc, &f.off_center))
+    {
+        p["top"] = json!(top);
+        if let Some(off) = off {
+            p["off_center"] = json!(off);
+        }
+    }
+    f.loaded = saved;
+}
+
+/// Two typed lengths in X and Y, in mm; `None` when both are 0.
+fn side_pair(doc: &Document, typed: &[String; 2]) -> Result<Option<[f64; 2]>, String> {
+    let mm = |v: &str| if v.trim().is_empty() { Ok(0.0) } else { length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string()) };
+    let pair = [mm(&typed[0])?, mm(&typed[1])?];
+    Ok((pair != [0.0; 2]).then_some(pair))
 }
 
 /// The stock parameter the fields make: its name and value. `None` when an edit leaves the stock
@@ -475,6 +528,11 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
             if round_to > 0.0 {
                 p["round_to"] = json!(round_to);
             }
+            if t.shape() == "box"
+                && let Some(extra) = side_pair(doc, &f.extra)?
+            {
+                p["extra"] = json!(extra);
+            }
             if t == StockType::RelativeTube {
                 p["inner_diameter"] = json!(mm(&f.inner_diameter)?);
             }
@@ -485,6 +543,9 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
         }
         _ => {
             let mut p = json!({ "shape": t.shape(), "top": mm_or_zero(&f.fixed_top)? });
+            if let Some(off) = side_pair(doc, &f.off_center)? {
+                p["off_center"] = json!(off);
+            }
             if t.boxed() {
                 p["size"] = json!([mm(&f.size[0])?, mm(&f.size[1])?, mm(&f.size[2])?]);
                 if t.dovetail() {
@@ -1095,6 +1156,18 @@ fn sizes(ui: &mut egui::Ui, f: &mut StockFields) {
                 })
             });
         }
+        // The stock to one side of the part (George, 2026-12-29).
+        let (help, label, pair) = match t.relative() {
+            true if t.shape() != "box" => return,
+            true => (tr!("help.cam.stock_extra"), tr!("ui.cam.stock_extra"), &mut f.extra),
+            false => (tr!("help.cam.stock_off_center"), tr!("ui.cam.stock_off_center"), &mut f.off_center),
+        };
+        ui_kit::with_row_label_tooltip(ui, help, |ui| {
+            ui_kit::boxes_row(ui, label, &["X", "Y"], |ui, i| {
+                let axis = if i == 0 { "X" } else { "Y" };
+                ui_kit::expr_row(ui, &format!("{label} {axis}"), &mut pair[i.min(1)]);
+            })
+        });
     };
     page::beside_picture(ui, f, "cam:stock-picture", rows, |ui, f, pic, hot| {
         let text = |d: StockDim| {

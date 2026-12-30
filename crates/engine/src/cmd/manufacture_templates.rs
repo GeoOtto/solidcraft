@@ -466,7 +466,7 @@ fn zero_place_gone(pick: &ZeroPick, uses: &[FixtureUse]) -> Option<String> {
 fn stock_param(stock: &Stock, rule: Option<&StockRule>) -> Option<(&'static str, Value)> {
     let size = |min: &Vec3, max: &Vec3| [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
     match rule {
-        Some(StockRule::RelativeBox { side, top, bottom, round_to }) => {
+        Some(StockRule::RelativeBox { side, top, bottom, round_to, extra }) => {
             let tenon = match stock {
                 Stock::Box { tenon, .. } => *tenon,
                 _ => None,
@@ -474,6 +474,9 @@ fn stock_param(stock: &Stock, rule: Option<&StockRule>) -> Option<(&'static str,
             let mut v = json!({ "shape": "box", "side": side, "top": top, "bottom": bottom });
             if let Some(r) = round_to {
                 v["round_to"] = json!(r);
+            }
+            if let Some(e) = extra {
+                v["extra"] = json!(e);
             }
             if let Some(t) = tenon {
                 v["tenon"] = json!(t);

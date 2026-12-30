@@ -36,6 +36,8 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.stock_inner_diameter", "cylinder"),
     ("ui.cam.stock_length", "measure"),
     ("ui.cam.stock_fixed_top", "offset_face"),
+    ("ui.cam.stock_extra", "measure"),
+    ("ui.cam.stock_off_center", "move"),
     ("ui.cam.stock_body_pick", "body"),
     ("ui.cam.stock_setup_pick", "cam_setup"),
     ("ui.cam.tenon_width", "cam_dovetail"),
