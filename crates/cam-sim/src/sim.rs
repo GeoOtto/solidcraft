@@ -1447,6 +1447,9 @@ const CELLS_A_POSE: usize = 64;
 /// How many times [`PartPlan::no_deeper`] doubles the depth it tries, up from the tolerance.
 const DEEPER_TRIES: u32 = 12;
 
+/// How many poses [`PartPlan::deepest_ahead`] looks at.
+const POSES_AHEAD: usize = 5;
+
 /// The most work one piece of a long toolpath takes ([`work`]): the rest of its poses are then not
 /// checked, and their moves said to be. A piece with the tool a hair into the part at every pose
 /// takes some 100,000. A toolpath of few pieces has an even share of [`PartCheckOptions::most_work`] for each.
@@ -1494,7 +1497,7 @@ struct Hunt {
 ///
 /// The cells searched are counted in `cells`. Those that only go on looking for something deep
 /// enough to tell of are taken from `hunt`. Past `most` work asked of the obstacle the search
-/// gives up.
+/// gives up. `floor` is asked once `first` cells are opened.
 fn least_distance(
     obstacle: &dyn Obstacle,
     surfaces: &[Surface],
@@ -1505,7 +1508,7 @@ fn least_distance(
     touch: f64,
     limit: f64,
     floor: &dyn Fn(bool, &mut u64) -> Option<f64>,
-    (cells, hunt, most): (&mut u64, &mut Hunt, u64),
+    (cells, hunt, most, first): (&mut u64, &mut Hunt, u64, usize),
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<f64>, SimError> {
     let mut best = limit;
@@ -1540,7 +1543,7 @@ fn least_distance(
         }
     }
     let mut opened = 0usize;
-    let mut asks = [CELLS_FIRST, CELLS_LONG].into_iter().peekable();
+    let mut asks = [first, CELLS_LONG].into_iter().peekable();
     // Where on the tool the least was found.
     let mut deepest: Option<Place> = None;
     // How far it is from there, also where that is further than `limit`.
@@ -1563,7 +1566,7 @@ fn least_distance(
     loop {
         if ready.is_empty() {
             if let Some(at) = asks.next_if(|&at| opened >= at && !near_enough(best, least))
-                && let Some(deep) = floor(at > CELLS_FIRST, cells)
+                && let Some(deep) = floor(at > first, cells)
             {
                 least = deep.max(f64::MIN);
                 // Now it is the deepest place that is looked for, and nothing else: down from the
@@ -2592,7 +2595,7 @@ impl PartPlan {
             // the holder's nose running along George's part was searched at 1.16 million poses.)
             let widest = |a: f64, b: f64| {
                 let near = pieces.iter().filter(|p| p.0 <= b + up && p.1 >= a - up);
-                near.map(|p| p.2.max_radius_in(a - up, b + up)).fold(0.0, f64::max) - inward
+                (near.map(|p| p.2.max_radius_in(a - up, b + up)).fold(0.0, f64::max) - inward).max(0.0)
             };
             // Cut first where the widest piece in reach changes, so the narrow length under a step
             // out is not taken as wide as the step: a holder's flange passing .037 in over the
@@ -2608,9 +2611,8 @@ impl PartPlan {
             let mut asked = 0u32;
             while let Some((a, b, depth)) = bands.pop() {
                 let r = widest(a, b);
-                // A point within `inward` of the axis moved toward it may cross it: only a
-                // band at least that wide after the shrink holds it.
-                if b <= a || r < inward {
+                // (A point within `inward` of the axis is moved no further than onto it.)
+                if b <= a {
                     return false;
                 }
                 *cells += 1;
@@ -2776,6 +2778,8 @@ impl PartPlan {
         let mut found = Found { hunt: Hunt { more: CELLS_TO_FIND, ended: 0 }, ..Found::default() };
         let mut posed = 0usize;
         let mut ahead = [Ahead { next: 0, ask: STRETCH_FIRST, wait: STRETCH_LEAST }; PARTS.len()];
+        // The same past the fixtures.
+        let mut past_fixtures = ahead;
         let mut done = 0usize;
         let before = work::done();
         for (at, &(k, first, last)) in poses.iter().enumerate() {
@@ -2794,7 +2798,7 @@ impl PartPlan {
             }
             // What was looked at by itself goes on being so into the next move: a finishing pass is
             // all short moves with the tool on the part.
-            for a in &mut ahead {
+            for a in ahead.iter_mut().chain(&mut past_fixtures) {
                 a.next = first + if a.ask == 0 { a.next.saturating_sub(done) } else { 0 };
             }
             done = last + 1;
@@ -2817,7 +2821,7 @@ impl PartPlan {
                 let pose = span.at(i as f64 / n as f64);
                 let frame = Frame::new(pose.tip, pose.axis);
                 let doubts = doubt::read_as_clear();
-                for ((part_kind, surf), ahead) in self.by_part.iter().zip(&mut ahead) {
+                for (((part_kind, surf), ahead), past_fixtures) in self.by_part.iter().zip(&mut ahead).zip(&mut past_fixtures) {
                     let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
                     let flutes_left_out = !self.flutes_on_feeds && self.cut_moves.get(pose.move_index).copied().unwrap_or(false);
@@ -2854,11 +2858,7 @@ impl PartPlan {
                         // Nor does one no deeper than a pose of the move was shown to be at the most: what
                         // was found there is all there is to tell of it, to the resolution.
                         let settled = found.settled.get(&(pose.move_index, kind.key())).copied();
-                        let allowed = match (known, settled) {
-                            (known, Some(most)) if most.deep > known.unwrap_or(tol) + DEEPER_BY * tol => most,
-                            (Some(d), _) => Allowed::past(d, tol),
-                            (None, _) => Allowed::within(tol),
-                        };
+                        let allowed = self.allowed_past(known, settled);
                         let shrunk = known.is_some() || limit <= tol;
                         let touch = known.map_or(tol, |d| d.max(tol));
                         // The whole tool's box (grown by the stock to leave) held at least
@@ -2921,7 +2921,7 @@ impl PartPlan {
                                 touch,
                                 limit,
                                 &floor,
-                                (&mut found.cells, hunt, self.pose_work),
+                                (&mut found.cells, hunt, self.pose_work, CELLS_FIRST),
                                 cancel,
                             ) {
                                 Ok(Some(d)) => {
@@ -2970,35 +2970,34 @@ impl PartPlan {
                         && overlaps(bounds, obstacle.bounds(), tol)
                     {
                         let kind = EventKind::FixtureCollision { part: *part_kind };
-                        let touch = found.events.deepest(pose.move_index, &kind).map_or(tol, |d| d.max(tol));
-                        let floor = |_: bool, cells: &mut u64| {
-                            Some(self.no_deeper(obstacle, &frame, *part_kind, None, touch, cells).map_or(f64::NEG_INFINITY, |a| -a.deep))
-                        };
-                        let d = match least_distance(
-                            obstacle,
-                            surf,
-                            &frame,
-                            0.0,
-                            0.0,
-                            resolution,
-                            touch,
-                            limit,
-                            &floor,
-                            (&mut found.cells, &mut found.hunt, self.pose_work),
-                            cancel,
-                        ) {
-                            Ok(Some(d)) => d,
-                            Ok(None) => {
-                                found.cancelled = true;
+                        // As with the part: a tool the fixtures miss, shrunk by the tolerance or by
+                        // what the move is known to go in, says nothing more, so a look at the whole of it
+                        // comes before its surface is searched (a shop part's roughing with the jaws of a
+                        // vise of 2.5 million triangles beside it: 187 s).
+                        let known = found.events.deepest(pose.move_index, &kind);
+                        let at = (pose.move_index, kind.key());
+                        let allowed = self.allowed_past(known, found.settled.get(&at).copied());
+                        let before = doubt::read_as_clear();
+                        let along = self.clear_ahead(obstacle, span, n, i, last, past_fixtures, *part_kind, (0.0, 0.0), &allowed, &mut found.cells);
+                        if along {
+                            if doubt::read_as_clear() != before {
+                                found.doubted.extend((i..past_fixtures.next).map(|i| (k, i)));
+                            }
+                            continue;
+                        }
+                        if self.part_misses_shrunk(obstacle, &frame, Travel::default(), *part_kind, &allowed, &mut found.cells) {
+                            continue;
+                        }
+                        // Where the move can be deepest first: the poses on the way there are then
+                        // no deeper at one look each.
+                        let first = known.is_none().then(|| self.deepest_ahead(obstacle, span, n, (i, last), *part_kind, &mut found.cells)).flatten();
+                        for at in first.into_iter().chain([i]) {
+                            if self.meets_fixtures(obstacle, (span, k, n, at), (*part_kind, surf), &mut found, cancel) {
                                 return found;
                             }
-                            Err(e) => {
-                                found.unanswered.entry(pose.move_index).or_insert_with(|| not_measured("the fixtures", &e));
-                                continue;
-                            }
-                        };
-                        if d < -tol {
-                            found.events.add(&pose, kind, -d);
+                        }
+                        if known.is_none() && found.events.deepest(pose.move_index, &kind).is_some() {
+                            *past_fixtures = Ahead { next: i + 1, ask: STRETCH_FIRST, wait: STRETCH_LEAST };
                         }
                     }
                 }
@@ -3009,6 +3008,99 @@ impl PartPlan {
         }
         found.work = found.cells.saturating_add(work::done().wrapping_sub(before));
         found
+    }
+
+    /// How deep a pose may be and add nothing to what is told of its move, which is `known` to go in
+    /// that deep, and was shown at one pose to go no deeper than `settled`.
+    fn allowed_past(&self, known: Option<f64>, settled: Option<Allowed>) -> Allowed {
+        match (known, settled) {
+            (known, Some(most)) if most.deep > known.unwrap_or(self.tol) + DEEPER_BY * self.tol => most,
+            (Some(d), _) => Allowed::past(d, self.tol),
+            (None, _) => Allowed::within(self.tol),
+        }
+    }
+
+    /// The pose after `i` up to `last` of `span` (of `n` steps) where the tool's `part_kind` can be
+    /// deepest in `obstacle`, of [`POSES_AHEAD`] evenly over them ([`PartPlan::no_deeper`]). `None`
+    /// where none can be deeper than at `i`, or it can't be said how deep one can be.
+    fn deepest_ahead(
+        &self,
+        obstacle: &dyn Obstacle,
+        span: &Span,
+        n: usize,
+        (i, last): (usize, usize),
+        part_kind: ToolPart,
+        cells: &mut u64,
+    ) -> Option<usize> {
+        let mut deep = |at: usize| {
+            let pose = span.at(at as f64 / n as f64);
+            Some(self.no_deeper(obstacle, &Frame::new(pose.tip, pose.axis), part_kind, None, self.tol, cells)?.deep)
+        };
+        let mut most = (deep(i)?, None);
+        for at in (i + 1..=last).rev().step_by((last - i).div_ceil(POSES_AHEAD).max(1)) {
+            let d = deep(at)?;
+            if d > most.0 + DEEPER_BY * self.tol {
+                most = (d, Some(at));
+            }
+        }
+        most.1
+    }
+
+    /// Looks at pose `i` of the `k`th span (of `n` steps) with the tool's `part_kind` against the
+    /// `fixtures`, and adds what it finds to `found`. True when stopped.
+    fn meets_fixtures(
+        &self,
+        fixtures: &dyn Obstacle,
+        (span, k, n, i): (&Span, usize, usize, usize),
+        (part_kind, surfaces): (ToolPart, &[Surface]),
+        found: &mut Found,
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
+        let tol = self.tol;
+        let pose = span.at(i as f64 / n as f64);
+        let frame = Frame::new(pose.tip, pose.axis);
+        let kind = EventKind::FixtureCollision { part: part_kind };
+        let at = (pose.move_index, kind.key());
+        let known = found.events.deepest(pose.move_index, &kind);
+        let doubts = doubt::read_as_clear();
+        let allowed = self.allowed_past(known, found.settled.get(&at).copied());
+        if !self.part_misses_shrunk(fixtures, &frame, Travel::default(), part_kind, &allowed, &mut found.cells) {
+            let touch = known.map_or(tol, |d| d.max(tol));
+            let shown = Cell::new(None);
+            let floor = |_: bool, cells: &mut u64| {
+                shown.set(self.no_deeper(fixtures, &frame, part_kind, None, touch, cells));
+                Some(shown.get().map_or(f64::NEG_INFINITY, |a| -a.deep))
+            };
+            let mut none = Hunt::default();
+            let hunt = if known.is_none() { &mut found.hunt } else { &mut none };
+            let limit = self.limit.min(tol);
+            // How deep it can be at all is asked at once: a look at the whole of it found it may well be in.
+            let counted = (&mut found.cells, hunt, self.pose_work, 0);
+            match least_distance(fixtures, surfaces, &frame, 0.0, 0.0, self.resolution, touch, limit, &floor, counted, cancel) {
+                Ok(Some(d)) => {
+                    // As deep as it can be, near enough.
+                    if let Some(most) = shown.get().filter(|most| d < -tol && -most.deep >= d - tol)
+                        && found.settled.get(&at).is_none_or(|before| most.deep > before.deep)
+                    {
+                        found.settled.insert(at, most);
+                    }
+                    if d < -tol {
+                        found.events.add(&pose, kind, -d);
+                    }
+                }
+                Ok(None) => {
+                    found.cancelled = true;
+                    return true;
+                }
+                Err(e) => {
+                    found.unanswered.entry(pose.move_index).or_insert_with(|| not_measured("the fixtures", &e));
+                }
+            }
+        }
+        if doubt::read_as_clear() != doubts {
+            found.doubted.insert((k, i));
+        }
+        false
     }
 
     /// Whether the flutes on their way up span `k`, a retract out of a cut that was looked at, meet

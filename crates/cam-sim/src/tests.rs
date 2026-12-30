@@ -1095,6 +1095,26 @@ fn a_rapid_through_the_part_and_a_tool_in_a_fixture_collide() {
     assert!((3.0 - 0.05..=3.0).contains(&e.depth), "{}", e.depth);
 }
 
+/// Only the deepest place of a move is searched for, after a look at the whole tool there and at the
+/// other poses: wherever along the move that is, and also where the tool is in past its middle.
+#[test]
+fn a_tool_running_deeper_into_a_jaw_is_told_as_deep_as_it_gets() {
+    let jaw = BoxSolid { min: Vec3::new(0.0, -40.0, 0.0), max: Vec3::new(50.0, -12.0, 40.0) };
+    let opts = PartCheckOptions::default();
+    for (kind, corner) in [(ToolKind::FlatEndMill, 0.0), (ToolKind::BullNoseEndMill, 1.0), (ToolKind::BallEndMill, 5.0)] {
+        let mill = tool(kind, 10.0, corner, 50.0, 60.0, 10.0);
+        for [from, to] in [[0.1, 0.4], [0.4, 0.1], [-1.0, 2.0], [2.0, -1.0], [3.0, 7.0], [7.0, 3.0], [6.0, 6.0]] {
+            let y = |deep: f64| -12.0 + 5.0 - deep;
+            let p = path(vec![rapid([-20.0, y(-2.0), 15.0]), line([10.0, y(from), 15.0]), line([40.0, y(to), 15.0])]);
+            let r = check_part(&p, &mill, None, Some(&jaw), &opts).unwrap();
+            let last = r.events.iter().find(|e| e.move_index == 2).unwrap_or_else(|| panic!("{kind:?} {from} to {to}: {:?}", r.events));
+            let truly = from.max(to);
+            assert!((truly - 0.05..=truly + 1e-9).contains(&last.depth), "{kind:?} {from} to {to}: {last:?}");
+            assert!(r.left_out.is_empty(), "{:?}", r.left_out);
+        }
+    }
+}
+
 #[test]
 fn a_ball_on_a_tilted_axis_measures_its_clearance() {
     // A ball of radius 5 whose centre sits 7 above a table at z = 0: tilted or not, 2 clear.
@@ -4382,6 +4402,14 @@ fn a_stretch_cleared_by_one_look_hides_no_touch_of_the_part() {
             assert!((q.move_index, q.kind) == (e.move_index, e.kind) && (q.depth - e.depth).abs() <= options.resolution, "{q:?} against {e:?}");
         }
         assert!(20 * quick.cells_searched < 19 * each.cells_searched, "{} against {}", quick.cells_searched, each.cells_searched);
+    }
+    // The same posts as fixtures, whose deepest pose of a move is looked at first.
+    let options = PartCheckOptions { resolution: 0.05, max_events: 100_000, ..PartCheckOptions::default() };
+    let [quick, each] = [true, false].map(|says| check_part(&path(moves.clone()), &mill, None, Some(&posts(says)), &options).unwrap());
+    assert!(each.events.len() > 15 && each.left_out.is_empty(), "{} events, {:?}", each.events.len(), each.left_out);
+    assert_eq!(quick.events.len(), each.events.len());
+    for (q, e) in quick.events.iter().zip(&each.events) {
+        assert!((q.move_index, q.kind) == (e.move_index, e.kind) && (q.depth - e.depth).abs() <= options.resolution, "{q:?} against {e:?}");
     }
 }
 
