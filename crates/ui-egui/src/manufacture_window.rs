@@ -2742,15 +2742,18 @@ fn program_view(
         _ => None,
     };
     // The stock is shown after the picked operation; with a setup picked, after its last
-    // operation; with nothing picked, after the last operation of the program. So the stock
-    // shows as soon as there is an operation, without a pick (George, 2026-12-07).
+    // operation; with nothing picked, for the program's last setup. A setup with no operation yet
+    // shows the stock it starts from, so every setup has its stock as soon as it is saved. One
+    // whose stock is a body of the design is shown as that body, by the view itself.
     let last_live = |s: &Value| {
         s["operations"].as_array().into_iter().flatten().rev().find(|o| o["suppressed"] != true).and_then(|o| o["id"].as_str()).map(str::to_string)
     };
+    let starts_from = |s: &Value| s["id"].as_str().filter(|_| s["stock"]["kind"] != "body").map(str::to_string);
+    let stock_of = |s: &Value| last_live(s).or_else(|| starts_from(s));
     let stock_after = match &w.pick {
         Some(Pick::Operation(id)) => Some(id.clone()),
-        Some(Pick::Setup(id)) => setups.iter().find(|s| s["id"].as_str() == Some(id.as_str())).and_then(last_live),
-        _ => setups.iter().rev().find_map(last_live),
+        Some(Pick::Setup(id)) => setups.iter().find(|s| s["id"].as_str() == Some(id.as_str())).and_then(stock_of),
+        None => setups.last().and_then(stock_of),
     };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation.clone());
     // Not while a drag is still picking: each row it crosses would start the stock over.

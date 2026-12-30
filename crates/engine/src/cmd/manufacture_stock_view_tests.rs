@@ -79,6 +79,38 @@ fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_ref
     assert!(begin_stock_view(&s, &empty).is_err());
 }
 
+/// A setup with no toolpath yet has a stock to show too: its own blank, or what the setup its stock
+/// comes from leaves, as soon as that is known.
+#[test]
+fn a_setup_with_no_toolpath_shows_the_stock_it_starts_from() {
+    let (mut s, first) = plate();
+    let shown = |s: &crate::Session, id: &str| begin_stock_view(s, id).unwrap().run(&AtomicBool::new(false)).unwrap();
+    let blank = shown(&s, &first);
+    let full = rounded_out(&blank, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
+    assert!((volume(&blank) - full).abs() < 1e-6 && blank.notes.is_empty() && blank.operation == first, "{:?}", blank.notes);
+    let uncut = stock_toolpaths(&s, &first);
+    assert!(!uncut.missing && !uncut.is_cut());
+
+    let from = json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", from)["setup"].as_str().unwrap().to_string();
+    assert!((volume(&shown(&s, &second)) - full).abs() < 1e-6, "nothing is cut yet");
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &first, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let waiting = stock_toolpaths(&s, &second);
+    assert!(waiting.missing && waiting.is_cut());
+    assert!(shown(&s, &second).notes[0].contains("has no toolpath yet"));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let made = stock_toolpaths(&s, &second);
+    assert!(!made.missing && made.key != waiting.key);
+    let left = shown(&s, &second);
+    assert!(left.notes.is_empty() && volume(&left) < full - 1000.0, "{} of {full}, {:?}", volume(&left), left.notes);
+    assert!((volume(&left) - volume(&shown(&s, &op))).abs() < 1e-6);
+
+    // A toolpath turned off is as good as none.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
+    assert!((volume(&shown(&s, &first)) - full).abs() < 1e-6 && !stock_toolpaths(&s, &first).is_cut());
+}
+
 /// The stock display never makes a toolpath (Bill, 2026-12-23: a stopped Generate's toolpath came
 /// out of it 30 seconds later): an operation whose Generate was stopped stays without one until
 /// Generate, and the stock follows once it has one.

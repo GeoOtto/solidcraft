@@ -29,7 +29,7 @@ pub const MAX_SHOWN_TRIANGLES: usize = 300_000;
 /// The stock after one operation, ready to draw.
 #[derive(Clone, Debug, Default)]
 pub struct ShownStock {
-    /// The operation it is after.
+    /// The operation it is after, or the setup it is the start of.
     pub operation: String,
     /// The mesh's corners, design coordinates (mm).
     pub positions: Arc<[[f64; 3]]>,
@@ -55,14 +55,25 @@ pub struct StockViewJob {
     operation: String,
 }
 
-/// Starts the stock after `operation`: refused at once when there is no such operation.
+/// Where the stock shown for `id` is taken: after an operation, by its setup's place and its own.
+/// For a setup's id it is after all that setup cuts, so with no toolpath in it yet it is the
+/// stock it starts from: its blank, or what the setup before it leaves.
+fn place(mfg: &Manufacture, id: &str) -> Option<(usize, usize)> {
+    mfg.find_operation(id).or_else(|| {
+        let si = mfg.setups.iter().position(|su| su.id == id)?;
+        Some((si, mfg.setups.get(si)?.operations.len()))
+    })
+}
+
+/// Starts the stock after `operation`, or for a setup by its id ([`place`]): refused at once when
+/// there is neither.
 ///
 /// # Errors
-/// An operation that is not in the program, or one that is suppressed.
+/// An operation or a setup that is not in the program, or an operation that is suppressed.
 pub fn begin_stock_view(s: &Session, operation: &str) -> Result<StockViewJob, String> {
     let mfg = &s.doc.manufacture;
-    let (si, oi) = mfg.find_operation(operation).ok_or_else(|| format!("no operation {operation:?}"))?;
-    if mfg.setups[si].operations[oi].suppressed {
+    let (si, oi) = place(mfg, operation).ok_or_else(|| format!("no operation {operation:?}"))?;
+    if mfg.setups[si].operations.get(oi).is_some_and(|o| o.suppressed) {
         return Err("the toolpath is suppressed: it cuts nothing".into());
     }
     Ok(StockViewJob { session: s.scratch(), operation: operation.to_string() })
@@ -92,6 +103,12 @@ impl StockToolpaths {
         self.steps.contains(&earlier.key) && self.same_bodies(earlier)
     }
 
+    /// Whether a toolpath cuts it, or is to: without one it is there in a moment.
+    #[must_use]
+    pub fn is_cut(&self) -> bool {
+        self.missing || self.steps.len() > 1
+    }
+
     fn same_bodies(&self, other: &StockToolpaths) -> bool {
         self.bodies.len() == other.bodies.len() && self.bodies.iter().zip(&other.bodies).all(|(a, b)| same_part(a, b))
     }
@@ -103,7 +120,7 @@ impl PartialEq for StockToolpaths {
     }
 }
 
-/// What the stock after `operation` is made from now: the stock its setup starts from, and the
+/// What the stock after `operation`, or for a setup by its id, is made from now: the stock its setup starts from, and the
 /// toolpaths the session has of every live operation up to it and of the setups its stock comes
 /// from. None is made. Each call checks the operations' keys, so ask it when the design's revision
 /// or [`toolpaths_made`](super::manufacture_toolpath::toolpaths_made) changes, not every frame.
@@ -113,7 +130,7 @@ pub fn stock_toolpaths(s: &Session, operation: &str) -> StockToolpaths {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut out = StockToolpaths::default();
     s.uid.hash(&mut h);
-    if let Some((si, oi)) = mfg.find_operation(operation)
+    if let Some((si, oi)) = place(mfg, operation)
         && let Ok(chain) = chain(&mfg.setups, si)
     {
         let live = |k: usize| mfg.setups.get(k).into_iter().flat_map(move |su| cut_before(su, (k == si).then_some(oi)));
@@ -169,7 +186,7 @@ fn cut_before(su: &Setup, upto: Option<usize>) -> impl Iterator<Item = &Operatio
 pub const STOPPED: &str = "stopped";
 
 impl StockViewJob {
-    /// The operation it is for.
+    /// The operation it is for, or the setup.
     pub fn operation(&self) -> &str {
         &self.operation
     }
@@ -183,7 +200,7 @@ impl StockViewJob {
         let s = &self.session;
         let st = s.world_state().map_err(|e| e.to_string())?;
         let mfg = &s.doc.manufacture;
-        let (si, oi) = mfg.find_operation(&self.operation).ok_or_else(|| format!("no operation {:?}", self.operation))?;
+        let (si, oi) = place(mfg, &self.operation).ok_or_else(|| format!("no operation {:?}", self.operation))?;
         // Only what is made already: the display never makes a toolpath, least of all one whose
         // Generate the person has just stopped. It ends at the first operation without a current
         // one: what comes after would be cut from a stock that is no longer there (George,
