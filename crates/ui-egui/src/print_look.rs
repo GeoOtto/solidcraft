@@ -15,22 +15,24 @@ const INK: [u8; 3] = [255, 240, 178];
 const EDGE: [u8; 3] = [16, 20, 26];
 const EDGE_ALPHA: f32 = 0.85;
 
-/// The ink annotations are drawn in: the person's own dimension colour when they set one.
-pub(crate) fn ink(prefs: &crate::prefs::Prefs) -> Color32 {
-    let [r, g, b] = prefs.dimension_colour.unwrap_or(INK);
+/// One of the print's own colours, which go with its ink and not with the theme.
+fn printed([r, g, b]: [u8; 3]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// The ink annotations are drawn in: the person's own dimension colour when they set one.
+pub(crate) fn ink(prefs: &crate::prefs::Prefs) -> Color32 {
+    printed(prefs.dimension_colour.unwrap_or(INK))
+}
+
 fn edge(fade: f32) -> Color32 {
-    let [r, g, b] = EDGE;
-    Color32::from_rgb(r, g, b).gamma_multiply(EDGE_ALPHA * fade)
+    printed(EDGE).gamma_multiply(EDGE_ALPHA * fade)
 }
 
 /// The plate behind words in `ink` that face the reader: dark behind light ink, light behind dark.
 pub(crate) fn plate(ink: Color32) -> Color32 {
     let light = u32::from(ink.r()) * 3 + u32::from(ink.g()) * 6 + u32::from(ink.b()) > 1275;
-    let [r, g, b] = if light { EDGE } else { INK };
-    Color32::from_rgb(r, g, b).gamma_multiply(0.92)
+    printed(if light { EDGE } else { INK }).gamma_multiply(0.92)
 }
 
 /// A line in the print's look: the ink over its dark edge.

@@ -33,6 +33,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<MachineCopy>)
         .params("setup: id; machine: a program or shop machine id no other version of the op is on; feeds_folder?, feeds_folder_away?, feeds_folder_as_read? (fill the filled speeds and feeds afresh for that machine) → setup: id of the copy, name, copy_of: id of the setup its op's versions are tied to, feeds_filled?: [operation id], without_hand_changes?: fixtures whose plate or soft jaws were changed by hand, copied without that. The copy has everything of the setup, its toolpaths too, stands right after it, and later setups go on from the one they went on from"),
     CommandSpec::new("cam.setup.versions_differ", "Compare Versions of a Setup", crate::checked!("cam.setup.versions_differ", versions_differ))
+        .icon("compare")
         .contract(&DIFFER)
         .output(output_schema_for::<VersionsDiffer>)
         .params("setup: id; with: id of the same op on another machine → toolpaths: [{operation?: id in setup, with?: id in the other, name, cut: bool, feeds: bool}] (a toolpath that only one of them has names only that one; cut: what it cuts or how; feeds: tool, speeds, feeds or coolant)")
