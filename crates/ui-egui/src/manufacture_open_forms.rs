@@ -208,7 +208,7 @@ fn saved(doc: &Document, form: &Form) -> Saved {
         Form::Setup(f) => Saved(None, f.editing.as_deref().and_then(|id| of_setup(id, true))),
         Form::Operation(f) => Saved(toolpath(&f.editing), of_setup(&f.setup, false)),
         Form::Manual(f) => Saved(toolpath(&f.editing), of_setup(&f.setup, false)),
-        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) => Saved(None, None),
+        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) => Saved(None, None),
     }
 }
 
@@ -218,7 +218,7 @@ fn sent(doc: &Document, form: &Form) -> String {
         Form::Setup(f) => format!("{:?}", crate::manufacture_window::setup_params(doc, f)),
         Form::Operation(f) => format!("{:?}", f.command(doc)),
         Form::Manual(f) => format!("{:?}", f.save(doc)),
-        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) => String::new(),
+        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) => String::new(),
     }
 }
 
