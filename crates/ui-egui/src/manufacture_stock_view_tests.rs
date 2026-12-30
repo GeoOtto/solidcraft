@@ -262,6 +262,15 @@ fn a_body_that_is_a_saved_setups_stock_is_drawn_as_stock_and_takes_no_click() {
     assert_ne!(kind, crate::manufacture_stock::StockType::Body);
     assert_eq!(part, ["Part"], "the stock is not taken for the next setup's part");
     assert!(!h.app.body_drawn(bar));
+    // Its Part box waiting for a body can take it.
+    let waits_for = |h: &mut Harness, pick| match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        Some(crate::manufacture_window::Form::Setup(f)) => f.place.pick = pick,
+        _ => panic!("no setup form"),
+    };
+    waits_for(&mut h, Some(crate::manufacture_setup::PickFor::Part));
+    assert!(h.app.body_drawn(bar) && clicked(&h) == bar);
+    waits_for(&mut h, None);
+    assert!(!h.app.body_drawn(bar));
     let program = crate::manufacture_window::program(&mut h.app);
     let editing = crate::manufacture_window::edit_setup(&mut h.app, &program, &setup);
     if let Some(w) = h.app.manufacture.as_mut() {
@@ -288,6 +297,36 @@ fn a_body_that_is_a_saved_setups_stock_is_drawn_as_stock_and_takes_no_click() {
     wait_for(&mut h, "the toolpath's stock", &|h| still(&h.app, &h.ctx).is_some_and(|s| s.operation == op));
     assert!(!h.app.body_drawn(bar));
     assert_eq!(clicked(&h), "Part");
+
+    // The form of a toolpath that has the stock for its own model shows it, and only that form.
+    let has = |h: &mut Harness, model| {
+        let doc = std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture);
+        doc.setups[0].operations[0].model = model;
+    };
+    has(&mut h, Some(solidcraft_engine::doc::manufacture::model::OwnModel { bodies: vec![bar.to_string()], in_place: true }));
+    assert!(!h.app.body_drawn(bar));
+    let program = crate::manufacture_window::program(&mut h.app);
+    let form = crate::manufacture_operation_form::OperationForm::edit(&h.app.session.doc, &program, &op).unwrap();
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    }
+    assert!(h.app.body_drawn(bar), "the toolpath cuts it");
+    has(&mut h, None);
+    assert!(!h.app.body_drawn(bar));
+
+    // So does one whose boundary goes by the stock, or waits for a body.
+    let around = |h: &mut Harness, change: &dyn Fn(&mut crate::manufacture_operation_form::OperationForm)| {
+        match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+            Some(crate::manufacture_window::Form::Operation(f)) => change(f),
+            _ => panic!("no toolpath form"),
+        }
+    };
+    around(&mut h, &|f| crate::manufacture_boundary_form::go_by_bodies(f, &[bar]));
+    assert!(h.app.body_drawn(bar));
+    around(&mut h, &|f| crate::manufacture_boundary_form::go_by_bodies(f, &["Part"]));
+    assert!(!h.app.body_drawn(bar));
+    around(&mut h, &|f| f.pick_into = crate::manufacture_operation_form::PickInto::Limit);
+    assert!(h.app.body_drawn(bar) && clicked(&h) == bar);
 }
 
 /// Every setup shows its stock as soon as it is saved, with no toolpath in it: a box around the

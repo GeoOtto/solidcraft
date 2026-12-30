@@ -282,8 +282,11 @@ impl Session {
     }
 }
 
+/// The setups the Work Order's ops are held against. An op programmed for two machines is one op
+/// there: the version that stands first.
 fn setups_now(m: &Manufacture) -> Vec<SetupNow> {
-    m.setups.iter().map(|x| SetupNow { id: x.id.clone(), name: x.name.clone(), op_number: x.op_number }).collect()
+    let firsts = m.setups.iter().enumerate().filter(|(i, _)| mfg::model::copies::stands_first(&m.setups, *i));
+    firsts.map(|(_, x)| x).map(|x| SetupNow { id: x.id.clone(), name: x.name.clone(), op_number: x.op_number }).collect()
 }
 
 /// The names as things are now; the part of a design opened by hand is read from where it lies.

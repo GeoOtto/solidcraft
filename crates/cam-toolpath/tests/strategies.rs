@@ -5054,6 +5054,7 @@ fn op(strategy: Strategy) -> Operation {
         feeds_source: Default::default(),
         feeds_filled: Vec::new(),
         imported: None,
+        copy_of: None,
         speed_up_light_cuts: true,
         both_ways: false,
         free_feed: None,
@@ -5076,8 +5077,13 @@ fn setup() -> Setup {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding: vec![],
         fixture_links: vec![],
+        stock_piece: None,
+        stock_typed: None,
+        copy_of: None,
         findings: vec![],
         part_bodies: vec![],
         operations: vec![],
@@ -5200,7 +5206,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
         new_passes: false,
     };
     let mut body = setup();
-    body.stock = Stock::Body { body: "Stock".into(), also: Vec::new() };
+    body.stock = Stock::Body { body: "Stock".into(), also: Vec::new(), tenon: None };
     let a = generate(&K, &body, &op(outside), &tool(), &geo).unwrap();
     let b = generate(&K, &body, &op(inside), &tool(), &geo).unwrap();
     assert_eq!(a.moves, b.moves);

@@ -1,0 +1,50 @@
+{
+  "en": {
+    "cmd.cam.setup.stock_as_typed": "Use Typed Stock Size",
+    "ui.cam.stock_as_typed_tip": "Takes the shape made in Design off the stock. The setup goes back to the size typed here.",
+    "ui.cam.stock_changed": "The stock was changed in Design. This is the size it was typed with.",
+    "ui.cam.template_no_stock_changes": "What was changed of the stock in Design isn't in the template: it takes the typed size."
+  },
+  "ar": {
+    "cmd.cam.setup.stock_as_typed": "استخدام مقاس الخام المكتوب",
+    "ui.cam.stock_as_typed_tip": "يزيل الشكل المعدّل في التصميم عن الخام. يعود الإعداد إلى المقاس المكتوب هنا.",
+    "ui.cam.stock_changed": "تم تغيير الخام في التصميم. هذا هو المقاس الذي كُتب به.",
+    "ui.cam.template_no_stock_changes": "ما تغيّر من الخام في التصميم ليس في القالب: يأخذ القالب المقاس المكتوب."
+  },
+  "de": {
+    "cmd.cam.setup.stock_as_typed": "Eingegebene Rohteilgröße verwenden",
+    "ui.cam.stock_as_typed_tip": "Nimmt die in der Konstruktion geänderte Form vom Rohteil. Die Aufspannung hat wieder die hier eingegebene Größe.",
+    "ui.cam.stock_changed": "Das Rohteil wurde in der Konstruktion geändert. Dies ist die eingegebene Größe.",
+    "ui.cam.template_no_stock_changes": "Was am Rohteil in der Konstruktion geändert wurde, ist nicht in der Vorlage: Sie nimmt die eingegebene Größe."
+  },
+  "he": {
+    "cmd.cam.setup.stock_as_typed": "שימוש בגודל חומר הגלם שהוקלד",
+    "ui.cam.stock_as_typed_tip": "מסיר מחומר הגלם את הצורה ששונתה בתכנון. ההגדרה חוזרת לגודל שהוקלד כאן.",
+    "ui.cam.stock_changed": "חומר הגלם שונה בתכנון. זה הגודל שבו הוקלד.",
+    "ui.cam.template_no_stock_changes": "מה ששונה בחומר הגלם בתכנון אינו בתבנית: היא לוקחת את הגודל שהוקלד."
+  },
+  "ja": {
+    "cmd.cam.setup.stock_as_typed": "入力した素材寸法に戻す",
+    "ui.cam.stock_as_typed_tip": "デザインで変えた形状を素材から外します。セットアップはここに入力した寸法に戻ります。",
+    "ui.cam.stock_changed": "素材はデザインで変更されています。これは入力時の寸法です。",
+    "ui.cam.template_no_stock_changes": "デザインで変えた素材の形状はテンプレートに含まれません。入力した寸法が使われます。"
+  },
+  "ko": {
+    "cmd.cam.setup.stock_as_typed": "입력한 소재 크기 사용",
+    "ui.cam.stock_as_typed_tip": "디자인에서 바꾼 형상을 소재에서 제거합니다. 셋업은 여기에 입력한 크기로 돌아갑니다.",
+    "ui.cam.stock_changed": "소재가 디자인에서 변경되었습니다. 이것은 입력했던 크기입니다.",
+    "ui.cam.template_no_stock_changes": "디자인에서 바꾼 소재 형상은 템플릿에 포함되지 않습니다. 입력한 크기가 사용됩니다."
+  },
+  "vi": {
+    "cmd.cam.setup.stock_as_typed": "Dùng kích thước phôi đã nhập",
+    "ui.cam.stock_as_typed_tip": "Bỏ hình dạng đã sửa trong thiết kế khỏi phôi. Nguyên công trở lại kích thước nhập ở đây.",
+    "ui.cam.stock_changed": "Phôi đã được sửa trong thiết kế. Đây là kích thước đã nhập.",
+    "ui.cam.template_no_stock_changes": "Phần phôi sửa trong thiết kế không có trong mẫu: mẫu lấy kích thước đã nhập."
+  },
+  "zh": {
+    "cmd.cam.setup.stock_as_typed": "使用输入的毛坯尺寸",
+    "ui.cam.stock_as_typed_tip": "去掉在设计中对毛坯所做的更改。装夹恢复为此处输入的尺寸。",
+    "ui.cam.stock_changed": "毛坯已在设计中更改。这是当时输入的尺寸。",
+    "ui.cam.template_no_stock_changes": "在设计中对毛坯所做的更改不在模板中：模板使用输入的尺寸。"
+  }
+}

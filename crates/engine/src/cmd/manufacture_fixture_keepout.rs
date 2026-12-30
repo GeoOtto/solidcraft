@@ -34,8 +34,8 @@ use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::{Vec3, Vec3Geom};
 
-use super::manufacture_fixture_files::{Stamps, model_paths};
-use super::manufacture_fixture_solids::{design_to_wcs, sha256_hex, solids_to_keep_off, stock_inside};
+use super::manufacture_fixture_files::{Stamps, models_of};
+use super::manufacture_fixture_solids::{design_to_wcs, library_says, sha256_hex, solids_to_keep_off, stock_inside};
 use super::manufacture_fixture_steps::{self, Corners};
 use super::manufacture_same_part::same_part;
 use super::manufacture_soft_jaws::{Held, pockets};
@@ -324,7 +324,8 @@ struct Asked {
 
 impl Asked {
     fn is(&self, other: &Self) -> bool {
-        let bodies = |a: &[(String, Body)], b: &[(String, Body)]| a.len() == b.len() && a.iter().zip(b).all(|((n, a), (m, b))| n == m && same_part(a, b));
+        let bodies =
+            |a: &[(String, Body)], b: &[(String, Body)]| a.len() == b.len() && a.iter().zip(b).all(|((n, a), (m, b))| n == m && same_part(a, b));
         self.key == other.key
             && bodies(&self.design, &other.design)
             && match (&self.held, &other.held) {
@@ -646,8 +647,8 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
 
 /// A key for everything [`fixture_keepout`] reads apart from the design's bodies: the setup's
 /// workholding, fixture body names and zero (WCS), the stock box the library fixtures are placed
-/// on, the operation's frame, the library file as it is now, and the content of each model file, a
-/// fitted jaw set's own included (its size and time when it is a big one, see [`Stamps`]). A design body's change is the caller's (the toolpath
+/// on, the operation's frame, whether the library still has each fixture as the setup does, and the
+/// content of each model file, a fitted jaw set's own included. A design body's change is the caller's (the toolpath
 /// key covers the design). It changes whenever the answer could (and sometimes when it would
 /// not): an edited or removed library entry, a model swapped on disk, a folder set or cleared. A
 /// toolpath made under another key is out of date.
@@ -657,7 +658,7 @@ pub fn fixture_keepout_key(setup: &Setup, folder: Option<&Path>, stock_box: Opti
 
 /// What the files of `setup`'s fixtures in `folder` hold, read now; none without a fixture.
 fn files_now(setup: &Setup, folder: Option<&Path>) -> Option<Stamps> {
-    let models = setup.workholding.iter().flat_map(model_paths);
+    let models = setup.workholding.iter().flat_map(models_of);
     folder.filter(|_| !setup.workholding.is_empty()).map(|f| Stamps::read(f, models))
 }
 
@@ -671,18 +672,26 @@ pub(crate) fn fixture_keepout_key_from(
     let mut text = super::manufacture_fixture_piece::uses_text(&setup.workholding);
     text.extend(serde_json::to_vec(&setup.fixture_bodies).unwrap_or_default());
     text.extend(serde_json::to_vec(&setup.wcs).unwrap_or_default());
+    // A vise that holds a copy of the part stands closed on it, not as its own numbers say.
+    for copy in super::manufacture_fixture_solids::copy_vises(setup) {
+        text.extend(format!("copy {copy};").as_bytes());
+    }
     // The fixtures are placed around the stock: a box stock that changes size or gains a tenon
     // moves them (Verify Vera, #340 condition 3).
     text.extend(serde_json::to_vec(&setup.stock).unwrap_or_default());
     // Debug prints every f64 exactly (shortest round-trip form).
     text.extend(format!("{stock_box:?}{wcs_to_frame:?}").as_bytes());
-    if let Some((folder, stamps)) = files.filter(|_| !setup.workholding.is_empty()) {
-        text.extend(folder.to_string_lossy().as_bytes());
-        text.extend(stamps.library.as_bytes());
+    if let Some((_, stamps)) = files.filter(|_| !setup.workholding.is_empty()) {
+        // What the library says of these fixtures now, not the whole of it nor where it is: with the
+        // folder out of reach, and at another PC, a toolpath made here is as current.
+        for u in &setup.workholding {
+            let says = stamps.fixtures.as_deref().and_then(|library| library_says(library, &setup.workholding, u));
+            text.extend(format!("{says:?}").as_bytes());
+        }
         // A fitted jaw set can have a file of its own (Verify Vera, 2026-12-23). Which set is fitted
         // is the placement's to say; when it can't, every set the fixture has counts.
         let own_file = |u: &FixtureUse| u.def.jaw_sets.iter().any(|j| j.model.is_some());
-        let placed = setup.workholding.iter().any(own_file).then(|| solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).ok());
+        let placed = setup.workholding.iter().any(own_file).then(|| solidcraft_cam_fixture::place_setup(setup, stock_box).ok());
         let placed = placed.flatten();
         for u in &setup.workholding {
             text.extend(stamps.model(&u.def.model.path).as_bytes());

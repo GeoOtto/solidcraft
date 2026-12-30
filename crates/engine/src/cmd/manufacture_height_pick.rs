@@ -19,7 +19,7 @@ use solidcraft_kernel::{Body, FaceSurface};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture::from_wcs;
-use super::manufacture_fixture_solids::{FixtureSolids, design_to_wcs, solids_where};
+use super::manufacture_fixture_solids::{FixtureSolids, copy_vises, design_to_wcs, solids_where};
 use super::manufacture_probe_picks::{ProbeLook, begin_probe_look, nearest};
 use super::manufacture_soft_jaws as soft_jaws;
 use super::manufacture_toolpath::Frame;
@@ -109,7 +109,7 @@ impl HeightLook {
     pub fn click(&self, click: &ViewClick, cancel: &dyn Fn() -> bool) -> Result<Option<HeightHit>, String> {
         let (setup, folder) = (&self.look.setup, self.look.folder.as_deref().map(Path::new));
         // As the view draws them: a model unchanged on disk is not read again.
-        let mut solids = solids_where(&setup.workholding, &setup.stock, folder, self.look.stock_box, cancel, true, &|_| true)?;
+        let mut solids = solids_where(&setup.workholding, &setup.stock, folder, self.look.stock_box, cancel, true, &|_| true, &copy_vises(setup))?;
         if soft_jaws::wanted(&setup.workholding) {
             soft_jaws::cut_to_part(&mut solids, setup, &soft_jaws::held(setup, &self.look.st), cancel);
         }

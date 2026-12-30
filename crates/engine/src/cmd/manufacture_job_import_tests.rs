@@ -1771,7 +1771,7 @@ fn an_imported_open_contour_says_when_its_stock_could_not_be_measured() {
     let (mut s, _) = plate();
     editable_of(&mut s, vec![("front", "em", pass(-5.0, -5.0, 65.0), contour_block(20.0, 10.0, json!([front_edge()])), None)]);
     let setup = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups.last_mut().unwrap();
-    setup.stock = solidcraft_doc::manufacture::model::Stock::Body { body: "Gone".into(), also: Vec::new() };
+    setup.stock = solidcraft_doc::manufacture::model::Stock::Body { body: "Gone".into(), also: Vec::new(), tenon: None };
     let op = setup.operations[0].id.clone();
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let t = run(&mut s, "cam.toolpath", json!({"operation": op}));

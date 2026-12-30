@@ -1,33 +1,41 @@
 {
   "en": {
+    "ui.cam.fix_file_gone": "Its file is no longer in the fixture library. The copy in this design is used.",
     "ui.cam.fixture_file_gone": "The fixture file {name} can't be found or read. Toolpaths stay as they are until it's back.",
     "ui.cam.fixture_folder_away": "The fixture folder can't be reached. Toolpaths stay as they are until it's back."
   },
   "ar": {
+    "ui.cam.fix_file_gone": "لم يعد ملفها في مكتبة المثبّتات. تُستخدم النسخة الموجودة في هذا التصميم.",
     "ui.cam.fixture_file_gone": "تعذّر العثور على ملف المثبّت {name} أو قراءته. تبقى مسارات الأدوات كما هي حتى يعود.",
     "ui.cam.fixture_folder_away": "تعذّر الوصول إلى مجلد المثبّتات. تبقى مسارات الأدوات كما هي حتى يعود."
   },
   "de": {
+    "ui.cam.fix_file_gone": "Die Datei ist nicht mehr in der Spannmittelbibliothek. Es wird die Kopie in dieser Konstruktion verwendet.",
     "ui.cam.fixture_file_gone": "Die Spannmitteldatei {name} fehlt oder ist nicht lesbar. Die Werkzeugwege bleiben unverändert, bis sie wieder da ist.",
     "ui.cam.fixture_folder_away": "Der Spannmittelordner ist nicht erreichbar. Die Werkzeugwege bleiben unverändert, bis er wieder da ist."
   },
   "he": {
+    "ui.cam.fix_file_gone": "הקובץ שלו כבר לא בספריית המתקנים. נעשה שימוש בעותק שבתכנון הזה.",
     "ui.cam.fixture_file_gone": "קובץ המתקן {name} לא נמצא או אינו קריא. מסלולי הכלי נשארים כפי שהם עד שיחזור.",
     "ui.cam.fixture_folder_away": "אין גישה לתיקיית המתקנים. מסלולי הכלי נשארים כפי שהם עד שהיא תחזור."
   },
   "ja": {
+    "ui.cam.fix_file_gone": "このファイルは治具ライブラリにもうありません。この設計内のコピーを使います。",
     "ui.cam.fixture_file_gone": "治具ファイル {name} が見つからないか読み取れません。復帰するまでツールパスはそのまま残ります。",
     "ui.cam.fixture_folder_away": "治具フォルダーに接続できません。復帰するまでツールパスはそのまま残ります。"
   },
   "ko": {
+    "ui.cam.fix_file_gone": "파일이 더 이상 고정구 라이브러리에 없습니다. 이 설계에 있는 사본을 사용합니다.",
     "ui.cam.fixture_file_gone": "고정구 파일 {name}을(를) 찾거나 읽을 수 없습니다. 다시 돌아올 때까지 툴패스는 그대로 유지됩니다.",
     "ui.cam.fixture_folder_away": "고정구 폴더에 연결할 수 없습니다. 다시 연결될 때까지 툴패스는 그대로 유지됩니다."
   },
   "vi": {
+    "ui.cam.fix_file_gone": "Tệp của nó không còn trong thư viện đồ gá. Bản sao trong thiết kế này được dùng.",
     "ui.cam.fixture_file_gone": "Không tìm thấy hoặc không đọc được tệp đồ gá {name}. Đường chạy dao giữ nguyên cho đến khi tệp có lại.",
     "ui.cam.fixture_folder_away": "Không truy cập được thư mục đồ gá. Đường chạy dao giữ nguyên cho đến khi truy cập lại được."
   },
   "zh": {
+    "ui.cam.fix_file_gone": "其文件已不在夹具库中。使用此设计中的副本。",
     "ui.cam.fixture_file_gone": "找不到或无法读取夹具文件 {name}。在恢复之前，刀具路径保持不变。",
     "ui.cam.fixture_folder_away": "无法访问夹具文件夹。在恢复之前，刀具路径保持不变。"
   }

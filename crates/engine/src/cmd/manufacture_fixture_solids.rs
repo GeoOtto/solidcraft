@@ -17,10 +17,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub use solidcraft_cam_fixture::StockBox;
-use solidcraft_cam_fixture::{PlacedParallel, place};
+use solidcraft_cam_fixture::{PlacedParallel, place, place_runs};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JAWS_IN_DOUBT, JawSet, LIBRARY_GONE, LIBRARY_NEWER, ModelRef, PieceRead, Setup, SetupFinding, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{
+    FixtureConfig, FixtureDef, FixtureUse, Frame, JAWS_IN_DOUBT, JawSet, LIBRARY_GONE, LIBRARY_NEWER, ModelRef, PieceRead, Setup, SetupFinding,
+    Stock, Wcs, ZeroPick, holding_use,
+};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
@@ -161,6 +164,11 @@ pub fn models_beside_changed() -> u64 {
 }
 
 impl ModelsWaiting {
+    #[cfg(test)]
+    pub(crate) fn of(folder: &Path, model: &ModelRef) -> Self {
+        ModelsWaiting(vec![(folder.to_path_buf(), model.clone())])
+    }
+
     /// Waits again: no thread could be started to read them.
     pub fn put_back(self) {
         let Ok(mut waiting) = WAITING.lock() else { return };
@@ -311,6 +319,8 @@ pub struct FixtureSolids {
     pub(crate) as_drawn: Vec<Unchecked>,
     /// The jaw version in each fixture that has one fitted, by its name in the setup.
     pub fitted: Vec<(String, String)>,
+    /// The vises each holding a copy of the part, with the motion from the holding vise's.
+    pub(crate) copies: Vec<(String, Frame)>,
 }
 
 /// The column-major matrix of a frame: model coordinates to the frame's parent.
@@ -399,6 +409,38 @@ fn stood_on(workholding: &[FixtureUse], id: &str) -> usize {
     workholding.iter().filter_map(on).max().unwrap_or(0)
 }
 
+/// Said of a library fixture with no folder to read it from.
+const NO_FOLDER_SET: &str = "no fixture library folder is set, choose it in Preferences";
+
+/// What the library has of a fixture that a setup's copy of it isn't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LibrarySays {
+    Gone,
+    Newer,
+    /// Only the joint point something stands on was taken out.
+    JointGone,
+}
+
+/// What `library` says of fixture `u` of `workholding`; `None` when it has it as the setup does, or
+/// has no say in it: a piece changed in the design, or a plate only in it, is a person's own.
+pub(crate) fn library_says(
+    library: &solidcraft_doc::manufacture::model::FixtureLibrary,
+    workholding: &[FixtureUse],
+    u: &FixtureUse,
+) -> Option<LibrarySays> {
+    let as_added = super::manufacture_fixture_piece::as_in_library(u)?;
+    if super::manufacture_new_plate::is_recipe(&as_added.model) {
+        return None;
+    }
+    match library.fixtures.iter().find(|f| f.id == u.def.id) {
+        None => Some(LibrarySays::Gone),
+        Some(now) if !same_fixture(now, &as_added) => Some(LibrarySays::Newer),
+        // Its last joint points may be gone (`same_fixture`), but not one something stands on.
+        Some(now) if stood_on(workholding, u.use_id()) > now.stations.len() => Some(LibrarySays::JointGone),
+        Some(_) => None,
+    }
+}
+
 /// What a setup's workholding is, as a key for anything worked out from it (fixture checks,
 /// toolpaths that keep out of the fixtures): SHA-256 of every fixture's whole definition and
 /// configuration, so any edit to any of them gives another key.
@@ -416,11 +458,20 @@ pub(crate) fn solids_of(
     cancel: &dyn Fn() -> bool,
     by_stamp: bool,
 ) -> Result<FixtureSolids, String> {
-    solids_where(&setup.workholding, &setup.stock, folder, stock_box, cancel, by_stamp, &|_| true)
+    let zero = setup.zero_from.as_deref().unwrap_or_default();
+    let held = if by_stamp { Held::Drawn } else { Held::ToLibrary };
+    solids_held((&setup.workholding, &copy_vises(setup)), (&setup.stock, zero), (folder, None), stock_box, cancel, held, &|_| true)
+}
+
+/// The vises that each hold a copy of the part `setup`'s holding vise holds ([`Setup::runs`]).
+pub(crate) fn copy_vises(setup: &Setup) -> Vec<String> {
+    setup.runs().into_iter().skip(1).map(|r| r.use_id).collect()
 }
 
 /// [`solids_of`] for a workholding and stock that are in no setup yet (what a form would make),
-/// reading the models of the uses `wanted` picks only. All are placed.
+/// reading the models of the uses `wanted` picks only. All are placed, those in `runs` closed on
+/// a copy of what the holding vise holds ([`copy_vises`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn solids_where(
     workholding: &[FixtureUse],
     stock: &Stock,
@@ -429,8 +480,9 @@ pub(crate) fn solids_where(
     cancel: &dyn Fn() -> bool,
     by_stamp: bool,
     wanted: &dyn Fn(&FixtureUse) -> bool,
+    runs: &[String],
 ) -> Result<FixtureSolids, String> {
-    solids_held(workholding, stock, (folder, None), stock_box, cancel, if by_stamp { Held::Drawn } else { Held::ToLibrary }, wanted)
+    solids_held((workholding, runs), (stock, &[]), (folder, None), stock_box, cancel, if by_stamp { Held::Drawn } else { Held::ToLibrary }, wanted)
 }
 
 /// [`solids_where`] for the window's thread: from the models in memory only.
@@ -440,7 +492,15 @@ pub(crate) fn solids_in_memory(
     stock_box: Option<StockBox>,
     wanted: &dyn Fn(&FixtureUse) -> bool,
 ) -> Result<FixtureSolids, String> {
-    solids_held(&setup.workholding, &setup.stock, (folder, None), stock_box, &|| false, Held::InMemory, wanted)
+    solids_held(
+        (&setup.workholding, &copy_vises(setup)),
+        (&setup.stock, setup.zero_from.as_deref().unwrap_or_default()),
+        (folder, None),
+        stock_box,
+        &|| false,
+        Held::InMemory,
+        wanted,
+    )
 }
 
 /// [`fixture_solids`] for keeping a tool off: what the setup draws is there, also when the library
@@ -454,7 +514,8 @@ pub(crate) fn solids_to_keep_off(
     stock_box: Option<StockBox>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<FixtureSolids, String> {
-    solids_held(&setup.workholding, &setup.stock, (folder, files), stock_box, cancel, Held::ToSetup, &|_| true)
+    let zero = setup.zero_from.as_deref().unwrap_or_default();
+    solids_held((&setup.workholding, &copy_vises(setup)), (&setup.stock, zero), (folder, files), stock_box, cancel, Held::ToSetup, &|_| true)
 }
 
 /// What the fixtures of a setup are held to.
@@ -471,8 +532,8 @@ enum Held {
 }
 
 fn solids_held(
-    workholding: &[FixtureUse],
-    stock: &Stock,
+    (workholding, runs): (&[FixtureUse], &[String]),
+    (stock, zero): (&Stock, &[ZeroPick]),
     (folder, files): (Option<&Path>, Option<&Stamps>),
     stock_box: Option<StockBox>,
     cancel: &dyn Fn() -> bool,
@@ -485,9 +546,11 @@ fn solids_held(
     let read = |folder: &Path, m: &ModelRef| match held_kept(&folder.join(&m.path), m) {
         Some(import) => Ok(import),
         None if held == Held::InMemory => model_in_memory(folder, m),
-        None => read_model(folder, m, by_stamp),
+        // One this was started with that is another file by now, or away: the design's copy of it.
+        None => read_model(folder, m, by_stamp)
+            .or_else(|miss| files.filter(|f| f.model(&m.path) == m.sha256).and_then(|_| from_design(&folder.join(&m.path), m)).unwrap_or(Err(miss))),
     };
-    let placed = place(workholding, stock, stock_box).map_err(|e| e.to_string())?;
+    let placed = place_runs(workholding, stock, stock_box, runs).map_err(|e| e.to_string())?;
     let mut out = FixtureSolids {
         solids: Vec::new(),
         parallels: placed.parallels.clone(),
@@ -495,10 +558,15 @@ fn solids_held(
         unchecked: Vec::new(),
         as_drawn: Vec::new(),
         fitted: placed.fixtures.iter().filter_map(|f| f.jaw_set.clone().map(|j| (f.id.clone(), j))).collect(),
+        copies: placed.runs.iter().map(|r| (r.fixture.clone(), r.motion)).collect(),
     };
     // Checks hold each fixture to the library's entry as it is now (drawing does not).
     let library = if by_stamp { None } else { folder.and_then(library_now) };
     for u in workholding.iter().filter(|u| wanted(u)) {
+        // A vise holding a copy of the part has in it what the holding one has: its jaws, cut and
+        // changed in the design as they are there.
+        let copied = placed.runs.iter().any(|r| r.fixture == u.use_id());
+        let from = holding_use(workholding).filter(|_| copied).unwrap_or(u);
         // Named by its use in the setup (one fixture can stand in it several times); held to the
         // library by the fixture's own id.
         let id = &u.use_id().to_string();
@@ -517,9 +585,13 @@ fn solids_held(
             continue;
         }
         // A component of the design is read from the design, never quietly from the library.
-        if let Some(piece) = &u.piece {
+        if let Some(piece) = &from.piece {
             match &piece.read {
-                Some(PieceRead::Read { .. } | PieceRead::Jaws { .. }) => {}
+                Some(PieceRead::Read { .. } | PieceRead::Jaws { .. } | PieceRead::FromFile { .. }) => {}
+                // The library's is where the setup has it all the same: drawn and kept off, and said.
+                Some(PieceRead::Lost { why }) if piece.is_from_file() && held != Held::ToLibrary => {
+                    out.as_drawn.push(Unchecked { fixture: id.clone(), reason: why.clone() });
+                }
                 Some(PieceRead::Lost { why }) => {
                     skip(&mut out, why.clone());
                     continue;
@@ -532,61 +604,66 @@ fn solids_held(
             }
         }
         // A plate that was never put in the library is made from its sizes, not read from a file.
-        let not_saved = super::manufacture_new_plate::is_recipe(&u.def.model);
-        let in_design = not_saved || super::manufacture_fixture_piece::is_in_design(&u.def.model);
-        let Some(folder) = folder.or(in_design.then_some(Path::new(""))) else {
-            skip(&mut out, "no fixture library folder is set, choose it in Preferences".into());
+        let not_saved = super::manufacture_new_plate::is_recipe(&from.def.model);
+        let in_design = not_saved
+            || super::manufacture_fixture_piece::is_in_design(&from.def.model)
+            || super::manufacture_fixture_from_file::may_hold(&from.def.model.sha256);
+        let set = folder.filter(|f| !f.as_os_str().is_empty());
+        let Some(folder) = set.or(in_design.then_some(Path::new(""))) else {
+            skip(&mut out, NO_FOLDER_SET.into());
             continue;
         };
-        // A piece a person changed in the design is theirs, whatever the library has now.
-        if let Some(lib) = &library
-            && let Some(as_added) = super::manufacture_fixture_piece::as_in_library(u)
-            && !super::manufacture_new_plate::is_recipe(&as_added.model)
-        {
-            let now = lib.fixtures.iter().find(|f| f.id == u.def.id);
-            match now {
-                _ if held == Held::ToSetup => {
-                    let why = match now {
-                        None => Some(format!("{LIBRARY_GONE}: pick a fixture again")),
-                        Some(now) if !same_fixture(now, &as_added) || stood_on(workholding, id) > now.stations.len() => {
-                            Some(format!("{LIBRARY_NEWER}: open the setup and press \"Use the library's copy\" on it"))
-                        }
-                        Some(_) => None,
-                    };
-                    out.as_drawn.extend(why.map(|reason| Unchecked { fixture: id.clone(), reason }));
-                }
-                None => {
-                    skip(&mut out, "it was removed from the fixture library; pick a fixture again".into());
-                    continue;
-                }
-                Some(now) if !same_fixture(now, &as_added) => {
-                    skip(&mut out, "it was changed in the fixture library since it was added: open the setup and press \"Use the library's copy\" on it".into());
-                    continue;
-                }
-                // Its last joint points may be gone (`same_fixture`), but not one something stands on.
-                Some(now) if stood_on(workholding, id) > now.stations.len() => {
-                    let why = "a joint point something stands on was taken out in the fixture library; stand it on another, or add the fixture again";
-                    skip(&mut out, why.into());
-                    continue;
-                }
-                Some(_) => {}
+        if let Some(says) = library.as_ref().and_then(|lib| library_says(lib, workholding, u)) {
+            if held == Held::ToSetup {
+                let reason = match says {
+                    LibrarySays::Gone => format!("{LIBRARY_GONE}: pick a fixture again"),
+                    _ => format!("{LIBRARY_NEWER}: open the setup and press \"Use the library's copy\" on it"),
+                };
+                out.as_drawn.push(Unchecked { fixture: id.clone(), reason });
+            } else {
+                let why = match says {
+                    LibrarySays::Gone => "it was removed from the fixture library; pick a fixture again",
+                    LibrarySays::Newer => {
+                        "it was changed in the fixture library since it was added: open the setup and press \"Use the library's copy\" on it"
+                    }
+                    LibrarySays::JointGone => {
+                        "a joint point something stands on was taken out in the fixture library; stand it on another, or add the fixture again"
+                    }
+                };
+                skip(&mut out, why.into());
+                continue;
             }
         }
-        let imported = match read(folder, &u.def.model) {
+        // One read from the design's copy with the folder within reach is gone from the library.
+        let said_gone = |m: &ModelRef, out: &mut FixtureSolids| {
+            if !by_stamp && super::manufacture_new_plate::is_a_file(m) && super::manufacture_fixture_files::is_gone(folder, &m.path) {
+                out.findings.push(SetupFinding::ModelFromDesign { fixture: id.clone(), path: m.path.clone() });
+            }
+        };
+        let imported = match read(folder, &from.def.model) {
             Ok(i) => i,
+            // The design held another file after all.
+            Err(Miss::Missing(_)) if set.is_none() => {
+                skip(&mut out, NO_FOLDER_SET.into());
+                continue;
+            }
             Err(miss) => {
                 miss.say(id, &mut out, "its model");
                 continue;
             }
         };
+        said_gone(&from.def.model, &mut out);
         // A fitted jaw version drawn in its own file (`JawSet::model`): read it as the fixture's
         // own, and hold it to its place on the jaws it stands in for (Verify Vera, #376).
         let fitted = placed.fixtures.iter().find(|f| &f.id == id).and_then(|f| f.jaw_set.as_ref());
-        let set = fitted.and_then(|n| u.def.jaw_sets.iter().find(|s| &s.name == n));
+        let set = fitted.and_then(|n| from.def.jaw_sets.iter().find(|s| &s.name == n));
         let set_import = match set.and_then(|s| s.model.as_ref().map(|m| (s, m))) {
             None => None,
             Some((s, m)) => match read(folder, m) {
-                Ok(i) => Some((s, i)),
+                Ok(i) => {
+                    said_gone(m, &mut out);
+                    Some((s, i))
+                }
                 Err(miss) => {
                     miss.say(id, &mut out, &format!("its {} jaws' model", s.name));
                     continue;
@@ -605,6 +682,7 @@ fn solids_held(
             out.as_drawn.push(Unchecked { fixture: id.clone(), reason: format!("{JAWS_IN_DOUBT}: {reason}") });
         }
         let mut mine = Vec::new();
+        let mut of = Vec::new();
         let mut why = None;
         for b in placed.bodies.iter().filter(|b| &b.fixture == id) {
             if cancel() {
@@ -631,16 +709,52 @@ fn solids_held(
                 break;
             };
             match solidcraft_kernel::transform_matrix(&found.body, frame_matrix(&b.frame)) {
-                Ok(solid) => mine.push(FixtureSolid { fixture: id.clone(), body: b.body.clone(), solid }),
+                Ok(solid) => {
+                    mine.push(FixtureSolid { fixture: id.clone(), body: b.body.clone(), solid });
+                    of.push(b);
+                }
                 Err(e) => {
                     why = Some(format!("body {:?} can't be moved into place: {e}", b.body));
                     break;
                 }
             }
         }
-        // Soft jaws a person changed in the design, for the library's blank ones.
+        // What a person changed in the design, for what the library has of it.
+        let changed = !super::manufacture_fixture_from_file::changed_parts(u).is_empty();
+        let was: Vec<Body> = if changed && !by_stamp { mine.iter().map(|m| m.solid.clone()).collect() } else { Vec::new() };
         let place = placed.fixtures.iter().find(|f| &f.id == id);
-        let why = why.or_else(|| place.and_then(|at| super::manufacture_soft_jaw_piece::put_in(&mut mine, u, at, by_stamp).err()));
+        if why.is_none()
+            && let Some(Err(reason)) = place.map(|at| super::manufacture_fixture_from_file::put_in(&mut mine, &of, u, at))
+        {
+            // Both the changed part and the library's stand in `mine`: kept off, and said.
+            match held {
+                Held::Drawn => {}
+                Held::ToSetup => out.as_drawn.push(Unchecked { fixture: id.clone(), reason }),
+                Held::ToLibrary | Held::InMemory => why = Some(reason),
+            }
+        }
+        // Jaws cut to the part hold it by its own shape.
+        if why.is_none()
+            && !was.is_empty()
+            && u.config.cut.is_none()
+            && let Ok(b) = solidcraft_cam_fixture::stock_bounds(stock, stock_box)
+        {
+            let lines = solidcraft_cam_fixture::place::grip_lines(workholding, &placed, id, &b);
+            out.findings.extend(super::manufacture_fixture_from_file::grip_moved(id, &lines, &was, &mine));
+        }
+        // A named place this setup's zero is taken from, whose face was cut away or came out.
+        if why.is_none() && !was.is_empty() {
+            for d in u.def.datums.iter().filter(|d| super::manufacture_zero::names_datum(zero, id, &d.id)) {
+                let at = workholding.iter().position(|o| o.use_id() == id);
+                let stands = at.map(|at| super::manufacture_zero::datum_stands(workholding, at, d, &placed));
+                if let Some(Ok(stands)) = stands
+                    && let Some(by) = super::manufacture_fixture_from_file::face_moved(stands, &was, &mine)
+                {
+                    out.findings.push(SetupFinding::PieceDatumMoved { fixture: id.clone(), datum: d.name.clone(), by });
+                }
+            }
+        }
+        let why = why.or_else(|| place.and_then(|at| super::manufacture_soft_jaw_piece::put_in(&mut mine, from, at, by_stamp).err()));
         match why {
             Some(reason) => skip(&mut out, reason),
             // Nothing of it placed is never "checked and clear".
@@ -696,7 +810,12 @@ fn read_model(folder: &Path, model: &ModelRef, by_stamp: bool) -> Result<Arc<sol
     if by_stamp && let Some(i) = stamp.and_then(|st| kept_unchanged(&file, st, &model.sha256)) {
         return Ok(i);
     }
-    let Some(bytes) = crate::slicer_icon::read_capped(&file, MAX_MODEL_TEXT) else { return Err(Miss::Missing(path.clone())) };
+    let away = || super::manufacture_fixture_files::out_of_reach(folder, path);
+    let set = !folder.as_os_str().is_empty();
+    let Some(bytes) = set.then_some(&file).and_then(|f| crate::slicer_icon::read_capped(f, MAX_MODEL_TEXT)) else {
+        let held = if away() { from_design(&file, model) } else { None };
+        return held.unwrap_or_else(|| Err(Miss::Missing(path.clone())));
+    };
     if sha256_hex(&bytes) != model.sha256 {
         return Err(Miss::Changed(path.clone()));
     }
@@ -709,6 +828,14 @@ fn read_model(folder: &Path, model: &ModelRef, by_stamp: bool) -> Result<Arc<sol
         keep_stamp(&file, st, &model.sha256);
     }
     Ok(i)
+}
+
+/// `model`, whose file can't be had from the library, read from the file's text the design holds:
+/// the same bytes read the same way, so the same bodies, names and order as from `file`. `None` when no
+/// open design holds it.
+fn from_design(file: &Path, model: &ModelRef) -> Option<Result<Arc<solidcraft_kernel::StepImport>, Miss>> {
+    let text = super::manufacture_fixture_from_file::held_text(&model.sha256)?;
+    Some(import_model(file, &model.sha256, text.as_bytes()).map_err(|e| Miss::Other(format!("{:?} does not read: {e}", model.path))))
 }
 
 /// A model read for a picture: taken from the kept models while its file keeps its size and time,
@@ -746,13 +873,15 @@ pub(crate) fn jaw_version_fits(
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let name = &set.name;
-    let to_vise = set.frame.as_ref().map_or(frame_matrix(&Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }), frame_matrix);
+    let to_vise =
+        set.frame.as_ref().map_or(frame_matrix(&Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }), frame_matrix);
     let mut plates = Vec::new();
     for b in set.fixed_bodies.iter().chain(&set.moving_bodies) {
         let Some(found) = jaws.bodies.iter().find(|i| &i.name == b) else {
             return Err(format!("its {name} jaws' model has no body named {b:?}"));
         };
-        let placed = solidcraft_kernel::transform_matrix(&found.body, to_vise).map_err(|e| format!("its {name} jaws: body {b:?} can't be moved into place: {e}"))?;
+        let placed = solidcraft_kernel::transform_matrix(&found.body, to_vise)
+            .map_err(|e| format!("its {name} jaws: body {b:?} can't be moved into place: {e}"))?;
         plates.push((b, placed));
     }
     let boxes = |bodies: &mut dyn Iterator<Item = &Body>| -> Result<Option<([f64; 3], [f64; 3])>, String> {
@@ -835,7 +964,7 @@ pub fn fixture_body(
     let name = &u.def.name;
     // Only this fixture's model is read; the others are placed, since one can stand on another.
     let read = |o: &FixtureUse| o.use_id() == fixture;
-    let solids = solids_where(workholding, stock, folder, stock_box, &|| false, false, &read)?;
+    let solids = solids_where(workholding, stock, folder, stock_box, &|| false, false, &read, &[])?;
     if let Some(why) = solids.unchecked.iter().find(|x| x.fixture == fixture) {
         return Err(format!("fixture {name:?} can't be read: {}", why.reason));
     }
@@ -860,11 +989,17 @@ pub const TABLE_STEP_UNMEASURED: f64 = 254.0;
 /// their models (exact boxes, read from `folder`) are [`TABLE_GAP`] apart. `new` is the fixture
 /// added; without it, or when its model can't be read, it is taken to be as wide as `beside`,
 /// and by [`TABLE_STEP_UNMEASURED`] when that model can't be read either. A place to start
-/// from, typed over or dragged afterwards; nothing changes.
+/// from, typed over or dragged afterwards; nothing changes. Never inside a fixture already there.
 ///
 /// # Errors
 /// In words: the parameters refused, `beside` not in the workholding, or not placed.
-pub fn table_place(s: &crate::Session, params: &serde_json::Value, beside: &str, new: Option<&FixtureUse>, folder: Option<&Path>) -> Result<Frame, String> {
+pub fn table_place(
+    s: &crate::Session,
+    params: &serde_json::Value,
+    beside: &str,
+    new: Option<&FixtureUse>,
+    folder: Option<&Path>,
+) -> Result<Frame, String> {
     let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
     let stock_box = match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::held_box("cam.setup.create", s, &setup).ok(),
@@ -873,24 +1008,39 @@ pub fn table_place(s: &crate::Session, params: &serde_json::Value, beside: &str,
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
     let at = solidcraft_cam_fixture::mount_place(&setup.workholding, &placed, beside)
         .ok_or_else(|| format!("fixture {beside:?} is not placed in this setup"))?;
-    // The least and greatest X of one use's model as it stands.
-    let span = |uses: &[FixtureUse], id: &str| -> Option<(f64, f64)> {
-        let solids = solids_where(uses, &setup.stock, folder, stock_box, &|| false, true, &|o| o.use_id() == id).ok()?;
-        let mut span: Option<(f64, f64)> = None;
+    // The least and greatest X and Y of one use's model as it stands.
+    let span = |uses: &[FixtureUse], id: &str| -> Option<[(f64, f64); 2]> {
+        let solids = solids_where(uses, &setup.stock, folder, stock_box, &|| false, true, &|o| o.use_id() == id, &[]).ok()?;
+        let mut span: Option<[(f64, f64); 2]> = None;
         for b in solids.solids.iter().filter(|x| x.fixture == id) {
             let bb = b.solid.exact_bounds().ok()?;
-            span = Some(span.map_or((bb.min.x, bb.max.x), |(lo, hi)| (lo.min(bb.min.x), hi.max(bb.max.x))));
+            let own = [(bb.min.x, bb.max.x), (bb.min.y, bb.max.y)];
+            span = Some(span.map_or(own, |s| [0, 1].map(|k| (s[k].0.min(own[k].0), s[k].1.max(own[k].1)))));
         }
         span
     };
-    let step = span(&setup.workholding, beside).map_or(TABLE_STEP_UNMEASURED, |(lo, hi)| {
-        // Stood where `beside` is, how far its near side is short of where that one starts.
-        let near = new.and_then(|n| {
-            let there = FixtureUse { at: Some(at), config: FixtureConfig { on: None, ..n.config.clone() }, ..n.clone() };
-            span(std::slice::from_ref(&there), there.use_id())
-        });
-        hi - near.map_or(lo, |(near, _)| near) + TABLE_GAP
+    let own = span(&setup.workholding, beside);
+    // Stood where `beside` is.
+    let there = new.and_then(|n| {
+        let there = FixtureUse { at: Some(at), config: FixtureConfig { on: None, ..n.config.clone() }, ..n.clone() };
+        span(std::slice::from_ref(&there), there.use_id())
     });
+    let mut step = own.map_or(TABLE_STEP_UNMEASURED, |[(lo, hi), _]| hi - there.map_or(lo, |[(near, _), _]| near) + TABLE_GAP);
+    // The one after that is past those already standing there, never inside one.
+    if let Some([x, y]) = there.or(own) {
+        let others: Vec<[(f64, f64); 2]> = setup
+            .workholding
+            .iter()
+            .filter(|o| o.use_id() != beside && new.is_none_or(|n| n.use_id() != o.use_id()))
+            .filter_map(|o| span(&setup.workholding, o.use_id()))
+            .collect();
+        // Each move is past one of them for good, so there are never more moves than fixtures.
+        for _ in 0..others.len() {
+            let hit = others.iter().find(|[ox, oy]| x.0 + step < ox.1 && ox.0 < x.1 + step && y.0 < oy.1 && oy.0 < y.1);
+            let Some([ox, _]) = hit else { break };
+            step = ox.1 - x.0 + TABLE_GAP;
+        }
+    }
     Ok(Frame { origin: [at.origin[0] + step, at.origin[1], at.origin[2]], ..at })
 }
 
@@ -1030,14 +1180,12 @@ static INSIDE: Mutex<Vec<KeptInside>> = Mutex::new(Vec::new());
 /// workholding, the stock or a model changes. Nothing is said of what an earlier setup leaves, whose
 /// shape isn't known here (jaws on a machined profile stand in the box around it, and are right), nor
 /// of a body the kernel can't compare: the fixture is kept clear of either way (Verify Vera).
-pub(crate) fn stock_inside(
-    setup: &Setup,
-    solids: &FixtureSolids,
-    bodies: &[(String, Body)],
-    cancel: &dyn Fn() -> bool,
-) -> Inside {
+pub(crate) fn stock_inside(setup: &Setup, solids: &FixtureSolids, bodies: &[(String, Body)], cancel: &dyn Fn() -> bool) -> Inside {
     let checked = solids.solids.iter().map(|s| (&s.fixture, &s.body)).collect::<Vec<_>>();
-    let key = sha256_hex(&serde_json::to_vec(&(super::manufacture_fixture_piece::uses_text(&setup.workholding), &setup.stock, &setup.wcs, checked)).unwrap_or_default());
+    let key = sha256_hex(
+        &serde_json::to_vec(&(super::manufacture_fixture_piece::uses_text(&setup.workholding), &setup.stock, &setup.wcs, checked))
+            .unwrap_or_default(),
+    );
     let same = |k: &KeptInside| k.key == key && k.stock.len() == bodies.len() && k.stock.iter().zip(bodies).all(|(a, (_, b))| same_part(a, b));
     if let Some(kept) = INSIDE.lock().ok().and_then(|k| k.iter().find(|k| same(k)).map(|k| k.found.clone())) {
         return kept;
@@ -1071,7 +1219,7 @@ pub(crate) fn stock_inside(
 }
 
 /// The stock as solids in the setup's WCS. Empty when its own shape isn't known here.
-fn stock_metal(setup: &Setup, bodies: &[(String, Body)]) -> Vec<Body> {
+pub(super) fn stock_metal(setup: &Setup, bodies: &[(String, Body)]) -> Vec<Body> {
     let bar = |center: &[f64; 3], radius: f64, z_min: f64, z_max: f64| {
         solidcraft_kernel::cylinder(Vec3::new(center[0], center[1], z_min), Vec3::new(0.0, 0.0, 1.0), radius, z_max - z_min).ok()
     };
@@ -1099,9 +1247,8 @@ fn stock_metal(setup: &Setup, bodies: &[(String, Body)]) -> Vec<Body> {
 fn metal_in(stock: &Body, metal: &Body) -> Option<f64> {
     let (a, b) = (stock.exact_bounds().ok()?, metal.exact_bounds().ok()?);
     let reach = |lo: f64, hi: f64, lo2: f64, hi2: f64| hi.min(hi2) - lo.max(lo2);
-    let deep = reach(a.min.x, a.max.x, b.min.x, b.max.x)
-        .min(reach(a.min.y, a.max.y, b.min.y, b.max.y))
-        .min(reach(a.min.z, a.max.z, b.min.z, b.max.z));
+    let deep =
+        reach(a.min.x, a.max.x, b.min.x, b.max.x).min(reach(a.min.y, a.max.y, b.min.y, b.max.y)).min(reach(a.min.z, a.max.z, b.min.z, b.max.z));
     if deep <= STOCK_IN_FIXTURE_DEPTH {
         return Some(0.0);
     }

@@ -275,6 +275,8 @@ pub fn list(s: &Session) -> Vec<StoredPlugin> {
     let data = &s.doc.plugin_data;
     plugin_data::plugins(data)
         .into_iter()
+        // The toolpaths kept in the file and the imported ones are no plugin's.
+        .filter(|id| ![crate::cmd::manufacture_saved_toolpaths::STORE, solidcraft_doc::manufacture_locked::STORE].contains(&id.as_str()))
         .map(|id| {
             let meta = plugin_data::meta(data, &id);
             let manifest = installed(s, &id);

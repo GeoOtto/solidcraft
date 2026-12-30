@@ -95,6 +95,7 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
                 let found = marks_for(&mut st, &key.2, revision).map(|m| (marks_of(&m.list, only.as_deref()), m.left.clone()));
                 st.others = found.as_ref().and_then(|((_, others), _)| *others);
                 let icon = st.operation(&player).map(|o| o.id.clone()).and_then(|id| icon_of(app, &id));
+                let machine = crate::manufacture_versions::machine_among(&app.session.doc.manufacture, &key.2);
                 let made_up =
                     st.machine.is_some() && !st.hide_machine && app.session.doc.manufacture.setup(&key.2).is_some_and(|s| s.offset_place.is_none());
                 // What is drawn otherwise than the job.
@@ -112,7 +113,15 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
                 }
                 in_the_open(ui, &st, &player);
                 let found = found.as_ref().map(|((list, _), left)| (list.as_slice(), left.as_slice()));
-                other = controls(ui, &mut st, &player, &mut app.preferences.cam_play_lines, icon.unwrap_or("cam"), found, &drawn_so);
+                other = controls(
+                    ui,
+                    &mut st,
+                    &player,
+                    &mut app.preferences.cam_play_lines,
+                    (icon.unwrap_or("cam"), machine.as_deref()),
+                    found,
+                    &drawn_so,
+                );
             } else {
                 // Until it plays, the time since Simulate was pressed counts up, so a long first read
                 // (toolpaths still generating, the stock being cut) is seen to be working.
@@ -176,13 +185,13 @@ fn controls(
     st: &mut State,
     player: &Player,
     lines: &mut u8,
-    icon: &str,
+    pictured: (&str, Option<&str>),
     found_by_it: Found<'_>,
     drawn_so: &[String],
 ) -> Option<bool> {
     let marks = found_by_it.map_or(&[][..], |(marks, _)| marks);
     let times: Vec<Option<f64>> = marks.iter().map(|m| player.time_of(&m.operation, m.move_index?)).collect();
-    let found = head(ui, st, player, icon, found_by_it);
+    let found = head(ui, st, player, pictured, found_by_it);
     ui_kit::Container::new(ui.ctx(), ui_kit::Surface::Popup)
         .menu(&found)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -208,8 +217,9 @@ fn controls(
     other
 }
 
-/// The first row: the toolpath being cut, what was found, and how far along the setup is.
-fn head(ui: &mut egui::Ui, st: &State, player: &Player, icon: &str, found: Found<'_>) -> Response {
+/// The first row: the toolpath being cut with its picture, the machine where its op is on more than
+/// one, what was found, and how far along the setup is.
+fn head(ui: &mut egui::Ui, st: &State, player: &Player, (icon, machine): (&str, Option<&str>), found: Found<'_>) -> Response {
     let t = Tokens::get();
     let side = ui_kit::row_height();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), side), Sense::hover());
@@ -264,7 +274,8 @@ fn head(ui: &mut egui::Ui, st: &State, player: &Player, icon: &str, found: Found
     crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
     if let Some(op) = st.operation(player) {
         let left = at.right() + t.space_8;
-        let tool = rows::words(ui, &op.tool, small, t.form_dim, (right - left) * 0.4);
+        let with = machine.map_or_else(|| op.tool.clone(), |m| format!("{} · {m}", op.tool));
+        let tool = rows::words(ui, &with, small, t.form_dim, (right - left) * 0.4);
         let name = rows::words(ui, &op.name, ui_kit::type_face::semibold(t.font_button), t.form_ink, right - left - tool.size().x - t.space_16);
         let after = left + name.size().x + t.space_8;
         ui.painter().galley(pos2(left, middle - name.size().y / 2.0), name, t.form_ink);

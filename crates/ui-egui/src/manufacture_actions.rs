@@ -1680,6 +1680,7 @@ pub(crate) fn buttons(
             post_button = post_button.on_disabled_hover_text(tr!("ui.cam.post_waits_generate").to_string());
         }
         crate::scenario::publish_target("cam:post", post_button.rect);
+        let post_button = crate::manufacture_out_of_date::on_post(app, ui, post_button);
         let id = setup?;
         let press = post_rest::press(app, id);
         let listed = press == post_rest::Press::Asks && (post_button.clicked() || ui_kit::Menu::response_is_open(&post_button));

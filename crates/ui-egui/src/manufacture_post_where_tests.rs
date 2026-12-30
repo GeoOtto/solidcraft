@@ -65,6 +65,23 @@ fn the_machines_folder_is_picked_once_and_its_files_are_never_written_over_by_th
     assert_eq!((programs(&h)[0].last_post.clone(), h.app.manufacture_actions.last.is_none()), (Some(last.clone()), true));
     assert_eq!(std::fs::read(folder(&h).join("TEST-1_OP50.nc")).unwrap(), before);
     assert!(!drawn(&mut h, "cam:nc-next"));
+    // The line over it that says the stock is worked out goes away by itself: the button stays put.
+    let mut before = None;
+    for _ in 0..600 {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        let now = (crate::manufacture_stock_view::status(&h.ctx).is_some(), crate::scenario::handle_at("cam:nc-replace"));
+        if let Some((true, at)) = before
+            && !now.0
+        {
+            assert_eq!(now.1, at, "a line over it went away");
+        }
+        before = Some(now);
+        if !now.0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     click(&mut h, "cam:nc-replace");
     wait_for_post(&mut h, &id, Some(&last.at));
     assert!(h.app.manufacture_actions.blocked.is_none());
@@ -151,4 +168,57 @@ fn a_folder_is_shown_by_its_end() {
     assert_eq!(short_path(r"K:\CNC\VF-2SS\"), "CNC › VF-2SS");
     assert_eq!(short_path("/part/G-Code/OP50"), "G-Code › OP50");
     assert_eq!((short_path("CNC").as_str(), short_path("").as_str()), ("CNC", ""));
+}
+
+/// A button that moves a line up between the press and the release is still pressed; one dragged off
+/// is not, nor one that comes under a press begun beside it. A press left open when the button went
+/// away never ends on it later.
+#[test]
+fn a_button_that_moves_under_the_press_is_still_pressed() {
+    use egui::Event::PointerMoved;
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    // Each frame: where the button's top is, if it is drawn, and what comes in.
+    let run = |frames: &[(Option<f32>, Vec<egui::Event>)]| {
+        let ctx = egui::Context::default();
+        let mut pressed = 0;
+        for (top, events) in frames {
+            let mut out = ctx.run_ui(egui::RawInput { events: events.clone(), ..Default::default() }, |ui| {
+                let Some(top) = *top else { return };
+                if top < 100.0 {
+                    ui.label("a line over it");
+                }
+                let button = ui.put(egui::Rect::from_min_size(egui::pos2(20.0, top), egui::vec2(70.0, 18.0)), egui::Button::new("Replace"));
+                pressed += usize::from(pressed_on(ui, &button, "replace"));
+            });
+            out.textures_delta.clear();
+        }
+        pressed
+    };
+    let (on, beside, away) = (egui::pos2(50.0, 109.0), egui::pos2(50.0, 83.0), egui::pos2(300.0, 300.0));
+    let (here, up) = (Some(100.0), Some(74.0));
+    let ends = |press, release, top| {
+        run(&[
+            (here, vec![PointerMoved(press)]),
+            (here, vec![]),
+            (here, vec![button(press, true)]),
+            (top, vec![PointerMoved(release)]),
+            (top, vec![button(release, false)]),
+            (top, vec![]),
+        ])
+    };
+    assert_eq!(ends(on, on, here), 1, "a click, counted once");
+    assert_eq!(ends(on, on, up), 1, "it moved, the pointer did not");
+    assert_eq!(ends(on, away, up), 0, "dragged off");
+    assert_eq!(ends(beside, beside, up), 0, "it came under a press begun beside it");
+    let left_open = [(here, vec![PointerMoved(on)]), (here, vec![]), (here, vec![button(on, true)]), (None, vec![])];
+    let then = |more: &[(Option<f32>, Vec<egui::Event>)]| run(&[&left_open[..], more].concat());
+    let elsewhere = [PointerMoved(away), button(away, true), button(away, false)].map(|e| vec![e]);
+    let [moved, press, release] = elsewhere;
+    let gone = (None, vec![button(on, false)]);
+    let click = |at_press| [gone.clone(), (at_press, moved.clone()), (at_press, press.clone()), (here, release.clone()), (here, vec![])];
+    assert_eq!(then(&click(here)), 0, "let go while it was gone, then a click elsewhere");
+    assert_eq!(then(&click(None)), 0, "the same, and gone at that press too");
+    assert_eq!(then(&[(here, vec![]), (here, vec![button(on, false)]), (here, vec![])]), 0, "back again under a press still held");
+    let release_only = [(None, vec![button(on, false)]), (None, press.clone()), (here, vec![]), (here, release.clone()), (here, vec![])];
+    assert_eq!(then(&release_only), 0, "drawn again while the next press is held");
 }

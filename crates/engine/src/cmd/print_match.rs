@@ -146,7 +146,8 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     let mut left_out = Vec::new();
     print_progress::step(PrintStep::Measuring { done: 0, total: 0 });
     let st = s.world_state()?;
-    let wanted = |name: &str| params.bodies.as_ref().is_none_or(|b| b.iter().any(|n| n == name));
+    let fixtures = super::manufacture_fixture_left_out::not_the_part(s);
+    let wanted = |name: &str| params.bodies.as_ref().map_or_else(|| !fixtures.contains(name), |b| b.iter().any(|n| n == name));
     if let Some(names) = &params.bodies {
         for n in names {
             if st.body(n).is_none() {

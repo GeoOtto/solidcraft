@@ -11,7 +11,7 @@ use solidcraft_doc::manufacture_program::NcProgram;
 
 use model::{OperationKind, Setup, Strategy};
 
-use super::manufacture_output::{MAX_PROGRAM_NUMBER, op_number};
+use super::manufacture_output::{MAX_PROGRAM_NUMBER, op_number, setup_folder, version_folder};
 use crate::Session;
 
 /// The names and numbers one setup posts under.
@@ -119,7 +119,18 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
     // Each piece of the part has its own programs, and their numbers are shared between the pieces:
     // OP50, OP50.a and OP50.b are all O05001 (George, 2026-12-24, proshop-project #27).
     let piece = letter_of(setup);
-    let job: Vec<Named<'_>> = m
+    // The versions of one op for several machines share its name and number, each in a folder of its
+    // own (George, 2026-12-27): the job counts one of them, the setup asked about before the others.
+    // Two that would post into one folder are both counted, so they are told apart, and so is a version's
+    // program with another number than the counted ones have: another op could want that one.
+    let folder = |x: &Setup| version_folder(m, x);
+    let made = |x: &Setup| x.operations.iter().any(|o| !o.suppressed);
+    let counted_already = |x: &Setup| {
+        let mut before = m.setups.iter().take_while(|y| y.id != x.id).filter(|y| y.op_id() == x.op_id() && made(y));
+        let mine = x.id != setup.id && x.op_id() == setup.op_id() && folder(x) != folder(setup);
+        mine || (x.op_id() != setup.op_id() && before.any(|y| folder(y) != folder(x)))
+    };
+    let mut job: Vec<Named<'_>> = m
         .setups
         .iter()
         .filter(|x| x.id == setup.id || (x.operations.iter().any(|o| !o.suppressed) && letter_of(x) == piece))
@@ -146,6 +157,8 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
             Named { setup: x, program, name: Some(name), notes, standard }
         })
         .collect();
+    let counted: Vec<(&str, u32)> = job.iter().filter(|x| !counted_already(x.setup)).map(|x| (x.setup.op_id(), x.wanted())).collect();
+    job.retain(|x| !counted_already(x.setup) || !counted.contains(&(x.setup.op_id(), x.wanted())));
     let mut given = filing::job_numbers(&job.iter().map(|x| (x.wanted(), programs_of(m, x.setup, x.program))).collect::<Vec<_>>());
     let mut out = ProgramNames::default();
     let saved = program.and_then(|id| m.nc_programs.iter().find(|p| p.id == id));
@@ -183,8 +196,10 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
     let posts = saved.or(this.program);
     if let Some(typed) = posts.and_then(|p| p.name.as_ref()) {
         let in_use = |folder: &std::path::Path| {
-            let is =
-                |x: &NcProgram| super::manufacture_nc_program::posted_folder(x).or(x.folder.as_deref().map(std::path::Path::new)) == Some(folder);
+            let is = |x: &NcProgram| {
+                let its = super::manufacture_nc_program::posted_folder(x).or(x.folder.as_deref().map(std::path::Path::new));
+                its.is_some_and(|its| its == folder || its.parent() == Some(folder))
+            };
             m.nc_programs.iter().any(is)
         };
         // Each goes to its own folder, or its op's.
@@ -193,10 +208,13 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
             own.or_else(|| {
                 let of = m.setups.iter().find(|y| y.id == x.setup)?;
                 let op = op_number(of, &s.cam_job);
-                // With no job's folder it is asked for at the post, once for each op.
-                let asked = || op.map(|op| naming::op_folder_names(&s.cam_job, op, &of.name)[0].clone().into());
+                // With no job's folder it is asked for at the post, once for each op and machine.
+                let asked = || {
+                    let folder = std::path::PathBuf::from(naming::op_folder_names(&s.cam_job, op?, &of.name)[0].clone());
+                    Some(version_folder(m, of).map_or_else(|| folder.clone(), |machine| folder.join(machine)))
+                };
                 // The disk isn't read for it: a folder that a program of the job is in is there.
-                super::manufacture_output::op_folder(&s.cam_job, op, &of.name, in_use).or_else(asked)
+                setup_folder(m, &s.cam_job, op, of, in_use).or_else(asked)
             })
         };
         let twin = |x: &&NcProgram| {
@@ -212,18 +230,20 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
     };
     out.notes.extend(this.notes.iter().cloned());
     if asked.is_none() {
+        let (typed, wanted) = (this.program.and_then(|p| p.number), this.wanted());
         match &this.standard {
-            Err(why) => out.notes.push(format!("{why} (posted as {})", filing::o_word(number))),
-            Ok(n) if *n != number => out.notes.push(format!(
+            Err(why) if typed.is_none() => out.notes.push(format!("{why} (posted as {})", filing::o_word(number))),
+            _ if wanted != number => out.notes.push(format!(
                 "{} is already another setup's program number in this job, so {} is posted as {}",
-                filing::o_word(*n),
+                filing::o_word(wanted),
                 setup.name,
                 filing::o_word(number)
             )),
-            Ok(_) => {}
+            _ => {}
         }
     }
-    let same = |x: &&Named<'_>| !own(x) && x.name.as_ref().is_some_and(|n| n.is(name));
+    let version = |x: &Named<'_>| x.setup.op_id() == setup.op_id() && folder(x.setup) != folder(setup);
+    let same = |x: &&Named<'_>| !own(x) && !version(x) && x.name.as_ref().is_some_and(|n| n.is(name));
     if let Some(other) = job.iter().find(same) {
         let op = &name.op;
         out.alerts.push(format!(

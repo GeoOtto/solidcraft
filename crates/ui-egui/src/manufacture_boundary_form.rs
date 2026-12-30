@@ -374,6 +374,18 @@ pub(crate) fn picks_bodies(form: &OperationForm) -> bool {
     form.pick_into == PickInto::Limit && matches!(goes_by(form), BOX | CIRCLE | OUTLINE) && form.limit.around == BODIES
 }
 
+/// A box around `bodies`, for tests.
+#[cfg(test)]
+pub(crate) fn go_by_bodies(form: &mut OperationForm, bodies: &[&str]) {
+    form.boundary = BOX;
+    (form.limit.around, form.limit.bodies) = (BODIES, bodies.iter().map(|b| b.to_string()).collect());
+}
+
+/// Whether the form's limit is made from `body`, or from faces or edges of it, or waits for a body.
+pub(crate) fn goes_by_body(form: &OperationForm, body: &str) -> bool {
+    picks_bodies(form) || picks(form).iter().any(|p| p == body || solidcraft_engine::cmd::manufacture_toolpath::parse_geometry_ref(p).0 == Some(body))
+}
+
 /// Whether a click names a face.
 pub(crate) fn picks_faces(form: &OperationForm) -> bool {
     form.pick_into == PickInto::Limit && matches!(goes_by(form), BOX | CIRCLE | OUTLINE) && form.limit.around == FACES

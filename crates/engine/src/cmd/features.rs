@@ -1595,11 +1595,16 @@ pub(super) fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, worl
     };
     // The fixtures of a setup are bodies of the design too, hidden ones: a cut that names no body
     // is never of one.
+    let asked_every = string_list_or_default(p, "participants") == ["*"]
+        || string_list_or_default(p, "targets") == ["*"]
+        || p.get("all_bodies_touched").and_then(Value::as_bool) == Some(true);
     let every = participants == ["*"];
     let participants = if every { super::manufacture_fixture_left_out::every_body_but_fixtures(s) } else { participants };
     if every && participants.is_empty() {
         return Err(EngineError::Other("the design holds only fixtures: name the body to cut".into()));
     }
+    // Said only where every body was asked for: a plain cut is of the part, as everyone expects.
+    let left_out = every && asked_every && participants != ["*"];
     // An extrude's Join, Cut or Intersect with no bodies picked changes the bodies of the active
     // component that are shown, never a hidden one (#2464). The shown ones are kept as its
     // participants, so showing or hiding bodies later doesn't change the model. Not with
@@ -1718,7 +1723,16 @@ pub(super) fn add_feature_in(s: &mut Session, p: &Value, kind: FeatureKind, worl
             s.model.refingerprint_shared(&s.doc, keep);
         }
     }
-    feature_reply(s, id, &before, false)
+    let mut reply = feature_reply(s, id, &before, false)?;
+    if left_out && let Some(reply) = reply.as_object_mut() {
+        let said = "the setups' fixtures were left out: name a fixture's body to change it too";
+        let warning = match reply.get("warning").and_then(Value::as_str) {
+            Some(w) => format!("{w}; {said}"),
+            None => said.to_string(),
+        };
+        reply.insert("warning".into(), json!(warning));
+    }
+    Ok(reply)
 }
 
 /// The reply of a command that made or changed (`existing`) the feature `id`, evaluated now: the feature's

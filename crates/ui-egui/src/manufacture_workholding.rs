@@ -13,6 +13,7 @@
 //! in the design" ticks pick those bodies (`fixture_bodies`), which are then never part of the part.
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_fixture_files::fixture_read_from_design;
 use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
 use solidcraft_engine::cmd::manufacture_new_plate::only_in_design;
 use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
@@ -32,7 +33,7 @@ use crate::manufacture_my_defaults::{self as my_defaults, Field as Own};
 use crate::manufacture_page as page;
 use crate::manufacture_setup_art as art;
 use crate::manufacture_stock_joint::{self as joint, Joined};
-use crate::ui_kit;
+use crate::ui_kit::{self, BackingTooltipExt as _};
 
 const TURNS: [QuarterTurn; 4] = [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270];
 const TURN_NAMES: [&str; 4] = ["0°", "90°", "180°", "270°"];
@@ -141,6 +142,8 @@ pub struct WorkholdingFields {
     /// Why the library could not be read, or what it skipped.
     pub library_note: Option<String>,
     pub uses: Vec<UseFields>,
+    /// "Change in Design" was pressed on this one, by use id, in this frame.
+    pub to_design: Option<String>,
     /// Building a fixture out of library pieces: what is being added, and where it goes.
     pub build: Build,
     /// The last library write's answer, shown under the fixture it was for.
@@ -200,6 +203,8 @@ pub struct WorkholdingFields {
     pub on_sides_left: Option<Option<[f64; 4]>>,
     /// Said once when the folder in Preferences had no library and one was found beside it.
     pub library_found: Option<String>,
+    /// The vises that get the same part.
+    pub same_part: crate::manufacture_same_part::SamePartFields,
 }
 
 impl WorkholdingFields {
@@ -628,6 +633,7 @@ pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
     f.design = s["fixture_bodies"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_owned)).collect();
     f.design_was = Some(f.design.clone());
     f.build.on_machine = crate::manufacture_on_machine::OnMachine::opened(&s["offset_place"]);
+    f.same_part = crate::manufacture_same_part::SamePartFields::opened(s);
     let avoid = serde_json::from_value::<Option<FixtureAvoid>>(s["fixture_avoid"].clone()).ok().flatten();
     clearance_opens(doc, &mut f, FixtureAvoid::of(avoid, None));
     f
@@ -775,7 +781,18 @@ pub(crate) fn uses_of(doc: &Document, f: &WorkholdingFields) -> Result<Vec<Fixtu
         // holds something else.
         let shares = joined.is_some() && holder.as_deref() != Some(u.use_id());
         let offset = if shares { None } else { typed_offset(u).map_err(|e| format!("{}: {e}", u.def.name))? };
-        out.push(FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone(), joined, piece: u.piece.clone(), jaws: u.jaws.clone() });
+        out.push(FixtureUse {
+            id: u.id.clone(),
+            def: u.def.clone(),
+            config,
+            at,
+            offset,
+            idle: u.idle && !u.table,
+            group: u.group.clone(),
+            joined,
+            piece: u.piece.clone(),
+            jaws: u.jaws.clone(),
+        });
     }
     Ok(out)
 }
@@ -1059,20 +1076,23 @@ pub(crate) fn kind_art(def: &FixtureDef) -> fn(&egui::Painter, egui::Rect) {
 
 /// The top of a piece's card: its picture and name, where it stands, whether it holds the stock,
 /// and the button that takes it out. True when that was pressed.
-fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), on: Option<&str>, hidden: &mut bool) -> bool {
+fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), on: Option<&str>, changed: bool, hidden: &mut bool) -> bool {
     let t = Tokens::get();
     let mut remove = false;
     let row = ui_kit::row_height();
     let stands = on.map(|name| tr!("ui.cam.fix_card_on", name = name).to_string());
     let mut name = stands.map_or_else(|| called.to_string(), |on| format!("{called} ({on})"));
-    let holds = u.holds().then(|| {
-        let words = tr!("ui.cam.fix_holds_stock").to_owned();
-        ui.painter().layout_no_wrap(words, egui::FontId::proportional(t.font_small), t.form_success)
-    });
-    let badge = |ui: &mut egui::Ui, words: std::sync::Arc<egui::Galley>| {
-        let (at, _) = ui.allocate_exact_size(words.size() + egui::vec2(t.space_12, t.space_4), egui::Sense::hover());
-        ui.painter().rect_filled(at, at.height() / 2.0, t.form_success_fill);
-        ui.painter().galley(at.center() - words.size() / 2.0, words, t.form_success);
+    let small = |words: &str, ink| ui.painter().layout_no_wrap(words.to_owned(), egui::FontId::proportional(t.font_small), ink);
+    let holds = u.holds().then(|| small(tr!("ui.cam.fix_holds_stock"), t.form_success));
+    let changed = changed.then(|| small(tr!("ui.cam.fix_piece_changed"), t.warning));
+    let badge_in = |ui: &mut egui::Ui, words: std::sync::Arc<egui::Galley>, fill, ink| {
+        let (at, drawn) = ui.allocate_exact_size(words.size() + egui::vec2(t.space_12, t.space_4), egui::Sense::hover());
+        ui.painter().rect_filled(at, at.height() / 2.0, fill);
+        ui.painter().galley(at.center() - words.size() / 2.0, words, ink);
+        drawn
+    };
+    let badge = |ui: &mut egui::Ui, words| {
+        badge_in(ui, words, t.form_success_fill, t.form_success);
     };
     // In a narrow panel the name keeps the line to itself, never cut short for the badge.
     // What it stands on is left off first: its own row below says that too.
@@ -1083,7 +1103,8 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), o
         name = called.to_string();
         long = width(&name);
     }
-    let beside = holds.as_ref().is_none_or(|words| long + words.size().x + t.space_16 < room);
+    // Two marks go on a line of their own, one after the other.
+    let beside = changed.is_none() && holds.as_ref().is_none_or(|words| long + words.size().x + t.space_16 < room);
     let mut holds = holds;
     ui.horizontal(|ui| {
         let (at, art) = ui.allocate_exact_size(egui::vec2(row * 1.3, row), egui::Sense::hover());
@@ -1114,8 +1135,15 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), o
     if long > room {
         ui_kit::text(ui, &name, ui_kit::Text::Report("cam_fix_name", false));
     }
-    if let Some(words) = holds {
-        badge(ui, words);
+    if holds.is_some() || changed.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            if let Some(words) = holds {
+                badge(ui, words);
+            }
+            if let Some(words) = changed {
+                badge_in(ui, words, t.warning.gamma_multiply(0.2), t.warning).backing_on_hover_text(tr!("ui.cam.fix_piece_edited"));
+            }
+        });
     }
     if called != u.def.name {
         ui_kit::text(ui, &u.def.name, ui_kit::Text::Note("cam_fix_part_number"));
@@ -1234,6 +1262,16 @@ fn jaw_rows(
     asked
 }
 
+/// `u` as the library's `lib` again, with the setups saved for it here. A new component comes in when
+/// the setup is saved; one changed in Design stays there. The joint points it had are the answer.
+fn as_in_library(u: &mut UseFields, lib: &FixtureDef) -> Vec<Frame> {
+    u.piece = None;
+    let configs = std::mem::take(&mut u.def.configs);
+    let were = std::mem::take(&mut u.def.stations);
+    u.def = FixtureDef { configs, ..lib.clone() };
+    were
+}
+
 /// One fixture's rows. True when it is to be removed.
 fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i: usize) -> bool {
     // Only a right-click's menu says the shop's value: no file is read for a form left open.
@@ -1272,13 +1310,24 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let was_hidden = hidden;
     let on_table = crate::manufacture_on_machine::on_the_table(doc, f, i);
     // What a person did to a piece that is a component of the design.
-    let changed = f.uses.get(i).and_then(|u| u.piece.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
-    let jaws_changed = f.uses.get(i).and_then(|u| u.jaws.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
+    let changed = f
+        .uses
+        .get(i)
+        .and_then(|u| u.piece.as_ref())
+        .map(|p| crate::manufacture_fixture_view::piece_state(app, p).0)
+        .filter(|now| *now != PieceNow::AsInLibrary);
+    let jaws_changed = f
+        .uses
+        .get(i)
+        .and_then(|u| u.jaws.as_ref())
+        .map(|p| crate::manufacture_fixture_view::piece_state(app, p).0)
+        .filter(|now| *now != PieceNow::AsInLibrary);
     let moved = f.uses.get(i).is_some_and(|u| u.piece.iter().chain(&u.jaws).any(|p| crate::manufacture_fixture_view::piece_state(app, p).2));
     let (called, folder) = (f.uses.get(i).map(|u| f.called(u).to_string()).unwrap_or_default(), f.folder.clone());
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u, stock_height, bar);
-    let remove = card_head(ui, u, (&called, &folder), on_name.as_deref(), &mut hidden);
+    let is_changed = matches!(changed, Some(PieceNow::Edited));
+    let remove = card_head(ui, u, (&called, &folder), on_name.as_deref(), is_changed, &mut hidden);
     if let Some(g) = &u.group {
         ui_kit::text(ui, &tr!("ui.cam.fix_from_saved", name = g.name.as_str()), ui_kit::Text::Note("cam_fix_from_saved"));
     }
@@ -1294,40 +1343,32 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
                     u.piece = None;
                 }
             }
-            Some(_) => {
-                ui_kit::text(ui, tr!("ui.cam.fix_piece_edited"), ui_kit::Text::Note("cam_fix_piece_edited"));
-            }
-            None => {}
+            // The mark at the card's top says it.
+            Some(_) | None => {}
         }
         if !matches!(changed, Some(PieceNow::Lost(_))) {
             let button = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_keep"), "save", can_keep, false);
             keep = button.on_hover_text(tr!("ui.cam.fix_plate_keep_tip")).clicked();
         }
     }
+    if fixture_read_from_design(&app.session, &u.def) {
+        ui_kit::text(ui, tr!("ui.cam.fix_file_gone"), ui_kit::Text::Note("cam_fix_file_gone"));
+    }
+    // (One changed in Design has its button at the end of the card.)
     if let Some(lib) = &library_def
+        && !is_changed
         && (changed.is_some() || without_configs(lib) != without_configs(&u.def))
     {
         match &changed {
             Some(PieceNow::Lost(why)) => {
                 ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Error("cam_fix_piece_lost"));
             }
-            Some(_) => {
-                ui_kit::text(ui, tr!("ui.cam.fix_piece_edited"), ui_kit::Text::Note("cam_fix_piece_edited"));
-            }
-            None => {
+            _ => {
                 ui_kit::text(ui, tr!("ui.cam.fix_changed"), ui_kit::Text::Note("cam_fix_changed"));
             }
         }
-        let mut library = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false);
-        if matches!(changed, Some(PieceNow::Edited)) {
-            library = library.on_hover_text(tr!("ui.cam.fix_piece_fresh_tip"));
-        }
-        if library.clicked() {
-            // A new component comes in when the setup is saved; one changed in Design stays there.
-            u.piece = None;
-            let configs = std::mem::take(&mut u.def.configs);
-            joints_were = Some(std::mem::take(&mut u.def.stations));
-            u.def = FixtureDef { configs, ..lib.clone() };
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false).clicked() {
+            joints_were = Some(as_in_library(u, lib));
         }
     }
     // A saved setup picked fills the rows; a row changed afterwards makes it "as set here".
@@ -1505,6 +1546,18 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             ui_kit::text(ui, tr!("ui.cam.fix_move_tip"), ui_kit::Text::Note("cam_fix_move_tip"));
         }
     }
+    let mut to_design = false;
+    if !matches!(changed, Some(PieceNow::Lost(_))) {
+        let button = ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.fixture_in_design"), "edit", true, false);
+        crate::scenario::publish_target(&format!("cam:fix-design:{}", u.use_id()), button.rect);
+        to_design = button.backing_on_hover_text(tr!("ui.cam.fix_in_design_tip")).clicked();
+    }
+    if let Some(lib) = library_def.as_ref().filter(|_| is_changed) {
+        let button = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false);
+        if button.backing_on_hover_text(tr!("ui.cam.fix_piece_fresh_tip")).clicked() {
+            joints_were = Some(as_in_library(u, lib));
+        }
+    }
     // What a person sets less often, folded: egui keeps each fold as it was left.
     let mut save = false;
     let can_save = library_def.is_some() && !f.folder.is_empty();
@@ -1537,6 +1590,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     });
     let id = u.use_id().to_string();
     let now_on = u.on.clone();
+    if to_design {
+        f.to_design = Some(id.clone());
+    }
     if hidden != was_hidden {
         f.hidden.retain(|h| *h != id);
         if hidden {
@@ -1793,6 +1849,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     if let Some(i) = remove {
         build::remove(f, i);
     }
+    crate::manufacture_same_part::show(ui, f);
     build::show_save(ui, f);
     build::give_places(f);
 }
@@ -1876,4 +1933,4 @@ pub(crate) fn sync_fixture_folder(session: &mut solidcraft_engine::Session, pref
 
 #[cfg(test)]
 #[path = "manufacture_workholding_tests.rs"]
-mod tests;
+pub(crate) mod tests;

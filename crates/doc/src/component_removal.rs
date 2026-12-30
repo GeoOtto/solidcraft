@@ -250,6 +250,9 @@ impl Document {
         self.parts.retain(|c, _| !removed_components.contains(c));
         self.gears.retain(|c, _| !removed_components.contains(c));
         self.links.retain(|c, _| !removed_components.contains(c));
+        if self.manufacture.unused_pieces.iter().any(|c| removed_components.contains(c)) {
+            std::sync::Arc::make_mut(&mut self.manufacture).unused_pieces.retain(|c| !removed_components.contains(c));
+        }
         self.remove_configuration_components(&components);
         let mut removed =
             RemovedTree { components, features, deleted, occurrences: occurrences.into_iter().collect(), joints: joints.into_iter().collect() };

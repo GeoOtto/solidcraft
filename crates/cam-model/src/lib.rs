@@ -17,6 +17,7 @@
 //!   carry the same JSON.
 #![forbid(unsafe_code)]
 
+pub mod copies;
 pub mod edit;
 pub mod fixture;
 pub mod formula;
@@ -35,8 +36,8 @@ pub mod zero;
 
 pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
-    DesignPiece, DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, HeldShape,
-    JawCut, JawTurn, JawsTurned, ReversedJaws, JawGrip, JawPoint, JawSet, JointMiss, LEAST_GRIP, ModelRef, Mount, Opening, Parallels, PartRole, PieceRead, QuarterTurn, Seat, SetupFinding, Slide, SoftJawNote, StockAxis, StockJoint, Tenon,
+    ChangedPart, DesignPiece, DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, HeldShape,
+    JawCut, JawTurn, JawsTurned, ReversedJaws, JawGrip, JawPoint, JawSet, JointMiss, LEAST_GRIP, ModelRef, Mount, Opening, Parallels, PartRole, PieceChild, PieceRead, QuarterTurn, Seat, SetupFinding, Slide, SoftJawNote, StockAxis, StockJoint, Tenon,
     holding_use,
 };
 pub use formula::{FieldFormula, FieldKind};
@@ -58,7 +59,10 @@ pub use probe::{
     AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, DEFAULT_CORRECTION_LIMIT, DEFAULT_SIZE_TOLERANCE, MAX_PROBE_PICKS, Probe, ProbeAxis,
     ProbeCycle, ProbeKind, ProbeLeftOut, ProbePrint, ProbeUpdate, angle_probe_not_first,
 };
-pub use setup::{FixtureLink, OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
+pub use setup::{
+    FixtureLink, OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, PostLeftOut, Run, RunOn, RunOrder, SawCut, Setup, Stock, StockChange, StockRule,
+    TypedStock, Visit, Wcs, WorkOffset, post_slot, run_visits,
+};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
 pub use toolpath::{
     CompSide, CompSpan, Coolant, Finding, FindingKind, JAWS_IN_DOUBT, LIBRARY_GONE, LIBRARY_NEWER, LOCKED_WHY, LeftOutChar, Move, MoveKind, MoveRole, STOCK_STANDS_IN, ShownMove, TOO_LONG, Toolpath,

@@ -10,6 +10,7 @@ use solidcraft_cam_fixture::{StockBox, place};
 use solidcraft_doc::manufacture::model::zero::{ZeroGeometry, ZeroPick, ZeroRule};
 use solidcraft_doc::manufacture::model::{JawPoint, JointMiss, Setup, SetupFinding, Stock, StockJoint, Vec3 as Point};
 use solidcraft_doc::{ModelBody, ModelState};
+use solidcraft_kernel::PointClass;
 use solidcraft_kernel::api::record::Vec3;
 use solidcraft_kernel::query::Query;
 use solidcraft_math::Vec3Geom;
@@ -17,7 +18,7 @@ use solidcraft_math::Vec3Geom;
 use super::manufacture::{from_wcs, to_wcs};
 use super::manufacture_pick::Clicked;
 use super::manufacture_probe_picks::{nearest, stock_from_click};
-use super::manufacture_zero::{ZeroContext, design_rules, round_edge_center, rule, spot};
+use super::manufacture_zero::{ZeroContext, design_rules, on_typed, round_edge_center, rule, spot};
 use crate::Session;
 
 /// Why a vise can't be joined to what an earlier setup left of the stock.
@@ -59,11 +60,13 @@ pub fn jaw_line(setup: &Setup, stock_box: Option<StockBox>, use_id: &str) -> Opt
 }
 
 /// What joins a vise placed by itself right where it is, for a drag to start from: the spot of a
-/// box stock's top over the middle of the jaws. `None` for other stock.
+/// box stock's top over the middle of the jaws. `None` for other stock. `stock_box`: the box round a
+/// stock that is a body, or what an earlier setup left.
 #[must_use]
-pub fn joint_where_it_stands(setup: &Setup, use_id: &str) -> Option<JointTarget> {
-    let Stock::Box { min, max, .. } = &setup.stock else { return None };
-    let placed = place(&setup.workholding, &setup.stock, None).ok()?;
+pub fn joint_where_it_stands(setup: &Setup, stock_box: Option<StockBox>, use_id: &str) -> Option<JointTarget> {
+    let named = stock_box.and_then(|b| setup.named_stock(b));
+    let Stock::Box { min, max, .. } = named.as_ref().unwrap_or(&setup.stock) else { return None };
+    let placed = place(&setup.workholding, &setup.stock, stock_box).ok()?;
     let (middle, _) = solidcraft_cam_fixture::jaw_line(&setup.workholding, &placed, use_id)?;
     let at = on_box_side("+z", middle, *min, *max)?;
     let near = from_wcs(&setup.wcs, at);
@@ -132,27 +135,47 @@ pub(crate) fn refresh(s: &Session, setup: &mut Setup) -> Vec<SetupFinding> {
         return Vec::new();
     }
     let picks: Vec<ZeroPick> = joined.iter().map(|(_, to, _)| to.clone()).collect();
+    // Which of them are on a side the stock was typed with, where a person cut the metal away since.
+    let mut cut_away = vec![false; joined.len()];
     let read = match s.world_state() {
         Ok(st) => {
             let design = design_rules(s, None, &picks);
             let c = context(s, setup, &design);
-            joined.iter().map(|(_, to, near)| point_of(&st, &c, to, *near)).collect()
+            let read: Vec<_> = joined.iter().map(|(_, to, near)| point_of(&st, &c, to, *near)).collect();
+            for (((_, to, _), at), gone) in joined.iter().zip(&read).zip(&mut cut_away) {
+                *gone = on_typed(&st, &c, to).is_some() && at.as_ref().is_ok_and(|at| in_air(&st, setup, to, *at));
+            }
+            read
         }
         Err(e) => vec![Err(e.to_string()); joined.len()],
     };
     let mut lost = Vec::new();
-    for ((i, ..), at) in joined.iter().zip(read) {
+    for (((i, ..), at), gone) in joined.iter().zip(read).zip(cut_away) {
         let Some(u) = setup.workholding.get_mut(*i) else { continue };
         match at {
             Ok(at) => {
                 if let Some(j) = u.joined.as_mut() {
                     j.at = at;
                 }
+                if gone {
+                    lost.push(SetupFinding::JointLost { fixture: u.use_id().to_string(), why: "the stock was cut away there in Design".into() });
+                }
             }
             Err(why) => lost.push(SetupFinding::JointLost { fixture: u.use_id().to_string(), why }),
         }
     }
     lost
+}
+
+/// Whether no metal of `setup`'s stock is at `at`, a spot of its WCS picked on a flat side or a corner.
+/// The middle of a round one is no spot on it.
+fn in_air(st: &ModelState, setup: &Setup, to: &ZeroPick, at: Point) -> bool {
+    if !matches!(to, ZeroPick::Stock { geometry: ZeroGeometry::OnFace { .. } | ZeroGeometry::Point { .. } }) {
+        return false;
+    }
+    let at = v(from_wcs(&setup.wcs, at));
+    let away = |n: &String| st.body(n).is_none_or(|b| matches!(b.body.classify_point(at), Ok(PointClass::Outside)));
+    setup.stock.bodies().iter().all(away)
 }
 
 /// `setup` with what is wrong with its joints said in its findings, when only its stock's measured
@@ -176,6 +199,7 @@ fn context<'a>(s: &'a Session, setup: &'a Setup, design: &'a [(ZeroPick, Result<
     ZeroContext {
         wcs: &setup.wcs,
         stock: &setup.stock,
+        typed: setup.stock_typed.as_ref(),
         stock_box: None,
         part_bodies: &setup.part_bodies,
         fixture_bodies: &setup.fixture_bodies,
@@ -190,14 +214,15 @@ fn context<'a>(s: &'a Session, setup: &'a Setup, design: &'a [(ZeroPick, Result<
 /// Where `to` is now, in the setup's WCS. `near`: the click, in the design, which says how high on
 /// a hole's middle line. A spot on a face goes with the face: to the nearest place still on it.
 fn point_of(st: &ModelState, c: &ZeroContext, to: &ZeroPick, near: Point) -> Result<Point, String> {
-    let at = match (to, c.stock) {
+    let named = on_typed(st, c, to);
+    let at = match (to, named.as_ref().unwrap_or(c.stock)) {
         (ZeroPick::Stock { geometry: ZeroGeometry::OnFace { name, at } }, Stock::Box { min, max, .. }) => {
             return on_box_side(name, to_wcs(c.wcs, *at), *min, *max).ok_or_else(|| format!("the stock has no {name} side"));
         }
         (ZeroPick::Part { body, geometry: ZeroGeometry::OnFace { name, at } }, _) if c.part_bodies.contains(body) => {
             still_on_face(st, body, name, *at)?
         }
-        (ZeroPick::Stock { geometry: ZeroGeometry::OnFace { name, at } }, Stock::Body { body, also }) if also.is_empty() => {
+        (ZeroPick::Stock { geometry: ZeroGeometry::OnFace { name, at } }, Stock::Body { body, also, .. }) if also.is_empty() => {
             still_on_face(st, body, name, *at)?
         }
         _ => match rule(st, c, to)? {
@@ -272,7 +297,7 @@ pub fn joint_target(s: &Session, setup: &Setup, click: &Click) -> Result<Option<
     // The part's first face under the click, as the part is drawn inside the stock; else the stock's
     // own body, when that is a body of the design.
     let own = match &setup.stock {
-        Stock::Body { body, also } if also.is_empty() => Some(body),
+        Stock::Body { body, also, .. } if also.is_empty() => Some(body),
         _ => None,
     };
     let first = |b: &ModelBody| nearest(&b.body, ray.0, ray.1);

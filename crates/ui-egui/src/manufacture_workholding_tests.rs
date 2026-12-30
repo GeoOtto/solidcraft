@@ -97,7 +97,7 @@ fn an_edit_sends_the_workholding_only_when_it_changed() {
 }
 
 /// A vise of three boxes exported to STEP in `dir`, added to the library there as its default.
-fn library_with_a_vise(dir: &std::path::Path) {
+pub(crate) fn library_with_a_vise(dir: &std::path::Path) {
     let mut s = solidcraft_engine::Session::default();
     for (name, corner, size) in
         [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]
@@ -616,7 +616,7 @@ fn a_saved_setup_of_the_vise_keeps_its_name_while_the_grip_follows() {
 #[test]
 fn a_saved_setup_keeps_the_components_its_fixtures_are() {
     let doc = inch_doc();
-    let piece = |component, opening| Some(DesignPiece { component, made: "as made".into(), opening, read: None });
+    let piece = |component, opening| Some(DesignPiece::of_shapes(component, "as made".into(), opening));
     let config = FixtureConfig { cut: Some(JawCut { into: 5.0, clearance: 0.0, to: None }), ..plain_config() };
     let one = FixtureUse {
         id: String::new(),

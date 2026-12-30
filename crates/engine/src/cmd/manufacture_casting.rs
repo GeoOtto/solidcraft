@@ -1122,7 +1122,7 @@ pub(crate) fn broken_changes(s: &Session, setup: &Setup) -> Vec<(String, String)
         seen.push(&setup.id);
         now = match &setup.stock {
             Stock::FromSetup { setup: earlier, .. } => mfg.setup(earlier),
-            Stock::Body { body, also } => {
+            Stock::Body { body, also, .. } => {
                 let bodies: Vec<String> = std::iter::once(body).chain(also).cloned().collect();
                 let broken = casting_changes(s, &bodies).changes.into_iter().filter(|c| c.error.is_some());
                 out.extend(broken.map(|c| (setup.name.clone(), c.name)));

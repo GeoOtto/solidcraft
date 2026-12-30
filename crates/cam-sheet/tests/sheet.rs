@@ -75,6 +75,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         feeds_source: Default::default(),
         feeds_filled: Vec::new(),
         imported: None,
+        copy_of: None,
         speed_up_light_cuts: true,
         both_ways: false,
         free_feed: None,
@@ -361,8 +362,13 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding: Vec::new(),
         fixture_links: Vec::new(),
+        stock_piece: None,
+        stock_typed: None,
+        copy_of: None,
         findings: Vec::new(),
         part_bodies: Vec::new(),
         operations: ops,
@@ -722,7 +728,7 @@ fn stock_boxes_for_every_kind() {
     assert_eq!(s.stock_size, Some([30.0, 30.0, 42.0]));
     assert!(s.first && s.index == 0);
 
-    setups[0].stock = Stock::Body { body: "casting".into(), also: Vec::new() };
+    setups[0].stock = Stock::Body { body: "casting".into(), also: Vec::new(), tenon: None };
     assert_eq!(input(&setups, &none).setups[0].stock_box, None);
     let given = BoxWcs { min: [0.0; 3], max: [80.0, 40.0, 25.0] };
     let extras = BTreeMap::from([("s1".to_string(), SetupExtras { stock_box: Some(given), ..SetupExtras::default() })]);
@@ -758,7 +764,7 @@ fn caller_extras_are_checked() {
     )]);
     let tool_pictures = BTreeMap::from([("t1".to_string(), r"C:\x.png".to_string()), ("t2".to_string(), "T2.png".to_string())]);
     let mut stock_body = setups.clone();
-    stock_body[0].stock = Stock::Body { body: "casting".into(), also: Vec::new() };
+    stock_body[0].stock = Stock::Body { body: "casting".into(), also: Vec::new(), tenon: None };
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,

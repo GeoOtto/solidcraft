@@ -255,8 +255,14 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
             round(&mut out, w, *center, &[*outer_radius, *inner_radius], *z_min, *z_max)
         }
-        // A body stock is drawn already, as itself.
-        Stock::Body { .. } => {}
+        // A body stock is drawn already, as itself: but not the setup's own, whose eye is off.
+        Stock::Body { .. } => {
+            let st = setup.stock_typed.as_ref().and_then(|_| s.world_state().ok());
+            let own = st.iter().flat_map(|st| setup.stock.bodies().into_iter().filter_map(|n| st.body(&n)));
+            for (_, line) in own.flat_map(|b| b.body.edge_faces_and_points()) {
+                out.stock_edges.extend(line.windows(2).map(|w| [[w[0].x, w[0].y, w[0].z], [w[1].x, w[1].y, w[1].z]]));
+            }
+        }
         Stock::FromSetup { .. } => {
             if let Ok((min, max)) = stock_box("cam.setup.create", s, w, &setup.stock, 0) {
                 block(&mut out, min, max, setup.stock.tenon());

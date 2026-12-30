@@ -61,7 +61,7 @@ fn on(form: &Form) -> Option<On<'_>> {
         Form::Setup(f) => f.editing.as_deref().map(On::Setup),
         Form::Operation(f) => f.editing.as_deref().map(On::Toolpath),
         Form::Manual(f) => f.editing.as_deref().map(On::Toolpath),
-        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) => None,
+        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) | Form::BringOver(_) | Form::DeleteVersion(_) => None,
     }
 }
 
@@ -72,7 +72,7 @@ fn waits(form: &Form) -> bool {
     match form {
         Form::Setup(_) | Form::Manual(_) => true,
         Form::Operation(f) => f.editing.is_some() || !(f.choosing == Choosing::First || f.nothing_picked()),
-        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) => false,
+        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) | Form::BringOver(_) | Form::DeleteVersion(_) => false,
     }
 }
 
@@ -208,7 +208,9 @@ fn saved(doc: &Document, form: &Form) -> Saved {
         Form::Setup(f) => Saved(None, f.editing.as_deref().and_then(|id| of_setup(id, true))),
         Form::Operation(f) => Saved(toolpath(&f.editing), of_setup(&f.setup, false)),
         Form::Manual(f) => Saved(toolpath(&f.editing), of_setup(&f.setup, false)),
-        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) => Saved(None, None),
+        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) | Form::BringOver(_) | Form::DeleteVersion(_) => {
+            Saved(None, None)
+        }
     }
 }
 
@@ -218,7 +220,7 @@ fn sent(doc: &Document, form: &Form) -> String {
         Form::Setup(f) => format!("{:?}", crate::manufacture_window::setup_params(doc, f)),
         Form::Operation(f) => format!("{:?}", f.command(doc)),
         Form::Manual(f) => format!("{:?}", f.save(doc)),
-        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) => String::new(),
+        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) | Form::BringOver(_) | Form::DeleteVersion(_) => String::new(),
     }
 }
 
@@ -233,7 +235,8 @@ fn again(app: &mut SolveApp, form: &Form) -> Option<Form> {
 
 /// A form's line: its picture, its name, and the setup it is in.
 fn line_of(app: &SolveApp, form: &Form) -> (&'static str, String, String) {
-    let setup = |id: &str| app.session.doc.manufacture.setup(id).map(|s| s.name.clone()).unwrap_or_default();
+    let m = &app.session.doc.manufacture;
+    let setup = |id: &str| m.setup(id).map(|s| crate::manufacture_versions::named(m, s)).unwrap_or_default();
     let or = |name: &str, other: &str| if name.trim().is_empty() { other.to_string() } else { name.trim().to_string() };
     match form {
         Form::Setup(f) => ("cam_setup", crate::manufacture_window::setup_name(app, f), String::new()),
@@ -243,6 +246,8 @@ fn line_of(app: &SolveApp, form: &Form) -> (&'static str, String, String) {
         Form::Fixtures(_) => ("cam_setup", tr!("ui.cam.fixlib_heading").to_string(), String::new()),
         Form::Program(f) => ("cam_post", tr!("ui.cam.nc.title").to_string(), setup(&f.setup)),
         Form::Change(f) => ("cam_setup", f.title(), String::new()),
+        Form::BringOver(f) => ("copy", tr!("cmd.cam.setup.bring_over").to_string(), f.setups.get(f.to).map(|id| setup(id)).unwrap_or_default()),
+        Form::DeleteVersion(f) => ("delete", tr!("cmd.cam.setup.delete").to_string(), setup(&f.setup)),
     }
 }
 

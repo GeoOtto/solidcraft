@@ -77,6 +77,20 @@ impl PostTo {
     }
 }
 
+/// One thing a posted program was made from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PostedFrom {
+    /// What it is: `toolpath`, `part`, `fixture` and so on. Text, so that a design from a newer
+    /// version opens: one that isn't known counts as changed.
+    pub what: String,
+    /// Which one: a toolpath's id, a body's or a fixture's name. Blank where there is only one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Two of them are the same thing unchanged only while this is the same. Blank for what could
+    /// not be read, which is never unchanged.
+    pub print: String,
+}
+
 /// What the last post wrote.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LastPost {
@@ -93,6 +107,10 @@ pub struct LastPost {
     pub at_machine: Vec<String>,
     /// What it was made from, as one number: another one now says it was changed since.
     pub made_from: String,
+    /// The same thing by thing, so that a design opened again can tell what was changed since. None
+    /// saved: posted by a version that didn't say, and then only `made_from` is there to go by.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<PostedFrom>,
     /// The toolpaths in it, by id. None saved: posted by a version that didn't say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub toolpaths: Vec<String>,

@@ -196,6 +196,21 @@ fn the_rest_of_a_setup_is_posted_as_a_try_that_says_what_runs_first() {
     run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1234.0}));
     let r = post(&mut s, &setup, Some(&one));
     assert_eq!((file_of(&r).as_str(), red(&r, "OP50R2 was changed after it was posted"), red(&r, "OP50T1 was")), ("700001_OP50D1.nc", 1, 0), "{r}");
+    // One posted by a version that didn't keep what it was made from: said, and not in red.
+    let told = |r: &Value| {
+        r["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains("couldn't tell whether OP50T1 is still")).count()
+    };
+    assert_eq!(told(&r), 0, "{r}");
+    let was = manufacture(&mut s)
+        .nc_programs
+        .iter_mut()
+        .find(|p| p.id == rest)
+        .and_then(|p| p.last_post.as_mut())
+        .map(|l| std::mem::take(&mut l.from))
+        .unwrap();
+    assert!(!was.is_empty());
+    let r = post(&mut s, &setup, Some(&one));
+    assert_eq!((told(&r), red(&r, "OP50T1")), (1, 0), "{r}");
     // One above it that no program has is not cut yet, but one that is suppressed is no part of it.
     let fourth = made(&mut s, "Chamfer");
     run(&mut s, "cam.operation.move", json!({"operation": fourth, "setup": setup, "before": third}));

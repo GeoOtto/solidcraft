@@ -3751,6 +3751,7 @@ fn write_bytes(
         }
     }
     notes.extend(s.doc.plugin_data.summary_warning());
+    notes.extend(super::manufacture_saved_toolpaths::no_room());
     if !notes.is_empty() {
         out.warnings.get_or_insert_with(Vec::new).extend(notes);
     }
@@ -4247,6 +4248,8 @@ impl Session {
         if design.kernel != kernel {
             design.to_mut().kernel = kernel;
         }
+        // The toolpaths made go in the container alone, beside the design (`container_bytes`).
+        super::manufacture_saved_toolpaths::left_out_of(&mut design);
         design
     }
 
@@ -4369,7 +4372,10 @@ impl Session {
         if self.forms_prototype.is_some() {
             return Err(solidcraft_io::IoError::Invalid("finish or cancel the active Form before saving the design".into()));
         }
-        let design = if saving { self.design_saved(path) } else { self.design_at(path) };
+        let mut design = if saving { self.design_saved(path) } else { self.design_at(path) };
+        if saving {
+            super::manufacture_saved_toolpaths::kept_in(self, &mut design);
+        }
         // The saved model and the thumbnail hold the linked bodies too: a file saved without
         // them has neither, and evaluates when it opens.
         let cache = cache && !(design.linked_bodies_left_out && !design.links.is_empty());

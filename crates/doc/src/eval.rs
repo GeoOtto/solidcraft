@@ -2342,6 +2342,13 @@ impl ModelState {
         out
     }
 
+    /// The names of the bodies that a feature after the one that made them changed.
+    pub fn bodies_changed_since_made(&self) -> std::collections::HashSet<&str> {
+        let made_by: std::collections::HashMap<&str, u64> = self.bodies.iter().map(|b| (b.name.as_str(), b.feature)).collect();
+        let changed = self.feature_bodies.iter().flat_map(|(f, names)| names.iter().map(move |n| (*f, n.as_str())));
+        changed.filter(|(f, n)| made_by.get(n).is_some_and(|m| m != f)).map(|(_, n)| n).collect()
+    }
+
     /// Whether `body_name` is a live (non-envelope) body belonging to `feature_id`.
     pub fn feature_has_body(&self, feature_id: u64, body_name: &str) -> bool {
         self.feature_body_names(feature_id).contains(&body_name)

@@ -151,7 +151,8 @@ fn machinability(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut picked: Vec<&solidcraft_doc::ModelBody> = Vec::new();
     if names.is_empty() {
-        picked.extend(st.bodies.iter().filter(|b| s.body_visible(&b.name) && !b.body.is_mesh() && !b.is_surface()));
+        let fixtures = super::manufacture_fixture_left_out::not_the_part(s);
+        picked.extend(st.bodies.iter().filter(|b| s.body_visible(&b.name) && !fixtures.contains(&b.name) && !b.body.is_mesh() && !b.is_surface()));
         if picked.len() > MAX_BODIES {
             return Err(bad(cmd, format!("more than {MAX_BODIES} solid bodies are shown: name the `bodies` to check")));
         }

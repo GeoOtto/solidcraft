@@ -135,7 +135,7 @@ impl ProgramRuns {
             names.push(back.sections.into_iter().map(|s| (s.line, s.name)).collect::<Vec<_>>());
             out.texts.push(PlayedText::new(p.number, p.text));
         }
-        let read: Vec<_> = section_operations(&names, &posted, true).into_iter().zip(moves).collect();
+        let read: Vec<_> = section_operations(&names, &posted, setup.runs().len() <= 1).into_iter().zip(moves).collect();
         for t in &toolpaths {
             let Some(op) = live.iter().find(|o| o.id == t.operation) else { continue };
             // The probe cuts nothing and is not shown, from the toolpath or the program: its moves

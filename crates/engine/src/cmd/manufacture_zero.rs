@@ -8,7 +8,9 @@ use cad_geom::det::DetMath;
 use solidcraft_cam_fixture::place::Placement;
 use solidcraft_cam_fixture::zero_places::{self, VisePlace};
 use solidcraft_doc::manufacture::model::zero::{self, BoxOf, BoxSide, SetupAxis, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
-use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureDef, FixtureUse, PartRole, Setup, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{
+    DatumKind, Finding, FindingKind, FixtureDatum, FixtureDef, FixtureUse, PartRole, Setup, Stock, TypedStock, Wcs,
+};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel::api::eval::CurveEval as _;
@@ -19,6 +21,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not be read here";
 
 use super::manufacture::{body_box_in_wcs, from_wcs, held_box, to_wcs};
+use super::manufacture_probe_picks::{ROUND_SIDE, TUBE_HOLE};
 use super::manufacture_true_shape as true_shape;
 use crate::Session;
 
@@ -27,6 +30,8 @@ use crate::Session;
 pub struct ZeroContext<'a> {
     pub wcs: &'a Wcs,
     pub stock: &'a Stock,
+    /// The stock as typed, when `stock` is what a person made of it in Design.
+    pub typed: Option<&'a TypedStock>,
     /// The stock's box in the WCS when the stock is a body (the caller measures it); placing the
     /// fixtures needs it.
     pub stock_box: Option<([f64; 3], [f64; 3])>,
@@ -345,14 +350,40 @@ fn on_box(w: &Wcs, min: [f64; 3], max: [f64; 3], geometry: &ZeroGeometry) -> Res
     }
 }
 
+/// Whether `geometry` goes by a name only a typed stock has: the sides, edges and corners of a box,
+/// the ends and the middle of a round one.
+pub fn by_typed_name(geometry: &ZeroGeometry, typed: &Stock) -> bool {
+    match geometry {
+        ZeroGeometry::Face { name } | ZeroGeometry::Edge { name } | ZeroGeometry::Point { name } | ZeroGeometry::OnFace { name, .. } => {
+            box_sides(name).is_some()
+        }
+        ZeroGeometry::MidFaces { a, b } => box_sides(a).is_some() && box_sides(b).is_some(),
+        ZeroGeometry::Axis { name } => !matches!(typed, Stock::Box { .. }) && [ROUND_SIDE, TUBE_HOLE].contains(&name.as_str()),
+        ZeroGeometry::Unknown => false,
+    }
+}
+
+/// What `pick` was made on, when that is a typed stock changed in Design since
+/// ([`solidcraft_cam_model::Setup::named_stock`]): its kind with the changed one's reach.
+pub(super) fn on_typed(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Option<Stock> {
+    let (ZeroPick::Stock { geometry }, Some(typed)) = (pick, c.typed) else { return None };
+    by_typed_name(geometry, &typed.stock).then(|| typed_reach(st, typed, c.stock, c.wcs)).flatten()
+}
+
+/// `typed` with the reach of `stock`, the bodies a person made of it, both in `wcs`.
+pub(super) fn typed_reach(st: &ModelState, typed: &TypedStock, stock: &Stock, wcs: &Wcs) -> Option<Stock> {
+    typed.reaching(bodies_box(st, &stock.bodies(), wcs).ok()?)
+}
+
 /// The exact geometry of a pick on the setup's stock.
 fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
-    match c.stock {
+    let named = on_typed(st, c, &ZeroPick::Stock { geometry: geometry.clone() });
+    match named.as_ref().unwrap_or(c.stock) {
         // What an earlier setup left is only known as a box that is deliberately too big: a
         // zero on it would be a guess.
         Stock::FromSetup { .. } => Err("the stock from an earlier setup has no exact faces to put zero on: pick the part or the fixture".into()),
         Stock::Box { min, max, .. } => on_box(c.wcs, *min, *max, geometry),
-        Stock::Body { body, also } if also.is_empty() => on_body(st.body(body).ok_or_else(|| format!("no body named {body:?}"))?, geometry),
+        Stock::Body { body, also, .. } if also.is_empty() => on_body(st.body(body).ok_or_else(|| format!("no body named {body:?}"))?, geometry),
         // The pick names a face or edge but not which of the stock's bodies has it: it holds only
         // when just one of them does.
         stock @ Stock::Body { .. } => {
@@ -385,7 +416,7 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
                     let q = to_wcs(c.wcs, *at);
                     let tol = zero::ZERO_AGREE_TOL;
                     let r = (q[0] - center[0]).hypot(q[1] - center[1]);
-                    let inner = if let Stock::Tube { inner_radius, .. } = c.stock { *inner_radius } else { 0.0 };
+                    let inner = if let Stock::Tube { inner_radius, .. } = named.as_ref().unwrap_or(c.stock) { *inner_radius } else { 0.0 };
                     if (q[2] - to_wcs(c.wcs, e)[2]).abs() <= tol && r <= outer + tol && r >= inner - tol {
                         Ok(ZeroRule::Point(*at))
                     } else {
@@ -414,13 +445,26 @@ fn on_datum(c: &ZeroContext, fixture: &str, datum: &str) -> Result<ZeroRule, Str
         return Ok(ZeroRule::Plane { point: from_wcs(c.wcs, found.point), normal: wcs_vector(c.wcs, found.normal) });
     }
     let d = u.def.datums.iter().find(|d| d.id == datum).ok_or_else(|| format!("fixture {:?} has no datum {datum:?}", u.def.name))?;
+    let (point, along) = datum_stands(c.workholding, at, d, c.placed()?)?;
+    let (point, z) = (from_wcs(c.wcs, point), wcs_vector(c.wcs, along));
+    Ok(match d.kind {
+        DatumKind::Plane => ZeroRule::Plane { point, normal: z },
+        DatumKind::Axis => ZeroRule::Line { point, direction: z },
+        DatumKind::Point => ZeroRule::Point(point),
+    })
+}
+
+/// Where datum `d` of fixture `at` of the workholding stands in the setup as `placed` has it, and
+/// which way it points: the place and the direction of its frame's Z, in the WCS.
+pub(super) fn datum_stands(workholding: &[FixtureUse], at: usize, d: &FixtureDatum, placed: &Placement) -> Result<([f64; 3], [f64; 3]), String> {
+    let u = workholding.get(at).ok_or("the fixture is no longer in this setup")?;
+    let gone = || format!("fixture {:?} is no longer in this setup", u.use_id());
     if let Some(jaw) = solidcraft_cam_fixture::reversed::turned_away(u, d) {
         return Err(format!(
             "{:?} is on the {jaw} jaw of {:?}, and that jaw is reversed: another face holds the stock now. Pick the zero again, on the stock, the vise's bed or its center",
             d.name, u.def.name
         ));
     }
-    let placed = c.placed()?;
     let frame = if d.moves_with_jaw || d.on_fixed_jaw {
         // A body of its jaw carries the datum (the fixed jaw moves too on a centering vise).
         let (role, which) = if d.moves_with_jaw { (PartRole::MovingJaw, "moving") } else { (PartRole::FixedJaw, "fixed") };
@@ -429,8 +473,8 @@ fn on_datum(c: &ZeroContext, fixture: &str, datum: &str) -> Result<ZeroRule, Str
         // Placed bodies carry their fixture's name. Until placing names them by the use id, a
         // fixture whose definition stands in the setup once is still known by the definition's
         // id; one of several like fixtures is never guessed at.
-        let alone = c.workholding.iter().filter(|o| o.def.id == u.def.id).count() == 1;
-        let of_this = |b: &&solidcraft_cam_fixture::place::PlacedBody| b.fixture == fixture || (alone && b.fixture == u.def.id);
+        let alone = workholding.iter().filter(|o| o.def.id == u.def.id).count() == 1;
+        let of_this = |b: &&solidcraft_cam_fixture::place::PlacedBody| b.fixture == u.use_id() || (alone && b.fixture == u.def.id);
         placed.bodies.iter().filter(of_this).find(|b| &b.body == body).map(|b| b.frame).ok_or_else(gone)?
     } else {
         // Placed fixtures come in the workholding's order.
@@ -438,12 +482,15 @@ fn on_datum(c: &ZeroContext, fixture: &str, datum: &str) -> Result<ZeroRule, Str
     };
     let to_wcs = solidcraft_cam_fixture::place::rigid(&frame, "fixture").map_err(|e| e.0)?;
     let own = solidcraft_cam_fixture::place::rigid(&d.frame, "datum").map_err(|e| e.0)?;
-    let point = from_wcs(c.wcs, arr(to_wcs.point(own.shift)));
-    let z = wcs_vector(c.wcs, arr(to_wcs.vector(own.z)));
-    Ok(match d.kind {
-        DatumKind::Plane => ZeroRule::Plane { point, normal: z },
-        DatumKind::Axis => ZeroRule::Line { point, direction: z },
-        DatumKind::Point => ZeroRule::Point(point),
+    Ok((arr(to_wcs.point(own.shift)), arr(to_wcs.vector(own.z))))
+}
+
+/// Whether `picks` take a zero from datum `datum` of fixture `fixture`, inside an axes pick too.
+pub(super) fn names_datum(picks: &[ZeroPick], fixture: &str, datum: &str) -> bool {
+    picks.iter().any(|p| match p {
+        ZeroPick::Datum { fixture: f, datum: d } => f == fixture && d == datum,
+        ZeroPick::Axes { pick, .. } | ZeroPick::Away { pick, .. } => names_datum(std::slice::from_ref(&**pick), fixture, datum),
+        _ => false,
     })
 }
 
@@ -735,6 +782,7 @@ fn with_context<R>(
     let context = ZeroContext {
         wcs: &setup.wcs,
         stock: &setup.stock,
+        typed: setup.stock_typed.as_ref(),
         stock_box: measured,
         part_bodies: &setup.part_bodies,
         fixture_bodies: &setup.fixture_bodies,

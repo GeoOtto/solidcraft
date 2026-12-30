@@ -97,7 +97,7 @@ fn probed(s: &mut Session, probe: &str, picks: &[ZeroPick]) -> Toolpath {
     let su = setup(s);
     let of = |id: &str| id == op.as_str().unwrap();
     let (op, tool) = (su.operations.iter().find(|o| of(&o.id)).unwrap(), &s.doc.manufacture.tools[0]);
-    let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, &t, &|_| true, &|| false).unwrap();
+    let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, None, tool, &t, &|_| true, &|| false).unwrap();
     assert!(hits.is_empty() && unread.is_empty(), "{hits:?} {unread:?}");
     t
 }
@@ -275,7 +275,7 @@ fn a_probe_between_the_jaws_is_clear_of_the_bed_beside_the_housing() {
         let su = setup(s);
         let op = su.operations.iter().find(|o| Some(o.id.as_str()) == op.as_str()).unwrap();
         let tool = &s.doc.manufacture.tools[0];
-        let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t, &|_| true, &|| false).unwrap();
+        let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, None, tool, t, &|_| true, &|| false).unwrap();
         assert!(unread.is_empty(), "{unread:?}");
         hits
     };
@@ -366,7 +366,7 @@ fn a_jaw_under_any_side_a_probe_goes_down_is_met() {
     let hits = |s: &Session, op: &Value, t: &Toolpath| {
         let (su, tool) = (setup(s), &s.doc.manufacture.tools[0]);
         let op = su.operations.iter().find(|o| Some(o.id.as_str()) == op.as_str()).unwrap();
-        super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t, &|_| true, &|| false).unwrap().0
+        super::super::manufacture_toolpath::library_fixture_hits(s, su, op, None, tool, t, &|_| true, &|| false).unwrap().0
     };
     assert!(cycles(&made).len() == 1 && hits(&s, &on_stock, &made).is_empty(), "{made:?}");
     // The jaws' tops are at z -15 and they hold the blank at y 0 and y 50.
@@ -542,7 +542,7 @@ fn a_body_as_the_stock_is_measured_on_its_own_faces() {
     let dir = folder();
     let mut s = job(blank(), None, dir.path());
     run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "operation": "new_body", "body_name": "Blank"}));
-    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].stock = Stock::Body { body: "Blank".into(), also: vec![] };
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].stock = Stock::Body { body: "Blank".into(), also: vec![], tenon: None };
     let side = clicked(&s, ProbeOn::Stock, [200.0, 25.0, -5.0], [-1.0, 0.0, 0.0]);
     let t = probed(&mut s, "surface_x", &[side]);
     assert!(cycles(&t).len() == 1 && near(cycles(&t)[0].to, [68.08, 25.0, -7.0]) && faults(&t).is_empty(), "{t:?}");
@@ -612,7 +612,7 @@ fn a_whole_stock_that_is_a_body_reads_the_vise_only_where_the_probe_goes() {
         let mut s = job(blank(), Some(on_parallels()), dir.path());
         if body {
             run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "operation": "new_body", "body_name": "Bar"}));
-            Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].stock = Stock::Body { body: "Bar".into(), also: Vec::new() };
+            Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].stock = Stock::Body { body: "Bar".into(), also: Vec::new(), tenon: None };
         }
         let st = s.world_state().unwrap();
         let (su, tool) = (setup(&s), &s.doc.manufacture.tools[0]);
@@ -1073,4 +1073,53 @@ fn the_faces_picked_on_the_stock_a_fixture_or_the_part_say_what_is_measured() {
     // The setup's X turned a quarter: the same two walls are across Y.
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].wcs.x_axis = [0.0, 1.0, 0.0];
     assert_eq!(part(&s, &[left, right]).unwrap().kind(), Some(ProbeKind::WebY));
+}
+
+/// The blank of the setup as its component in the design, cut there with a box (design axes).
+fn cut_in_design(s: &mut Session, size: Point, corner: Point) {
+    use crate::cmd::manufacture_fixture_piece::piece_bodies;
+    let id = setup(s).id.clone();
+    let stock = serde_json::to_value(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }).unwrap();
+    // Saved with a size of its own once, so that the setup makes its component.
+    let taller = serde_json::to_value(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 1.0], tenon: None }).unwrap();
+    run(s, "cam.setup.update", json!({"setup": id, "stock": taller}));
+    run(s, "cam.setup.update", json!({"setup": id, "stock": stock}));
+    let piece = setup(s).stock_piece.clone().unwrap();
+    let body = piece_bodies(s, &piece).remove(0);
+    run(s, "component.activate", json!({"component": piece.component}));
+    run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "cut", "targets": [body]}));
+    run(s, "component.activate", json!({"component": 0}));
+    assert!(setup(s).stock_typed.is_some());
+}
+
+#[test]
+fn a_side_of_a_stock_changed_in_design_is_probed_only_where_its_metal_still_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let side = ZeroPick::Stock { geometry: face("+x") };
+    // Its far corner cut away: the middle of the side is still there, and probed as before.
+    let mut s = job(blank(), None, dir.path());
+    let before = probed(&mut s, "surface_x", std::slice::from_ref(&side));
+    cut_in_design(&mut s, [20.0, 10.0, 60.0], [50.0, 45.0, -40.0]);
+    let after = probed(&mut s, "surface_x", std::slice::from_ref(&side));
+    assert!(faults(&after).is_empty(), "{:?}", faults(&after));
+    let points = |t: &Toolpath| cycles(t).iter().map(|m| m.to.map(|v| (v * 1e4).round())).collect::<Vec<_>>();
+    assert_eq!(points(&after), points(&before));
+    // Cut away where the probe comes to it: red, naming the side.
+    let mut s = job(blank(), None, dir.path());
+    cut_in_design(&mut s, [20.0, 20.0, 60.0], [50.0, 15.0, -40.0]);
+    let id = setup(&s).id.clone();
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": id, "tool": "P",
+               "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [], "picks": [side], "depth": null},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    )["operation"]
+        .clone();
+    let made = s.execute("cam.operation.generate", &json!({"operation": op}));
+    let words = match made {
+        Err(e) => e.to_string(),
+        Ok(_) => run(&mut s, "cam.toolpath", json!({"operation": op}))["toolpath"]["findings"].to_string(),
+    };
+    assert!(words.contains("was cut away in Design"), "{words}");
 }

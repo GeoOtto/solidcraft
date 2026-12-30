@@ -806,7 +806,7 @@ fn compare_now(s: &mut Session, p: &Value) -> Result<Value> {
     if stopped() {
         return Err(ended());
     }
-    let mut result = compare(&setup.stock, &tool, &original_tool, &rebuilt, &theirs, air.as_ref().ok(), &stopped)
+    let mut result = compare(&super::manufacture::outline_of_stock(s, &setup), &tool, &original_tool, &rebuilt, &theirs, air.as_ref().ok(), &stopped)
         .map_err(|e| if stopped() { ended() } else { bad(CMD, e) })?;
     match (air, &chain) {
         (Ok(_), Ok(chain)) => result.stock_key = Some(stock_key(&s.doc.manufacture, chain)),

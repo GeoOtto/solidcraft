@@ -381,3 +381,39 @@ fn the_form_starts_on_the_try_its_toolpaths_make() {
     h.app.run("cam.job.set", json!({})).unwrap();
     assert_eq!(ProgramForm::first(&h.app, &setup).post_as, 0, "with no folder there are no tries");
 }
+
+/// A posted program that isn't what the job makes any more is seen on its setup's row, folded or
+/// not, and on Post, until it is posted again; also in the job opened again. The toolpaths come with
+/// the job, live updates off.
+#[test]
+fn a_posted_program_out_of_date_is_marked_and_an_opened_job_has_its_toolpaths() {
+    let (mut h, setup) = in_a_jobs_folder();
+    click(&mut h, "cam:post");
+    with_part(&mut h);
+    click(&mut h, "cam:form-first");
+    let id = programs(&h)[0].id.clone();
+    wait_for_post(&mut h, &id, None);
+    let marks = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(2);
+        [format!("cam:{setup}:out-of-date"), "cam:post:out-of-date".to_string()].map(|at| crate::scenario::handle_at(&at).is_some())
+    };
+    let state = |h: &Harness| solidcraft_engine::cmd::manufacture_nc_program::program_rows(&h.app.session)[0].state;
+    wait_for(&mut h, "the look at it", &|h| state(h) == ProgramState::Posted);
+    assert_eq!(marks(&mut h), [false, false]);
+    let file = h.dir.join("job.sc");
+    h.app.run("file.save", json!({"path": file})).unwrap();
+
+    h.app.manufacture.as_mut().unwrap().live_on = false;
+    h.app.run("doc.open", json!({"path": file})).unwrap();
+    crate::manufacture_window::open(&mut h.app);
+    h.app.manufacture.as_mut().unwrap().live_on = false;
+    wait_for(&mut h, "the job's own toolpaths", &|h| {
+        solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
+    });
+    wait_for(&mut h, "the look at it", &|h| state(h) == ProgramState::Posted);
+    assert_eq!(marks(&mut h), [false, false], "nothing was changed");
+    h.app.run("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 3.0, "top": 1.0, "bottom": 0.0}})).unwrap();
+    wait_for(&mut h, "the change", &|h| state(h) == ProgramState::Changed);
+    assert_eq!(marks(&mut h), [true, true]);
+}

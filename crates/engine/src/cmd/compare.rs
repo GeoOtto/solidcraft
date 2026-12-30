@@ -82,7 +82,8 @@ pub(super) fn two_bodies(s: &Session, st: &solidcraft_doc::ModelState, p: &Value
         (None, None) => {
             let selected: Vec<String> =
                 s.selected_items()?.into_iter().filter_map(|x| if let Sel::Body { name } = x { Some(name) } else { None }).collect();
-            let all: Vec<String> = st.bodies.iter().map(|b| b.name.clone()).collect();
+            let fixtures = super::manufacture_fixture_left_out::not_the_part(s);
+            let all: Vec<String> = st.bodies.iter().map(|b| b.name.clone()).filter(|b| !fixtures.contains(b)).collect();
             match (selected.as_slice(), all.as_slice()) {
                 ([a, b], _) | (_, [a, b]) => (a.clone(), b.clone()),
                 _ => return Err(bad(cmd, format!("give `{ka}` and `{kb}` (or select two bodies)"))),

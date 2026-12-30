@@ -2443,6 +2443,22 @@ fn the_part_moves_to_the_prints_zero_on_a_press() {
     for (name, was) in watched.iter().zip(&before) {
         assert!((x_of(&s, name) - was).abs() < 1e-9, "{name}");
     }
+
+    // Stock typed in a setup is a component of the design of its own: it goes along once.
+    let third = create(
+        &mut s,
+        json!({"op_number": 30, "part_bodies": [body], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    );
+    let stock_of = |s: &Session, id: &str| {
+        let component = s.doc.manufacture.setup(id).unwrap().stock_piece.as_ref().unwrap().component;
+        let st = s.model.state();
+        let of_it = st.bodies.iter().zip(s.doc.model_body_components(&st)).find(|(_, owner)| *owner == component).unwrap().0.name.clone();
+        x_of(s, &of_it)
+    };
+    let (its, others) = (stock_of(&s, &third), stock_of(&s, &second));
+    run(&mut s, "print.zero_move", json!({"plane": plane}));
+    assert!((stock_of(&s, &third) - (its - 5.0)).abs() < 1e-6, "{its} {}", stock_of(&s, &third));
+    assert!((stock_of(&s, &second) - others).abs() < 1e-9);
 }
 
 /// Read print finds the part's approved print where ProShop files it, with no browsing (George,

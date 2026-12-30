@@ -325,7 +325,8 @@ fn a_vise_the_library_changed_is_kept_off_as_drawn_until_its_copy_is_updated() {
         into.moves.push(Move { kind: MoveKind::Rapid, to: [mid[0], mid[1], mid[2] + 50.0], ..last.clone() });
         into.moves.push(Move { kind: MoveKind::Rapid, to: [mid[0], mid[1], mid[2] - 5.0], ..last });
         let (o, tool) = (setup.operations.iter().find(|o| o.id == op).unwrap(), &s.doc.manufacture.tools[0]);
-        let (hits, _, unread) = crate::cmd::manufacture_toolpath::library_fixture_hits(&s, &setup, o, tool, &into, &|_| true, &|| false).unwrap();
+        let (hits, _, unread) =
+            crate::cmd::manufacture_toolpath::library_fixture_hits(&s, &setup, o, None, tool, &into, &|_| true, &|| false).unwrap();
         assert!(!hits.is_empty(), "a move into the drawn vise is a hit");
         assert!(matches!(&unread[..], [(_, why)] if why.starts_with(says)), "{unread:?}");
     }
@@ -368,7 +369,7 @@ fn a_file_that_cannot_be_read_has_a_stamp_of_its_own() {
     let dir = std::env::temp_dir().join(format!("solidcraft-fixture-files-stamp-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("folder.step")).unwrap();
     std::fs::write(dir.join("vise.step"), b"one").unwrap();
-    let read = Stamps::read(&dir, ["vise.step", "gone.step", "folder.step"]);
+    let read = Stamps::read(&dir, &["vise.step", "gone.step", "folder.step"].map(|m| ModelRef { path: m.into(), sha256: "0".into() }));
     assert_eq!(read.model("gone.step"), MISSING);
     assert_eq!(read.model("folder.step"), UNREADABLE, "a folder is there and can't be read as a file");
     assert!(![MISSING, UNREADABLE].contains(&read.model("vise.step")));
@@ -383,7 +384,7 @@ fn a_nickname_leaves_the_library_stamp_as_it_was() {
     std::fs::create_dir_all(&dir).unwrap();
     let of = |library: &str| {
         std::fs::write(dir.join(solidcraft_cam_fixture::LIBRARY_FILE), library).unwrap();
-        Stamps::read(&dir, []).library
+        Stamps::read(&dir, &[]).library
     };
     let plain = "{\n  \"id\": \"0\",\n  \"parts\": []\n}";
     let was = of(plain);

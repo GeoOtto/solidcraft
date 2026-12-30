@@ -102,11 +102,16 @@ pub(crate) fn hole_face(s: &Session) -> String {
 
 /// The edge along the plate's front bottom (y = 0, z = 0).
 pub(crate) fn front_bottom_edge(s: &Session) -> String {
+    front_edge(s, 0.0)
+}
+
+/// The edge along the plate's front at `z`.
+pub(crate) fn front_edge(s: &Session, z: f64) -> String {
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap();
     let names = solidcraft_doc::naming::edge_names(b);
     let edges = b.body.edge_faces_and_points();
-    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| p.z.abs() < 1e-9 && p.y.abs() < 1e-9)).expect("edge");
+    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - z).abs() < 1e-9 && p.y.abs() < 1e-9)).expect("edge");
     format_geometry_ref("Part", &names[i])
 }
 
@@ -9695,14 +9700,20 @@ fn a_contour_goes_round_the_body_it_machines() {
     assert!(!inside, "cut into the part");
 }
 
+/// Splits a body, and answers with its halves alone: the design has the setup's stock in it too.
+fn halves_of(s: &mut Session, split: Value) -> Vec<String> {
+    let of = split["body"].as_str().unwrap().to_string();
+    let created: Vec<String> = serde_json::from_value(run(s, "solid.split_body", split)["created_bodies"].clone()).unwrap();
+    std::iter::once(of).chain(created).collect()
+}
+
 /// Two halves of one block have like-named edges: a pick on the one that isn't machined is left out, not
 /// read as the other's.
 #[test]
 fn a_pick_on_a_body_out_of_the_model_is_never_a_like_named_edge_of_one_in_it() {
     let (mut s, setup) = boxes(&[("Part", [100.0, 40.0, 20.0])]);
     let half = json!({"body": "Part", "plane": {"origin": [60, 0, 0], "normal": [1, 0, 0]}});
-    let halves = run(&mut s, "solid.split_body", half)["bodies"].clone();
-    let halves: Vec<String> = serde_json::from_value(halves).unwrap();
+    let halves = halves_of(&mut s, half);
     let edge = edges_at(&s, &halves[0], 0.0).into_iter().find(|e| edges_at(&s, &halves[1], 0.0).contains(e)).expect("a like-named edge");
     let on = |body: &str| json!({"kind": "three_axis", "strategy": "contour2d", "edges": on_body(body, &[edge.clone()]), "side": "outside", "passes": passes(21.0, 0.0)});
     let op = add_op(&mut s, &setup, on(&halves[1]));
@@ -9797,8 +9808,7 @@ fn a_contour_of_climbing_edges_follows_the_walls_under_them() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     let low = |s: &mut Session, body: &str, normal: [f64; 3]| -> String {
-        let halves = run(s, "solid.split_body", json!({"body": body, "plane": {"origin": [30, 20, 14], "normal": normal}}))["bodies"].clone();
-        let halves: Vec<String> = serde_json::from_value(halves).unwrap();
+        let halves = halves_of(s, json!({"body": body, "plane": {"origin": [30, 20, 14], "normal": normal}}));
         halves.into_iter().find(|n| !edges_at(s, n, 0.0).is_empty()).unwrap()
     };
     let part = low(&mut s, "Part", [0.2, 0.0, 1.0]);
@@ -9952,4 +9962,55 @@ fn a_chain_along_a_walls_foot_below_the_higher_floor_says_so() {
         assert_eq!(issues.as_array().unwrap().iter().any(gouge), gouges, "bottom {bottom}: {issues}");
         run(&mut s, "cam.operation.delete", json!({"operation": op}));
     }
+}
+
+/// Cuts a far corner off the stock of `setup` in its component, in the design's axes.
+fn cut_the_stocks_corner(s: &mut Session, setup: &str, size: [f64; 3], corner: [f64; 3]) {
+    let piece = s.doc.manufacture.setup(setup).unwrap().stock_piece.clone().unwrap();
+    let body = crate::cmd::manufacture_fixture_piece::piece_bodies(s, &piece).remove(0);
+    run(s, "component.activate", json!({"component": piece.component}));
+    run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "cut", "targets": [body]}));
+    run(s, "component.activate", json!({"component": 0}));
+    assert!(s.doc.manufacture.setup(setup).unwrap().stock_typed.is_some());
+}
+
+/// Vera, 2026-12-27: a boss bored from outside the stock, and an open slot, make the same moves
+/// after a far corner is cut off the stock in Design as before.
+#[test]
+fn a_corner_cut_off_the_stock_in_design_changes_no_bore() {
+    let moves = |s: &mut Session, op: &str| {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        run(s, "cam.toolpath", json!({"operation": op}))["toolpath"]["moves"].clone()
+    };
+    let (mut s, setup) = plate();
+    let on_plate = json!({"radius": 5, "height": 5, "base": [20, 20, 20], "axis": [0, 0, 1], "operation": "join", "targets": ["Part"]});
+    run(&mut s, "solid.cylinder", on_plate);
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 6.0)]}));
+    let wall = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 5.0).abs() < 1e-9));
+    let boss = json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "internal": false, "passes": passes(25.0, 20.0)});
+    let op = add_op_with(&mut s, &setup, "T2", boss);
+    let before = moves(&mut s, &op);
+    // Its own stock is no body for a toolpath to be made from.
+    let stock = s.doc.manufacture.setup(&setup).unwrap().stock_piece.clone().unwrap();
+    let stock = crate::cmd::manufacture_fixture_piece::piece_bodies(&s, &stock);
+    let why = s.execute("cam.operation.update", &json!({"operation": op, "model": {"set": {"bodies": stock}}})).unwrap_err().to_string();
+    assert!(why.contains("a fixture or the stock of a setup"), "{why}");
+    // The corner farthest from the boss stays: the rounds from outside are as wide as it is far.
+    cut_the_stocks_corner(&mut s, &setup, [10.0, 10.0, 100.0], [-8.0, 38.0, -20.0]);
+    assert!(before.as_array().is_some_and(|m| !m.is_empty()));
+    assert_eq!(moves(&mut s, &op), before, "the boss");
+
+    // A slot through the plate's front, bored round its three walls and out through its mouth.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 14, "width": 13, "height": 6, "corner": [44, -1, 15], "operation": "cut", "targets": ["Part"]}));
+    let wall = |n: [f64; 2], at: f64| {
+        face_named(&s, move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * n[0] + normal.y * n[1] > 0.99 && (point.x * n[0] + point.y * n[1] - at).abs() < 1e-9))
+    };
+    let walls = [wall([1.0, 0.0], 44.0), wall([-1.0, 0.0], -58.0), wall([0.0, -1.0], -12.0)];
+    let slot = json!({"kind": "three_axis", "strategy": "bore", "holes": walls, "internal": true, "passes": passes(20.0, 15.0)});
+    let op = add_op_with(&mut s, &setup, "T1", slot);
+    let before = moves(&mut s, &op);
+    cut_the_stocks_corner(&mut s, &setup, [10.0, 10.0, 100.0], [-8.0, 38.0, -20.0]);
+    assert!(before.as_array().is_some_and(|m| !m.is_empty()));
+    assert_eq!(moves(&mut s, &op), before, "the slot");
 }

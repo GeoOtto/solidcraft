@@ -12,9 +12,11 @@ use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores, check_part_with_cuts};
 use solidcraft_doc::manufacture::model::{
     MoveKind, MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
+    Visit,
 };
 use solidcraft_kernel_api::Vec3;
 
+use super::manufacture_runs::{Runs, View, post_visit, tool_part};
 use super::manufacture_same_part::same_part;
 use super::manufacture_stick_out::{Around, Found};
 use super::manufacture_toolpath::{Frame, toolpath_frame};
@@ -39,6 +41,11 @@ pub struct PartHit {
     pub corners: Option<(f64, f64)>,
     /// Where, in design coordinates.
     pub at: Vec3,
+    /// In a setup cut in several vises, which it happens in, in shop words ("in Vise 2 (G55)", or
+    /// "on the way from ... to ..."). `None` in a setup cut in one.
+    pub run: Option<String>,
+    /// What it meets when that is neither the part nor a fixture: another vise's stock.
+    pub met: Option<String>,
 }
 
 /// What checking a setup's toolpaths found.
@@ -73,6 +80,10 @@ pub struct PartCheck {
     /// What the part and the fixtures say of each operation's stick-out; none where it wasn't asked
     /// for ([`part_gouges_and_stick_outs`]).
     pub(crate) stick_outs: Vec<(String, Around)>,
+    /// The height (WCS Z, mm) the moves between vises were checked at; `None` when there are none.
+    pub link_height: Option<f64>,
+    /// The work offset `link_height` is measured in: the holding vise's ("G54").
+    pub link_offset: Option<String>,
 }
 
 /// A part body with a corner or an edge of a looser tolerance than the check's: the kernel takes a
@@ -475,23 +486,26 @@ struct Fixtures<'a> {
     su: &'a Setup,
     op: &'a Operation,
     t: &'a Toolpath,
-    /// The design's fixture bodies, in the toolpath's frame: `t` is in it too ([`in_its_plane`]).
-    held: Option<&'a Framed<'a>>,
+    /// Each vise it is cut in, the design's fixture bodies and the other vises' stock round it in the
+    /// toolpath's frame: `t` is in it too ([`in_its_plane`]).
+    views: &'a [View<'a>],
     spindle: Option<&'a solidcraft_cam_sim::SpindleShape>,
     options: &'a PartCheckOptions,
 }
 
 impl Fixtures<'_> {
-    /// The shortest stick-out from `from` up at which the holder and the spindle clear them; `hits`
+    /// The shortest stick-out from `from` up at which the holder and the spindle clear them in every
+    /// vise; `hits`
     /// says they met one as the tool sticks out now. `None` where it can't be told.
     fn shortest(&self, tool: &Tool, from: f64, hits: bool, cancel: &dyn Fn() -> bool) -> Option<f64> {
         // Placed and read once, whatever the number of stick-outs asked about.
         let library = std::cell::OnceCell::new();
-        let read = || match super::manufacture_toolpath::LibraryFixtures::read(self.s, self.su, self.op, self.t, cancel) {
+        let read_in = |view: &View| match super::manufacture_toolpath::LibraryFixtures::read(self.s, self.su, self.op, view.motion.as_ref(), self.t, cancel) {
             Ok(l) if l.all_read() => Ok(std::cell::RefCell::new(l)),
             Ok(_) => Err("not every fixture could be read".to_string()),
             Err(e) => Err(e),
         };
+        let read = || self.views.iter().map(read_in).collect::<std::result::Result<Vec<_>, String>>();
         let rings = self.spindle.map(|shape| shape.around());
         let meets = |asked: &Tool, reached: &dyn Fn((Vec3, Vec3)) -> bool| -> std::result::Result<bool, String> {
             use solidcraft_cam_sim::ToolPart;
@@ -499,25 +513,31 @@ impl Fixtures<'_> {
             let asked = over.as_ref().unwrap_or(asked);
             if !self.su.workholding.is_empty() {
                 let library = library.get_or_init(read).as_ref().map_err(Clone::clone)?;
-                if library.try_borrow_mut().map_err(|e| e.to_string())?.holder_meets(asked, reached)? {
-                    return Ok(true);
+                for round in library {
+                    if round.try_borrow_mut().map_err(|e| e.to_string())?.holder_meets(asked, reached)? {
+                        return Ok(true);
+                    }
                 }
             }
-            let Some(held) = self.held.filter(|f| reached(f.bounds())) else { return Ok(false) };
-            // Fixtures that can't say it (bodies whose facets don't close) are checked in full.
-            if let Some(met) = solidcraft_cam_sim::reach::holder_meets(self.t, asked, held, self.options, cancel).map_err(|e| e.to_string())? {
-                return Ok(met);
+            for (_, held) in self.views.iter().flat_map(|v| v.solids(true)).filter(|(_, f)| reached(f.bounds())) {
+                // One that can't say it (bodies whose facets don't close) is checked in full.
+                let met = solidcraft_cam_sim::reach::holder_meets(self.t, asked, held, self.options, cancel).map_err(|e| e.to_string())?;
+                if met == Some(true) {
+                    return Ok(true);
+                }
+                if met.is_some() {
+                    continue;
+                }
+                let r = check_part_on_cores(self.t, asked, None, Some(held), self.options, cancel).map_err(|e| e.to_string())?;
+                let holder = |e: &solidcraft_cam_sim::SimEvent| matches!(e.kind, EventKind::FixtureCollision { part: ToolPart::Holder });
+                if r.events.iter().any(holder) {
+                    return Ok(true);
+                }
+                if r.truncated || r.cancelled || !r.left_out.is_empty() || r.unsure.is_some() {
+                    return Err("not all of it was looked at".into());
+                }
             }
-            let r = check_part_on_cores(self.t, asked, None, Some(held), self.options, cancel).map_err(|e| e.to_string())?;
-            let holder = |e: &solidcraft_cam_sim::SimEvent| matches!(e.kind, EventKind::FixtureCollision { part: ToolPart::Holder });
-            if r.events.iter().any(holder) {
-                return Ok(true);
-            }
-            if r.truncated || r.cancelled || !r.left_out.is_empty() || r.unsure.is_some() {
-                Err("not all of it was looked at".into())
-            } else {
-                Ok(false)
-            }
+            Ok(false)
         };
         super::manufacture_stick_out::over_fixtures(self.t, tool, from, hits, &meets).ok().flatten()
     }
@@ -619,6 +639,7 @@ fn check_inner(
     let mut read: Option<(Solid, Option<Solid>)> = None;
     // The fixtures alone, for a stick-out asked about an answer that was kept.
     let mut fixtures_alone: Option<Option<Solid>> = None;
+    let mut links_beside: Option<Solid> = None;
     // Notes every operation carries, though the rest of it is checked.
     let mut notes = Vec::new();
     if !missing.is_empty() {
@@ -629,6 +650,13 @@ fn check_inner(
     // the toolpaths keep out of (Bill, 2026-12-17: every op kept saying "not yet against the
     // setup's library fixtures").
     notes.extend(workholding_notes(su));
+    // The vises it is cut in, as the workholding is now: one that no longer matches is left out.
+    let now = solidcraft_doc::manufacture::setup_for_readers(&s.doc.manufacture.setups, &super::manufacture_stock_joint::follow(s, su));
+    let runs = Runs::of(s, &now, &mut notes);
+    // Each toolpath as the post takes it: one that cuts (with its place in `visits`), one typed
+    // where it stands, or one the post leaves out.
+    let mut slots: Vec<(Visit, Option<usize>)> = Vec::new();
+    let mut visits: Vec<(String, &Toolpath, &Tool)> = Vec::new();
     let wcs = match Frame::of_wcs(&su.wcs) {
         Ok(f) => f,
         Err(e) => {
@@ -654,9 +682,15 @@ fn check_inner(
         }
         let Some((si, oi)) = s.doc.manufacture.find_operation(op_id) else {
             out.unchecked.push((op_id.clone(), "the toolpath is gone".into()));
+            slots.push((Visit::LeftOut, None));
             continue;
         };
-        let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else { continue };
+        let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else {
+            slots.push((Visit::LeftOut, None));
+            continue;
+        };
+        let kind = post_visit(&s.doc.manufacture, Some(t));
+        slots.push((kind, (kind == Visit::Cuts).then_some(visits.len())));
         // A Manual NC entry cuts nothing and has no tool: nothing to check against the part.
         if solidcraft_doc::manufacture::is_manual_nc(op) {
             continue;
@@ -665,6 +699,9 @@ fn check_inner(
             out.unchecked.push((op_id.clone(), format!("its tool {:?} is not in the program", op.tool)));
             continue;
         };
+        if kind == Visit::Cuts {
+            visits.push((op_id.clone(), t.as_ref(), tool));
+        }
         out.partly.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
         for loose in out.loose.iter_mut().filter(|l| l.off > LOOSE_ENOUGH_TO_HOLD) {
             loose.operations.push(op_id.clone());
@@ -699,10 +736,11 @@ fn check_inner(
             let frame = toolpath_frame(&wcs, t);
             let in_its_plane = in_its_plane(t);
             let t = &*in_its_plane;
-            let held = held.map(|(f, _)| Framed { inner: f.as_ref(), frame });
-            let asked = Fixtures { s, su, op, t, held: held.as_ref(), spindle: spindle.as_ref(), options: &options_of(op, base) };
-            // One that is gone from the design can't be looked at, so no length is known to clear it.
-            let shortest = if fixture_gone { None } else { asked.shortest(tool, from, around.hits, cancel) };
+            let views = runs.views(&wcs, &frame, held.map(|(f, _)| f.as_ref() as &(dyn Obstacle + Sync)));
+            let asked = Fixtures { s, su, op, t, views: &views, spindle: spindle.as_ref(), options: &options_of(op, base) };
+            // One that is gone from the design, or a vise that couldn't be placed, can't be looked at, so
+            // no length is known to clear it.
+            let shortest = if fixture_gone || runs.any_unplaced() { None } else { asked.shortest(tool, from, around.hits, cancel) };
             if cancel() {
                 return false;
             }
@@ -822,6 +860,8 @@ fn check_inner(
         };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
         let held = fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync));
+        // The same cut in every vise: the first is the holding one's.
+        let views = runs.views(&wcs, &frame, fixtures.as_ref().map(|f| f.inner));
         // A probe cuts nothing and Generate keeps it clear of the part it measures. The fixtures may
         // have moved since, so it is followed down every side it measures against them, as they are
         // now, with its ball and stem drawn as a cutter's (Verify Vera, 2026-12-26).
@@ -878,35 +918,21 @@ fn check_inner(
                 log::info!("part check: {}: of {tools} tools not cleared whole, {n} of the first looked at: {reason}", op.name);
             }
         }
-        if !su.workholding.is_empty() {
+        for view in views.iter().filter(|_| !su.workholding.is_empty()) {
             let fixtures_began = web_time::Instant::now();
-            let library = super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t, &|_| true, cancel);
+            let library = super::manufacture_toolpath::library_fixture_hits(s, su, op, view.motion.as_ref(), tool, t, &|_| true, cancel);
             solidcraft_cam_surface::stage_times::print(
                 &format!("part check: {}: against the library fixtures", op.name),
                 fixtures_began.elapsed().as_secs_f64(),
             );
             match library {
                 Ok((hits, more, unread)) => {
-                    for h in hits {
-                        let part = match h.body {
-                            solidcraft_cam_toolpath::fixtures::ToolBody::Flutes => solidcraft_cam_sim::ToolPart::Flutes,
-                            solidcraft_cam_toolpath::fixtures::ToolBody::Shank => solidcraft_cam_sim::ToolPart::Shank,
-                            solidcraft_cam_toolpath::fixtures::ToolBody::Holder => solidcraft_cam_sim::ToolPart::Holder,
-                        };
-                        mine.hits.push(PartHit {
-                            operation: op_id.clone(),
-                            move_index: h.move_index,
-                            kind: EventKind::FixtureCollision { part },
-                            depth: h.depth,
-                            went_in: false,
-                            corners: None,
-                            at: v(frame.point_out(h.at)),
-                        });
-                    }
+                    mine.hits.extend(hits.into_iter().map(|h| view.fixture_hit(op_id, h.move_index, tool_part(h.body), h.depth, h.at)));
                     if more {
-                        mine.partly.push((op_id.clone(), "too many fixture hits to list: only the first are shown".into()));
+                        mine.say(op_id, view, "too many fixture hits to list: only the first are shown");
                     }
-                    for (fixture, why) in unread {
+                    // The same fixtures are read for every vise.
+                    for (fixture, why) in unread.into_iter().filter(|_| view.motion.is_none()) {
                         let line = if solidcraft_doc::manufacture::model::kept_off_as_drawn(&why) {
                             format!("fixture {fixture} is checked where it is drawn, but {why}")
                         } else {
@@ -915,64 +941,114 @@ fn check_inner(
                         mine.partly.push((op_id.clone(), line));
                     }
                 }
-                Err(e) => {
-                    mine.partly.push((op_id.clone(), format!("it was checked against the part, but not against the setup's library fixtures: {e}")))
+                Err(e) => mine.say(op_id, view, &format!("it was checked against the part, but not against the setup's library fixtures: {e}")),
+            }
+        }
+        // Each copy against the design's own fixture bodies, and every vise against the stock the
+        // others hold. The flutes against the part are checked once: the copies are the same part.
+        let beside = PartCheckOptions {
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            flutes_on_feeds: true,
+            whole_tool_on_cuts: false,
+            ..options.clone()
+        };
+        for view in &views {
+            for (met, solid) in view.solids(false) {
+                let found = match &run {
+                    Some((run, from)) => {
+                        check_part_on_cores(run, probe.as_ref().unwrap_or(tool), None, Some(solid), &beside, cancel).map(|r| on_its_moves(r, from))
+                    }
+                    None => check_part_on_cores(t, tool, None, Some(solid), &beside, cancel),
+                };
+                match found {
+                    Ok(r) => {
+                        for e in &r.events {
+                            if let EventKind::FixtureCollision { part } = e.kind {
+                                mine.hits.push(view.hit(op_id, met, e.move_index, part, (e.depth, e.went_in), e.at));
+                            }
+                        }
+                        if r.truncated {
+                            mine.say(op_id, view, "too many hits to list: only the first are shown");
+                        }
+                        for w in left_out_words(&r.left_out) {
+                            mine.say(op_id, view, &w);
+                        }
+                    }
+                    Err(e) => mine.say(op_id, view, &format!("it was not checked: {e}")),
                 }
             }
         }
         // A move the tool itself hits a fixture on is already said.
-        let mut said: std::collections::BTreeSet<usize> =
-            mine.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).map(|h| h.move_index).collect();
-        if let Ok(r) = &answer {
-            said.extend(r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. })).map(|e| e.move_index));
-        }
+        let said = |mine: &OpFound, view: &View| {
+            let here = |h: &&PartHit| h.run == view.name && (h.met.is_some() || matches!(h.kind, EventKind::FixtureCollision { .. }));
+            let mut said: std::collections::BTreeSet<usize> = mine.hits.iter().filter(here).map(|h| h.move_index).collect();
+            if let Ok(r) = &answer
+                && view.motion.is_none()
+            {
+                said.extend(r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. })).map(|e| e.move_index));
+            }
+            said
+        };
         // What the tool under `rings` runs into, and why some of it wasn't looked at.
-        let under = |rings: &[solidcraft_cam_sim::SpindleRing]| {
+        let under = |rings: &[solidcraft_cam_sim::SpindleRing], view: &View, said: &std::collections::BTreeSet<usize>| {
             let over = super::manufacture_stock_check::with_spindle(tool, rings);
             // Most fixtures stand lower than the spindle ever comes: nothing to ask then. (Asked of
             // every move, vise jaws made a plate's check a third longer and tall ones three times.)
             let down_to = |stands: (Vec3, Vec3)| solidcraft_cam_sim::spindle_comes_down_to(stands, t, tool, rings, &options).unwrap_or(true);
-            let mut found: Vec<(usize, f64, bool, [f64; 3])> = Vec::new();
+            let mut found: Vec<SpindleHit> = Vec::new();
             let mut failed: Vec<String> = Vec::new();
             let many = || "too many hits to look at them all".to_string();
             if !su.workholding.is_empty() {
-                match super::manufacture_toolpath::library_fixture_hits(s, su, op, &over, t, &down_to, cancel) {
+                match super::manufacture_toolpath::library_fixture_hits(s, su, op, view.motion.as_ref(), &over, t, &down_to, cancel) {
                     Ok((hits, more, _)) => {
                         // (The spindle's rings stand on the tool as more of its holder.)
                         let hits = hits.into_iter().filter(|h| h.body == solidcraft_cam_toolpath::fixtures::ToolBody::Holder);
-                        found.extend(hits.map(|h| (h.move_index, h.depth, false, h.at)));
+                        found.extend(hits.map(|h| SpindleHit { move_index: h.move_index, depth: h.depth, went_in: false, at: h.at, met: None }));
                         failed.extend(more.then(many));
                     }
                     Err(e) => failed.push(e),
                 }
             }
-            if held.is_some_and(|f| down_to(f.bounds())) {
+            for (met, solid) in view.solids(true).into_iter().filter(|(_, f)| down_to(f.bounds())) {
                 let answer = match &run {
-                    Some((run, from)) => check_part_on_cores(run, &as_a_cutter(&over), None, held, &options, cancel).map(|r| on_its_moves(r, from)),
-                    None => check_part_on_cores(t, &over, None, held, &options, cancel),
+                    Some((run, from)) => {
+                        check_part_on_cores(run, &as_a_cutter(&over), None, Some(solid), &options, cancel).map(|r| on_its_moves(r, from))
+                    }
+                    None => check_part_on_cores(t, &over, None, Some(solid), &options, cancel),
                 };
                 match answer {
                     Ok(r) => {
                         let hits = r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. }));
-                        found.extend(hits.map(|e| (e.move_index, e.depth, e.went_in, e.at)));
+                        found.extend(hits.map(|e| SpindleHit {
+                            move_index: e.move_index,
+                            depth: e.depth,
+                            went_in: e.went_in,
+                            at: e.at,
+                            met: met.map(str::to_string),
+                        }));
                         failed.extend(r.truncated.then(many));
                         failed.extend(r.unsure.map(|u| unsure_words(&u, super::manufacture_output::sheet_units(s, None))));
                     }
                     Err(e) => failed.push(e.to_string()),
                 }
             }
-            found.retain(|(m, ..)| !said.contains(m));
+            found.retain(|h| !said.contains(&h.move_index));
             (found, failed)
         };
         if no_spindle && !super::manufacture_stock_check::no_holder(tool) && !cancel() {
-            let (found, _) = under(&[NEAR_THE_TOOL]);
-            mine.spindle_low = (!found.is_empty()).then(|| op_id.clone());
+            let low = views.iter().any(|view| !under(&[NEAR_THE_TOOL], view, &said(&mine, view)).0.is_empty());
+            mine.spindle_low = low.then(|| op_id.clone());
         }
-        if let Some(shape) = spindle.as_ref().filter(|_| !cancel()) {
+        for (shape, view) in spindle.iter().flat_map(|shape| views.iter().map(move |view| (shape, view))) {
+            if cancel() {
+                break;
+            }
+            let said = said(&mine, view);
             let began = web_time::Instant::now();
             // Clear as wide as the head's corners it is clear however the head is turned; else what
             // the round inside it meets is a hit, and what only a corner may is not known.
-            let (mut found, mut failed) = under(&shape.around());
+            let (mut found, mut failed) = under(&shape.around(), view, &said);
             if super::manufacture_stock_check::no_holder(tool) {
                 // Without one the spindle was taken to start at the tool's stick-out, lower than it
                 // can be: clear there it is clear, and else how low it comes isn't known.
@@ -981,8 +1057,9 @@ fn check_inner(
                     found.clear();
                 }
             } else if !found.is_empty() && !shape.boxes.is_empty() {
-                let (sure, more) = under(&shape.round());
-                let maybe: std::collections::BTreeSet<usize> = found.iter().map(|f| f.0).filter(|m| sure.iter().all(|s| s.0 != *m)).collect();
+                let (sure, more) = under(&shape.round(), view, &said);
+                let maybe: std::collections::BTreeSet<usize> =
+                    found.iter().map(|f| f.move_index).filter(|m| sure.iter().all(|s| s.move_index != *m)).collect();
                 if let Some(first) = maybe.first() {
                     let n = maybe.len();
                     failed.push(format!(
@@ -995,18 +1072,11 @@ fn check_inner(
                 found = sure;
             }
             for why in failed {
-                mine.partly.push((op_id.clone(), format!("the machine's spindle is not checked against the fixtures: {why}")));
+                mine.say(op_id, view, &format!("the machine's spindle is not checked against the fixtures: {why}"));
             }
-            for (move_index, depth, went_in, at) in found {
-                mine.hits.push(PartHit {
-                    operation: op_id.clone(),
-                    move_index,
-                    kind: EventKind::FixtureCollision { part: solidcraft_cam_sim::ToolPart::Spindle },
-                    depth,
-                    went_in,
-                    corners: None,
-                    at: v(frame.point_out(at)),
-                });
+            for h in found {
+                let part = solidcraft_cam_sim::ToolPart::Spindle;
+                mine.hits.push(view.hit(op_id, h.met.as_deref(), h.move_index, part, (h.depth, h.went_in), h.at));
             }
             solidcraft_cam_surface::stage_times::print(
                 &format!("part check: {}: the machine's spindle against the fixtures", op.name),
@@ -1059,6 +1129,8 @@ fn check_inner(
                             went_in: e.went_in,
                             corners: matches!(e.kind, EventKind::Gouge).then(|| why.get(&e.move_index).copied()).flatten(),
                             at: v(frame.point_out(e.at)),
+                            run: runs.label(0),
+                            met: None,
                         });
                     }
                 }
@@ -1094,6 +1166,17 @@ fn check_inner(
             keep_check(key, mine.clone());
         }
         mine.add_to(&mut out);
+    }
+    if !out.cancelled && runs.is_several() {
+        // Every toolpath kept: the design's fixture bodies were not read for them.
+        if read.is_none() && !su.fixture_bodies.is_empty() {
+            match hearing(cancel, || solid(&su.fixture_bodies)) {
+                Ok(f) => links_beside = f,
+                Err(e) => out.partly.extend(visits.iter().map(|(op, ..)| (op.clone(), format!("its moves between vises were not checked: {e}")))),
+            }
+        }
+        let bodies = read.as_ref().and_then(|(_, f)| f.as_ref()).or(links_beside.as_ref()).map(|(f, _)| f.as_ref() as &(dyn Obstacle + Sync));
+        runs.check_links((s, su), &visits, &slots, now.run_order, &wcs, bodies, base, cancel, &mut out);
     }
     Ok(out)
 }
@@ -1182,6 +1265,16 @@ fn hearing<R>(_: &dyn Fn() -> bool, read: impl Fn() -> R) -> R {
 /// exact faces ([`PartCheck::on_exact_faces`]).
 type Solid = (Box<dyn Obstacle + Send + Sync>, Vec<String>);
 
+/// The machine's spindle over a tool meets a fixture, or `met` where that is another vise's stock.
+struct SpindleHit {
+    move_index: usize,
+    depth: f64,
+    went_in: bool,
+    /// In the toolpath's own coordinates.
+    at: [f64; 3],
+    met: Option<String>,
+}
+
 /// What one operation's part check found ([`PartCheck`]'s lists, for that operation alone).
 #[derive(Clone, Debug, Default)]
 struct OpFound {
@@ -1199,13 +1292,22 @@ impl OpFound {
     /// What the part and the fixtures say of the stick-out.
     fn around(&self, fixtures: bool) -> Around {
         use solidcraft_cam_sim::ToolPart::{Holder, Spindle};
-        let met = |k: fn(&EventKind) -> bool| self.hits.iter().any(|h| k(&h.kind));
+        // The stock in another vise is one of the things that stand round it, as a fixture is.
+        let round = |h: &PartHit| h.met.is_some() || matches!(h.kind, EventKind::FixtureCollision { .. });
+        let upper = |k: &EventKind| matches!(k, EventKind::PartCollision { part: Holder | Spindle } | EventKind::FixtureCollision { part: Holder | Spindle });
+        let met = |by_round: bool| self.hits.iter().any(|h| upper(&h.kind) && round(h) == by_round);
         Around {
-            part: met(|k| matches!(k, EventKind::PartCollision { part: Holder | Spindle })),
-            hits: met(|k| matches!(k, EventKind::FixtureCollision { part: Holder | Spindle })),
+            part: met(false),
+            hits: met(true),
             fixtures,
             shortest: self.over_fixtures.and_then(|(_, s)| s),
         }
+    }
+
+    /// Says `what` is not wholly checked, in the vise of `view` when there are several.
+    fn say(&mut self, op: &str, view: &View, what: &str) {
+        let what = view.name.as_ref().map_or_else(|| what.to_string(), |n| format!("{n}, {what}"));
+        self.partly.push((op.to_string(), what));
     }
 
     fn add_to(self, out: &mut PartCheck) {
@@ -1317,4 +1419,4 @@ fn unsure_words(unsure: &solidcraft_cam_sim::Unsure, units: solidcraft_cam_sheet
 
 #[cfg(test)]
 #[path = "manufacture_part_check_tests.rs"]
-mod tests;
+pub(crate) mod tests;

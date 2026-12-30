@@ -162,6 +162,11 @@ pub struct StockFields {
     /// The parameter the fields made when the form opened: an edit sends the stock only when it
     /// differs.
     pub loaded: Option<(String, Value)>,
+    /// The stock was changed in Design: its typed size is shown here, and locked until it is put
+    /// back to it.
+    pub changed: bool,
+    /// The button for that was pressed; the form takes it.
+    pub put_back: bool,
 }
 
 /// The sizes the form filled in itself, as it wrote them. A box that still holds its own follows
@@ -219,8 +224,10 @@ pub struct CutDrag {
 impl StockFields {
     /// A second or later setup starts from what the last setup left, as most of the shop's later
     /// setups do (two in three, in its Fusion jobs); the first starts as a box around the part.
-    pub fn after_earlier_setups(mut self) -> Self {
-        if let Some(last) = self.setups.len().checked_sub(1) {
+    /// `last`: that setup's id, the last in the list when it isn't there.
+    pub fn after_earlier_setups(mut self, last: Option<&str>) -> Self {
+        let last = self.setups.iter().position(|(id, _)| Some(id.as_str()) == last).or(self.setups.len().checked_sub(1));
+        if let Some(last) = last {
             self.kind = index_of(StockType::FromSetup);
             self.from_setup = last;
         }
@@ -398,7 +405,8 @@ pub fn new_fields(doc: &Document, bodies: Vec<String>, setups: Vec<(String, Stri
 pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(String, String)>) -> StockFields {
     let mut f = new_fields(doc, bodies, setups);
     let len = |v: &Value| v.as_f64().map(|mm| length_input::shown(doc, mm)).unwrap_or_default();
-    let stock = &s["stock"];
+    f.changed = s["stock_typed"].is_object();
+    let stock = if f.changed { &s["stock_typed"]["stock"] } else { &s["stock"] };
     let rule = &s["stock_rule"];
     if rule.is_object() {
         f.side = len(&rule["side"]);
@@ -1198,35 +1206,66 @@ fn sizes(ui: &mut egui::Ui, f: &mut StockFields) {
 /// The stock's rows seldom changed, for the form's More: rounding a stock around the part up.
 pub(crate) fn show_more(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     if f.stock_type().relative() {
-        own_row(app, ui, Own::StockRoundTo, tr!("ui.cam.stock_round_to"), &mut f.round_to);
+        let locked = f.changed;
+        ui.add_enabled_ui(!locked, |ui| own_row(app, ui, Own::StockRoundTo, tr!("ui.cam.stock_round_to"), &mut f.round_to));
     }
 }
 
 /// What the component a drawn stock is made in is called.
 const DRAWN_STOCK: &str = "Stock";
 
+/// The names of [`stock_only`]'s bodies, and the session and revision they are of.
+type StockOnly = ((u64, u64), std::rc::Rc<Vec<String>>);
+
+thread_local! {
+    /// The last [`stock_only`]: it is asked for every body in every frame.
+    static STOCK_ONLY: std::cell::RefCell<Option<StockOnly>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The design's bodies that are only a saved setup's stock: no setup's part and no fixture.
-pub(crate) fn stock_only(app: &SolveApp) -> Vec<&str> {
+pub(crate) fn stock_only(app: &SolveApp) -> std::rc::Rc<Vec<String>> {
     use solidcraft_engine::doc::manufacture::model::Stock;
+    let key = (app.session.uid, app.session.work_revision());
+    if let Some(kept) = STOCK_ONLY.with_borrow(|k| k.as_ref().filter(|(of, _)| *of == key).map(|(_, names)| names.clone())) {
+        return kept;
+    }
     let setups = &app.session.doc.manufacture.setups;
     let used = |b: &String| setups.iter().any(|s| s.part_bodies.contains(b) || s.fixture_bodies.contains(b));
     let of = setups.iter().filter_map(|s| match &s.stock {
-        Stock::Body { body, also } => Some(std::iter::once(body).chain(also)),
+        Stock::Body { body, also, .. } => Some(std::iter::once(body).chain(also)),
         _ => None,
     });
-    of.flatten().filter(|b| !used(b)).map(String::as_str).collect()
+    let names = std::rc::Rc::new(of.flatten().filter(|b| !used(b)).cloned().collect::<Vec<_>>());
+    STOCK_ONLY.set(Some((key, names.clone())));
+    names
 }
 
-/// The bodies the view leaves out in the Manufacture tab, because the setup's stock is drawn in
-/// their place: solid, they hide the part and take the clicks meant for it. They are back in the
-/// design's own tabs, and while a setup's form is on picked bodies for its stock.
-pub(crate) fn left_to_the_stock(app: &SolveApp) -> Vec<&str> {
+/// Whether the view leaves `body` out in the Manufacture tab, because the setup's stock is drawn in
+/// its place: solid, it hides the part and takes the clicks meant for it. It is back in the
+/// design's own tabs, while a setup's form is on picked bodies for its stock or waits for a body of
+/// the part, and in the form of a toolpath that goes by it or waits for a body.
+pub(crate) fn is_left_to_the_stock(app: &SolveApp, body: &str) -> bool {
     use crate::manufacture_window::{Form, TAB};
-    let Some(w) = app.manufacture.as_ref().filter(|w| app.ui.tab == TAB && w.is_on(&app.session.document_id)) else { return Vec::new() };
-    if matches!(&w.form, Some(Form::Setup(f)) if matches!(f.stock.stock_type(), StockType::Body | StockType::Casting)) {
-        return Vec::new();
+    let Some(w) = app.manufacture.as_ref().filter(|w| app.ui.tab == TAB && w.is_on(&app.session.document_id)) else { return false };
+    if !stock_only(app).iter().any(|b| b == body) {
+        return false;
     }
-    stock_only(app)
+    match &w.form {
+        Some(Form::Setup(f)) => {
+            !matches!(f.stock.stock_type(), StockType::Body | StockType::Casting) && f.place.pick != Some(crate::manufacture_setup::PickFor::Part)
+        }
+        Some(Form::Operation(f)) => {
+            let mut saved = app.session.doc.manufacture.setups.iter().flat_map(|s| &s.operations).filter(|o| f.editing.as_ref() == Some(&o.id));
+            let own_model = saved.any(|o| o.model.as_ref().is_some_and(|m| m.bodies.iter().any(|b| b == body)));
+            !own_model && !crate::manufacture_boundary_form::goes_by_body(f, body)
+        }
+        _ => true,
+    }
+}
+
+/// The bodies [`is_left_to_the_stock`] says so of.
+pub(crate) fn left_to_the_stock(app: &SolveApp) -> Vec<String> {
+    stock_only(app).iter().filter(|b| is_left_to_the_stock(app, b)).cloned().collect()
 }
 
 /// Draws the stock with the design's own tools (George, 2026-12-29): a new component for it is
@@ -1234,7 +1273,8 @@ pub(crate) fn left_to_the_stock(app: &SolveApp) -> Vec<&str> {
 pub(crate) fn draw_stock(app: &mut SolveApp, f: &mut StockFields) {
     let before = crate::manufacture_window::design_bodies(app);
     let from = (app.session.active_component, app.session.active_occurrence_path.clone());
-    if app.run("component.create", json!({ "name": DRAWN_STOCK })).is_err() {
+    // In the design itself: inside a vise being changed there it would be one of the vise's parts.
+    if app.run("component.create", json!({ "name": DRAWN_STOCK, "parent": 0 })).is_err() {
         return;
     }
     f.drawing = Some(before);
@@ -1309,6 +1349,20 @@ pub fn room_for_tenon(doc: &Document, f: &mut StockFields, before: StockType) {
 
 /// Draw the Stock section.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
+    if f.changed {
+        ui_kit::text(ui, tr!("ui.cam.stock_changed"), ui_kit::Text::Note("cam_stock_changed"));
+        ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.stock_as_typed_tip"), |ui| {
+            let button = ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.stock_as_typed"), "cam_stock", true, false);
+            crate::scenario::publish_target("cam:stock-as-typed", button.rect);
+            f.put_back = button.clicked();
+        });
+    }
+    let locked = f.changed;
+    ui.add_enabled_ui(!locked, |ui| rows(app, ui, f));
+}
+
+/// The section's shapes and the rows of the one picked.
+fn rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let before = f.stock_type();
     pick_shape(ui, f);
     f.read_still_part(&app.session);
@@ -1351,7 +1405,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
                 ui_kit::choice_row(ui, tr!("ui.cam.stock_proshop"), "cam_stock_proshop", &mut f.proshop.picked, &names);
             }
             sizes(ui, f);
-            if let Some(why) = smaller_than_part(&app.session.doc, f) {
+            // The changed one is held against the part by the engine, as it is.
+            if let Some(why) = Some(()).filter(|()| !f.changed).and_then(|()| smaller_than_part(&app.session.doc, f)) {
                 ui_kit::text(ui, &why, ui_kit::Text::Error("cam_stock_smaller"));
             }
             if t.dovetail() {

@@ -243,9 +243,12 @@ fn close(app: &mut SolveApp, card: Card) {
     }
 }
 
-/// The bodies with exact faces, in the design's order.
+/// The bodies with exact faces, in the design's order: none of the setups' fixtures and stock.
 fn bodies(app: &SolveApp) -> Vec<String> {
-    exact_bodies(&crate::open_meshing::shown_world(app))
+    let fixtures = solidcraft_engine::cmd::manufacture_fixture_piece::fixture_piece_bodies(&app.session);
+    let mut names = exact_bodies(&crate::open_meshing::shown_world(app));
+    names.retain(|b| !fixtures.contains(b));
+    names
 }
 
 fn exact_bodies(world: &ModelState) -> Vec<String> {

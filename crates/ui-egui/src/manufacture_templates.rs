@@ -132,6 +132,7 @@ fn fill_fixtures(app: &SolveApp, f: &mut SetupForm, preview: &Value) {
     let uses: Vec<solidcraft_engine::doc::manufacture::model::FixtureUse> =
         serde_json::from_value(preview["workholding"].clone()).unwrap_or_default();
     f.workholding = crate::manufacture_workholding::template_fields(&app.session.doc, &uses);
+    f.workholding.same_part = crate::manufacture_same_part::SamePartFields::started(preview);
     if let Some(picks) = preview["zero_from"].as_array().filter(|p| !p.is_empty()) {
         f.place.origin = crate::manufacture_setup::Origin::Picks(picks.clone());
     }
@@ -304,6 +305,7 @@ pub fn save_form(
         let (id, line) = match leaves {
             TemplateLeaves::Stock => ("cam_template_no_stock", tr!("ui.cam.template_no_stock")),
             TemplateLeaves::StockPlace => ("cam_template_no_stock_place", tr!("ui.cam.template_no_stock_place")),
+            TemplateLeaves::StockChanges => ("cam_template_no_stock_changes", tr!("ui.cam.template_no_stock_changes")),
             TemplateLeaves::DesignFixtures => ("cam_template_no_design_fixtures", tr!("ui.cam.template_no_design_fixtures")),
             TemplateLeaves::Joints => ("cam_template_no_joints", tr!("ui.cam.template_no_joints")),
             TemplateLeaves::Material => ("cam_template_no_material", tr!("ui.cam.template_no_material")),

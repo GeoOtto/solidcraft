@@ -259,6 +259,7 @@ mod manufacture_on_machine;
 mod manufacture_open_forms;
 pub mod manufacture_operation_form;
 mod manufacture_operation_layout;
+mod manufacture_out_of_date;
 mod manufacture_page;
 mod manufacture_part_stock;
 mod manufacture_playback_view;
@@ -275,6 +276,8 @@ mod manufacture_print_view;
 pub mod manufacture_probe_pick;
 mod manufacture_rev_compare;
 mod manufacture_rows;
+mod manufacture_same_part;
+mod manufacture_saved_toolpaths;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 mod manufacture_setup_art;
@@ -302,7 +305,9 @@ mod manufacture_toolpath_view;
 pub mod manufacture_tools;
 mod manufacture_trace_sketch;
 mod manufacture_tree_row;
+mod manufacture_versions;
 mod manufacture_vise_slide;
+mod manufacture_vises_read;
 mod manufacture_warnings;
 pub mod manufacture_window;
 mod manufacture_work;
@@ -5090,7 +5095,7 @@ impl SolveApp {
     /// at 0% that the open dialog takes its source from is drawn so too.
     #[inline]
     pub(crate) fn display_opacity(&self, name: &str) -> f64 {
-        if manufacture_stock::left_to_the_stock(self).contains(&name) && !self.edits_source(name) {
+        if manufacture_stock::is_left_to_the_stock(self, name) && !self.edits_source(name) {
             return 0.0;
         }
         if self.session.visibility.opacity.is_empty() || render_workspace::active(self) {

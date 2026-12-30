@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use solidcraft_cam_fixture::zero_places::VisePlace;
 use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
 use solidcraft_doc::manufacture::model::{
-    FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, Setup, SetupFinding, Stock, StockRule, Vec3, WorkOffset, ZeroPick,
+    FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, RunOrder, Setup, SetupFinding, Stock, StockRule, Vec3, WorkOffset, ZeroPick,
 };
 
 use super::CommandSpec;
@@ -59,7 +59,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("folder; template: id → params (for cam.setup.create), preview ({machine?, stock?, stock_rule?, off_center?, over_part?, wcs, workholding, zero_from} as a setup holds them), findings: [text]"),
+        .params("folder; template: id → params (for cam.setup.create), preview ({machine?, stock?, stock_rule?, off_center?, over_part?, wcs, workholding, run_on?, run_order?, zero_from} as a setup holds them), findings: [text]"),
     CommandSpec::new("cam.setup.from_template", "New Setup from Template", crate::checked!("cam.setup.from_template", from_template))
         .icon("cam_template")
         .contract(&FROM)
@@ -138,6 +138,11 @@ pub struct Template {
     pub offset: Option<WorkOffset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workholding: Vec<TemplateFixture>,
+    /// The other vises the same part is cut in, by use id ([`Setup::run_on`]), and their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub run_order: RunOrder,
     /// The zero, by what every job has: named places on the template's own fixtures ("fixed jaw
     /// face, vise bed, center") and sides of the stock or the part, each maybe a typed distance
     /// off ([`any_job_has`]). Picks on one job's faces are never kept in a template.
@@ -152,6 +157,10 @@ pub struct Template {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 /// A template id: what was given, or the name, in lower case, letters and digits with `-`
@@ -361,6 +370,11 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
     if !uses.is_empty() {
         params.insert("workholding".into(), json!(uses));
     }
+    let run_on: Vec<&String> = t.run_on.iter().filter(|id| uses.iter().any(|u| u.use_id() == *id)).collect();
+    if !run_on.is_empty() {
+        params.insert("run_on".into(), json!(run_on));
+        params.insert("run_order".into(), json!(t.run_order));
+    }
     // The zero on the fixtures' named places, when every place it names is there. Otherwise zero
     // is left for the job to set, and the template says which place is gone.
     let mut zero_gone = None;
@@ -388,6 +402,8 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         "over_part": t.over_part,
         "wcs": Value::Object(wcs),
         "workholding": uses,
+        "run_on": run_on.iter().map(|id| json!({ "use_id": id })).collect::<Vec<_>>(),
+        "run_order": t.run_order,
         "zero_from": zero_from,
     });
     (params, preview, findings, Left { fixtures: missing, twice, zero: zero_gone })
@@ -442,8 +458,10 @@ fn kept_zero(setup: &Setup) -> Option<&Vec<ZeroPick>> {
 #[must_use]
 pub fn left_out(setup: &Setup) -> Vec<TemplateLeaves> {
     let mut out = Vec::new();
-    if matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. }) {
+    if !setup.typed_stock().is_typed() {
         out.push(TemplateLeaves::Stock);
+    } else if setup.stock_typed.is_some() {
+        out.push(TemplateLeaves::StockChanges);
     }
     if !setup.fixture_bodies.is_empty() {
         out.push(TemplateLeaves::DesignFixtures);
@@ -655,11 +673,8 @@ fn stands_off(cmd: &str, s: &Session, setup: &Setup) -> Option<[f64; 3]> {
 }
 
 /// The template a setup's choices make.
-fn template_of(setup: &Setup, id: String, name: String) -> Template {
-    let stock = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => None,
-        other => Some(other.clone()),
-    };
+pub(super) fn template_of(setup: &Setup, id: String, name: String) -> Template {
+    let stock = Some(setup.typed_stock()).filter(|s| s.is_typed()).cloned();
     Template {
         version: TEMPLATE_VERSION,
         id,
@@ -688,6 +703,8 @@ fn template_of(setup: &Setup, id: String, name: String) -> Template {
                 extra: Map::new(),
             })
             .collect(),
+        run_on: setup.run_on.iter().map(|r| r.use_id.clone()).collect(),
+        run_order: setup.run_order,
         zero_from: kept_zero(setup).cloned().unwrap_or_default(),
         operations: Vec::new(),
         extra: Map::new(),

@@ -279,6 +279,70 @@ fn two_setups_of_one_op_are_said_in_red_and_never_share_a_number() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// One op on two machines keeps its name and number for both: the first's program stays in the op's
+/// folder, the second's goes in a folder of its machine there (George, 2026-12-27).
+#[test]
+fn a_copy_of_an_op_for_another_machine_posts_in_a_folder_of_its_machine() {
+    let (mut s, setup, _) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let second = second_setup(&mut s, &setup, "OP50");
+    second_setup(&mut s, &setup, "OP60");
+    let gcode = job_folder(&mut s, "two-machines");
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    m.machines.push(solidcraft_doc::manufacture::model::Machine { id: "vm".into(), name: "Haas VM-3".into(), ..vf2() });
+    let [_, two, last] = m.setups.as_mut_slice() else { panic!("three setups") };
+    (two.copy_of, two.machine, two.op_number) = (Some(setup.clone()), Some("vm".into()), Some(50));
+    // Both are made under one id.
+    (last.id, last.op_number) = ("last".into(), Some(60));
+    for op in &mut last.operations {
+        op.id = format!("last-{}", op.id);
+    }
+    let quiet = |r: &Value| !says(r, "alerts", "same program name") && !says(r, "alerts", "another setup's") && !says(r, "warnings", "another setup's");
+
+    // The second machine's first, with no folder of the op there yet.
+    let own = gcode.join("OP50").join("VM-3");
+    let r = run(&mut s, "cam.post", json!({"setup": second, "post_as": "proven"}));
+    assert_eq!(r["program"], json!(own.join("123456_OP50.nc").to_string_lossy()), "{r}");
+    assert!(quiet(&r) && own.join("Setup sheet/123456_OP50.sheet.json").is_file(), "{r}");
+    let theirs = std::fs::read(own.join("123456_OP50.nc")).unwrap();
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
+    assert_eq!(r["program"], json!(gcode.join("OP50").join("123456_OP50.nc").to_string_lossy()), "{r}");
+    assert!(quiet(&r), "{r}");
+    assert_eq!(std::fs::read(own.join("123456_OP50.nc")).unwrap(), theirs, "the other machine's is as it was");
+    // The other way round: the first machine's is there already, and neither its program nor its sheet
+    // is moved or written again by the second's.
+    let first = [gcode.join("OP50/123456_OP50.nc"), gcode.join("OP50/Setup sheet/123456_OP50.sheet.json")];
+    let before = first.each_ref().map(|f| std::fs::read(f).unwrap());
+    std::fs::remove_dir_all(&own).unwrap();
+    let r = run(&mut s, "cam.post", json!({"setup": second, "post_as": "proven"}));
+    assert!(quiet(&r) && own.join("123456_OP50.nc").is_file() && own.join("Setup sheet/123456_OP50.sheet.json").is_file(), "{r}");
+    assert_eq!(first.each_ref().map(|f| std::fs::read(f).unwrap()), before, "the first machine's program and sheet are as they were");
+    assert!(!gcode.join("Archive G-code").exists() && !gcode.join("OP50/Archive G-code").exists(), "nothing was archived");
+    for id in [&setup, &second] {
+        let r = run(&mut s, "cam.post", json!({"setup": id}));
+        assert!(std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap().contains("O05001"), "{r}");
+    }
+    let r = run(&mut s, "cam.post", json!({"setup": "last"}));
+    assert!(quiet(&r) && std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap().contains("O06001"), "{r}");
+
+    // A number typed for the second machine's is one more of the job's: the op that would have it gets
+    // another and says so, and the first machine's keeps its own.
+    run(&mut s, "cam.program.create", json!({"setup": second, "name": "", "number": 6001}));
+    let r = run(&mut s, "cam.post", json!({"setup": "last"}));
+    assert!(says(&r, "warnings", "O06001 is already another setup's"), "{r}");
+    assert!(!std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap().contains("O06001"), "{r}");
+    for (id, number) in [(&setup, "O05001"), (&second, "O06001")] {
+        let r = run(&mut s, "cam.post", json!({"setup": id}));
+        assert!(quiet(&r) && std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap().contains(number), "{r}");
+    }
+
+    // A copy with no machine has no folder of its own: it would post over the first, and that is said.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[1].machine = None;
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(says(&r, "alerts", "same program name"), "{r}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
 /// OP50.a is another piece of the part: the letter on the part, its own folder spelled as the shop
 /// has it, and the same O number as OP50 (George, 2026-12-24, proshop-project #27).
 #[test]
@@ -722,7 +786,7 @@ fn simulating_finds_a_rapid_through_the_stock() {
     let found = stock_of(&s, &setup, fine.clone());
     assert!(found.issues.iter().all(|i| i.kind != "rapid_into_stock"), "{found:?}");
     // A stock body that is not in the design: nothing is claimed checked.
-    setup.stock = Stock::Body { body: "Gone".into(), also: Vec::new() };
+    setup.stock = Stock::Body { body: "Gone".into(), also: Vec::new(), tenon: None };
     put_setup(&mut s, &setup);
     let found = stock_of(&s, &setup, fine);
     assert!(found.unchecked.iter().any(|w| w.contains("Gone")), "{found:?}");
@@ -768,7 +832,7 @@ fn a_tool_that_is_not_center_cutting_feeding_straight_down_into_stock_is_one_red
     // Post, before any stock check, says the same of the setup's first toolpath from its moves alone.
     let glance = |s: &Session, setup: &solidcraft_doc::manufacture::model::Setup, path: &Toolpath| {
         let own = [(op.clone(), std::sync::Arc::new(path.clone()))];
-        super::super::manufacture_stock_check::plunges_at_a_glance(&s.doc.manufacture, setup, &own, DisplayUnits::Millimetres.into())
+        super::super::manufacture_stock_check::plunges_at_a_glance((&s.doc.manufacture, s.world_state().ok().as_deref()), setup, &own, DisplayUnits::Millimetres.into())
     };
     let quick = glance(&s, &setup, &path).unwrap();
     assert_eq!((&quick.message, quick.move_index, &quick.also_at), (&found[0].message, found[0].move_index, &found[0].also_at));
@@ -3147,7 +3211,7 @@ fn a_tap_past_the_bottom_of_a_through_hole_meets_only_air() {
         let (red, notes) = told(block(under), &paths);
         assert!(red.len() == 1 && red[0].contains(&format!("goes {past} past")) && notes.is_empty(), "{under}: {red:?} {notes:?}");
     }
-    let (red, notes) = told(Stock::Body { body: "Gone".into(), also: Vec::new() }, &paths);
+    let (red, notes) = told(Stock::Body { body: "Gone".into(), also: Vec::new(), tenon: None }, &paths);
     assert!(red.is_empty() && notes.len() == 1 && notes[0].contains("drills full size"), "{red:?} {notes:?}");
     // Looking along +X of the setup, the bar's end is at X = 12.7: the same hole from the side.
     let tilted: Vec<_> = paths
@@ -3240,4 +3304,86 @@ fn a_check_in_the_background_stands_still_and_says_the_same() {
         true
     };
     let _ = job().run_quietly(&stop, &forever, &|_| {});
+}
+
+/// A setup cut in two vises (several parts per run, step 5): with only the holding
+/// vise's offset typed every offset gets its probing range and the missing place is named; with
+/// both typed the whole program is checked on the machine, each part in its own offset, and a
+/// second vise typed past the travel is said in red.
+#[test]
+fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_place() {
+    use solidcraft_doc::manufacture::model::{FixtureUse, Frame, OffsetFrom, OffsetPlace, RunOn, WorkOffset};
+
+    use crate::cmd::manufacture_fixture_solids::tests::{plain, vise};
+    use crate::cmd::manufacture_machine_check::check_programs;
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut machine = cam_kinematics::vf_2ss();
+    machine.id = "vf2ss".into();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(machine.clone());
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.machine = Some("vf2ss".into());
+    let holder = FixtureUse {
+        id: String::new(),
+        def: vise("0"),
+        config: plain(),
+        at: None,
+        offset: Some(WorkOffset::G54),
+        idle: false,
+        group: None,
+        joined: None,
+        piece: None,
+        jaws: None,
+    };
+    let held = solidcraft_cam_fixture::place(std::slice::from_ref(&holder), &setup.stock, None).unwrap().fixtures[0].frame;
+    let mut second = holder.clone();
+    second.id = "vise-2".into();
+    second.at = Some(Frame { origin: [held.origin[0] + 203.2, held.origin[1], held.origin[2]], ..held });
+    second.offset = Some(WorkOffset::Standard { number: 55 });
+    setup.workholding = vec![holder, second];
+    // A vise listed that the setup does not have is left out: never asked for, never named.
+    setup.run_on = vec![RunOn { use_id: "vise-2".into(), offset_place: None }, RunOn { use_id: "gone".into(), offset_place: None }];
+    assert_eq!(setup.runs().len(), 2, "{:?}", setup.run_findings());
+    let mid = |a: char| {
+        let axis = machine.head_axes.iter().chain(&machine.table_axes).find(|x| x.address == a).unwrap();
+        (axis.limits.min.unwrap() + axis.limits.max.unwrap()) / 2.0
+    };
+    let at = [mid('X') - 101.6, mid('Y'), mid('Z')];
+    let typed = |at: [f64; 3]| Some(OffsetPlace { at, from: OffsetFrom::Typed });
+    setup.offset_place = typed(at);
+    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &[hand_path(&op)], None).unwrap();
+    assert!(programs.iter().any(|p| p.text.contains("G55")), "{:?}", programs.iter().map(|p| &p.text).collect::<Vec<_>>());
+    // G55's place not typed: every offset gets its range, and the missing place is named.
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.notes.iter().any(|n| n.starts_with("Not checked on the machine as a whole: where G55 sits")), "{found:?}");
+    assert!(!format!("{found:?}").contains("gone"), "{found:?}");
+    for offset in ["G54", "G55"] {
+        assert!(found.notes.iter().any(|n| n.starts_with(&format!("{offset} X must be probed between "))), "{offset}: {found:?}");
+    }
+    // Both typed, 8 in apart: the whole program on the machine, each offset said, nothing past travel.
+    setup.run_on[0].offset_place = typed([at[0] + 203.2, at[1], at[2]]);
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.is_empty(), "{found:?}");
+    assert!(!found.notes.iter().any(|n| n.contains("must be probed")), "{found:?}");
+    for offset in ["G54", "G55"] {
+        assert!(found.notes.iter().any(|n| n.starts_with(&format!("Checked on the machine with {offset} at X "))), "{offset}: {found:?}");
+    }
+    // Typed where vise-2 stands, 8 in along X from the holding vise: nothing said; 0.002 in off
+    // in Y: said, with both places.
+    use crate::cmd::manufacture_machine_check::places_off_spacing;
+    assert!(
+        places_off_spacing(&s, &setup, DisplayUnits::Inches.into()).is_empty(),
+        "{:?}",
+        places_off_spacing(&s, &setup, DisplayUnits::Inches.into())
+    );
+    setup.run_on[0].offset_place = typed([at[0] + 203.2, at[1] + 0.0508, at[2]]);
+    let off = places_off_spacing(&s, &setup, DisplayUnits::Inches.into());
+    assert!(
+        off.len() == 1 && off[0].starts_with("G55 is typed at X ") && off[0].contains("Vise (G55) stands where its part needs G55 at X "),
+        "{off:?}"
+    );
+    setup.run_on[0].offset_place = typed([at[0] + 203.2, at[1], at[2]]);
+    // G55 typed past X's travel: said in red.
+    setup.run_on[0].offset_place = typed([at[0] + 2000.0, at[1], at[2]]);
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.iter().any(|a| a.starts_with("X goes past its travel")), "{found:?}");
 }

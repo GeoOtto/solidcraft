@@ -2006,7 +2006,7 @@ fn at_display_key(key: u64, display: f64) -> u64 {
 }
 
 /// What a body's display opacity changes in the scenes and picks ([`SolveApp::display_opacity`]).
-fn display_opacity_key(app: &SolveApp) -> (Option<&solidcraft_engine::doc::display_opacity::DisplayOpacity>, Vec<&str>) {
+fn display_opacity_key(app: &SolveApp) -> (Option<&solidcraft_engine::doc::display_opacity::DisplayOpacity>, Vec<String>) {
     let set = Some(&*app.session.visibility.opacity).filter(|set| !set.is_empty() && !crate::render_workspace::active(app));
     (set, crate::manufacture_stock::left_to_the_stock(app))
 }

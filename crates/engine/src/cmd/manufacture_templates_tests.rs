@@ -335,7 +335,7 @@ fn three_vises_carry_g54_g55_g56_and_the_setup_runs_in_the_holding_ones() {
     twice[2]["offset"] = g(55);
     assert!(refused(&mut s, "cam.setup.update", json!({"setup": made, "workholding": twice})).contains("same work offset"));
     // A template keeps each vise's offset, and the setup it makes runs in the holder's.
-    run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": three(2)}));
+    run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": three(2), "run_on": ["vise", "vise-2"], "run_order": "by_part"}));
     run(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "VF-2SS three vises"}));
     let mut b = with_part(70.0);
     let from = run(&mut b, "cam.setup.from_template", json!({"folder": path(&dir), "template": "vf-2ss-three-vises"}));
@@ -347,6 +347,9 @@ fn three_vises_carry_g54_g55_g56_and_the_setup_runs_in_the_holding_ones() {
     let offsets: Vec<_> = only_setup(&b).workholding.iter().map(|u| u.offset).collect();
     assert_eq!(offsets, [Some(n(54)), Some(n(55)), Some(n(56))]);
     assert_eq!(only_setup(&b).wcs.offset, n(56));
+    // And the vises the same part is cut in, in their order.
+    assert_eq!(only_setup(&b).run_on, only_setup(&s).run_on);
+    assert_eq!((only_setup(&b).run_on.len(), only_setup(&b).run_order), (2, solidcraft_doc::manufacture::model::RunOrder::ByPart));
 }
 
 #[test]

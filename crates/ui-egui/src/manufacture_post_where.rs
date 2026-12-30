@@ -210,6 +210,27 @@ enum Do {
     Elsewhere,
 }
 
+/// Whether `button`, known as `name`, was pressed: clicked, or pressed and let go where it was
+/// pressed though the button has moved from there since. The lines beside these come and go with the
+/// check, so the button could stand a line higher at the release, and the press was lost.
+///
+/// Only a press that began on it and was seen here in every frame up to its release counts: one of
+/// these writes over a file, so a press left open when the button went away must never end on it.
+fn pressed_on(ui: &egui::Ui, button: &egui::Response, name: &str) -> bool {
+    let (down, name, now) = (egui::Id::unique("cam_nc_pressed_on"), egui::Id::unique(name), ui.ctx().cumulative_pass_nr());
+    let (began, held, ended) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released()));
+    let mine = if began {
+        button.is_pointer_button_down_on()
+    } else {
+        ui.data(|d| d.get_temp::<(egui::Id, u64)>(down)).is_some_and(|(of, seen)| of == name && seen + 1 == now)
+    };
+    if mine && held {
+        ui.data_mut(|d| d.insert_temp(down, (name, now)));
+    }
+    // Neither dragged off nor held.
+    button.clicked() || (mine && ended && button.enabled() && ui.input(|i| i.pointer.could_any_button_be_click()))
+}
+
 /// Under Post: why the last one into a machine's folder wrote nothing, and what can be done.
 pub(crate) fn show_blocked(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     let Some((asked, why)) = app.manufacture_actions.blocked.as_ref().filter(|(a, _)| a.setup == setup).cloned() else { return };
@@ -227,7 +248,7 @@ pub(crate) fn show_blocked(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
             for (words, target, does) in all {
                 let button = ui.add_enabled_ui(ready, |ui| ui_kit::button(ui, words, ui_kit::Button::Small)).inner;
                 crate::scenario::publish_target(target, button.rect);
-                if button.clicked() {
+                if pressed_on(ui, &button, target) {
                     pressed = Some(*does);
                 }
             }

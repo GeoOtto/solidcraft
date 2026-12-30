@@ -97,6 +97,7 @@ pub fn saw_cut_box(s: &Session, setup: &str) -> Option<([f64; 3], [f64; 3])> {
         Stock::Cylinder { center, radius: r, z_min, z_max } | Stock::Tube { center, outer_radius: r, z_min, z_max, .. } => {
             Some(([center[0] - r, center[1] - r, *z_min], [center[0] + r, center[1] + r, *z_max]))
         }
+        changed if su.stock_typed.is_some() => super::manufacture::stock_box("cam.saw_cut.plane", s, &su.wcs, changed, 0).ok(),
         _ => super::manufacture::part_bounds("cam.saw_cut.plane", s, &su.wcs, &su.part_bodies).ok(),
     }
 }

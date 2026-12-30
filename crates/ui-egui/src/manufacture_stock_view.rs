@@ -446,10 +446,12 @@ fn uncut(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     let setups = &app.session.doc.manufacture.setups;
     let setup = match app.manufacture.as_ref().and_then(|w| w.pick.as_ref()) {
         Some(Pick::Setup(id)) => setups.iter().find(|s| s.id == *id),
-        _ => setups.last(),
+        // A toolpath with no path yet.
+        Some(Pick::Operation(id)) => setups.iter().find(|s| s.operations.iter().any(|o| o.id == *id)),
+        None => setups.last(),
     }?;
     let mut bodies = setup.stock.bodies();
-    bodies.retain(|b| left.contains(&b.as_str()));
+    bodies.retain(|b| left.contains(b));
     if bodies.is_empty() {
         return None;
     }
@@ -487,7 +489,10 @@ fn uncut(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
         cell: 0.0,
         notes: Vec::new(),
     });
-    UNCUT.set(Some((key, stock.clone())));
+    // While a design just opened is still being read, some of its bodies may not be there yet.
+    if !crate::open_meshing::framing(app) {
+        UNCUT.set(Some((key, stock.clone())));
+    }
     Some(stock)
 }
 

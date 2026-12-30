@@ -6,8 +6,8 @@
 use std::sync::mpsc;
 
 use solidcraft_engine::cmd::manufacture_fixture_files::{
-    FixtureRead, FixtureReadDone, begin_read, begin_read_again, fixture_file_gone, fixture_files_changed, fixture_folder_away, models_missing,
-    take_read,
+    FixtureRead, FixtureReadDone, begin_read, begin_read_again, fixture_file_gone, fixture_files_changed, fixture_folder_away, fixtures_from_design,
+    models_missing, take_read,
 };
 
 use solidcraft_engine::cmd::manufacture_fixture_solids::models_waiting;
@@ -105,7 +105,7 @@ impl FixtureFiles {
     /// The read that looks for a folder out of reach again, every [`LOOK_AGAIN_S`]: it coming back
     /// changes nothing in the design.
     fn due_again(&mut self, app: &SolveApp, ctx: &egui::Context) -> Option<FixtureRead> {
-        let look = is_due(&mut self.look_again, fixture_folder_away(&app.session), ctx);
+        let look = is_due(&mut self.look_again, fixture_folder_away(&app.session) || fixtures_from_design(&app.session), ctx);
         look.then(|| begin_read_again(&app.session)).flatten()
     }
 }

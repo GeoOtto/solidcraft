@@ -71,8 +71,8 @@ fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_flat_face_itself() {
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("templates/on-the-side.json")).unwrap()).unwrap();
     assert_eq!(saved["zero_from"][0]["pick"], serde_json::to_value(&on_side).unwrap());
     // The window's thread looks at no file (Verify Vera, 2026-12-29): with the shop's folder gone
-    // the zero can't be told until a thread beside it has looked, and then why is said. The same
-    // answer again is no news. Everything else reads the file itself.
+    // the zero can't be told until a thread beside it has looked. Everything else reads the file
+    // itself, or the design's copy of it.
     use super::super::manufacture_fixture_solids::{models_beside_changed, models_waiting};
     use super::super::manufacture_zero::{ZeroCheck, check_setup, check_setup_in_window, read_in_window};
     let setup = s.doc.manufacture.setup(made["setup"].as_str().unwrap()).unwrap().clone();
@@ -92,8 +92,19 @@ fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_flat_face_itself() {
     assert_eq!(read_in_window(&s, &p, setup.zero_from.as_ref().unwrap()), Ok(None));
     assert!(super::super::manufacture_pick::preview(&s, &on_the_face).unwrap_err().contains("still being read"));
     let lost = |now: Option<ZeroCheck>| matches!(now, Some(ZeroCheck::Unresolved(why)) if why.contains("missing"));
-    assert!(lost(Some(check_setup(&s, &setup))));
+    models_waiting().unwrap().run();
+    assert_eq!(check_setup_in_window(&s, &setup), Some(ZeroCheck::Holds), "the design holds the plate's file");
+    assert_eq!(check_setup(&s, &setup), ZeroCheck::Holds);
+    // One the design doesn't hold is lost, and why is said. The same answer again is no news.
+    let in_design = setup;
+    let mut setup = in_design.clone();
+    let model = setup.workholding[0].def.model.path.clone();
+    let text = [std::fs::read(dir.path().join(&model)).unwrap(), b"/* another */".to_vec()].concat();
+    setup.workholding[0].piece = None;
+    setup.workholding[0].def.model.sha256 = super::super::manufacture_fixture_solids::sha256_hex(&text);
+    assert_eq!(check_setup_in_window(&s, &setup), None);
     let before = models_beside_changed();
+    assert!(lost(Some(check_setup(&s, &setup))));
     models_waiting().unwrap().run();
     let told = models_beside_changed();
     assert!(told > before && lost(check_setup_in_window(&s, &setup)));
@@ -101,13 +112,14 @@ fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_flat_face_itself() {
     let missing = || super::super::manufacture_fixture_files::models_missing(&s);
     missing().unwrap().run();
     assert!(missing().is_some() && lost(check_setup_in_window(&s, &setup)), "still gone");
-    let (away, model) = (dir.path().join("away"), &setup.workholding[0].def.model.path);
-    std::fs::create_dir_all(away.join(model).parent().unwrap()).unwrap();
-    std::fs::copy(dir.path().join(model), away.join(model)).unwrap();
+    let away = dir.path().join("away");
+    std::fs::create_dir_all(away.join(&model).parent().unwrap()).unwrap();
+    std::fs::write(away.join(&model), &text).unwrap();
     missing().unwrap().run();
     assert!(missing().is_none() && models_beside_changed() > told);
     assert_eq!(check_setup_in_window(&s, &setup), Some(ZeroCheck::Holds));
     s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    let setup = in_design;
     assert_eq!(check_setup_in_window(&s, &setup), Some(ZeroCheck::Holds));
     assert_eq!(click([400.0, 25.0, 100.0], [400.0, 25.0, 0.0]), None);
     // Changed in the design it is a piece of its own, and the pick is asked for again.

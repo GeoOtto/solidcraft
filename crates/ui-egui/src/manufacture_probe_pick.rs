@@ -15,6 +15,7 @@ use egui::Stroke;
 use solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed;
 use solidcraft_engine::cmd::manufacture_probe_picks::{ProbeOn, begin_probe_look, probe_pick};
 use solidcraft_engine::cmd::manufacture_toolpath::ProbeFaces;
+use solidcraft_engine::cmd::manufacture_zero::by_typed_name;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::{Probe, Setup, Stock, ZeroGeometry, ZeroPick};
 use solidcraft_theme::Tokens;
@@ -330,7 +331,10 @@ fn words(pick: &ZeroPick, setup: Option<&Setup>) -> String {
         ZeroPick::Stock { geometry } => match geometry {
             ZeroGeometry::Axis { name } if name == "hole" => tr!("ui.cam_op_probe_stock_hole").to_string(),
             ZeroGeometry::Axis { .. } => tr!("ui.cam_op_probe_stock_round").to_string(),
-            _ if matches!(setup.map(|s| &s.stock), Some(Stock::Body { .. })) => on_body("", tr!("ui.cam_op_probe_on_stock"), geometry),
+            // A side of a typed stock keeps its own words where that was changed in Design since.
+            _ if setup.is_some_and(|s| matches!(s.stock, Stock::Body { .. }) && !by_typed_name(geometry, s.typed_stock())) => {
+                on_body("", tr!("ui.cam_op_probe_on_stock"), geometry)
+            }
             _ => serde_json::to_value(pick).map(|v| crate::manufacture_setup::zero_pick_words(&v, &[])).unwrap_or_default(),
         },
         ZeroPick::Fixture { fixture, body, geometry } => {

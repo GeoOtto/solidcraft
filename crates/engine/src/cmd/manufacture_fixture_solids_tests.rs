@@ -47,7 +47,17 @@ pub(crate) fn write_vise_less(dir: &std::path::Path, cuts: &[(&str, [i32; 3], [i
     }
     let path = dir.join("vise.step");
     run(&mut s, "file.export", json!({"path": path.to_string_lossy()}));
-    sha256_hex(&std::fs::read(&path).unwrap())
+    alone(&path)
+}
+
+/// Makes the STEP file at `path` another file than every other test's: a design that holds a vise's
+/// text can stand in for its file, also in a test that runs beside it. Returns its hash.
+fn alone(path: &std::path::Path) -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut text = std::fs::read_to_string(path).unwrap();
+    text.push_str(&format!("/* {} */\n", COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::write(path, &text).unwrap();
+    sha256_hex(text.as_bytes())
 }
 
 /// A vise whose bed and the housing behind its fixed jaw are one body, with a nut on the bed
@@ -69,7 +79,7 @@ pub(crate) fn vise_with_housing(dir: &std::path::Path) -> (FixtureDef, Session) 
     run("solid.combine", json!({"operation": "join", "target": "Body", "tools": ["Housing"]}));
     let path = dir.join("vise.step");
     run("file.export", json!({"path": path.to_string_lossy()}));
-    let mut def = vise(&sha256_hex(&std::fs::read(&path).unwrap()));
+    let mut def = vise(&alone(&path));
     if let Some(part) = def.parts.iter_mut().find(|p| p.role == PartRole::Base) {
         part.bodies.push("Nut".into());
     }
@@ -248,7 +258,7 @@ fn a_dovetail_blank_keeps_only_the_tenon_below_its_top() {
     }
     let plain = Stock::Box { min: [0.0; 3], max: [1.0, 2.0, 3.0], tenon: None };
     assert!((box_stock_solid(&plain).unwrap().unwrap().volume_at(0.0).unwrap() - 6.0).abs() < 1e-9);
-    assert!(box_stock_solid(&Stock::Body { body: "Part".into(), also: Vec::new() }).unwrap().is_none());
+    assert!(box_stock_solid(&Stock::Body { body: "Part".into(), also: Vec::new(), tenon: None }).unwrap().is_none());
 }
 
 #[test]
@@ -275,7 +285,7 @@ fn a_round_stock_is_held_by_its_outline_and_a_box_less_one_is_not_passed() {
     let zones = held_zones(&setup(tube, vise(&hash), plain()), None).unwrap();
     assert_eq!(zones, vec![("vise".to_owned(), ([5.0, 0.0, -30.0], [55.0, 50.0, 0.0]))]);
     // A body stock with no box given: the check can't be made, and says so.
-    let body = Stock::Body { body: "Part".into(), also: Vec::new() };
+    let body = Stock::Body { body: "Part".into(), also: Vec::new(), tenon: None };
     let why = held_zones(&setup(body.clone(), vise(&hash), plain()), None).unwrap_err();
     assert!(why.contains("box"), "{why}");
     let part = vec![("Part".to_owned(), box_stock_solid(&Stock::Box { min: [0.0; 3], max: [1.0; 3], tenon: None }).unwrap().unwrap())];
@@ -590,6 +600,9 @@ fn a_vise_added_to_stand_on_the_table_starts_beside_the_one_holding_the_stock() 
     let setup = super::super::manufacture::setup_preview(&s, &two).unwrap();
     let solids = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
     assert!(solids.findings.is_empty() && solids.unchecked.is_empty(), "{:?} {:?}", solids.findings, solids.unchecked);
+    // A third one goes past both, never into the second.
+    let at = table_place(&s, &two, "vise", None, Some(dir.path())).unwrap();
+    assert!(near(Vec3::new(at.origin[0], at.origin[1], at.origin[2]), [30.0 + TABLE_STEP_UNMEASURED + 120.0 + TABLE_GAP, 0.0, -80.0]), "{at:?}");
     assert!(table_place(&s, &params, "kurt", None, None).unwrap_err().contains("kurt"));
 }
 
@@ -837,7 +850,7 @@ fn reversed_jaws_are_read_off_the_model_and_stand_turned_in_every_check() {
     let drawn = crate::cmd::manufacture_pick::preview(&s, &asked(&workholding)).unwrap();
     assert!(drawn.open_too_far.is_empty() && drawn.reversed.is_empty(), "{drawn:?}");
     run(&mut s, "cam.setup.create", asked(&workholding));
-    let st = s.doc.manufacture.setups[0].clone();
+    let st = crate::cmd::manufacture_stock_joint::follow(&s, &s.doc.manufacture.setups[0]).into_owned();
     let turns = &st.workholding[0].config.reversed.as_ref().unwrap().turns;
     let fixed = turns[0].fixed.as_ref().unwrap();
     assert!((fixed.back - 40.0).abs() < 1e-6 && (fixed.rise - 20.0).abs() < 1e-6 && (fixed.about[1] + 30.0).abs() < 1e-6, "{fixed:?}");
@@ -855,4 +868,43 @@ fn reversed_jaws_are_read_off_the_model_and_stand_turned_in_every_check() {
     let mid = [(min[0] + max[0]) / 2.0, min[1] + 1.0, min[2] + 1.0];
     assert!(obstacles[0].1.signed_distance(Vec3::new(mid[0], mid[1], mid[2])).unwrap() > 0.0, "the stock's corner is clear");
     assert!(obstacles[0].1.signed_distance(Vec3::new(mid[0], min[1] - 10.0, mid[2])).unwrap() < 0.0, "the raised part is behind it");
+}
+
+#[test]
+fn a_vise_running_a_copy_is_closed_on_it_like_the_holder() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    // 60 x 60 stock: the holder opens to 60, its moving jaw 10 mm past where it is drawn, its
+    // frame at (30, 0, -80). The second stands 240 mm along X.
+    let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 60.0, 0.0], tenon: None }, vise(&hash), plain());
+    let at = Some(Frame { origin: [270.0, 0.0, -80.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    let g55 = Some(solidcraft_doc::manufacture::model::WorkOffset::Standard { number: 55 });
+    st.workholding.push(FixtureUse {
+        id: "vise-2".into(),
+        def: vise(&hash),
+        config: plain(),
+        at,
+        offset: g55,
+        idle: false,
+        group: None,
+        joined: None,
+        piece: None,
+        jaws: None,
+    });
+    let moving = |st: &Setup| {
+        let solids = fixture_solids(st, Some(dir.path()), None, &|| false).unwrap();
+        assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+        solids.solids.iter().find(|s| s.fixture == "vise-2" && s.body == "Moving").unwrap().solid.exact_bounds().unwrap()
+    };
+    // Idle, it stands as drawn: 50 mm open.
+    let idle = moving(&st);
+    assert!(near(idle.min, [210.0, 50.0, -30.0]) && near(idle.max, [330.0, 70.0, 10.0]), "{idle:?}");
+    // Running a copy, it is closed on that copy as the holder is on the stock: 60 mm open.
+    st.run_on.push(solidcraft_doc::manufacture::model::RunOn { use_id: "vise-2".into(), offset_place: None });
+    let run = moving(&st);
+    assert!(near(run.min, [210.0, 60.0, -30.0]) && near(run.max, [330.0, 80.0, 10.0]), "{run:?}");
+    // And the setup's placement says how its copy is moved from the stock.
+    let placed = solidcraft_cam_fixture::place_setup(&st, None).unwrap();
+    assert_eq!(placed.runs.len(), 1);
+    assert_eq!(placed.runs[0].motion.origin, [240.0, 0.0, 0.0]);
 }

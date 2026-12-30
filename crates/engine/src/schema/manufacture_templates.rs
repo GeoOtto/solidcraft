@@ -108,6 +108,8 @@ pub enum TemplateLeaves {
     Stock,
     /// Where a stock of fixed sizes stands: its part couldn't be measured. It goes on the middle.
     StockPlace,
+    /// What was changed of the stock in Design: the template takes its typed size.
+    StockChanges,
     /// Fixtures modeled in the design.
     DesignFixtures,
     /// What a vise is joined to on the part or the stock.

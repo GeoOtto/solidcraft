@@ -28,7 +28,7 @@ const PAST: f64 = 0.0127;
 /// dovetail blank its tenon.
 fn wanted(cmd: &str, st: &ModelState, setup: &Setup) -> Result<Stock> {
     let rule = setup.stock_rule.ok_or_else(|| bad(cmd, "this setup's stock has fixed sizes: there is nothing to size again"))?;
-    let (inner, tenon) = match setup.stock {
+    let (inner, tenon) = match *setup.typed_stock() {
         Stock::Tube { inner_radius, .. } => (Some(inner_radius), None),
         Stock::Box { tenon, .. } => (None, tenon),
         _ => (None, None),
@@ -44,12 +44,14 @@ fn wanted(cmd: &str, st: &ModelState, setup: &Setup) -> Result<Stock> {
 /// made the stock wrong, where that is known.
 pub(super) fn refitted(cmd: &str, s: &Session, st: &ModelState, before: Option<&ModelState>, setup: &Setup) -> Result<Option<Setup>> {
     let stock = wanted(cmd, st, setup)?;
-    if same(&stock, &setup.stock) {
+    if same(&stock, setup.typed_stock()) {
         return Ok(None);
     }
+    // Under a stock changed in Design only the typed size goes along: nothing holds that.
+    let mut fitted = setup.clone();
+    *fitted.typed_stock_mut() = stock;
     // The setup's fixtures must still hold the new stock.
-    mfg::check_workholding(&setup.workholding, &stock).map_err(|e| bad(cmd, e))?;
-    let mut fitted = Setup { stock, ..setup.clone() };
+    mfg::check_workholding(&fitted.workholding, &fitted.stock).map_err(|e| bad(cmd, e))?;
     // The fixtures hold it elsewhere, so zero is elsewhere on the machine.
     super::manufacture_on_machine::settle(s, &mut fitted, None);
     let left = super::manufacture_heights::follow_stock(st, before, setup, &mut fitted);
@@ -57,9 +59,9 @@ pub(super) fn refitted(cmd: &str, s: &Session, st: &ModelState, before: Option<&
     Ok(Some(fitted))
 }
 
-/// Whether any setup's stock follows the part.
+/// Whether any setup's stock follows the part, or a component of the design a person may change.
 pub(crate) fn any_follows(doc: &Document) -> bool {
-    doc.manufacture.setups.iter().any(|x| x.stock_rule.is_some())
+    doc.manufacture.setups.iter().any(|x| x.stock_rule.is_some() || x.stock_piece.is_some())
 }
 
 /// Whether the part is now what the whole design makes: not while the history is rolled back, as it
@@ -84,10 +86,12 @@ fn failed(s: &Session) -> Option<&str> {
 /// `before`, the design as it was; every setup where that is not known). Never refuses the change:
 /// a stock that can't be made or that the fixtures can't hold stays as it was, as does every stock
 /// while the history is rolled back or a feature has failed, and that is said ([`stock_finding`]).
-/// Whether the design changed.
+/// Then each setup whose own stock, or its op's version's for another machine, was changed in Design
+/// takes it as it is there
+/// ([`super::manufacture_stock_piece::follow`]). Whether the design changed.
 pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool {
     const CMD: &str = "cam.setup.refit_stock";
-    if !any_follows(&s.doc) || !whole(s) || failed(s).is_some() {
+    if !any_follows(&s.doc) || !whole(s) {
         return false;
     }
     let Ok(now) = s.world_state() else { return false };
@@ -100,36 +104,80 @@ pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool 
         })
     };
     let mut fitted = Vec::new();
-    for (i, x) in s.doc.manufacture.setups.iter().enumerate().filter(|(_, x)| x.stock_rule.is_some()) {
+    // A feature that failed leaves the part as it isn't, but says nothing of a stock's own shape.
+    let sized = failed(s).is_none();
+    for (i, x) in s.doc.manufacture.setups.iter().enumerate().filter(|(_, x)| sized && x.stock_rule.is_some()) {
         if untouched(x) {
             continue;
         }
         let Ok(Some(mut next)) = refitted(CMD, s, &now, before, x) else { continue };
         let had = before.and_then(|was| wanted(CMD, was, x).ok());
         // Built again, but the part is the size it was: a change of units builds everything again.
-        if had.as_ref().is_some_and(|had| same(had, &next.stock)) {
+        if had.as_ref().is_some_and(|had| same(had, next.typed_stock())) {
             continue;
         }
         // Behind before this change: an older design, whose stock nobody saw move. Where the part
         // was not known before it, nobody can tell, so it is said too.
-        if had.is_none_or(|had| !same(&had, &x.stock)) {
+        if x.stock_typed.is_none() && had.is_none_or(|had| !same(&had, &x.stock)) {
             next.findings.retain(|f| !matches!(f, SetupFinding::StockCaughtUp { .. }));
             next.findings.push(SetupFinding::StockCaughtUp { from: sizes(&x.stock), to: sizes(&next.stock) });
         }
         fitted.push((i, next));
     }
-    if fitted.is_empty() {
+    let mut followed = Vec::new();
+    for (i, x) in s.doc.manufacture.setups.iter().enumerate().filter(|(_, x)| x.stock_piece.is_some() || x.stock_typed.is_some()) {
+        let k = fitted.iter().position(|(j, _)| *j == i);
+        let as_fitted = k.and_then(|k| fitted.get(k)).map_or(x, |(_, f)| f);
+        followed.extend(super::manufacture_stock_piece::follow(s, (&now, before), as_fitted).map(|done| (i, done)));
+    }
+    if fitted.is_empty() && followed.is_empty() {
         return false;
     }
-    let later = later_setups(&now, &s.doc.manufacture.setups, &fitted);
-    fitted.extend(later);
+    put(s, &now, fitted, followed);
+    true
+}
+
+/// Writes the setups whose stock was sized again (`fitted`) or changed in Design (`followed`), each
+/// by its place in the list, and takes along what goes by them: the setups that start from what they
+/// leave, a held blank's tenon, a zero picked from theirs.
+pub(super) fn put(
+    s: &mut Session,
+    now: &ModelState,
+    mut fitted: Vec<(usize, Setup)>,
+    followed: Vec<(usize, super::manufacture_stock_piece::Followed)>,
+) {
+    const CMD: &str = "cam.setup.refit_stock";
+    // What the setups after these are held against: the stock as it was and as it is, by its box.
+    let mut were = s.doc.manufacture.setups.clone();
+    let mut are = fitted.clone();
+    let mut zeros = Vec::new();
+    for (i, done) in followed {
+        let Some(was) = were.get_mut(i) else { continue };
+        if done.next.wcs.origin != was.wcs.origin {
+            zeros.push(i);
+        }
+        *was = done.was;
+        are.retain(|(j, _)| *j != i);
+        are.push((i, done.now));
+        fitted.retain(|(j, _)| *j != i);
+        fitted.push((i, done.next));
+    }
+    let later = later_setups(now, &were, &are);
+    fitted.extend(later.into_iter().filter(|(i, _)| !are.iter().any(|(j, _)| j == i)).collect::<Vec<_>>());
+    let changed: Vec<usize> = fitted.iter().map(|(i, _)| *i).collect();
     let m = manufacture(s);
     for (i, setup) in fitted {
         if let Some(x) = m.setups.get_mut(i) {
             *x = setup;
         }
     }
-    true
+    for i in changed {
+        super::manufacture_next_part::tenons_follow(s, i);
+    }
+    for i in zeros {
+        // One that can't go along stays, and its zero says it is behind the one it was taken from.
+        drop(super::manufacture::follow_zero(CMD, s, i));
+    }
 }
 
 /// The setups whose stock is what one of `fitted` leaves, straight or through others, that its
@@ -179,9 +227,15 @@ pub(crate) fn stock_finding(s: &Session, setup: &Setup) -> Option<SetupFinding> 
     if setup.stock_rule.is_none() {
         return part_past_stock(s, setup);
     }
+    // One changed in Design no longer grows with the part, so the part can outgrow it.
+    if setup.stock_typed.is_some()
+        && let past @ Some(_) = part_past_stock(s, setup)
+    {
+        return past;
+    }
     let st = s.world_state().ok()?;
     let stock = wanted(CMD, &st, setup).ok()?;
-    if same(&stock, &setup.stock) {
+    if same(&stock, setup.typed_stock()) {
         return None;
     }
     let why = match (failed(s), mfg::check_workholding(&setup.workholding, &stock)) {
@@ -189,7 +243,7 @@ pub(crate) fn stock_finding(s: &Session, setup: &Setup) -> Option<SetupFinding> 
         (None, Err(why)) => why,
         (None, Ok(())) => String::new(),
     };
-    Some(SetupFinding::StockBehind { has: sizes(&setup.stock), wants: sizes(&stock), why })
+    Some(SetupFinding::StockBehind { has: sizes(setup.typed_stock()), wants: sizes(&stock), why })
 }
 
 /// What the Manufacture tree says under `setup`: its stock against its part ([`stock_finding`]) and
@@ -219,12 +273,17 @@ fn same(a: &Stock, b: &Stock) -> bool {
     }
 }
 
-/// How far the part reaches past `setup`'s box or round stock, worked out from the design as it is
+/// How far the part reaches past `setup`'s box or round stock, or the shape round one changed in
+/// Design, worked out from the design as it is
 /// now; `None` when it is inside, and where it can't be measured (the setup's bodies say that
 /// themselves). Round stock is held against the part's reach from the stock's middle along X and
 /// Y, which a round part never passes by mistake.
 fn part_past_stock(s: &Session, setup: &Setup) -> Option<SetupFinding> {
-    let (lo, hi) = match &setup.stock {
+    let changed = setup.stock_typed.as_ref().and_then(|_| {
+        let held = super::manufacture::stock_box("cam.setup.update", s, &setup.wcs, &setup.stock, 0).ok()?;
+        setup.shape_round_changed(held)
+    });
+    let (lo, hi) = match changed.as_ref().unwrap_or(&setup.stock) {
         Stock::Box { min, max, .. } => (*min, *max),
         Stock::Cylinder { center: c, radius: r, z_min, z_max } | Stock::Tube { center: c, outer_radius: r, z_min, z_max, .. } => {
             ([c[0] - r, c[1] - r, *z_min], [c[0] + r, c[1] + r, *z_max])

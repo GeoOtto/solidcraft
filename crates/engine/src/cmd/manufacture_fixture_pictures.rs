@@ -48,12 +48,17 @@ pub fn built(folder: &str, id: &str) -> Option<Vec<u8>> {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         // Vises stand open as far as a block of this size needs.
         stock: Stock::Box { min: [-50.0, -50.0, 0.0], max: [50.0, 50.0, 25.0], tenon: None },
         stock_rule: None,
         fixture_bodies: Vec::new(),
         workholding: uses,
         fixture_links: Vec::new(),
+        stock_piece: None,
+        stock_typed: None,
+        copy_of: None,
         fixture_avoid: None,
         part_bodies: Vec::new(),
         operations: Vec::new(),
@@ -91,6 +96,8 @@ fn kept(dir: Option<&Path>, key: &str, draw: impl FnOnce() -> Option<Vec<u8>>) -
     // Not kept is only drawn again. Written beside and renamed, so no reader meets half of one.
     let beside = dir.join(format!("{name}.{}.tmp", std::process::id()));
     if std::fs::create_dir_all(dir).is_ok() {
+        // The browser has no folder to keep them in, and no sweep.
+        #[cfg(not(target_arch = "wasm32"))]
         crate::slicer_files::sweep(dir, SystemTime::now(), KEEP);
         if std::fs::write(&beside, &png).and_then(|()| std::fs::rename(&beside, &file)).is_err() {
             let _ = std::fs::remove_file(&beside);

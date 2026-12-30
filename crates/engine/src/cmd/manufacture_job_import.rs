@@ -225,7 +225,8 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
     }
 
     let known = body_names(s)?;
-    let part_bodies: Vec<String> = known.iter().filter(|b| s.body_visible(b)).cloned().collect();
+    let fixtures = super::manufacture_fixture_piece::fixture_piece_bodies(s);
+    let part_bodies: Vec<String> = known.iter().filter(|b| s.body_visible(b) && !fixtures.contains(*b)).cloned().collect();
     let placements = Placements::of_design(s, &job.bodies)?;
     let mut setup_ids: BTreeMap<String, usize> = BTreeMap::new();
     let mut made_setups = Vec::new();
@@ -361,11 +362,16 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
             zero_from: None,
             made_by: None,
             offset_place: None,
+            run_on: Vec::new(),
+            run_order: Default::default(),
             stock,
             stock_rule,
             fixture_bodies,
             workholding: Vec::new(),
             fixture_links: Vec::new(),
+            stock_piece: None,
+            stock_typed: None,
+            copy_of: None,
             findings: Vec::new(),
             part_bodies: setup_parts,
             operations: Vec::new(),
@@ -622,6 +628,7 @@ fn rebuilt_op(
     let made = super::manufacture_rebuild::rebuild(st, setup, stock, locked, tool, moves, r)?;
     let words = [source.trim(), r.source_type.trim()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ");
     let mut live = model::Operation {
+        copy_of: None,
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
         model: None,

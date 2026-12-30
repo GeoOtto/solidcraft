@@ -2990,7 +2990,8 @@ impl OperationForm {
         if self.from_outside_set {
             return self.from_outside;
         }
-        let sized = || doc.manufacture.setup(&self.setup).and_then(stock_z).is_some();
+        // One changed in Design still has the outline of its box.
+        let sized = || doc.manufacture.setup(&self.setup).is_some_and(|s| stock_z(s).is_some() || s.stock_typed.is_some());
         let below = |top: f64| {
             let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
             at(&self.bottom).zip(at(&self.axial_stock)).is_some_and(|(b, left)| floor_over(top, b + left.max(0.0)))

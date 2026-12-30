@@ -3,8 +3,6 @@
 //! show: the same readings a height reference is resolved against before every generate
 //! (`manufacture_heights`).
 
-use std::path::Path;
-
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{HeightFrom, Operation, Setup};
 use solidcraft_kernel::Body;
@@ -117,8 +115,8 @@ pub(super) fn fixture_level(
 fn fixture_top(s: &Session, st: &ModelState, setup: &Setup, to_frame: &[[f64; 4]; 4], cancel: &dyn Fn() -> bool) -> Option<f64> {
     let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let design: Option<Vec<(String, Body)>> = setup.fixture_bodies.iter().map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
-    let folder = s.cam_fixture_folder.as_deref().map(Path::new);
     let files = super::manufacture_fixture_files::stamps_now(s);
+    let folder = super::manufacture_fixture_files::folder_of(s, files.as_deref());
     let all = fixture_keepout(setup, &design?, Library::read(folder, files.as_deref()), fixture_stock_box(s, setup), to_frame, cancel);
     if cancel() || !all.unchecked.is_empty() {
         return None;

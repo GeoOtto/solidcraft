@@ -49,7 +49,7 @@ pub fn stock_holding(
     }
     let held: Vec<String> = out.holds.iter().map(|h| h.fixture.clone()).collect();
     let wanted = |u: &FixtureUse| held.iter().any(|h| h == u.use_id());
-    let solids = solids_where(&setup.workholding, &setup.stock, folder, stock_box, cancel, false, &wanted);
+    let solids = solids_where(&setup.workholding, &setup.stock, folder, stock_box, cancel, false, &wanted, &[]);
     for id in &held {
         let top = match (&solids, setup.workholding.iter().find(|u| u.use_id() == id)) {
             (Ok(solids), Some(u)) => jaw_top(solids, u),

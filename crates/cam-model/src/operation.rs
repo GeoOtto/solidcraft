@@ -83,6 +83,10 @@ pub struct Operation {
     /// the source's; it still posts (George's go-through rule, 2026-12-08).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<ImportedFrom>,
+    /// The id of the operation this one was copied from with its setup ([`crate::Setup::copy_of`]),
+    /// so the two can be compared. A copy of a copy names the first one. `None`: not such a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<String>,
 }
 
 /// Bodies a toolpath machines besides, or in place of, its setup's part: a fillet body at the foot
@@ -228,6 +232,16 @@ pub enum FeedField {
     Stepover,
     /// `Passes::stepdown`.
     Stepdown,
+}
+
+impl FeedField {
+    /// A speed or a feed, which goes with the tool; a step goes with the cut.
+    pub fn is_speed(self) -> bool {
+        match self {
+            Self::SpindleRpm | Self::CuttingFeed | Self::PlungeFeed => true,
+            Self::Stepover | Self::Stepdown => false,
+        }
+    }
 }
 
 /// Where a filled value came from, said in words on the form and the setup sheet.

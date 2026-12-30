@@ -148,7 +148,12 @@ fn resolve_plate(s: &Session, p: &Value, sketch: u64, profiles: &ProfileSel, cmd
     let own = |b: &solidcraft_doc::ModelBody| !b.envelope && s.doc.model_body_component(b) == s.active_component;
     let any_own = st.bodies.iter().any(own);
     let mut found = Vec::new();
-    for b in &st.bodies {
+    let mut bodies: Vec<_> = st.bodies.iter().collect();
+    if participants.is_empty() {
+        // A setup's fixture is no plate of the part, though its face may lie in the same plane.
+        super::manufacture_fixture_left_out::leave_out_fixtures(s, &mut bodies);
+    }
+    for b in bodies {
         let in_scope = if participants.is_empty() { !any_own || own(b) } else { participants.contains(&b.name) };
         if !in_scope {
             continue;

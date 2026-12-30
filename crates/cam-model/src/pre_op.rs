@@ -39,11 +39,13 @@ pub fn pre_op_findings(setups: &[Setup], setup: &Setup) -> Vec<SetupFinding> {
 }
 
 impl Setup {
-    /// A copy with [`pre_op_findings`] and [`Setup::offset_findings`] added to its findings, for
-    /// what reports a setup (the sheet, Post and Simulate warnings).
+    /// A copy with [`pre_op_findings`], [`Setup::offset_findings`], [`Setup::run_findings`] and a
+    /// dovetail that was changed in Design added to its findings, for what reports a setup (the
+    /// sheet, Post and Simulate warnings).
     pub fn with_pre_op_findings(&self, setups: &[Setup]) -> Setup {
         let mut out = self.clone();
-        for f in pre_op_findings(setups, self).into_iter().chain(self.offset_findings()) {
+        let found = pre_op_findings(setups, self).into_iter().chain(self.offset_findings()).chain(self.run_findings());
+        for f in found.chain(self.changed_tenon()) {
             if !out.findings.contains(&f) {
                 out.findings.push(f);
             }
@@ -70,6 +72,12 @@ impl Setup {
         }
     }
 
+    /// The dovetail this setup's stock was typed with, where a change in Design took it off.
+    fn changed_tenon(&self) -> Option<SetupFinding> {
+        let typed = self.stock_typed.as_ref()?.stock.tenon();
+        (typed.is_some() && self.stock.tenon().is_none()).then_some(SetupFinding::ChangedTenon)
+    }
+
     /// Sets `wcs.offset` to the offset of the fixture holding the stock, when it has one and it
     /// differs. Gives the offset it replaced, so the command that called it can say so in its
     /// reply: a work offset never changes without a word (Verify Vera). Commands call it when a
@@ -85,13 +93,14 @@ impl Setup {
 /// What differs between the held setup and its pre-op, in words, or `None` when they agree.
 fn differences(held: &Setup, pre: &Setup) -> Option<String> {
     let mut what: Vec<&str> = Vec::new();
-    let Stock::Box { min: hmin, max: hmax, tenon } = &held.stock else {
+    // As they were typed: what a person changed of one in Design is said on its own.
+    let Stock::Box { min: hmin, max: hmax, tenon } = held.typed_stock() else {
         return Some("the held setup's stock is not a box with a tenon".into());
     };
     let Some(want) = tenon else {
         return Some("the held setup's stock has no tenon".into());
     };
-    let Stock::Box { min: pmin, max: pmax, .. } = &pre.stock else {
+    let Stock::Box { min: pmin, max: pmax, .. } = pre.typed_stock() else {
         return Some("the pre-op's stock is not a box".into());
     };
     // The blank: each of the held setup's box edges against the pre-op's along the same design
@@ -109,6 +118,9 @@ fn differences(held: &Setup, pre: &Setup) -> Option<String> {
     }
     if !blank_ok {
         what.push("blank size");
+    }
+    if held.stock_typed.is_some() || pre.stock_typed.is_some() {
+        what.push("the stock was changed in Design");
     }
     // The tenon: the pre-op's dovetail flanks operation's own copy.
     let Some(cut) = pre_op_tenon(pre) else {

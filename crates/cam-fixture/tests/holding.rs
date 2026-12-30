@@ -176,7 +176,7 @@ fn no_answer_always_says_why() {
     // A body stock whose box was not given.
     let one = [used("", vise(), config(10.0), None)];
     let placement = place(&one, &stock, None).unwrap();
-    let h = stock_holding(&one, &Stock::Body { body: "Casting".into(), also: vec![] }, None, &placement);
+    let h = stock_holding(&one, &Stock::Body { body: "Casting".into(), also: vec![], tenon: None }, None, &placement);
     assert!(matches!(h.none, Some(HoldNote::NotPlaced(_))), "{h:?}");
 }
 

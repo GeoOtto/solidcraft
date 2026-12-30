@@ -661,8 +661,10 @@ impl<'a> Tree<'a> {
     pub fn new(doc: &'a Document, state: &'a ModelState) -> Tree<'a> {
         let mut children: HashMap<u64, Vec<Placed>> = HashMap::new();
         let inactive = doc.inactive_pattern_occurrences();
+        // A setup's vise is no part of what the design makes.
+        let workholding = doc.manufacture.workholding();
         for (o, bom_type) in doc.occurrences.iter().zip(doc.occurrence_bom_types()) {
-            if inactive.contains(&o.id) {
+            if inactive.contains(&o.id) || workholding.contains(&o.component) {
                 continue;
             }
             children.entry(o.parent).or_default().push(Placed { occurrence: o.id, member: Member { component: o.component, bom_type } });

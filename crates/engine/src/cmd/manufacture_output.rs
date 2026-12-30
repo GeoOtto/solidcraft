@@ -451,7 +451,7 @@ fn part_issues(
     let issues: Vec<SimulationIssue> = hits
         .iter()
         .enumerate()
-        .filter(|(k, (rapid, h))| said.insert((h.operation.as_str(), *rapid, kind_of(&h.kind))) || *k < MAX_PART_HITS)
+        .filter(|(k, (rapid, h))| said.insert((h.operation.as_str(), h.run.as_deref(), *rapid, kind_of(&h.kind))) || *k < MAX_PART_HITS)
         .map(|(_, (rapid, h))| {
             let design = [h.at.x, h.at.y, h.at.z];
             let event = cam_sim::SimEvent {
@@ -465,7 +465,13 @@ fn part_issues(
                 went_in: h.went_in,
                 aside: None,
             };
-            let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
+            // In a setup cut in several vises, the vise it happens in ("Face 1 in vise-2 (G55)"),
+            // and another vise's stock said as such, never as the part.
+            let name = match &h.run {
+                Some(run) => format!("{} {run}", name_of(&h.operation)),
+                None => name_of(&h.operation),
+            };
+            let mut issue = issue_on(&h.operation, &name, &event, *rapid, units);
             if let Some(corners) = h.corners {
                 issue.message = issue.message.replace(CUTS_IN, &corner_words(corners, units));
             }
@@ -473,6 +479,13 @@ fn part_issues(
                 for (cutter, probe) in [("the flutes", "the probe's ball"), ("the shank", "the probe's stem"), ("the holder", "the probe's body")] {
                     issue.message = issue.message.replace(cutter, probe);
                 }
+            }
+            if let Some(met) = &h.met {
+                let said = issue.message.replace("hits the part", &format!("hits {met}"));
+                issue.message = match said.strip_prefix(RAPID).and_then(|l| l.strip_prefix("into the part")) {
+                    Some(rest) => format!("{RAPID}into {met}{rest}"),
+                    None => said,
+                };
             }
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue
@@ -525,6 +538,14 @@ fn part_issues(
         unchecked.push("the part check was stopped before every toolpath was checked".into());
     }
     let whole = check.cancelled;
+    // Several vises: the height the moves between them were checked at, said (Verify Vera).
+    if let Some(h) = check.link_height {
+        let offset = check.link_offset.as_deref().unwrap_or("G54");
+        warnings.push(format!(
+            "the moves between vises were checked going over at {} on the work Z ({offset}), just over every vise, stock and pass; the program goes higher, to machine Z home (G53 Z0.)",
+            length_words(h, display_units(s))
+        ));
+    }
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
     // Named with the tolerance it was made to, so the shop knows what it trusts (Verify Vera).
     for op in &check.made_against_part {
@@ -770,7 +791,7 @@ fn build_sheet_with(
 /// `stock_box` as [`fixture_stock_box`] has it. One that can't be placed is listed all the same,
 /// with the jaws picked for it: the machinist loads it either way.
 pub(super) fn workholding_extras(setup: &Setup, stock_box: Option<StockBox>) -> sheet::SetupExtras {
-    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).ok();
+    let placed = solidcraft_cam_fixture::place_setup(setup, stock_box).ok();
     let workholding = setup
         .workholding
         .iter()
@@ -874,10 +895,12 @@ fn manual_note(tp: &Toolpath) -> Option<&'static str> {
 
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     // With what its pre-op link says (`Setup::made_by`), and whether its soft jaws were cut to the
-    // part as it was, for the sheet and the red warnings.
+    // part as it was, for the sheet and the red warnings, and the vises it also runs in checked
+    // against the workholding as it is now: one edited since, say turned, is left out and named.
     let m = &s.doc.manufacture;
     m.setup(id)
-        .map(|x| super::manufacture_soft_jaws::with_findings(super::manufacture_stock_joint::follow(s, x).with_pre_op_findings(&m.setups), s))
+        .map(|x| solidcraft_doc::manufacture::setup_for_readers(&m.setups, &super::manufacture_stock_joint::follow(s, x)))
+        .map(|x| super::manufacture_soft_jaws::with_findings(x, s))
         .map(|x| super::manufacture_fixture_piece::with_elsewhere(s, super::manufacture_stock_joint::with_misses(s, x)))
         .map(|x| super::manufacture_stock_holding::with_heights(s, x))
         .map(|x| super::manufacture_fixtures::with_library_changes(s, x))
@@ -1514,6 +1537,25 @@ pub(super) fn op_folder(job: &JobContext, op: Option<u32>, setup_name: &str, the
     Some(if new != other && !there(&new) && there(&other) { other } else { new })
 }
 
+/// The folder a copy of an op for another machine has inside the op's own, named after that machine:
+/// `7501-201_OP50\VM-3` (George, 2026-12-27: "In a folder for its machine"). `None` for the op's
+/// first version, whose programs are in the op's folder itself, and for a copy with no machine.
+pub(super) fn version_folder(m: &Manufacture, setup: &Setup) -> Option<String> {
+    let id = setup.machine.as_deref().filter(|_| setup.copy_of.is_some())?;
+    let name = m.machines.iter().find(|x| x.id == id).map_or(id, |x| x.name.as_str());
+    solidcraft_cam_sheet::filing::file_stem(model::copies::short_machine(name))
+}
+
+/// Where `setup`'s own programs go in the job's sheet folder: its op's folder ([`op_folder`]), and
+/// for a copy for another machine that machine's in it ([`version_folder`]).
+pub(super) fn setup_folder(m: &Manufacture, job: &JobContext, op: Option<u32>, setup: &Setup, there: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let folder = op_folder(job, op, &setup.name, there)?;
+    Some(match version_folder(m, setup) {
+        Some(machine) => folder.join(machine),
+        None => folder,
+    })
+}
+
 /// Where a post writes: the program file and the folder it is in. `path` wins; else `folder`, the
 /// op's in the job's sheet folder ([`op_folder`]), with the file named like the sheet.
 pub(crate) fn destination(cmd: &str, path: Option<&str>, folder: Option<PathBuf>, stem: &str, ext: &str) -> Result<(PathBuf, PathBuf)> {
@@ -1540,25 +1582,31 @@ pub(super) fn io_error(path: &Path, e: impl std::fmt::Display) -> EngineError {
     EngineError::Other(format!("{}: {e}", path.display()))
 }
 
-/// Makes the `OP<n>` folder when it is missing (`make`); its parent (the sheet folder) must
-/// exist. A folder the caller named in `path` is never made.
-fn ensure_folder(cmd: &str, folder: &Path, make: bool) -> Result<()> {
+/// Makes the `OP<n>` folder when it is missing, and the machine's in it (`make`: how many of them may
+/// be made); the sheet folder above them must exist. A folder the caller named in `path` is never made.
+fn ensure_folder(cmd: &str, folder: &Path, make: u8) -> Result<()> {
     if !folder_can_be_had(cmd, folder, make)? {
         return Ok(());
+    }
+    if let Some(parent) = folder.parent().filter(|x| make > 1 && !x.as_os_str().is_empty()) {
+        ensure_folder(cmd, parent, make - 1)?;
     }
     std::fs::create_dir(folder).map_err(|e| io_error(folder, e))
 }
 
 /// Whether `folder` is missing and may be made (Ok(true)), is there already (Ok(false)), or is
 /// refused; nothing is made.
-fn folder_can_be_had(cmd: &str, folder: &Path, make: bool) -> Result<bool> {
+fn folder_can_be_had(cmd: &str, folder: &Path, make: u8) -> Result<bool> {
     if cfg!(target_arch = "wasm32") || folder.as_os_str().is_empty() || folder.is_dir() {
         return Ok(false);
     }
-    if !make {
+    if make == 0 {
         return Err(bad(cmd, format!("the folder {} does not exist", folder.display())));
     }
     match folder.parent() {
+        Some(parent) if make > 1 && !parent.as_os_str().is_empty() => {
+            folder_can_be_had(cmd, parent, make - 1)?;
+        }
         Some(parent) if !parent.as_os_str().is_empty() && !parent.is_dir() => {
             return Err(bad(cmd, format!("the folder {} does not exist", parent.display())));
         }
@@ -1638,7 +1686,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let op = op_number(&setup, &s.cam_job);
     let units = sheet_units(s, r.dual_units);
     let lettered = naming::lettered_op(&s.cam_job, &setup.name, op).cloned();
-    let ops_folder = saved.as_ref().and_then(|p| p.folder.as_ref().map(PathBuf::from)).or_else(|| op_folder(&s.cam_job, op, &setup.name, Path::is_dir));
+    let ops_folder = saved.as_ref().and_then(|p| p.folder.as_ref().map(PathBuf::from)).or_else(|| setup_folder(&s.doc.manufacture, &s.cam_job, op, &setup, Path::is_dir));
     let mut warnings = Vec::new();
     // The shop's program name and O number (proshop-project #14), no number used twice in the job.
     let asked = r.program_number.or_else(|| saved.as_ref().and_then(|p| p.number));
@@ -1772,6 +1820,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     if let Some(part) = saved.as_ref().filter(|_| !holds_all(s, &setup)) {
         post_notes.extend(super::manufacture_nc_program::part_alerts(s, part));
         warnings.extend(super::manufacture_try_files::same_number(&s.doc.manufacture, part, &setup));
+        warnings.extend(super::manufacture_nc_program::part_not_told(s, part));
     }
     // Said for the op's own folder, where the other setup's program is moved to the archive.
     let files_away = r.path.is_none() || r.keep_earlier;
@@ -1797,13 +1846,19 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         }
     }
     // The part check last: it is the slow step, so whatever the post refuses is said first.
-    folder_can_be_had(CMD, &folder, r.path.is_none())?;
+    // The op's folder, and in it the machine's for a copy of the op.
+    let may_make = match (&r.path, version_folder(&s.doc.manufacture, &setup)) {
+        (Some(_), _) => 0,
+        (None, Some(_)) => 2,
+        (None, None) => 1,
+    };
+    folder_can_be_had(CMD, &folder, may_make)?;
     // What a check found before is a list with its worst first: said ahead of the rest.
     let mut found_first: Vec<String> = Vec::new();
     let (part_hits, part_notes, mut unchecked, stock_hits, stock_notes) = if r.skip_checks {
         // Not checked here: what a check already found on these toolpaths, or that none did.
         // With none, the first toolpath's own moves still tell of a face mill coming straight down.
-        let glance = if r.found.is_none() { super::manufacture_stock_check::plunges_at_a_glance(&s.doc.manufacture, &setup, &shared, units) } else { None };
+        let glance = if r.found.is_none() { super::manufacture_stock_check::plunges_at_a_glance((&s.doc.manufacture, s.world_state().ok().as_deref()), &setup, &shared, units) } else { None };
         let mut found = r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]);
         found.extend(r.found.as_ref().and_then(|_| checked_on_another(s, &setup)));
         let found = found_kept(found);
@@ -1819,6 +1874,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         (hits, notes, unchecked, stock_hits, stock.notes)
     };
     unchecked.extend(on_machine.unchecked);
+    // A vise's typed offset place that disagrees with where it stands (several parts per run).
+    unchecked.extend(super::manufacture_machine_check::places_off_spacing(s, &setup, units));
     unchecked.extend(finding_holds(&setup, &shared, units));
     // Read off the moves posted now, so a toolpath kept from before says it too.
     let held = fixture_stock_box(s, &setup);
@@ -1889,8 +1946,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     };
     // Checked before anything is written: a sheet that can't be made writes nothing.
     sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record), units)).map_err(|e| bad(CMD, e))?;
-    ensure_folder(CMD, &folder, r.path.is_none())?;
-    ensure_folder(CMD, &sheet_folder, true)?;
+    ensure_folder(CMD, &folder, may_make)?;
+    ensure_folder(CMD, &sheet_folder, 1)?;
     let by_name: Vec<(String, &str)> =
         files.iter().zip(&programs).filter_map(|(f, p)| Some((f.file_name()?.to_string_lossy().into_owned(), p.text.as_str()))).collect();
     // The machine's folder first: when it fails nothing is posted, and nothing of the part is moved.
@@ -1975,6 +2032,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         files: written.iter().cloned().chain([sheet_path.to_string_lossy().into_owned()]).collect(),
         at_machine: there,
         made_from: super::manufacture_nc_program::made_from(&s.doc.manufacture, &as_kept, &shared),
+        from: super::manufacture_posted_from::posted_from(s, &as_kept, &shared),
         toolpaths: setup.operations.iter().map(|o| o.id.clone()).collect(),
         alerts: alerts.clone(),
         left_out: missing,

@@ -298,6 +298,22 @@ fn was_let_go(s: &Session, st: Option<&ModelState>, op: &Operation, files: &File
     }
 }
 
+/// The job file's toolpath for `op_id` no longer holds: out of date from here on, as one changed
+/// since it was made, and not one never made.
+pub(super) fn file_one_changed(s: &Session, op_id: &str) {
+    let Some(edits) = edits_of(s, op_id) else { return };
+    let mut list = let_go();
+    list.retain(|w| !(w.session == s.uid && w.operation == op_id));
+    if list.len() >= MOST_LET_GO {
+        list.remove(0);
+    }
+    // Of no setup there is: nothing the design becomes makes it hold again.
+    let (setup, key) = (String::new(), 0);
+    list.push(LetGoOf { session: s.uid, operation: op_id.to_string(), setup, key, edits, bodies: Vec::new(), picks: Picks::default() });
+    drop(list);
+    STORE_CHANGES.fetch_add(1, Ordering::Release);
+}
+
 /// Makes room in the store for `op_id`'s new toolpath (`draft`: an open form's), at most `most`
 /// kept: first the older ones of operations that have a newer one, then the oldest, which are
 /// remembered as let go of. A form's is no newer one of the saved one, which is what Cancel goes
@@ -408,7 +424,17 @@ fn model_number(s: &Session) -> u64 {
     if let Some(n) = at.and_then(|i| list.get(i)).filter(|n| std::ptr::eq(n.state.as_ptr(), Arc::as_ptr(&st))) {
         return n.number;
     }
-    let bodies: Vec<(String, Body)> = st.bodies.iter().map(|b| (b.name.clone(), b.body.clone())).collect();
+    // A vise that is just as it came from the library is no news to a toolpath of another setup, nor is a
+    // jaw that only moved in the design: what a toolpath reads of its own fixtures is in its key. One a
+    // setup or toolpath names itself is: the plate that is the part of another setup.
+    let mut fixtures = crate::cmd::manufacture_fixture_left_out::as_they_came(s);
+    if !fixtures.is_empty() {
+        for name in crate::cmd::manufacture_same_part::named_in(&s.doc.manufacture.setups) {
+            fixtures.remove(&name);
+        }
+    }
+    let news = st.bodies.iter().filter(|b| !fixtures.contains(&b.name));
+    let bodies: Vec<(String, Body)> = news.map(|b| (b.name.clone(), b.body.clone())).collect();
     let was = at.map(|i| list.remove(i));
     let same = was.filter(|n| n.bodies.len() == bodies.len() && n.bodies.iter().zip(&bodies).all(|((a, x), (b, y))| a == b && same_part(x, y)));
     let number = same.map_or_else(

@@ -58,7 +58,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 
 use super::manufacture_true_shape as true_shape;
 use super::CommandSpec;
-use super::manufacture_fixture_files::{Stamps, stamps_now};
+use super::manufacture_fixture_files::{Stamps, folder_of, stamps_now};
 use super::manufacture_generate_order::Order;
 use super::manufacture_looks::{Looks, looks_of};
 use super::manufacture_same_part::{Picks, same_part};
@@ -885,7 +885,7 @@ pub fn begin_picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &s
         _ => None,
     };
     let contour = matches!(strategy, Strategy::Contour2d { .. });
-    let stock = if contour && meets_raw_stock(setup, oi) { StockShape::of(&setup.stock, plane.as_ref()) } else { None };
+    let stock = if contour && meets_raw_stock(setup, oi) { StockShape::of(&super::manufacture::outline_of_stock(s, setup), plane.as_ref()) } else { None };
     let bodies = super::manufacture_own_model::machined_in_form(&st, setup, editing, kind);
     Some(PicksFitJob { st, bodies, frame, tool: tool.clone(), strategy: strategy.clone(), stock })
 }
@@ -3450,7 +3450,7 @@ fn part_prisms(st: &ModelState, setup: &Setup, frame: &Frame, names: &[&String],
         _ => f64::NEG_INFINITY,
     };
     for &name in names {
-        let stock = matches!(&setup.stock, Stock::Body { body, also } if body == name || also.contains(name));
+        let stock = matches!(&setup.stock, Stock::Body { body, also, .. } if body == name || also.contains(name));
         if stock || setup.fixture_bodies.contains(name) || found.read.contains(name) {
             continue;
         }
@@ -5726,7 +5726,7 @@ fn bored_feet(toolpath: &Toolpath, tool: &Tool) -> Vec<([f64; 3], f64)> {
 
 /// The setups the stock of setup `setup` comes from (`Stock::FromSetup`, followed back), not
 /// itself; none when the chain can't be followed.
-fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Setup) -> Vec<&'a Setup> {
+pub(super) fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Setup) -> Vec<&'a Setup> {
     let Some(si) = m.setups.iter().position(|x| x.id == setup.id) else { return Vec::new() };
     let chain = super::manufacture_stock_check::stock_chain(m, si).unwrap_or_default();
     chain.into_iter().filter(|k| *k != si).filter_map(|k| m.setups.get(k)).collect()
@@ -5867,14 +5867,16 @@ fn tap_stops(
 fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, strategy: &Strategy, make: bool, g: &mut Geometry, stop: Stop<'_>) -> bool {
     let op = &setup.operations[oi];
     let Strategy::Bore { internal, passes, radial_passes, .. } = strategy else { return true };
+    let outline = super::manufacture::outline_of_stock(s, setup);
     let plane = match &op.kind {
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
         _ => None,
     };
     // An open slot runs out past the stock's outline: how far the stock reaches beyond its mouth
-    // (the stock's box; for stock given as a body, from the mouth itself).
+    // (the stock's box; for stock given as a body, from the mouth itself, unless it is a typed one
+    // changed in Design).
     if !g.open_slots.is_empty()
-        && let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref())
+        && let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&outline, plane.as_ref())
     {
         use solidcraft_math::prelude::*;
         for slot in &mut g.open_slots {
@@ -5884,7 +5886,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         }
     }
     if !*internal {
-        let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()) else { return true };
+        let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&outline, plane.as_ref()) else { return true };
         for b in &mut g.bores {
             let far = [lo[0], hi[0]].iter().flat_map(|x| [lo[1], hi[1]].map(|y| len([x - b.at.x, y - b.at.y, 0.0]))).fold(0.0_f64, f64::max);
             b.start_diameter = Some(2.0 * far).filter(|d| *d > b.diameter);
@@ -5897,7 +5899,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
     let top = passes.top;
     // A bore that goes past the end of its hole still starts from a hole made to that end: what is
     // under the part there is air, or no more than a skin of the stock.
-    let under = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()).map_or(f64::NEG_INFINITY, |(lo, _)| lo[2]);
+    let under = solidcraft_cam_toolpath::face::stock_extent(&outline, plane.as_ref()).map_or(f64::NEG_INFINITY, |(lo, _)| lo[2]);
     let through = |m: &HoleMade, bottom: f64| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
     for b in &mut g.bores {
         let bottom = b.down_to(passes);
@@ -6021,6 +6023,7 @@ pub(crate) fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) 
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        copy_of: None,
     }
 }
 
@@ -6105,7 +6108,7 @@ pub fn drill_depths(s: &Session, setup: &str, editing: Option<&str>, tool: &str,
             OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
             _ => None,
         };
-        let (low, _) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()).ok()?;
+        let (low, _) = solidcraft_cam_toolpath::face::stock_extent(&super::manufacture::outline_of_stock(s, &setup), plane.as_ref()).ok()?;
         for h in &mut g.holes {
             *h = solidcraft_cam_toolpath::drill::to_stock_bottom(h, low[2]);
         }
@@ -6288,13 +6291,16 @@ pub struct ShownToolpath {
 
 /// How long a toolpath takes on the machine, as Simulate and the setup sheet add it up before a
 /// program is posted: its moves at their feeds, and its rapids at the setup's machine's rapid rate.
-/// Speeding up and slowing down, tool changes and the moves between toolpaths are not in it.
+/// Speeding up and slowing down, tool changes and the moves between toolpaths are not in it. In a
+/// setup cut in several vises it is the time for all of them, without the moves between them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CutTime {
     /// The moves at feed, s.
     pub feed_s: f64,
     /// The rapids, s; `None` while the setup has no machine to give their rate.
     pub rapid_s: Option<f64>,
+    /// How many vises the setup is cut in, each in the times above; a vise left out isn't one.
+    pub vises: usize,
 }
 
 impl CutTime {
@@ -6307,6 +6313,8 @@ impl CutTime {
 /// `e`'s toolpath for the viewport, with what its setup's machine takes for it now.
 fn shown_of(s: &Session, e: &Entry) -> ShownToolpath {
     let rapid = rapid_rate(&s.doc.manufacture, &e.setup);
+    let vises = s.doc.manufacture.setups.iter().find(|x| x.id == e.setup).map_or(1, |x| x.runs().len());
+    let times = vises as f64;
     ShownToolpath {
         operation: e.operation.clone(),
         setup: e.setup.clone(),
@@ -6314,7 +6322,7 @@ fn shown_of(s: &Session, e: &Entry) -> ShownToolpath {
         axis: e.axis,
         findings: with_travel(s, e),
         generate_time_s: e.stats.generate_time_s,
-        cut_time: CutTime { feed_s: e.motion.feed_time, rapid_s: e.motion.rapid_time(rapid) },
+        cut_time: CutTime { feed_s: e.motion.feed_time * times, rapid_s: e.motion.rapid_time(rapid).map(|r| r * times), vises },
         probe_depth: e.toolpath.probe_depth(),
     }
 }
@@ -6444,6 +6452,51 @@ fn is_draft(s: &Session) -> bool {
     s.doc_revision() > u64::MAX / 2
 }
 
+fn operation_of<'a>(s: &'a Session, op_id: &str) -> Option<&'a Operation> {
+    let (si, oi) = s.doc.manufacture.find_operation(op_id)?;
+    s.doc.manufacture.setups.get(si)?.operations.get(oi)
+}
+
+/// The strategies' own toolpaths kept that are current in the design `s` as it stands, each with its
+/// operation and the bodies it was made from: what a job file keeps ([`super::manufacture_saved_toolpaths`]).
+/// One with no moves, or read from the design anyway (imported, typed by hand), is made again as fast.
+pub(super) fn made_for_saving(s: &Session, st: &ModelState) -> Vec<(String, Arc<Toolpath>, Vec<(String, Body)>)> {
+    if is_draft(s) {
+        return Vec::new();
+    }
+    let files = Files::now(s);
+    // The keys first, which take the time: the window waits for the store on every repaint.
+    let ours = |e: &&Entry| e.session == s.uid && !e.raw.moves.is_empty();
+    let operations: std::collections::BTreeSet<String> = store().iter().filter(ours).map(|e| e.operation.clone()).collect();
+    let operations: Vec<String> = operations.into_iter().filter(|op| operation_of(s, op).is_some_and(|o| !is_in_the_design(o))).collect();
+    for op in &operations {
+        key_kept(s, op, &files);
+    }
+    let mut kept = store();
+    let mut out: Vec<(String, Arc<Toolpath>, Vec<(String, Body)>)> = Vec::new();
+    for e in kept.iter_mut().rev().filter(|e| e.session == s.uid && !e.raw.moves.is_empty()) {
+        if out.iter().any(|(op, ..)| *op == e.operation) || !operations.contains(&e.operation) {
+            continue;
+        }
+        if current(s, Some(st), e, &files) {
+            out.push((e.operation.clone(), e.raw.clone(), e.bodies.clone()));
+        }
+    }
+    out
+}
+
+/// Whether `o`'s moves are read from the design itself: typed by hand, or imported.
+pub(super) fn is_in_the_design(o: &Operation) -> bool {
+    solidcraft_doc::manufacture::is_manual_nc(o) || solidcraft_doc::manufacture_locked::locked_of(&o.kind).is_some()
+}
+
+/// The bodies the toolpath kept for `op` was made from (tests).
+#[cfg(test)]
+pub(super) fn bodies_read_by(s: &Session, op: &str) -> Vec<String> {
+    let kept = store();
+    kept.iter().rev().find(|e| e.session == s.uid && e.operation == op).map(|e| e.bodies.iter().map(|(n, _)| n.clone()).collect()).unwrap_or_default()
+}
+
 /// Toolpaths kept, for every open design together ([`status::make_room`]). The tests share one
 /// store and close no design, so theirs has room for all of them.
 const MAX_KEPT: usize = if cfg!(test) { 1 << 14 } else { 256 };
@@ -6496,16 +6549,17 @@ fn what_it_cuts(op: &Operation) -> Operation {
     op.preset = None;
     op.feeds_source = Default::default();
     op.feeds_filled.clear();
+    op.copy_of = None;
     op
 }
 
 /// `setup` with only what its toolpaths depend on besides its operations: its name cuts nothing, so
 /// OP50 becoming OP50-2 (`cam.setup.next_part`), or any new name, leaves them all current. The line
 /// that a piece came over without its change by hand holds another setup's name, and cuts nothing
-/// either.
+/// either. Nor does which component of the design shows its stock: the stock itself is here.
 pub(super) fn without_name(setup: &Setup) -> Setup {
     let findings = setup.findings.iter().filter(|f| !matches!(f, SetupFinding::PieceNotCopied { .. })).cloned().collect();
-    Setup { name: String::new(), operations: Vec::new(), findings, ..setup.clone() }
+    Setup { name: String::new(), operations: Vec::new(), findings, stock_piece: None, copy_of: None, ..setup.clone() }
 }
 
 /// Operation `op_id`'s own values, its tool's and its setup's, as one number: nothing of the
@@ -6532,6 +6586,22 @@ fn key_with(
 ) -> Option<(u64, String)> {
     #[cfg(test)]
     KEYS_WORKED_OUT.with(|n| n.set(n.get() + 1));
+    let mut h = DefaultHasher::new();
+    let setup = feed_key(s, mfg, op_id, (stock_ops, false), files, &mut h)?;
+    Some((h.finish(), setup))
+}
+
+/// Gives `h` everything [`key_with`]'s key is made of, and answers the operation's setup. `lasting`:
+/// for a number that has to be the same in another run of the app, so nothing that is only this
+/// run's goes in it.
+pub(super) fn feed_key<H: Hasher>(
+    s: &Session,
+    mfg: &solidcraft_doc::manufacture::Manufacture,
+    op_id: &str,
+    (stock_ops, lasting): (bool, bool),
+    files: Option<&Stamps>,
+    h: &mut H,
+) -> Option<String> {
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
     let op = setup.operations.get(oi)?;
@@ -6545,28 +6615,27 @@ fn key_with(
         bare.fixture_avoid = None;
     }
     let op = what_it_cuts(op);
-    let mut h = DefaultHasher::new();
-    serde_json::to_string(&op).ok()?.hash(&mut h);
-    serde_json::to_string(&tool).ok()?.hash(&mut h);
-    serde_json::to_string(&bare).ok()?.hash(&mut h);
+    serde_json::to_string(&op).ok()?.hash(h);
+    serde_json::to_string(&tool).ok()?.hash(h);
+    serde_json::to_string(&bare).ok()?.hash(h);
     // The machine's spindle, as the toolpath is kept off things by it (which machine is hashed above).
     if super::manufacture_surface::minds_spindle(&op) {
         let machine = super::manufacture_surface::machine_of(mfg, setup);
-        format!("{:?}", machine.map(super::manufacture_stock_check::spindle_of)).hash(&mut h);
+        format!("{:?}", machine.map(super::manufacture_stock_check::spindle_of)).hash(h);
     }
     // Rest roughing also depends on every operation before it in the setups it starts from.
     for k in rest_chain(mfg, si, oi).iter().flatten() {
         let su = mfg.setups.get(*k)?;
         let ops = if *k == si { su.operations.get(..oi)? } else { &su.operations[..] };
-        serde_json::to_string(&without_name(su)).ok()?.hash(&mut h);
+        serde_json::to_string(&without_name(su)).ok()?.hash(h);
         for o in ops.iter().filter(|_| stock_ops) {
-            serde_json::to_string(&o.without_note()).ok()?.hash(&mut h);
-            serde_json::to_string(&mfg.tool(&o.tool)).ok()?.hash(&mut h);
+            serde_json::to_string(&o.without_note()).ok()?.hash(h);
+            serde_json::to_string(&mfg.tool(&o.tool)).ok()?.hash(h);
         }
     }
     // A zero taken from an earlier setup's: that setup's zero as it stands (Verify Vera on #630).
     for named in super::manufacture_zero::setups_named(setup.zero_from.as_deref().unwrap_or_default()) {
-        serde_json::to_string(&mfg.setup(named).map(|o| o.wcs.origin)).ok()?.hash(&mut h);
+        serde_json::to_string(&mfg.setup(named).map(|o| o.wcs.origin)).ok()?.hash(h);
     }
     // What it reads of earlier operations (an inside bore, the holes they left): every earlier
     // operation and its tool, and the whole of each setup its stock comes from: more than it
@@ -6574,37 +6643,44 @@ fn key_with(
     if reads_earlier(setup, oi) {
         let slow = |o: &Operation| Operation { spindle_rpm: 0.0, cutting_feed: 0.0, plunge_feed: 0.0, note: String::new(), ..o.clone() };
         for before in setups_before(mfg, setup) {
-            serde_json::to_string(&without_name(before)).ok()?.hash(&mut h);
+            serde_json::to_string(&without_name(before)).ok()?.hash(h);
             for earlier in &before.operations {
-                serde_json::to_string(&slow(earlier)).ok()?.hash(&mut h);
-                serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);
+                serde_json::to_string(&slow(earlier)).ok()?.hash(h);
+                serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(h);
             }
         }
         for earlier in setup.operations.iter().take(oi) {
-            serde_json::to_string(&slow(earlier)).ok()?.hash(&mut h);
-            serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);
+            serde_json::to_string(&slow(earlier)).ok()?.hash(h);
+            serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(h);
         }
     }
     // An imported toolpath also depends on its stored moves being there (their content is named by
     // the operation's checksum).
     if let Some(l) = solidcraft_doc::manufacture_locked::locked_of(&op.kind) {
-        solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
+        solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(h);
     }
-    super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
-    super::manufacture_trace::sketch_key(s, &op).hash(&mut h);
+    if lasting {
+        // What can't be read has no lasting number.
+        for print in [super::manufacture_scribe::curve_print(s, &op), super::manufacture_trace::sketch_print(s, &op)].into_iter().flatten() {
+            print?.hash(h);
+        }
+    } else {
+        super::manufacture_scribe::curve_key(s, &op).hash(h);
+        super::manufacture_trace::sketch_key(s, &op).hash(h);
+    }
     // A tool break check reads the tool of the operation before it.
     if is_break_check(&op) {
         let before = tool_before(mfg, setup, oi);
-        before.hash(&mut h);
-        serde_json::to_string(&before.and_then(|t| mfg.tool(t))).ok()?.hash(&mut h);
+        before.hash(h);
+        serde_json::to_string(&before.and_then(|t| mfg.tool(t))).ok()?.hash(h);
     }
-    // The library fixtures it keeps out of: the folder, the library file and the model files as
+    // The library fixtures it keeps out of: what the library says of them and the model files as
     // they were read (the setup and the operation's frame are hashed above; the design's fixture
     // bodies are among the bodies read).
     if !setup.workholding.is_empty()
         && let Some(frame) = super::manufacture_fixture_keepout::wcs_to_operation(&op)
     {
-        let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
+        let folder = folder_of(s, files);
         // A jaw a probe touches or passes stands where the stock's box puts it, also for stock from
         // an earlier setup or a body, which the setup's own text doesn't tell (Verify Vera).
         let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
@@ -6613,16 +6689,16 @@ fn key_with(
         let stock_box = if placed { fixture_stock_box(s, setup) } else { None };
         let setup = &*super::manufacture_stock_joint::follow(s, setup);
         // Both or neither: there are files whenever a folder is set and a setup holds a fixture.
-        super::manufacture_fixture_keepout::fixture_keepout_key_from(setup, folder.zip(files), stock_box, &frame).hash(&mut h);
+        super::manufacture_fixture_keepout::fixture_keepout_key_from(setup, folder.zip(files), stock_box, &frame).hash(h);
     }
     // A rebuilt operation's kept compare names its original and the original's tool, so its
     // findings change with them.
     if let Some(id) = op.imported.as_ref().and_then(|i| i.original.as_deref()) {
         let original = setup.operations.iter().find(|o| o.id == id);
-        serde_json::to_string(&original).ok()?.hash(&mut h);
-        serde_json::to_string(&original.and_then(|o| mfg.tool(&o.tool))).ok()?.hash(&mut h);
+        serde_json::to_string(&original).ok()?.hash(h);
+        serde_json::to_string(&original.and_then(|o| mfg.tool(&o.tool))).ok()?.hash(h);
     }
-    Some((h.finish(), setup.id.clone()))
+    Some(setup.id.clone())
 }
 
 /// Whether `strategy` is a 2D contour that steps in to its edge over several roughing passes,
@@ -7424,7 +7500,7 @@ fn edits_of(s: &Session, op_id: &str) -> Option<u64> {
 /// The setups and the operations [`key_in`] reads for operation `oi` of setup `si`, itself among
 /// them: what `picks` its toolpath goes by. All of a setup its stock comes from, whichever of the
 /// two chains ([`rest_chain`], [`setups_before`]) names it: more than it reads, never less.
-fn read_for(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> (Vec<&Setup>, Vec<&Operation>) {
+pub(super) fn read_for(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> (Vec<&Setup>, Vec<&Operation>) {
     let Some(setup) = mfg.setups.get(si) else { return (Vec::new(), Vec::new()) };
     let chain = rest_chain(mfg, si, oi);
     let earlier = reads_earlier(setup, oi);
@@ -8004,6 +8080,16 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     kernel_hears(stop, || make_and_keep(s, st, op_id, stop))
 }
 
+/// Keeps the toolpath the job file has for `op_id`, if it still holds; makes nothing.
+pub(super) fn take_saved(s: &Session, st: &ModelState, op_id: &str) {
+    if super::manufacture_saved_toolpaths::saved(s, st, op_id).is_some() {
+        // Made from the file's: nothing it reads has to be made first.
+        let _ = made_toolpath(s, st, op_id, Stop::NEVER);
+    } else {
+        status::file_one_changed(s, op_id);
+    }
+}
+
 /// [`made_toolpath`] once this thread is the one making it: made, and kept unless `stop` was set
 /// before it was done.
 fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
@@ -8201,6 +8287,10 @@ fn strategy_toolpath(
     };
     if let Some((raw, bodies, stock)) = kept_raw {
         return Ok((raw, Vec::new(), Some(bodies), stock));
+    }
+    // Kept in the job file, made from the very same: taken as it is.
+    if let Some((raw, bodies)) = super::manufacture_saved_toolpaths::saved(s, st, op_id) {
+        return Ok((Arc::new(raw), Vec::new(), Some(bodies), StockUse::default()));
     }
     // A stop, dwell, comment or typed lines: nothing cut (plan "Manual NC").
     // A tool break check takes the tool of the operation before it (plan "Manual NC finish").
@@ -9167,9 +9257,8 @@ fn fixtures_of(
     let design = read(&setup.fixture_bodies);
     let stock = read(&setup.stock.bodies());
     let stock_box = fixture_stock_box(s, setup);
-    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
     let files = stamps_now(s);
-    let library = Library::read(folder, files.as_deref());
+    let library = Library::read(folder_of(s, files.as_deref()), files.as_deref());
     let keepout = fixture_keepout_doubting(setup, &design, &stock, (library, stock_box), &to_frame, &|| stopped(stop));
     let (keepout, notes) = keepout.for_operation(setup, op);
     Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
@@ -9179,20 +9268,42 @@ fn fixtures_of(
 /// avoid distance: real contact only. The design's fixture bodies are left out (the part check
 /// measures them itself). With them, the library fixtures that could not be read, and those
 /// checked as they are drawn whose numbers are not sure (`kept_off_as_drawn`). Nothing is looked
-/// for where `reached` says no to the box they stand in, in the operation's frame.
+/// for where `reached` says no to the box they stand in, in the operation's frame. `copy` is the
+/// motion, in the setup's coordinates, to the copy of the part it is cut in, if not the first.
 ///
 /// # Errors
 /// The operation's frame, a fixture section or the kernel refused, in words.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn library_fixture_hits(
     s: &Session,
     setup: &Setup,
     op: &Operation,
+    copy: Option<&Frame>,
     tool: &Tool,
     t: &Toolpath,
     reached: &dyn Fn((Vec3, Vec3)) -> bool,
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
-    let mut fixtures = LibraryFixtures::read(s, setup, op, t, cancel)?;
+    let mut fixtures = LibraryFixtures::read(s, setup, op, copy, t, cancel)?;
+    let (hits, more) = fixtures.hits(tool, reached)?;
+    Ok((hits, more, fixtures.unread))
+}
+
+/// [`library_fixture_hits`] of `moves` written in the frame `to_frame` takes the setup's
+/// coordinates to; `measures` is whether they probe a fixture.
+///
+/// # Errors
+/// As [`library_fixture_hits`].
+pub(crate) fn library_hits_from(
+    s: &Session,
+    setup: &Setup,
+    to_frame: &[[f64; 4]; 4],
+    tool: &Tool,
+    (moves, measures): (&[Move], bool),
+    reached: &dyn Fn((Vec3, Vec3)) -> bool,
+    cancel: &dyn Fn() -> bool,
+) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
+    let mut fixtures = LibraryFixtures::read_from(s, setup, to_frame, (moves, measures), cancel);
     let (hits, more) = fixtures.hits(tool, reached)?;
     Ok((hits, more, fixtures.unread))
 }
@@ -9209,28 +9320,47 @@ pub(crate) struct LibraryFixtures {
 }
 
 impl LibraryFixtures {
+    /// Round `t` as it is cut in `copy` ([`library_fixture_hits`]).
+    ///
     /// # Errors
     /// The operation's work plane could not be read.
-    pub(crate) fn read(s: &Session, setup: &Setup, op: &Operation, t: &Toolpath, cancel: &dyn Fn() -> bool) -> std::result::Result<Self, String> {
-        use super::manufacture_fixture_keepout::{Library, fixture_keepout_as_cut, wcs_to_operation};
+    pub(crate) fn read(
+        s: &Session,
+        setup: &Setup,
+        op: &Operation,
+        copy: Option<&Frame>,
+        t: &Toolpath,
+        cancel: &dyn Fn() -> bool,
+    ) -> std::result::Result<Self, String> {
+        use super::manufacture_fixture_keepout::{SAME_FRAME, then, wcs_to_operation, wcs_to_work_plane};
+        let unread = || "the toolpath's work plane could not be read".to_string();
+        let to_frame = wcs_to_operation(op).ok_or_else(unread)?;
+        // Seen from the toolpath, the fixtures round a copy stand as far the other way.
+        let back = copy.map_or(Some(SAME_FRAME), |m| wcs_to_work_plane(m.origin, m.x, m.z)).ok_or_else(unread)?;
+        Ok(Self::read_from(s, setup, &then(&back, &to_frame), (&t.moves, measures_a_fixture(op)), cancel))
+    }
+
+    /// Round `moves`, as [`library_hits_from`] takes them.
+    fn read_from(s: &Session, setup: &Setup, to_frame: &[[f64; 4]; 4], (moves, measures): (&[Move], bool), cancel: &dyn Fn() -> bool) -> Self {
+        use super::manufacture_fixture_keepout::{Library, fixture_keepout_as_cut};
         use super::manufacture_soft_jaws as soft_jaws;
-        let to_frame = wcs_to_operation(op).ok_or_else(|| "the toolpath's work plane could not be read".to_string())?;
         let setup = &*super::manufacture_stock_joint::follow(s, setup);
-        let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
         // Soft jaws as they are cut: the blank would stand in the pocket the part sits in.
         let held = if soft_jaws::wanted(&setup.workholding) { s.world_state().ok().map(|st| soft_jaws::held(setup, &st)) } else { None };
         // The design's fixture bodies are the part check's own, not asked about here: said as not read,
         // they would be said as not checked, which they are.
         let library = Setup { fixture_bodies: Vec::new(), ..setup.clone() };
         let files = stamps_now(s);
-        let mut keepout = fixture_keepout_as_cut(&library, &[], Library::read(folder, files.as_deref()), fixture_stock_box(s, setup), &to_frame, held.as_ref(), cancel);
+        let folder = folder_of(s, files.as_deref());
+        let mut keepout =
+            fixture_keepout_as_cut(&library, &[], Library::read(folder, files.as_deref()), fixture_stock_box(s, setup), to_frame, held.as_ref(), cancel);
         keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
         let as_drawn = keepout.doubted.iter().filter(|(_, why)| solidcraft_doc::manufacture::model::kept_off_as_drawn(why));
         let unread = keepout.unchecked.iter().chain(as_drawn).cloned().collect();
         // A probing goes down every side it measures: at each of those places, as Generate looked, so a
         // jaw moved in since is met here too (Verify Vera, 2026-12-26).
-        let (moves, from) = solidcraft_cam_toolpath::probe::as_run(&t.moves, measures_a_fixture(op));
-        Ok(LibraryFixtures { keepout, unread, moves, from })
+        let (moves, from) = solidcraft_cam_toolpath::probe::as_run(moves, measures);
+        LibraryFixtures { keepout, unread, moves, from }
     }
 
     /// Whether every fixture was read; one that stands as drawn was.
@@ -9293,8 +9423,8 @@ pub(crate) fn library_fixture_key(s: &Session, setup: &Setup, op: &Operation) ->
     use super::manufacture_fixture_keepout::{fixture_keepout_key, wcs_to_operation};
     let to_frame = wcs_to_operation(op)?;
     let setup = &*super::manufacture_stock_joint::follow(s, setup);
-    let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    Some(fixture_keepout_key(setup, folder, fixture_stock_box(s, setup), &to_frame))
+    let files = stamps_now(s);
+    Some(fixture_keepout_key(setup, folder_of(s, files.as_deref()), fixture_stock_box(s, setup), &to_frame))
 }
 
 /// How much further than its own widest a tool is taken to reach beside its moves, mm: more than
@@ -10400,7 +10530,7 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
             part_bottom = Some(part_bottom.map_or(z, |t| t.min(z)));
         }
     }
-    let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
+    let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&super::manufacture::outline_of_stock(s, &setup)) };
     let clear = r.clear.then(|| {
         let plane = r.work_plane.map(|w| (w.origin, w.x_axis, w.z_axis));
         super::manufacture_clear_top::clear_heights(s, &r.setup, r.before.as_deref(), plane, &r.fixtures_ignored, None)

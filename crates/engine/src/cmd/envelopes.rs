@@ -21,6 +21,8 @@ pub(super) struct Envelopes {
     paths: HashMap<String, Vec<u64>>,
     body_paths: HashMap<String, Vec<u64>>,
     holder: HashMap<String, String>,
+    /// The setups' fixtures and stock, which a check that names no bodies leaves out too.
+    workholding: HashSet<String>,
 }
 
 impl Envelopes {
@@ -31,8 +33,9 @@ impl Envelopes {
     pub(super) fn of(s: &Session, world: &ModelState) -> Self {
         let made: HashSet<u64> =
             s.doc.features.iter().filter(|f| matches!(f.kind, FeatureKind::BoundingSolid { contents: true, .. })).map(|f| f.id).collect();
+        let workholding = super::manufacture_fixture_left_out::not_the_part(s);
         if made.is_empty() {
-            return Self::default();
+            return Self { workholding, ..Self::default() };
         }
         let model = s.model.state();
         let frames = s.doc.body_frames_with_source(&model);
@@ -67,7 +70,7 @@ impl Envelopes {
                 }
             }
         }
-        Self { paths: envelopes.into_iter().collect(), body_paths, holder }
+        Self { paths: envelopes.into_iter().collect(), body_paths, holder, workholding }
     }
 
     /// Whether no component envelopes exist in the world state.
@@ -87,9 +90,10 @@ impl Envelopes {
     }
 
     /// Whether a body takes part in a check that names no bodies: with `use_envelopes`, each
-    /// body not inside an envelope (envelopes included); without, every body but the envelopes.
+    /// body not inside an envelope (envelopes included); without, every body but the envelopes. A
+    /// setup's fixtures and stock take part only by name: the part stands in them.
     pub(super) fn by_default(&self, name: &str, use_envelopes: bool) -> bool {
-        if use_envelopes { !self.holder.contains_key(name) } else { !self.is_envelope(name) }
+        !self.workholding.contains(name) && if use_envelopes { !self.holder.contains_key(name) } else { !self.is_envelope(name) }
     }
 
     /// Whether one of `a` and `b` is an envelope around the other: such a pair is never checked.

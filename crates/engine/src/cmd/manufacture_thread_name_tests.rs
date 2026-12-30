@@ -33,6 +33,7 @@ fn threading(name: Option<&str>, per_inch: f64, major: Option<f64>) -> Operation
         note: String::new(),
         formulas: Vec::new(),
         imported: None,
+        copy_of: None,
     }
 }
 

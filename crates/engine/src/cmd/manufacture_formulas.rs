@@ -191,6 +191,27 @@ fn followed(now: &Params<'_>, before: &Params<'_>, was: Option<&Operation>, op: 
     (next != *op).then_some(next)
 }
 
+/// `op` with the numbers its math makes for its own tool. One the math doesn't come to, or the
+/// toolpath can't have, stays as it is, and [`faults`] says so.
+pub(super) fn worked_for_its_tool(doc: &Document, op: &Operation) -> Operation {
+    let mut next = op.clone();
+    let params = Params::of(doc);
+    let tool = doc.manufacture.tool(&op.tool);
+    for f in &op.formulas {
+        let Ok(answer) = worked_out(&params, tool, f) else { continue };
+        let mut tried = next.clone();
+        let other = next.formula_number(&f.field).is_some_and(|v| (v - answer).abs() > SAME);
+        let fits = other
+            && tried.set_formula_number(&f.field, answer)
+            && mfg::check_operation(&mut tried).is_ok()
+            && tool.is_none_or(|t| mfg::check_operation_tool(&tried, t).is_ok());
+        if fits {
+            next = tried;
+        }
+    }
+    next
+}
+
 /// After a change to the design, in its own undo step: every toolpath's numbers follow their math.
 /// `before` is the design as it was. Whether the design changed.
 pub(crate) fn follow(s: &mut Session, before: &Document) -> bool {
