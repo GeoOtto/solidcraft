@@ -729,7 +729,8 @@ fn make_3d(
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
             }
             if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels_cut(&s)) {
-                found.extend(rough3d::shank_on_foot(tool, &zs).map(|kind| Finding { at: first.to, kind }));
+                let said = rough3d::deeper_than_flutes(tool, &s).or_else(|| rough3d::shank_on_foot(tool, &zs));
+                found.extend(said.map(|kind| Finding { at: first.to, kind }));
             }
             let corner = tool.round_end();
             found.extend(rough3d::floor_ridges(&got.moves, &s, cutter.radius, corner));
