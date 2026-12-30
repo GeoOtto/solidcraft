@@ -72,7 +72,7 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
         offset: None,
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     });

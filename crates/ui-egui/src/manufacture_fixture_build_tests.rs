@@ -192,7 +192,7 @@ fn saved_pieces(group: &str) -> Vec<FixtureUse> {
         offset: None,
         idle,
         group: Some(FixtureGroup { id: group.into(), assembly: "two".into(), name: "Two vises".into(), proshop: None }),
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     };

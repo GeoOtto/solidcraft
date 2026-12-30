@@ -1,9 +1,11 @@
 //! Placing workholding around fixed stock: hand-made fixtures, every frame worked out by hand.
 
-use solidcraft_cam_fixture::{PlaceError, Placement, hold_stock_in, jaw_points, joints, mount_place, place, place_runs};
+use solidcraft_cam_fixture::joint::settle;
+use solidcraft_cam_fixture::{PlaceError, Placement, hold_stock_in, jaw_points, joints, mount_place, offset_on_machine, place, place_runs};
 use solidcraft_cam_model::{
     DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawPoint, JawSet, JointMiss, ModelRef, Mount,
-    Opening, Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, StockJoint, Tenon, ZeroGeometry, ZeroPick,
+    Opening, Parallels, PartPoint, PartRole, PieceJoint, QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, StockJoint, Tenon, ZeroGeometry,
+    ZeroPick,
 };
 
 const EPS: f64 = 1e-9;
@@ -122,7 +124,19 @@ fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
-    FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }
+    FixtureUse {
+        id: String::new(),
+        def,
+        config,
+        at: None,
+        offset: None,
+        idle: false,
+        group: None,
+        joined: None,
+        joint: None,
+        piece: None,
+        jaws: None,
+    }
 }
 
 /// 80 x 60 x 30 stock, its top at Z 0, its corner at the WCS origin.
@@ -593,7 +607,7 @@ fn parallels_run_the_jaws_width_past_a_short_stock() {
 }
 
 fn used_as(id: &str, def: FixtureDef, config: FixtureConfig, at: Option<Frame>) -> FixtureUse {
-    FixtureUse { id: id.into(), def, config, at, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }
+    FixtureUse { id: id.into(), def, config, at, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None }
 }
 
 #[test]
@@ -736,6 +750,7 @@ fn a_centering_vise_moves_both_jaws_half_each_and_centers_the_stock() {
         idle: false,
         group: None,
         joined: None,
+        joint: None,
         piece: None,
         jaws: None,
     };
@@ -920,6 +935,7 @@ fn a_jaw_set_named_in_the_config_wins_over_the_pick() {
         idle: false,
         group: None,
         joined: None,
+        joint: None,
         piece: None,
         jaws: None,
     };
@@ -1089,6 +1105,7 @@ fn a_centering_vises_jaws_go_past_closed_when_flipped_and_a_plain_vises_never_do
         idle: false,
         group: None,
         joined: None,
+        joint: None,
         piece: None,
         jaws: None,
     };
@@ -1429,7 +1446,8 @@ fn a_joint_can_say_where_the_vise_stands_across_its_jaws_too() {
         let joined = Some(StockJoint { keep_grip: true, across: Some(across), ..joined(0, false, [200.0, y, 0.0], [0.0; 2]) });
         let u = FixtureUse { joined, ..uses(def, config) };
         let p = place(&[u], stock, None).unwrap();
-        let misses = p.findings.iter().filter_map(|f| if let SetupFinding::JointMisses { miss, .. } = f { Some(*miss) } else { None }).collect::<Vec<_>>();
+        let misses =
+            p.findings.iter().filter_map(|f| if let SetupFinding::JointMisses { miss, .. } = f { Some(*miss) } else { None }).collect::<Vec<_>>();
         (p.fixtures[0].frame.origin[1], p.fixtures[0].opening.unwrap(), misses)
     };
     let auto = place(&[uses(wide_vise(), config(QuarterTurn::R0, None))], &long_stock(), None).unwrap().fixtures[0].clone();
@@ -1531,4 +1549,50 @@ fn a_run_in_the_vise_on_the_next_station_of_a_riser_is_its_part_moved_there() {
     let (one, two) = (plate().stations[0].origin, plate().stations[1].origin);
     assert_frame(&p.runs[0].motion, [two[0] - one[0], two[1] - one[1], two[2] - one[2]], X);
     assert_eq!((p.fixtures[2].opening, p.fixtures[2].grip), (p.fixtures[1].opening, p.fixtures[1].grip));
+}
+
+/// A joint of a fixture's bottom to `target`; `to_stock` to the stock, else to the fixture under it.
+fn bottom_to(target: Frame, to_stock: bool) -> PieceJoint {
+    let face = || ZeroPick::Stock { geometry: ZeroGeometry::Face { name: "+z".into() } };
+    let to = to_stock.then(|| PartPoint { to: face(), facing: face(), near: None, along: X, out: Z });
+    PieceJoint { own: f([0.0; 3], X, [0.0, 0.0, -1.0]), to, target, offset: [0.0; 3], angle: 0.0, flip: false }
+}
+
+#[test]
+fn a_clamp_on_the_part_stays_there_when_another_vise_takes_the_stock() {
+    let mut clamp = used_as("clamp", plate(), config(QuarterTurn::R0, None), None);
+    clamp.idle = true;
+    clamp.joint = Some(bottom_to(f([20.0, 10.0, 0.0], X, Z), true));
+    let mut set = vec![
+        used_as("vise", vise(), config(QuarterTurn::R0, Some(20.0)), None),
+        used_as("vise-2", vise(), config(QuarterTurn::R0, None), Some(f([240.0, 0.0, -100.0], X, Z))),
+        clamp,
+    ];
+    settle(&mut set);
+    let moved = hold_stock_in(&set, &stock(), None, "vise-2").unwrap();
+    assert_eq!(moved[2], set[2]);
+    // What the stock ends up in can't hang on the stock.
+    set[1].joint = Some(bottom_to(f([240.0, 0.0, -100.0], X, Z), true));
+    settle(&mut set);
+    let moved = hold_stock_in(&set, &stock(), None, "vise-2").unwrap();
+    assert_eq!((moved[1].at, &moved[1].joint), (None, &None));
+}
+
+#[test]
+fn a_vise_joined_at_an_odd_angle_gives_its_plate_no_place_on_the_machine() {
+    let on = Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R0, at: None };
+    let mut held = used_as("vise", vise(), FixtureConfig { on: Some(on), ..config(QuarterTurn::R0, Some(20.0)) }, None);
+    held.joint = Some(bottom_to(f([10.0, 10.0, 50.0], X, Z), false));
+    let mut base = used_as("plate", plate(), config(QuarterTurn::R0, None), None);
+    base.idle = true;
+    let mut set = vec![base, held];
+    for (angle, tilts) in [(0.0, false), (90.0, false), (30.0, true)] {
+        if let Some(j) = set[1].joint.as_mut() {
+            j.angle = angle;
+        }
+        settle(&mut set);
+        let placed = place(&set, &stock(), None).unwrap();
+        assert_eq!(placed.findings.contains(&SetupFinding::JointTiltsTable { fixture: "plate".into() }), tilts, "{angle}: {:?}", placed.findings);
+        assert_eq!(offset_on_machine(&set, &placed, "plate", [0.0; 3]).is_none(), tilts, "{angle}");
+    }
 }

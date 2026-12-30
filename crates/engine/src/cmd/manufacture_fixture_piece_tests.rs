@@ -45,7 +45,7 @@ fn plate(id: &str, def: &FixtureDef, x: f64) -> FixtureUse {
         offset: None,
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     }

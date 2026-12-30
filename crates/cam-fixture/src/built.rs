@@ -256,7 +256,7 @@ impl<'a> Expander<'a> {
                             offset: None,
                             idle: def.seat.is_some(),
                             group: Some(self.group.clone()),
-                            joined: None,
+                            joined: None, joint: None,
                             piece: None,
                             jaws: None,
                         });

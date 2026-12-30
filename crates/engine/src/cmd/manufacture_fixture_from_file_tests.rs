@@ -37,7 +37,7 @@ fn job_with_its_own_file(mark: &str) -> (tempfile::TempDir, Session, FixtureDef)
 }
 
 pub(crate) fn held(id: &str, def: &FixtureDef, config: FixtureConfig) -> FixtureUse {
-    FixtureUse { id: id.into(), def: def.clone(), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }
+    FixtureUse { id: id.into(), def: def.clone(), config, at: None, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None }
 }
 
 pub(crate) fn open(mm: f64) -> FixtureConfig {

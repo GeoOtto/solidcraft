@@ -231,9 +231,7 @@ pub(crate) fn follow(s: &Session, setup: &mut Setup) {
     let mut settled = settled.into_iter();
     setup.findings.retain(|f| {
         let done = settled.next().unwrap_or_default();
-        !is_of_a_change(f)
-            && !matches!(f, SetupFinding::LinkedChangeNotUsed { .. })
-            && !(done && matches!(f, SetupFinding::PieceNotCopied { .. }))
+        !is_of_a_change(f) && !matches!(f, SetupFinding::LinkedChangeNotUsed { .. }) && !(done && matches!(f, SetupFinding::PieceNotCopied { .. }))
     });
     let stood_on: Vec<(String, u32)> =
         setup.workholding.iter().filter_map(|u| u.config.on.as_ref()).map(|m| (m.fixture.clone(), m.station)).collect();
@@ -399,6 +397,8 @@ pub(crate) fn uses_text(uses: &[FixtureUse]) -> Vec<u8> {
         def: FixtureDef { nickname: None, ..as_in_library(u).map_or_else(|| u.def.clone(), std::borrow::Cow::into_owned) },
         piece: None,
         jaws: None,
+        // Its place says where it stands: another joint that puts it there changes nothing.
+        joint: None,
         ..u.clone()
     };
     let mut text = serde_json::to_vec(&uses.iter().map(plain).collect::<Vec<_>>()).unwrap_or_default();

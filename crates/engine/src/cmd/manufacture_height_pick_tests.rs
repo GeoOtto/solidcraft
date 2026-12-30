@@ -36,7 +36,7 @@ fn job(dir: &Path, zero: Point) -> Session {
         offset: None,
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     }];

@@ -113,7 +113,44 @@ pub fn joint_from_click(
     origin: Point,
     direction: Point,
 ) -> Result<Option<NewJoint>, String> {
-    let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
+    joint_from_click_past(setup, stock_box, folder, origin, direction, None)
+}
+
+/// The fixtures of `setup` as placed, without the bodies of fixture `past`, which a click goes through.
+fn placed_past(setup: &Setup, stock_box: Option<StockBox>, past: Option<&str>) -> Result<Placement, String> {
+    let mut placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
+    placed.bodies.retain(|b| Some(b.fixture.as_str()) != past);
+    Ok(placed)
+}
+
+/// How far along the ray it first meets a fixture other than `past`, in lengths of the ray's
+/// direction; `None` where it meets none.
+///
+/// # Errors
+/// As [`joint_from_click`].
+pub(super) fn how_far(
+    setup: &Setup,
+    stock_box: Option<StockBox>,
+    folder: &Path,
+    origin: Point,
+    direction: Point,
+    past: &str,
+) -> Result<Option<f64>, String> {
+    let placed = placed_past(setup, stock_box, Some(past))?;
+    let long: f64 = direction.iter().map(|d| d * d).sum();
+    Ok(first_on_fixture(setup, &placed, folder, origin, direction)?.map(|first| first.far / long))
+}
+
+/// [`joint_from_click`] looking through fixture `past`.
+pub(super) fn joint_from_click_past(
+    setup: &Setup,
+    stock_box: Option<StockBox>,
+    folder: &Path,
+    origin: Point,
+    direction: Point,
+    past: Option<&str>,
+) -> Result<Option<NewJoint>, String> {
+    let placed = placed_past(setup, stock_box, past)?;
     let Some(first) = first_on_fixture(setup, &placed, folder, origin, direction)? else { return Ok(None) };
     let (at, hit, along) = (first.at, first.hit, first.along);
     let Some(u) = setup.workholding.get(at) else { return Ok(None) };

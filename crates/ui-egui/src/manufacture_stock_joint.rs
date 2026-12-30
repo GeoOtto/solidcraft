@@ -38,7 +38,16 @@ pub struct Joined {
 impl Joined {
     pub(crate) fn of(doc: &Document, j: StockJoint) -> Self {
         let [along, up] = j.offset.map(|mm| length_input::shown(doc, mm));
-        Self { point: j.point, to: j.to, at: j.at, near: j.near, along, up, keep_grip: j.keep_grip, across: j.across.map(|mm| length_input::shown(doc, mm)) }
+        Self {
+            point: j.point,
+            to: j.to,
+            at: j.at,
+            near: j.near,
+            along,
+            up,
+            keep_grip: j.keep_grip,
+            across: j.across.map(|mm| length_input::shown(doc, mm)),
+        }
     }
 
     /// The joint the rows make.
@@ -130,7 +139,8 @@ pub(crate) fn join(doc: &Document, f: &mut WorkholdingFields, id: &str, point: J
     let before = holder_of(f).map(|(id, _)| id);
     let Some(u) = f.uses.iter_mut().find(|u| u.use_id() == id) else { return };
     let zero = length_input::shown(doc, 0.0);
-    u.joined = Some(Joined { point, to: to.to, at: to.at, near: Some(to.near), along: zero.clone(), up: zero, keep_grip: to.keep_grip, across: None });
+    u.joined =
+        Some(Joined { point, to: to.to, at: to.at, near: Some(to.near), along: zero.clone(), up: zero, keep_grip: to.keep_grip, across: None });
     // Where it stood on the table stays typed, for when it is taken off the part again.
     (u.idle, u.table, u.place_beside, u.at) = (false, false, None, None);
     f.build.joining = None;
@@ -198,6 +208,7 @@ pub(crate) fn said(doc: &Document, f: &WorkholdingFields, found: &[SetupFinding]
         SetupFinding::JointOffStation { fixture, on, by } => {
             Some(tr!("ui.cam.fix_join_off", name = name(fixture)?.as_str(), on = name(on)?.as_str(), by = &tenths(doc, *by)).to_string())
         }
+        SetupFinding::JointTiltsTable { fixture } => Some(tr!("ui.cam.fix_pj_tilts", name = name(fixture)?.as_str()).to_string()),
         _ => None,
     };
     found.iter().filter_map(line).collect()
@@ -211,7 +222,7 @@ pub(crate) fn joining(app: &SolveApp) -> Option<&Joining> {
     }
 }
 
-/// Esc puts down a vise being joined, or a joint point being made, or puts back one being slid,
+/// Esc puts down a vise or piece being joined, or a joint point being made, or puts back one being slid,
 /// and nothing else: called before a panel reads the key, so the open form is not lost with it.
 pub(crate) fn escape(app: &mut SolveApp, ctx: &egui::Context) {
     if crate::manufacture_vise_slide::sliding(app) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -219,10 +230,11 @@ pub(crate) fn escape(app: &mut SolveApp, ctx: &egui::Context) {
         return;
     }
     if let Some(Form::Setup(f)) = app.manufacture.as_mut().and_then(|w| w.form.as_mut())
-        && (f.workholding.build.joining.is_some() || f.workholding.build.joint.is_some())
+        && (f.workholding.build.joining.is_some() || f.workholding.build.joint.is_some() || f.workholding.build.piece.is_some())
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
-        (f.workholding.build.joining, f.workholding.build.joint) = (None, None);
+        let build = &mut f.workholding.build;
+        (build.joining, build.joint, build.piece) = (None, None, None);
     }
 }
 

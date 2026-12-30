@@ -144,7 +144,7 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdi
     let Some(making) = f.build.joint.as_mut() else {
         if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_joint_new"), "plus", true, false).clicked() {
             f.build.joint = Some(Making::click());
-            (f.build.moving, f.build.joining) = (None, None);
+            (f.build.moving, f.build.joining, f.build.piece) = (None, None, None);
         }
         return;
     };
@@ -210,9 +210,9 @@ fn making(app: &SolveApp) -> Option<&Making> {
     }
 }
 
-/// Whether the next click in the view is for a new joint point: it then neither orbits nor selects.
+/// Whether the next click in the view is for a new joint point or a piece being joined: it then neither orbits nor selects.
 pub(crate) fn waiting(app: &SolveApp) -> bool {
-    matches!(making(app), Some(Making::Click { .. }))
+    matches!(making(app), Some(Making::Click { .. })) || crate::manufacture_piece_joint::placing(app).is_some()
 }
 
 /// The joint point where a ray meets a fixture of the open setup form, or what is wrong, in words.
@@ -252,20 +252,45 @@ fn near(seen: &Seen, at: Pos2, proj: &Proj) -> Vec<(JointSpot, Pos2)> {
     spots
 }
 
+/// The place a click at `at` snaps to, how far from the face's middle.
+fn snapped_to(seen: &Seen, at: Pos2, proj: &Proj) -> Option<[f64; 2]> {
+    near(seen, at, proj).first().filter(|(_, p)| p.distance(at) <= SNAP_RADIUS).map(|(s, _)| s.off)
+}
+
+/// Where a click at `at` lands, and how far that is from the middle of the face: on the place it is
+/// near (then the last is true), else where it met the face.
+///
+/// # Errors
+/// It is on no fixture, or on what can't be joined, in words.
+pub(crate) fn landed(app: &SolveApp, seen: &Seen, at: Pos2, proj: &Proj) -> Result<(NewJoint, [f64; 2], bool), String> {
+    if let (Some(off), Some(joint)) = (snapped_to(seen, at, proj), &seen.joint) {
+        return Ok((joint.clone(), off, true));
+    }
+    let new = met(app, seen.ray)?;
+    let off = new.off;
+    Ok((new, off, false))
+}
+
+/// `new`, met by a click at `at`, and the place on its face that click snaps to, else where it met it.
+pub(crate) fn landed_on(app: &SolveApp, mut new: NewJoint, at: Pos2, proj: &Proj) -> (NewJoint, [f64; 2]) {
+    new.read_spots(std::path::Path::new(&crate::manufacture_fixture_view::library_folder(app, false)), None);
+    let off = new.off;
+    let seen = Seen { ray: [[0.0; 3]; 2], joint: Some(new.clone()) };
+    let off = snapped_to(&seen, at, proj).unwrap_or(off);
+    (new, off)
+}
+
 /// What a click at `at` makes: on the place it is near, else where it landed.
 fn clicked(app: &SolveApp, seen: Box<Seen>, at: Pos2, proj: &Proj) -> Making {
-    let on = near(&seen, at, proj).first().filter(|(_, p)| p.distance(at) <= SNAP_RADIUS).map(|(s, _)| *s);
-    if let (Some(spot), Some(joint)) = (on, &seen.joint) {
-        return Making::on_spot(&app.session.doc, joint.clone(), spot.off);
-    }
-    match met(app, seen.ray) {
-        Ok(new) => Making::placed(&app.session.doc, new),
+    match landed(app, &seen, at, proj) {
+        Ok((new, off, true)) => Making::on_spot(&app.session.doc, new, off),
+        Ok((new, _, false)) => Making::placed(&app.session.doc, new),
         Err(why) => Making::Click { wrong: Some(why), seen: Some(seen) },
     }
 }
 
 /// Draws the places near the pointer, the one a click takes lit and named.
-fn draw_near(painter: &egui::Painter, seen: &Seen, at: Pos2, proj: &Proj) {
+pub(crate) fn draw_near(painter: &egui::Painter, seen: &Seen, at: Pos2, proj: &Proj) {
     let tk = Tokens::get();
     for (i, (spot, p)) in near(seen, at, proj).into_iter().enumerate() {
         if i > 0 || p.distance(at) > SNAP_RADIUS {
@@ -306,29 +331,42 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     }
 }
 
-/// Waits for the click, showing what it would snap to.
-fn wait(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
-    let spot = ui.interact(painter.clip_rect(), ui.scope_id().with("cam_joint_new"), egui::Sense::click());
+impl Seen {
+    /// The fixture last met.
+    pub(crate) fn on(&self) -> Option<&str> {
+        self.joint.as_ref().map(|j| j.on.as_str())
+    }
+}
+
+/// The click `spot` had, if any, and what is under the pointer there: `seen` as long as it has not
+/// moved.
+pub(crate) fn hover(app: &SolveApp, ui: &egui::Ui, spot: &egui::Response, proj: &Proj, seen: Option<Box<Seen>>) -> (Option<Pos2>, Option<Box<Seen>>) {
     let clicking = spot.clicked().then(|| spot.interact_pointer_pos()).flatten();
-    let Some(at) = clicking.or_else(|| spot.hover_pos()).filter(|p| !crate::shell::covered(app, *p)) else { return };
+    let Some(at) = clicking.or_else(|| spot.hover_pos()).filter(|p| !crate::shell::covered(app, *p)) else { return (None, seen) };
     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     let (o, d) = proj.ray(at);
     let ray = [[o.x, o.y, o.z], [d.x, d.y, d.z]];
-    let mut seen = match making_mut(app) {
+    if seen.as_ref().is_some_and(|s| s.ray == ray) {
+        return (clicking, seen);
+    }
+    ui.ctx().request_repaint();
+    // The fixtures' exact models are asked: only once the pointer rests, never on every move.
+    let rests = clicking.is_some() || ui.input(|i| i.pointer.is_still());
+    (clicking, if rests { Some(look(app, ray, seen)) } else { seen })
+}
+
+/// Waits for the click, showing what it would snap to.
+fn wait(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
+    let spot = ui.interact(painter.clip_rect(), ui.scope_id().with("cam_joint_new"), egui::Sense::click());
+    let seen = match making_mut(app) {
         Some(Making::Click { seen, .. }) => seen.take(),
         _ => return,
     };
-    if seen.as_ref().is_none_or(|s| s.ray != ray) {
-        // The fixtures' exact models are asked: only once the pointer rests, never on every move.
-        if clicking.is_some() || ui.input(|i| i.pointer.is_still()) {
-            seen = Some(look(app, ray, seen));
-        }
-        ui.ctx().request_repaint();
-    }
+    let (clicking, seen) = hover(app, ui, &spot, proj, seen);
     let next = match (clicking, seen) {
         (Some(at), Some(seen)) => clicked(app, seen, at, proj),
         (_, seen) => {
-            if let Some(seen) = &seen {
+            if let (Some(seen), Some(at)) = (&seen, spot.hover_pos()) {
                 draw_near(painter, seen, at, proj);
             }
             if let Some(Making::Click { seen: kept, .. }) = making_mut(app) {

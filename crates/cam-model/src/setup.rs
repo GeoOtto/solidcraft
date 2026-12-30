@@ -284,7 +284,16 @@ impl Setup {
     pub fn run_findings(&self) -> Vec<SetupFinding> {
         (0..self.run_on.len())
             .filter_map(|i| Some(SetupFinding::RunLeftOut { fixture: self.run_on.get(i)?.use_id.clone(), why: self.run_problem(i)? }))
+            .chain(self.joined_to_first_part())
             .collect()
+    }
+
+    /// The fixtures joined to the part when it runs in other vises too: only the first part has them.
+    fn joined_to_first_part(&self) -> impl Iterator<Item = SetupFinding> + '_ {
+        let holder = crate::holding_use(&self.workholding).map(crate::FixtureUse::use_id);
+        let runs_elsewhere = self.run_on.iter().any(|r| holder.is_some_and(|h| h != r.use_id));
+        let on_part = self.workholding.iter().filter(move |u| runs_elsewhere && u.is_on_part());
+        on_part.map(|u| SetupFinding::JointOnFirstPart { fixture: u.use_id().to_string() })
     }
 
     /// Why `run_on[i]` can't run, if it can't: the vise is gone, listed before, has no work offset
@@ -452,6 +461,9 @@ impl Setup {
             }
             if let Some(j) = &mut u.joined {
                 j.at = [j.at[0] - d[0], j.at[1] - d[1], j.at[2] - d[2]];
+            }
+            if let Some(j) = u.joint.as_mut().filter(|j| j.to.is_some()) {
+                j.target.origin = [j.target.origin[0] - d[0], j.target.origin[1] - d[1], j.target.origin[2] - d[2]];
             }
         }
         Ok(())

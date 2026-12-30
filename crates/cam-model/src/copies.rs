@@ -120,7 +120,18 @@ pub fn stands_apart(a: &Setup, b: &Setup) -> StandsApart {
     /// mm, and of a direction's length.
     const SAME: f64 = 1e-6;
     let same = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= SAME);
-    let held = |x: &Setup| x.workholding.iter().map(|u| (u.def.id.clone(), u.config.clone(), u.at, u.idle, u.joined.clone())).collect::<Vec<_>>();
+    let held = |x: &Setup| {
+        let uses = x.workholding.iter().map(|u| {
+            // One joined to the part stands where that is, and was last read where it was: only what
+            // it is joined to tells.
+            let joint = u.joint.clone().map(|j| match &j.to {
+                Some(_) => crate::PieceJoint { target: crate::Frame::IDENTITY, ..j },
+                None => j,
+            });
+            (u.def.id.clone(), u.config.clone(), u.at.filter(|_| !u.is_on_part()), u.idle, u.joined.clone(), joint)
+        });
+        uses.collect::<Vec<_>>()
+    };
     StandsApart {
         zero: !(same(a.wcs.origin, b.wcs.origin) && same(a.wcs.x_axis, b.wcs.x_axis) && same(a.wcs.z_axis, b.wcs.z_axis)),
         stock: a.stock != b.stock || a.typed_stock() != b.typed_stock(),

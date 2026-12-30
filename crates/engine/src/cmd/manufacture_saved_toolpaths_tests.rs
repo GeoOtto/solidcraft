@@ -263,7 +263,7 @@ fn a_toolpath_held_in_a_vise_nobody_can_read_is_not_taken() {
         offset: None,
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     };

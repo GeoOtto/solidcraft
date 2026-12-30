@@ -35,10 +35,10 @@ impl Build {
     /// One thing at a time takes the clicks in the view: a fixture's points or the setup's
     /// placement, whichever was asked for last. Puts the other down.
     pub(crate) fn one_waits(&mut self, pick: &mut Option<crate::manufacture_setup::PickFor>) {
-        let waits = |b: &Self| b.joining.is_some() || b.joint.is_some() || b.moving.is_some();
+        let waits = |b: &Self| b.joining.is_some() || b.joint.is_some() || b.piece.is_some() || b.moving.is_some();
         if waits(self) && pick.is_some() {
             if self.waited {
-                (self.joining, self.joint, self.moving) = (None, None, None);
+                (self.joining, self.joint, self.piece, self.moving) = (None, None, None, None);
             } else {
                 *pick = None;
             }
@@ -72,6 +72,8 @@ pub struct Build {
     pub target: Option<At>,
     /// A new joint point being made.
     pub joint: Option<crate::manufacture_joint_make::Making>,
+    /// A piece being joined by a point of its own.
+    pub piece: Option<crate::manufacture_piece_joint::Placing>,
     /// A vise being joined to the part or stock.
     pub joining: Option<crate::manufacture_stock_joint::Joining>,
     /// A vise being slid along the part in the view.
@@ -240,7 +242,7 @@ pub(crate) fn beside(f: &WorkholdingFields, seated: bool) -> Option<String> {
     if seated || holder.is_some() {
         return holder;
     }
-    f.uses.iter().rev().find(|u| u.on.is_none()).map(|u| u.use_id().to_string())
+    f.uses.iter().rev().find(|u| u.on.is_none() && !u.on_part()).map(|u| u.use_id().to_string())
 }
 
 /// The uses whose place, or that of what they stand on, is still being worked out.
@@ -259,7 +261,7 @@ pub(crate) fn guessed(f: &WorkholdingFields) -> Option<&str> {
     // place of its own on the table.
     let gives = |o: &UseFields| o.holds() || o.table || o.place_beside.is_some();
     let held = |id: &str| f.uses.iter().any(|o| gives(o) && under(f, o.use_id()).iter().any(|u| u == id));
-    let guess = f.uses.iter().find(|u| u.on.is_none() && !u.table && !u.idle && !seated(&u.def) && !held(u.use_id()))?;
+    let guess = f.uses.iter().find(|u| u.on.is_none() && !u.on_part() && !u.table && !u.idle && !seated(&u.def) && !held(u.use_id()))?;
     Some(f.called(guess))
 }
 
@@ -307,7 +309,7 @@ pub(crate) fn stand_on(f: &mut WorkholdingFields, id: &str, parent: &str, joint:
     }
     let holds = find(f, id).is_some_and(UseFields::holds);
     if let Some(u) = find_mut(f, id) {
-        (u.on, u.station, u.on_at) = (Some(parent.to_string()), joint, None);
+        (u.on, u.station, u.on_at, u.joint) = (Some(parent.to_string()), joint, None, None);
         (u.table, u.place_beside, u.at) = (false, None, None);
         u.idle = seated(&u.def) && !holds;
     }
@@ -318,7 +320,7 @@ pub(crate) fn stand_on(f: &mut WorkholdingFields, id: &str, parent: &str, joint:
 pub(crate) fn stand_on_table(f: &mut WorkholdingFields, id: &str) {
     let holds = find(f, id).is_some_and(UseFields::holds);
     if let Some(u) = find_mut(f, id) {
-        (u.on, u.on_at, u.idle) = (None, None, false);
+        (u.on, u.on_at, u.idle, u.joint) = (None, None, false, None);
     }
     if !holds {
         let next_to = beside(f, true).filter(|b| b != id);
@@ -334,6 +336,8 @@ pub(crate) fn stand_on_table(f: &mut WorkholdingFields, id: &str) {
 pub(crate) fn take_stock(f: &mut WorkholdingFields, id: &str) {
     if let Some(u) = find_mut(f, id) {
         (u.idle, u.table, u.place_beside) = (false, false, None);
+        // It can't hang on the stock it holds.
+        u.joint.take_if(|j| j.to.is_some());
     }
     settle_bottoms(f);
 }
@@ -351,7 +355,8 @@ pub(crate) fn settle_bottoms(f: &mut WorkholdingFields) {
         }
         if under.iter().any(|b| b == u.use_id()) {
             (u.table, u.place_beside, u.at) = (false, None, None);
-        } else if !u.table {
+            u.joint = None;
+        } else if !u.table && !u.on_part() {
             u.table = true;
             u.place_beside = u.table_x.trim().is_empty().then(|| under_stock.clone());
         }
@@ -363,7 +368,7 @@ pub(crate) fn settle_bottoms(f: &mut WorkholdingFields) {
 pub(crate) fn give_places(f: &mut WorkholdingFields) {
     if !f.uses.iter().any(UseFields::holds) {
         let idle: Vec<String> = f.uses.iter().filter(|u| u.idle).map(|u| bottom(f, u.use_id())).collect();
-        for u in f.uses.iter_mut().filter(|u| idle.iter().any(|i| i == u.use_id())) {
+        for u in f.uses.iter_mut().filter(|u| !u.on_part() && idle.iter().any(|i| i == u.use_id())) {
             u.table = true;
         }
     }
@@ -411,8 +416,7 @@ pub(crate) fn remove(f: &mut WorkholdingFields, i: usize) {
     settle_bottoms(f);
     f.build.target.take_if(|(on, _)| *on == id);
     f.build.moving.take_if(|m| *m == id);
-    f.build.joint = None;
-    f.build.joining = None;
+    (f.build.joint, f.build.joining, f.build.piece) = (None, None, None);
     f.saved = None;
 }
 
@@ -866,6 +870,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     // A click for a new joint point is not one on a joint point that is there.
     let making = crate::manufacture_joint_make::waiting(app);
     crate::manufacture_window::in_shop_unit(app, |app| crate::manufacture_joint_make::show(app, ui, painter, proj));
+    crate::manufacture_window::in_shop_unit(app, |app| crate::manufacture_piece_joint::show(app, ui, painter, proj));
     crate::manufacture_on_machine::show(app, painter, proj);
     // The jaws' own points are up while a vise is joined, not the joint points things stand on.
     if crate::manufacture_window::in_shop_unit(app, |app| crate::manufacture_stock_joint::show(app, ui, painter, proj)) {

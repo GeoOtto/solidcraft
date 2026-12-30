@@ -256,7 +256,7 @@ pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
 /// asked every frame.
 fn followed(app: &SolveApp, setup: Setup) -> (Setup, Option<StockBox>) {
     static KEPT: Mutex<Option<(String, (Setup, Option<StockBox>))>> = Mutex::new(None);
-    let moves = setup.workholding.iter().any(|u| u.joined.is_some() || u.piece.is_some() || u.jaws.is_some());
+    let moves = setup.workholding.iter().any(|u| u.joined.is_some() || u.joint.is_some() || u.piece.is_some() || u.jaws.is_some());
     let boxless = matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. });
     if setup.workholding.is_empty() || !(moves || boxless) {
         return (setup, None);

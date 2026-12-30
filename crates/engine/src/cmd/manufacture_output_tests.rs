@@ -1430,7 +1430,7 @@ fn with_library_vise(s: &mut Session, setup: &str) {
         reversed: None,
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
-    m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None });
+    m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None });
 }
 
 /// A setup with a library fixture: its operations were checked against the part, so Simulate
@@ -3365,7 +3365,7 @@ fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_p
         offset: Some(WorkOffset::G54),
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     };

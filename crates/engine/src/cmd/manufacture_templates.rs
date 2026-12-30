@@ -336,6 +336,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
             idle: w.idle,
             group: w.group.clone(),
             joined: None,
+            joint: None,
             piece: None,
             jaws: None,
         });
@@ -466,7 +467,7 @@ pub fn left_out(setup: &Setup) -> Vec<TemplateLeaves> {
     if !setup.fixture_bodies.is_empty() {
         out.push(TemplateLeaves::DesignFixtures);
     }
-    if setup.workholding.iter().any(|u| u.joined.is_some()) {
+    if setup.workholding.iter().any(|u| u.joined.is_some() || u.is_on_part()) {
         out.push(TemplateLeaves::Joints);
     }
     if setup.material.is_some() || setup.material_text.is_some() {

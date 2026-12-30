@@ -263,6 +263,7 @@ mod manufacture_operation_layout;
 mod manufacture_out_of_date;
 mod manufacture_page;
 mod manufacture_part_stock;
+mod manufacture_piece_joint;
 mod manufacture_playback_view;
 mod manufacture_post_as;
 mod manufacture_post_rest;

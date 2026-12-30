@@ -872,6 +872,7 @@ fn read_workholding(cmd: &str, s: &Session, values: Vec<Value>, stock: &Stock) -
         out.push(serde_json::from_value(v).map_err(|e| bad(cmd, format!("`workholding[{i}]`: {e}")))?);
     }
     super::manufacture_reversed_jaws::measure(s, &mut out);
+    solidcraft_cam_fixture::joint::settle(&mut out);
     mfg::check_workholding(&out, stock).map_err(|e| bad(cmd, e))?;
     Ok(out)
 }

@@ -7,7 +7,7 @@ use serde_json::Value;
 use solidcraft_cam_sheet::filing;
 use solidcraft_doc::manufacture::{
     self as mfg,
-    model::{FixtureLink, FixtureUse, Setup, SetupFinding, Stock, Tenon, ZeroPick, copies},
+    model::{FixtureLink, FixtureUse, PieceJoint, Setup, SetupFinding, Stock, Tenon, ZeroPick, copies},
 };
 use solidcraft_doc::manufacture_program::NcProgram;
 
@@ -189,6 +189,11 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
         findings: Vec::new(),
         ..before.clone()
     };
+    // What the last part leaves has no faces to be joined to: a clamp on the stock keeps its place.
+    for u in &mut next.workholding {
+        let on_stock = |j: &PieceJoint| j.to.as_ref().is_some_and(|to| matches!(to.to, ZeroPick::Stock { .. }));
+        u.joint.take_if(|j| on_stock(j));
+    }
     mfg::check_workholding(&next.workholding, &next.stock).map_err(|e| bad(CMD, e))?;
     super::manufacture_on_machine::settle(s, &mut next, Some(&before));
     let m = manufacture(s);

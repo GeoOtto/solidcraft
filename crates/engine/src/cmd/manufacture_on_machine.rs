@@ -73,6 +73,9 @@ fn work_out(s: &Session, setup: &mut model::Setup, was: Option<&str>) -> Option<
         Ok(p) => p,
         Err(e) => return Some(e.0),
     };
+    if solidcraft_cam_fixture::joint::tilts_table(&setup.workholding, &placed).as_ref() == Some(&use_id) {
+        return Some("a joint under the vise leaves the fixture tilted or turned an odd angle".into());
+    }
     let Some(at) = solidcraft_cam_fixture::offset_on_machine(&setup.workholding, &placed, &use_id, mount) else {
         return Some("the fixture has no place of its own".into());
     };
@@ -143,7 +146,7 @@ pub fn table(m: &solidcraft_doc::manufacture::Manufacture, id: &str) -> Option<m
 #[must_use]
 pub fn on_the_table(workholding: &[model::FixtureUse]) -> Option<&model::FixtureUse> {
     let held = model::holding_use(workholding).and_then(|u| solidcraft_cam_fixture::bottom_of(workholding, u.use_id()));
-    held.or_else(|| workholding.iter().find(|u| u.config.on.is_none()))
+    held.or_else(|| workholding.iter().find(|u| u.config.on.is_none() && !u.is_on_part()))
 }
 
 /// The table's edge in the design, to draw round the fixtures: a closed line, `None` while the

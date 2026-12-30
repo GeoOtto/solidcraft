@@ -303,7 +303,7 @@ fn a_vise_whose_files_are_out_of_reach_is_not_said_to_be_changed() {
         offset: None,
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     };

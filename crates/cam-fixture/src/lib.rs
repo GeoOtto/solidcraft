@@ -16,6 +16,7 @@ pub mod answers;
 pub mod built;
 pub mod edit;
 pub mod holding;
+pub mod joint;
 pub mod left_on;
 pub mod levels;
 pub mod number;

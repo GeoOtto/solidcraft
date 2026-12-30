@@ -193,6 +193,9 @@ pub struct Preview {
     /// What is wrong with where vises are joined to the part or stock: jaws that miss it, or a
     /// point that is gone.
     pub joined: Vec<SetupFinding>,
+    /// Where fixtures are joined by a point of their own, by what the setup knows them by, in design
+    /// coordinates.
+    pub piece_joints: Vec<(String, [f64; 3])>,
     /// Bodies the kernel can't measure (a damaged face), taken as big as their picture here: the
     /// setup can't be saved with one as its stock until it is mended.
     pub off_picture: Vec<String>,
@@ -287,6 +290,7 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
             .map(|j| ShownJoint { on: j.on, station: j.station, at: from_wcs(w, j.frame.origin), holds: j.holds })
             .collect();
         out.joined = setup.findings.iter().chain(&placed.findings).filter(|f| of_a_joint(f)).cloned().collect();
+        out.piece_joints = super::manufacture_piece_joint::points(&setup, &placed);
         let too_far = |f: &&SetupFinding| matches!(f, SetupFinding::OpeningOutOfRange { .. } | SetupFinding::OpeningNotOnStock { .. });
         out.open_too_far = placed.findings.iter().filter(too_far).cloned().collect();
         let of_reversed = |f: &&SetupFinding| matches!(f, SetupFinding::JawsNotReversed { .. } | SetupFinding::OpeningTooSmall { .. });
@@ -315,7 +319,13 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
 
 /// Whether `f` is about a vise joined to the part or stock.
 fn of_a_joint(f: &SetupFinding) -> bool {
-    matches!(f, SetupFinding::JointMisses { .. } | SetupFinding::JointLost { .. } | SetupFinding::JointOffStation { .. })
+    matches!(
+        f,
+        SetupFinding::JointMisses { .. }
+            | SetupFinding::JointLost { .. }
+            | SetupFinding::JointOffStation { .. }
+            | SetupFinding::JointTiltsTable { .. }
+    )
 }
 
 /// A box stock's dovetail tenon, in design coordinates: it runs the stock's length along

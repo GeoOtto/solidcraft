@@ -619,6 +619,13 @@ pub struct FixtureUse {
     /// Only for a fixture that holds the stock. Several may be joined to one stock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined: Option<StockJoint>,
+    /// Joined by a point of its own to a point on the part, the stock or another fixture (George,
+    /// 2026-12-30: "I need to be able to joint the fixtures to the stock or to the model or to other
+    /// fixture components"). Its place is worked out from this and written where it always was, in
+    /// `at` or in [`Mount::at`], so everything that places fixtures reads it as before. A fixture
+    /// that holds the stock is joined to it by its jaws, with `joined`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<PieceJoint>,
     /// The component of the design it is, for a fixture made while setting up (George, 2026-12-24:
     /// "i want the pieces I make in the setup to be components, not bodies"). `None`: drawn from
     /// the library.
@@ -755,6 +762,48 @@ pub struct StockJoint {
     pub across: Option<f64>,
 }
 
+/// A joint between a point of a fixture and one of the part, the stock or another fixture: the two
+/// meet, their directions facing each other.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PieceJoint {
+    /// The point on this fixture, in its model's frame; Z out of it.
+    pub own: Frame,
+    /// The place on the part or stock. `None`: a point of the fixture [`FixtureConfig::on`] names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<PartPoint>,
+    /// Where the other point is, Z out of what it is on: in the other fixture's model, or for `to` in
+    /// the setup's WCS as it was last read, which is used while it can't be.
+    pub target: Frame,
+    /// From the other point to this one, mm: along its X, its Y, and away from it.
+    #[serde(default)]
+    pub offset: [f64; 3],
+    /// The turn about the other point's Z, degrees.
+    #[serde(default)]
+    pub angle: f64,
+    /// Turned over: the two directions run the same way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip: bool,
+}
+
+/// A place on the part or stock with a direction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PartPoint {
+    /// The point.
+    pub to: crate::ZeroPick,
+    /// The flat face it looks out of, or the round one whose middle line it looks along. It is read
+    /// again each time, as the point is.
+    pub facing: crate::ZeroPick,
+    /// Where the click was, in design coordinates, as [`StockJoint::near`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<[f64; 3]>,
+    /// What the turn is counted from: a direction laid on the face. In the design, so that a new
+    /// zero does not turn the fixture; in the WCS on a typed stock, which goes with that.
+    pub along: [f64; 3],
+    /// The way it looked when last read, in the same axes as `along`: tells the two ends of a middle
+    /// line apart.
+    pub out: [f64; 3],
+}
+
 /// A point on a vise's jaws to join by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JawPoint {
@@ -780,6 +829,12 @@ pub fn holding_use(workholding: &[FixtureUse]) -> Option<&FixtureUse> {
 }
 
 impl FixtureUse {
+    /// Whether it stands where a joint on the part or stock puts it, so not on the table.
+    #[must_use]
+    pub fn is_on_part(&self) -> bool {
+        self.joint.as_ref().is_some_and(|j| j.to.is_some())
+    }
+
     /// The name this use is known by in its setup: its own [`FixtureUse::id`], or its
     /// definition's id where it has none (a file from before uses had ids). Zero picks
     /// ([`crate::ZeroPick`]) name a fixture by this, never by its place in the list.
@@ -953,6 +1008,12 @@ pub enum SetupFinding {
     /// `fixture` is joined to the part `by` mm off the spot it stands on on `on`, which another
     /// fixture places.
     JointOffStation { fixture: String, on: String, by: f64 },
+    /// A joint under the vise holding the stock leaves `fixture`, at the bottom of what holds it,
+    /// tilted or turned an odd angle: where the setup is on the machine can't be worked out from it.
+    JointTiltsTable { fixture: String },
+    /// `fixture` is joined to the part, and the part also runs in other vises: it stands on the first
+    /// part only. Worked out each time, never stored.
+    JointOnFirstPart { fixture: String },
     /// The jaw tops of `fixture` stand `by` mm above the top of the stock it holds.
     JawsAboveStock { fixture: String, by: f64 },
     /// The jaw tops of `fixture` stand `by` mm above the finished part's top, under the stock's.
@@ -1072,7 +1133,7 @@ impl SetupFinding {
             // it is held by less (Verify Vera, 2026-12-25: with a floor).
             SetupFinding::GripTooShallow { grip, min, .. } => *grip < LEAST_GRIP || (min - GUESSED_GRIP).abs() > 1e-6,
             SetupFinding::JawsOnPartSides { .. } | SetupFinding::StockLeftWhereHeld { .. } | SetupFinding::JawsNotOnStockLeft { .. } => false,
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceBodyGone { .. } | SetupFinding::PieceBodyStays { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::ZeroWentWithStock { .. } | SetupFinding::OffsetPlaceDropped { .. } | SetupFinding::ModelFromDesign { .. } => false,
+            SetupFinding::JointOnFirstPart { .. } | SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceBodyGone { .. } | SetupFinding::PieceBodyStays { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::ZeroWentWithStock { .. } | SetupFinding::OffsetPlaceDropped { .. } | SetupFinding::ModelFromDesign { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
@@ -1102,6 +1163,7 @@ impl SetupFinding {
             | SetupFinding::PieceNotCopied { .. }
             | SetupFinding::TenonCut { .. }
             | SetupFinding::JointOffStation { .. }
+            | SetupFinding::JointTiltsTable { .. }
             | SetupFinding::JawsAboveStock { .. }
             | SetupFinding::JawsAbovePart { .. }
             | SetupFinding::JawsAbovePartBottom { .. }

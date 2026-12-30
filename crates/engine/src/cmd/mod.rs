@@ -376,6 +376,7 @@ mod manufacture_own_model;
 mod manufacture_packed;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;
+pub mod manufacture_piece_joint;
 mod manufacture_pictures;
 pub mod manufacture_plane;
 pub mod manufacture_play_program;

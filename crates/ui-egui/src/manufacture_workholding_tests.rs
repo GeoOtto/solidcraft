@@ -565,7 +565,7 @@ fn opening_a_saved_setup_moves_no_vise() {
             offset: None,
             idle: false,
             group: None,
-            joined: None,
+            joined: None, joint: None,
             piece: None,
             jaws: None,
         }];
@@ -626,7 +626,7 @@ fn a_saved_setup_keeps_the_components_its_fixtures_are() {
         offset: None,
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: piece(3, None),
         jaws: piece(4, Some(50.0)),
     };

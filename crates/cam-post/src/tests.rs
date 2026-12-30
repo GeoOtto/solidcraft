@@ -4107,7 +4107,7 @@ fn a_setup_held_in_the_g55_vise_posts_and_probes_in_g55() {
         offset: Some(WorkOffset::Standard { number }),
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     };
@@ -4787,7 +4787,7 @@ fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_
         offset: Some(WorkOffset::Standard { number }),
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     };

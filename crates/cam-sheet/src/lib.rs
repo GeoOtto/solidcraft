@@ -720,6 +720,8 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
             call(other);
         }
         SetupFinding::GripTooShallow { fixture, .. }
+        | SetupFinding::JointTiltsTable { fixture }
+        | SetupFinding::JointOnFirstPart { fixture }
         | SetupFinding::GripTooDeep { fixture, .. }
         | SetupFinding::ParallelsAboveJaws { fixture, .. }
         | SetupFinding::OpeningOutOfRange { fixture, .. }
@@ -997,6 +999,13 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             "joint_off_station",
             format!("{fixture}: joined to the part {} off its spot on {on}: move the joint, or stand it on something else", length(*by, units, true)),
         ),
+        SetupFinding::JointTiltsTable { fixture } => (
+            "joint_tilts_table",
+            format!("{fixture}: a joint under the vise leaves it tilted, or turned an odd angle, on the machine: check the joints under the vise"),
+        ),
+        SetupFinding::JointOnFirstPart { fixture } => {
+            ("joint_on_first_part", format!("{fixture}: it is joined to the first part only, not to the ones in the other vises"))
+        }
         SetupFinding::OpeningNotOnStock { fixture, opening, stock } => (
             "opening_not_on_stock",
             format!(

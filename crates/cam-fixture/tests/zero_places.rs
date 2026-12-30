@@ -56,7 +56,7 @@ fn config() -> FixtureConfig {
 fn found(def: FixtureDef, config: FixtureConfig, which: VisePlace) -> Option<PlaneAt> {
     let stock = Stock::Box { min: [10.0, 20.0, -30.0], max: [110.0, 80.0, 0.0], tenon: None };
     let uses =
-        [FixtureUse { id: "main".into(), def, config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
+        [FixtureUse { id: "main".into(), def, config, at: None, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None }];
     at(&uses, &place(&uses, &stock, None).unwrap(), "main", which)
 }
 

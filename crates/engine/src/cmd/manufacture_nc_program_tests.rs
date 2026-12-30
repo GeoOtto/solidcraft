@@ -375,6 +375,7 @@ fn a_restart_that_would_not_go_on_with_the_part_is_refused() {
         idle: false,
         group: None,
         joined: None,
+        joint: None,
         piece: None,
         jaws: None,
     };

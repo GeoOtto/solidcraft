@@ -85,7 +85,7 @@ fn turns() -> JawsTurned {
 fn held(centering: bool, fixed: bool, moving: bool, wide: f64) -> (Vec<FixtureUse>, Placement) {
     let config: FixtureConfig = serde_json::from_value(serde_json::json!({})).unwrap();
     let config = FixtureConfig { reversed: Some(ReversedJaws { fixed, moving, turns: vec![turns()] }), ..config };
-    let u = FixtureUse { id: String::new(), def: vise(centering), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None };
+    let u = FixtureUse { id: String::new(), def: vise(centering), config, at: None, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None };
     let uses = vec![u];
     let p = place(&uses, &Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, wide, 0.0], tenon: None }, None).unwrap();
     (uses, p)

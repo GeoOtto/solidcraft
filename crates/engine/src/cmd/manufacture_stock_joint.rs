@@ -21,8 +21,8 @@ use super::manufacture_probe_picks::{nearest, stock_from_click};
 use super::manufacture_zero::{ZeroContext, design_rules, on_typed, round_edge_center, rule, spot};
 use crate::Session;
 
-/// Why a vise can't be joined to what an earlier setup left of the stock.
-const NO_FACES_LEFT: &str = "a vise can't be joined to the stock an earlier setup left: click a corner, a face or a hole of the part";
+/// Why nothing can be joined to what an earlier setup left of the stock.
+const NO_FACES_LEFT: &str = "nothing can be joined to the stock an earlier setup left: click a corner, a face or a hole of the part";
 
 /// What a click joins a vise to.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,7 +102,9 @@ pub fn joined_at(setup: &Setup) -> Vec<(String, Point)> {
 /// handed back as it is.
 #[must_use]
 pub fn follow<'a>(s: &Session, setup: &'a Setup) -> Cow<'a, Setup> {
-    if setup.fixture_links.is_empty() && setup.workholding.iter().all(|u| u.joined.is_none() && u.piece.is_none() && u.jaws.is_none()) {
+    if setup.fixture_links.is_empty()
+        && setup.workholding.iter().all(|u| u.joined.is_none() && u.joint.is_none() && u.piece.is_none() && u.jaws.is_none())
+    {
         return Cow::Borrowed(setup);
     }
     let mut now = setup.clone();
@@ -122,9 +124,16 @@ pub fn follow_boxed<'a>(s: &Session, setup: &'a Setup) -> (Cow<'a, Setup>, Optio
     (now, stock_box)
 }
 
-/// Reads again where the points the vises of `setup` are joined to are, and gives what can't be
-/// read.
+/// Reads again where the points the vises and other fixtures of `setup` are joined to are, puts the
+/// others there, and gives what can't be read.
 pub(crate) fn refresh(s: &Session, setup: &mut Setup) -> Vec<SetupFinding> {
+    let mut lost = refresh_jaws(s, setup);
+    lost.extend(super::manufacture_piece_joint::refresh(s, setup));
+    lost
+}
+
+/// [`refresh`] for the vises joined by their jaws.
+fn refresh_jaws(s: &Session, setup: &mut Setup) -> Vec<SetupFinding> {
     let joined: Vec<(usize, ZeroPick, Point)> = setup
         .workholding
         .iter()
@@ -169,7 +178,7 @@ pub(crate) fn refresh(s: &Session, setup: &mut Setup) -> Vec<SetupFinding> {
 
 /// Whether no metal of `setup`'s stock is at `at`, a spot of its WCS picked on a flat side or a corner.
 /// The middle of a round one is no spot on it.
-fn in_air(st: &ModelState, setup: &Setup, to: &ZeroPick, at: Point) -> bool {
+pub(super) fn in_air(st: &ModelState, setup: &Setup, to: &ZeroPick, at: Point) -> bool {
     if !matches!(to, ZeroPick::Stock { geometry: ZeroGeometry::OnFace { .. } | ZeroGeometry::Point { .. } }) {
         return false;
     }
@@ -183,19 +192,21 @@ fn in_air(st: &ModelState, setup: &Setup, to: &ZeroPick, at: Point) -> bool {
 /// the session.
 pub(crate) fn with_misses(s: &Session, mut setup: Setup) -> Setup {
     let measured = matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. });
-    if !measured || setup.workholding.iter().all(|u| u.joined.is_none()) {
+    if !measured || setup.workholding.iter().all(|u| u.joined.is_none() && u.joint.is_none()) {
         return setup;
     }
     let Ok(stock_box) = super::manufacture::held_box("cam.setup.placement", s, &setup) else { return setup };
     let placed = place(&setup.workholding, &setup.stock, Some(stock_box)).map(|p| p.findings).unwrap_or_default();
-    let of_joints = placed.into_iter().filter(|f| matches!(f, SetupFinding::JointMisses { .. } | SetupFinding::JointOffStation { .. }));
+    let of_joints = placed
+        .into_iter()
+        .filter(|f| matches!(f, SetupFinding::JointMisses { .. } | SetupFinding::JointOffStation { .. } | SetupFinding::JointTiltsTable { .. }));
     setup.findings.extend(of_joints);
     setup
 }
 
 /// What a joint is read against. No box of a body stock: only a fixture's own places need it, and
 /// nothing is joined to those.
-fn context<'a>(s: &'a Session, setup: &'a Setup, design: &'a [(ZeroPick, Result<ZeroRule, String>)]) -> ZeroContext<'a> {
+pub(super) fn context<'a>(s: &'a Session, setup: &'a Setup, design: &'a [(ZeroPick, Result<ZeroRule, String>)]) -> ZeroContext<'a> {
     ZeroContext {
         wcs: &setup.wcs,
         stock: &setup.stock,
@@ -213,7 +224,7 @@ fn context<'a>(s: &'a Session, setup: &'a Setup, design: &'a [(ZeroPick, Result<
 
 /// Where `to` is now, in the setup's WCS. `near`: the click, in the design, which says how high on
 /// a hole's middle line. A spot on a face goes with the face: to the nearest place still on it.
-fn point_of(st: &ModelState, c: &ZeroContext, to: &ZeroPick, near: Point) -> Result<Point, String> {
+pub(super) fn point_of(st: &ModelState, c: &ZeroContext, to: &ZeroPick, near: Point) -> Result<Point, String> {
     let named = on_typed(st, c, to);
     let at = match (to, named.as_ref().unwrap_or(c.stock)) {
         (ZeroPick::Stock { geometry: ZeroGeometry::OnFace { name, at } }, Stock::Box { min, max, .. }) => {

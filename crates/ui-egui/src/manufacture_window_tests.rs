@@ -3276,8 +3276,6 @@ fn an_op_on_two_machines_is_one_row_with_a_tab_for_each() {
     assert!(apart(&h).is_some_and(|line| line.contains("zero") && !line.contains("fixtures")), "{:?}", apart(&h));
 }
 
-/// Pulled wide, the panel has the op's machines beside each other: the same toolpath on one line, and
-/// the column pressed is the one meant. Narrow again it has the tabs, on that machine.
 #[test]
 fn what_is_generated_is_named_with_its_machine_where_the_op_has_more_than_one() {
     let mut h = Harness::new();
@@ -3298,6 +3296,8 @@ fn what_is_generated_is_named_with_its_machine_where_the_op_has_more_than_one() 
     assert_eq!(made_name(&h.app, &program, "gone"), None);
 }
 
+/// Pulled wide, the panel has the op's machines beside each other: the same toolpath on one line, and
+/// the column pressed is the one meant. Narrow again it has the tabs, on that machine.
 #[test]
 fn a_wide_panel_has_an_ops_machines_beside_each_other() {
     let mut h = Harness::new();

@@ -155,7 +155,7 @@ fn held(dir: &std::path::Path, tenon: Option<Tenon>) -> (Session, String) {
         offset: None,
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     }];

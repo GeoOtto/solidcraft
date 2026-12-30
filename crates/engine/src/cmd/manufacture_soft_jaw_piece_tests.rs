@@ -36,7 +36,7 @@ fn job() -> (tempfile::TempDir, Session, String) {
 fn vise(hash: &str, into: f64, jaws: Option<DesignPiece>) -> FixtureUse {
     let config = FixtureConfig { grip: Some(10.0), cut: Some(JawCut { into, clearance: 0.0, to: None }), ..solids_tests::plain() };
     let def = solids_tests::vise(hash);
-    FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws }
+    FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws }
 }
 
 fn the_use(s: &Session, setup: &str) -> FixtureUse {

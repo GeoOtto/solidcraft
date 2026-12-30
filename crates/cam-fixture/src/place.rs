@@ -264,7 +264,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
     //     one; it moves under the vise put on it next. Only one under what holds the stock, or
     //     earlier in the list, is stood beside: a plate added later on a place of its own does
     //     not move the ones before it. What stands on it follows in 4.
-    let stands_alone = |i: usize| workholding[i].config.on.is_none() && is_bare_kind(&workholding[i]);
+    let stands_alone = |i: usize| workholding[i].config.on.is_none() && is_bare_kind(&workholding[i]) && !workholding[i].is_on_part();
     let mut last = (0..workholding.len()).rev().find(|&i| placed[i].is_some() && stands_alone(i) && workholding[i].at.is_none());
     for (i, u) in workholding.iter().enumerate() {
         if placed[i].is_some() && u.at.is_some() && !u.idle && stands_alone(i) {
@@ -392,7 +392,11 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             jaw_set: sets[i].map(|s| s.name.clone()),
         });
     }
-    Ok(Placement { fixtures, bodies, parallels, findings, runs: Vec::new() })
+    let mut placement = Placement { fixtures, bodies, parallels, findings, runs: Vec::new() };
+    if let Some(fixture) = crate::joint::tilts_table(made, &placement) {
+        placement.findings.push(SetupFinding::JointTiltsTable { fixture });
+    }
+    Ok(placement)
 }
 
 /// `workholding` with every vise whose jaws are turned end for end as it stands so
@@ -1083,7 +1087,7 @@ fn jaw_set(u: &FixtureUse) -> Result<Option<&JawSet>, PlaceError> {
     }
 }
 
-fn first_mount(def: &FixtureDef) -> &Frame {
+pub(crate) fn first_mount(def: &FixtureDef) -> &Frame {
     def.mounts.first().unwrap_or(&Frame::IDENTITY)
 }
 
@@ -1299,9 +1303,13 @@ pub fn bottom_of<'a>(workholding: &'a [FixtureUse], use_id: &str) -> Option<&'a 
 
 /// The machine X, Y and Z of the WCS origin when `use_id`'s mount stands at `mount` in machine
 /// coordinates (every rotary at zero). The WCS axes run with the machine's there, so only the
-/// place is worked out, never a turn. `None` when that fixture is not placed.
+/// place is worked out, never a turn. `None` when that fixture is not placed, or a joint leaves it
+/// tilted ([`crate::joint::tilts_table`]).
 #[must_use]
 pub fn offset_on_machine(workholding: &[FixtureUse], placement: &Placement, use_id: &str, mount: [f64; 3]) -> Option<[f64; 3]> {
+    if crate::joint::tilts_table(workholding, placement).as_deref() == Some(use_id) {
+        return None;
+    }
     let at = mount_place(workholding, placement, use_id)?.origin;
     Some([mount[0] - at[0], mount[1] - at[1], mount[2] - at[2]])
 }
@@ -1336,7 +1344,8 @@ pub fn hold_stock_in(workholding: &[FixtureUse], stock: &Stock, stand_in: Option
     for u in &mut out {
         let id = u.use_id().to_string();
         if id == under_new {
-            u.at = None;
+            // The stock carries it now, so it can't hang on the stock too.
+            (u.at, u.joint) = (None, u.joint.take().filter(|j| j.to.is_none()));
         } else if under_old.as_ref() == Some(&id) {
             u.at = Some(mount_place(workholding, &before, &id).ok_or_else(|| bad(format!("fixture {id:?} is not placed")))?);
         }
@@ -1371,7 +1380,8 @@ pub fn hold_stock_in(workholding: &[FixtureUse], stock: &Stock, stand_in: Option
         };
         (out, motion) = turned;
     }
-    for u in &mut out {
+    // (One joined to the part or stock goes with that.)
+    for u in out.iter_mut().filter(|u| !u.is_on_part()) {
         if let Some(at) = &u.at {
             u.at = Some(frame_of(&rigid(at, "place")?.then(&motion)));
         }

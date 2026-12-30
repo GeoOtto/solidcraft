@@ -132,11 +132,11 @@ fn workholding_and_a_tenon_round_trip() {
                 offset: None,
                 idle: false,
                 group: None,
-                joined: None,
+                joined: None, joint: None,
                 piece: None,
                 jaws: None,
             },
-            FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None },
+            FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None },
         ],
     );
     let json = serde_json::to_string(&s).unwrap();
@@ -201,7 +201,7 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
     assert_eq!(s.findings.len(), 3, "nothing changed, nothing cleared");
     let def = vise();
     let config = def.configs[0].clone();
-    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
+    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None }];
     s.clear_settled_findings();
     assert_eq!(s.findings, vec![SetupFinding::FixtureMissing { fixture: "riser".into() }, SetupFinding::Other]);
 }
@@ -241,7 +241,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         offset: None,
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     };
@@ -394,7 +394,7 @@ fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixtur
         offset: None,
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     };
@@ -450,7 +450,7 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
 
 #[test]
 fn a_fixture_in_a_setup_is_known_by_its_own_id_and_old_files_by_the_definitions() {
-    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None };
+    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None };
     let text = serde_json::to_string(&old).unwrap();
     assert!(text.starts_with("{\"def\":"), "a use with no id of its own writes none: {text}");
     let read: FixtureUse = serde_json::from_str(&text).unwrap();
@@ -465,7 +465,7 @@ fn a_fixture_named_twice_in_a_template_stays_said_until_a_second_is_there_or_it_
     let stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None };
     let def = vise();
     let config = def.configs[0].clone();
-    let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None };
+    let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None };
     let mut s = setup(stock, vec![one.clone()]);
     let twice = SetupFinding::FixtureTwiceInTemplate { fixture: def.id.clone() };
     s.findings = vec![twice.clone()];
@@ -510,7 +510,7 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
         offset: None,
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     }]);
@@ -537,7 +537,7 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
     def.jaw_sets.push(JawSet { name: "grip".into(), fixed_bodies: vec![], moving_bodies: vec![], seat: def.seat, grips: JawGrip::Gripper, model: None, frame: None, replaces: vec![], grip_inset: None });
     let mut config = def.configs[0].clone();
     config.gripper = true;
-    let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }]);
+    let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None }]);
     let text = serde_json::to_string(&new).unwrap();
     assert!(text.contains(r#""centering":true"#) && text.contains(r#""gripper":true"#), "{text}");
     assert!(text.contains(r#""grips":{"kind":"dovetail","rule":{"#) && text.contains(r#""grips":{"kind":"gripper"}"#), "{text}");
@@ -757,7 +757,7 @@ fn a_setup_runs_once_unless_it_lists_other_vises_and_writes_no_new_keys_then() {
         offset: Some(WorkOffset::Standard { number }),
         idle: false,
         group: None,
-        joined: None,
+        joined: None, joint: None,
         piece: None,
         jaws: None,
     };
@@ -893,7 +893,7 @@ fn the_setup_runs_in_the_offset_of_the_vise_holding_its_stock() {
     use solidcraft_cam_model::holding_use;
     let g = |number| WorkOffset::Standard { number };
     let plain: FixtureConfig = serde_json::from_value(serde_json::json!({"name": ""})).unwrap();
-    let one = |id: &str, offset, at: Option<Frame>| FixtureUse { id: id.into(), def: vise(), config: plain.clone(), at, offset: Some(g(offset)), idle: false, group: None, joined: None, piece: None, jaws: None };
+    let one = |id: &str, offset, at: Option<Frame>| FixtureUse { id: id.into(), def: vise(), config: plain.clone(), at, offset: Some(g(offset)), idle: false, group: None, joined: None, joint: None, piece: None, jaws: None };
     let mut s = setup(box_stock(), vec![]);
     s.workholding = vec![
         one("kurt", 54, Some(Frame { origin: [-200.0, 0.0, 0.0], ..Frame::IDENTITY })),

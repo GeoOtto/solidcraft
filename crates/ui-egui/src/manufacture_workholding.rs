@@ -32,6 +32,7 @@ use crate::manufacture_fixture_build::{self as build, Build};
 use crate::manufacture_fixture_to_library as to_library;
 use crate::manufacture_my_defaults::{self as my_defaults, Field as Own};
 use crate::manufacture_page as page;
+use crate::manufacture_piece_joint::{self as piece_joint, Asked, Jointed};
 use crate::manufacture_setup_art as art;
 use crate::manufacture_stock_joint::{self as joint, Joined};
 use crate::ui_kit::{self, BackingTooltipExt as _};
@@ -50,6 +51,8 @@ pub struct UseFields {
     pub at: Option<Frame>,
     /// Where it is joined to the part or stock, when it is; else it is placed by itself.
     pub joined: Option<Joined>,
+    /// Where it is joined by a point of its own, to the part or stock or to what it stands on.
+    pub joint: Option<Jointed>,
     /// The component of the design it is, kept as it was made.
     pub piece: Option<DesignPiece>,
     /// The component of the design its soft jaws are, kept as it was made.
@@ -269,6 +272,7 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
         id: String::new(),
         at,
         joined: None,
+        joint: None,
         piece: None,
         jaws: None,
         config: saved,
@@ -325,18 +329,24 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
 
 /// The fields showing use `u` as a setup holds it.
 pub(crate) fn fields_of(doc: &Document, u: FixtureUse) -> UseFields {
+    let on_part = u.is_on_part();
     let joined = u.joined.map(|j| Joined::of(doc, j));
+    let joint = u.joint.map(|j| Jointed::of(doc, j));
     let opening_saved = Some(u.config.opening);
+    // One on the part or stock has no place of its own on the table to show.
+    let table = use_fields(doc, u.def, &u.config, u.at.filter(|_| !on_part));
     UseFields {
         id: u.id,
         offset: offset_shown(u.offset),
-        idle: u.idle,
+        idle: u.idle || (on_part && seated(&table.def)),
+        at: u.at,
+        joint,
         group: u.group,
         joined,
         piece: u.piece,
         jaws: u.jaws,
         opening_saved,
-        ..use_fields(doc, u.def, &u.config, u.at)
+        ..table
     }
 }
 
@@ -521,6 +531,11 @@ impl UseFields {
     /// Whether it is the one the stock goes in.
     pub(crate) fn holds(&self) -> bool {
         seated(&self.def) && !self.table && !self.idle && self.place_beside.is_none()
+    }
+
+    /// Whether it is joined to the part or stock by a point of its own, not standing on the table.
+    pub(crate) fn on_part(&self) -> bool {
+        self.joint.as_ref().is_some_and(|j| j.to.is_some())
     }
 
     /// Whether where it is joined says how high the stock sits in it, not its grip.
@@ -775,7 +790,13 @@ pub(crate) fn uses_of(doc: &Document, f: &WorkholdingFields) -> Result<Vec<Fixtu
             continue;
         }
         let config = config_of(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?;
-        let at = if u.table { Some(table_at(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?) } else { None };
+        let joint = u.joint.as_ref().map(|j| j.read(doc)).transpose().map_err(|e| format!("{}: {e}", u.def.name))?;
+        // (Where one on the part was last put, worked out again from its joint.)
+        let at = match u.at {
+            at if u.on_part() => at,
+            _ if u.table => Some(table_at(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?),
+            _ => None,
+        };
         let joined = match &u.joined {
             Some(j) if u.holds() => Some(j.read(doc).map_err(|e| format!("{}: {e}", u.def.name))?),
             _ => None,
@@ -793,6 +814,7 @@ pub(crate) fn uses_of(doc: &Document, f: &WorkholdingFields) -> Result<Vec<Fixtu
             idle: u.idle && !u.table,
             group: u.group.clone(),
             joined,
+            joint,
             piece: u.piece.clone(),
             jaws: u.jaws.clone(),
         });
@@ -1327,6 +1349,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         .filter(|now| *now != PieceNow::AsInLibrary);
     let moved = f.uses.get(i).is_some_and(|u| u.piece.iter().chain(&u.jaws).any(|p| crate::manufacture_fixture_view::piece_state(app, p).2));
     let (called, folder) = (f.uses.get(i).map(|u| f.called(u).to_string()).unwrap_or_default(), f.folder.clone());
+    let drawn = f.build.not_drawn.is_none();
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u, stock_height, bar);
     let is_changed = matches!(changed, Some(PieceNow::Edited));
@@ -1392,6 +1415,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             id: u.id.clone(),
             at: u.at,
             joined: u.joined.clone(),
+            joint: u.joint.clone(),
             piece: u.piece.clone(),
             jaws: u.jaws.clone(),
             on: u.on.clone(),
@@ -1497,13 +1521,20 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             let was = f.build.joining.as_ref().is_some_and(|j| j.id == u.use_id());
             back = joint::show_rows(ui, u, &mut f.build.joining, f.build.not_drawn.is_none());
             // The points to click are on its jaws: it has to be seen.
-            hidden &= was || !f.build.joining.as_ref().is_some_and(|j| j.id == u.use_id());
+            let joins = f.build.joining.as_ref().is_some_and(|j| j.id == u.use_id());
+            hidden &= was || !joins;
+            if joins && !was {
+                (f.build.joint, f.build.piece) = (None, None);
+            }
         }
         if let Some((_, why)) = hold_note.as_ref().filter(|(id, _)| id == u.use_id()) {
             ui_kit::text(ui, &tr!("ui.cam.fix_hold_failed", why = why), ui_kit::Text::Error("cam_fix_hold_failed"));
         }
     }
-    if u.on.is_none() {
+    let asked = piece_joint::show_rows(ui, u, &called, on_name.as_deref(), &mut f.build, drawn);
+    // The points to click are on it: it has to be seen.
+    hidden &= asked != Asked::Join;
+    if u.on.is_none() && u.joint.is_none() {
         if u.place_beside.is_some() {
             ui_kit::text(ui, tr!("ui.cam.fix_table_placing"), ui_kit::Text::Note("cam_fix_table_placing"));
         } else if u.table {
@@ -1532,7 +1563,8 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             });
         }
     }
-    if !others.is_empty() || u.on.is_some() {
+    // (A joint says what it stands on, and where.)
+    if u.joint.is_none() && (!others.is_empty() || u.on.is_some()) {
         let mut names = vec![tr!("ui.cam.fix_on_table").to_string()];
         names.extend(others.iter().map(|(_, n)| n.clone()));
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -1620,6 +1652,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     }
     if moving {
         f.build.moving = Some(id.clone());
+        f.build.piece = None;
     } else if f.build.moving.as_ref() == Some(&id) {
         f.build.moving = None;
     }
@@ -1640,6 +1673,11 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     // offset, as between vises placed by themselves.)
     if role && (was_joined || joint::holds(f)) {
         joint::keep_offset(f, main);
+    }
+    match asked {
+        Asked::Nothing => {}
+        Asked::Join => piece_joint::start(f, &id),
+        Asked::TakeOff => piece_joint::take_off(f, &id),
     }
     if back {
         joint::back_to_automatic(f, &id);
@@ -1885,6 +1923,7 @@ pub fn settle_places(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
             idle: u.idle,
             group: None,
             joined: None,
+            joint: None,
             piece: None,
             jaws: None,
         });
@@ -1916,6 +1955,13 @@ pub fn settle_holder(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
         u.idle = w.idle;
         if w.joined.is_none() {
             u.joined = None;
+        }
+        if w.is_on_part() {
+            u.at = w.at;
+            continue;
+        }
+        if u.on_part() {
+            u.joint = None;
         }
         // Picked so the table does not turn under the machine.
         u.turn = turn_index(w.config.turn);
