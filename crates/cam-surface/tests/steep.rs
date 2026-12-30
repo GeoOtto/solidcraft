@@ -2297,6 +2297,36 @@ fn no_pass_is_kept_past_a_sharp_edge_for_the_floor_under_it() {
     assert!(idle < 1.0, "{idle} mm rolling over the edge");
 }
 
+/// By the foot of a step so low that the ball comes down on the ledge under it while still touching the
+/// step's edge, the pass there stays: the ledge is cut from it, and the next one stands too far out.
+#[test]
+fn the_pass_at_the_foot_of_a_low_step_stays() {
+    let line = [[-60.0, 0.0], [0.3475, 0.0], [0.3475, -1.0], [5.3475, -1.0], [5.3475, -20.0], [60.0, -20.0]];
+    let faces = line.windows(2).flat_map(|w| {
+        let [a, b] = [w[0], w[1]];
+        let (p, q, r, s) = ([60.0, a[0], a[1]], [-60.0, a[0], a[1]], [60.0, b[0], b[1]], [-60.0, b[0], b[1]]);
+        [([p, r, q], 0usize), ([q, r, s], 0)]
+    });
+    let part = solidcraft_cam_surface::facets::Facets::new(faces, 0.125 * TOL).unwrap();
+    let s = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: 1.27,
+        stepover: 1.27,
+        overlap: 0.635,
+        shallow_angle: 0.0,
+        floor: -30.0,
+        tolerance: 0.00508,
+        link_z: 45.0,
+        edge_band: Some(EdgeBand { width: 0.15, tool_diameter: 12.7 }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &ball(12.7), &square(25.0), &s, Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(gap), "{:?}", plan.findings);
+    let at_the_foot = |w: &[[f64; 3]]| w.iter().all(|p| (3.2..4.4).contains(&(p[1] - 0.3475)) && p[2] < 0.0);
+    let cut: f64 = densely(&plan.moves).windows(2).filter(|w| at_the_foot(w)).map(|w| (w[1][0] - w[0][0]).abs()).sum();
+    assert!(cut > 49.0, "{cut} mm of pass along the foot of the step");
+}
+
 /// A block's face down to a sharp edge at `o` across the rows, falling to it by `slope`, over a ledge
 /// and a deep drop, all of it climbing along the edge by `climb`; rows .762 apart along the edge.
 fn along_a_ledge(o: f64, slope: f64, climb: f64, [deep, wide]: [f64; 2]) -> solidcraft_cam_surface::parallel::Planned {

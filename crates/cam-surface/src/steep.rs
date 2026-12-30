@@ -2708,11 +2708,14 @@ impl Roll {
         }
         // Over by the touch's own slack more, or a pass a hair within reach of the face would go too.
         let slack = self.slack();
-        for way in [beside + slack, -beside - slack] {
+        for way in [beside, -beside, beside + slack, -beside - slack] {
             let at = [tip[0] - way * e[1], tip[1] + way * e[0]];
             let t = part.drop_touching(stack, at[0], at[1], self.touch_tol, stop)?;
+            // The face stands no lower than the pass is moved over; or, by the foot of a low step, the tool
+            // all but stands on the lower one already.
+            let near = |p: [f64; 3], z: f64| if way.abs() > beside { (p[2] - q[2]).abs() <= way.abs() } else { tip[2] - z <= beside };
             if let Some(z) = t.drop.z
-                && t.at.is_some_and(|p| (p[2] - q[2]).abs() <= beside + slack && (p[0] - q[0]).det_hypot(p[1] - q[1]) > slack)
+                && t.at.is_some_and(|p| near(p, z) && (p[0] - q[0]).det_hypot(p[1] - q[1]) > slack)
                 && self.meets([at[0], at[1], z], &t).is_some_and(|m| !m.edge)
             {
                 return Ok(true);
