@@ -77,6 +77,18 @@ pub fn segmented(ui: &mut Ui, selected: &mut usize, options: &[&str], config: Se
     // Callers pass English source labels or text they translated; either way a segment shows it
     // translated, as the dropdown it falls back to does. Handles keep the option as passed.
     let shown: Vec<&str> = options.iter().map(|option| solidcraft_ui_text::tr_label(option)).collect();
+    // Within [`crate::with_label_icons`] every segment gets its picture, where they all fit.
+    let pictures: Vec<&str> = if icons.is_empty() && glyphs.is_none() {
+        shown.iter().filter_map(|option| super::layout::label_icon(ui, option)).collect()
+    } else {
+        Vec::new()
+    };
+    let with_pictures = segment_widths(ui, &shown, &pictures, counts, page_switch, font_size);
+    // Equal segments: the widest words, their picture and a little air on each side.
+    let widest_picture = (with_pictures.iter().copied().fold(0.0, f32::max) - t.space_8) * options.len() as f32;
+    let room_for_pictures =
+        pictures.len() == options.len() && super::fits_steadily(ui, ("segment_pictures", label(ui)), widest_picture, dimension(ui.available_width()));
+    let (icons, colored) = if room_for_pictures { (pictures.as_slice(), true) } else { (icons, false) };
     let natural = segment_widths(ui, &shown, icons, counts, page_switch, font_size);
     let total = natural.iter().sum::<f32>() + if page_switch { t.space_2 * 2.0 } else { 0.0 };
     let segment_width = dimension(ui.available_width()) / options.len().max(1) as f32;
@@ -189,15 +201,15 @@ pub fn segmented(ui: &mut Ui, selected: &mut usize, options: &[&str], config: Se
             vec2(galley.size().x, segment.height()),
         );
         if let Some(icon) = icons.get(index) {
-            crate::icons::paint_ink(
-                ui.painter(),
-                egui::Rect::from_center_size(
-                    egui::pos2(text_rect.left() - t.space_6 - t.space_14 / 2.0, segment.center().y),
-                    vec2(t.space_14, t.space_14),
-                ),
-                icon,
-                if on && workspace_accent { accent.ink } else { t.form_ink },
+            let at = egui::Rect::from_center_size(
+                egui::pos2(text_rect.left() - t.space_6 - t.space_14 / 2.0, segment.center().y),
+                vec2(t.space_14, t.space_14),
             );
+            if colored {
+                crate::icons::paint_icon(ui.painter(), at, icon, if segment_enabled { 1.0 } else { 0.45 });
+            } else {
+                crate::icons::paint_ink(ui.painter(), at, icon, if on && workspace_accent { accent.ink } else { t.form_ink });
+            }
         }
         let text_rect = if compact { text_rect.intersect(segment.shrink2(vec2(t.space_4, 0.0))) } else { text_rect };
         let ink = if !segment_enabled {
@@ -460,7 +472,13 @@ fn checkbox_response(ui: &mut egui::Ui, label: &str, on: bool, help: Option<&str
     let painter = ui
         .painter()
         .with_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_max(rect.min, egui::pos2(square.left() - t.space_6, rect.bottom()))));
-    painter.text(rect.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(t.font_label), t.form_ink);
+    let mut at = rect.left_center();
+    if let Some(icon) = super::layout::label_icon(ui, label) {
+        let side = t.form_icon_size;
+        crate::icons::paint_icon(&painter, egui::Rect::from_center_size(at + vec2(side / 2.0, 0.0), vec2(side, side)), icon, 1.0);
+        at.x += super::layout::label_icon_room();
+    }
+    painter.text(at, egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(t.font_label), t.form_ink);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), on, label));
     (rect, response.backing_on_hover_text(help.unwrap_or(label)))
 }

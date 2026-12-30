@@ -4454,6 +4454,10 @@ fn cut_time_line(ui: &egui::Ui, at: egui::Rect, now: &CutTimeNow) {
     let time = ui.painter().layout_no_wrap(now.time.clone(), ui_kit::type_face::semibold(t.font_label), ink);
     let left = inside.right() - time.size().x;
     ui.painter().galley(egui::pos2(left, at.center().y - time.size().y / 2.0), time, ink);
+    let side = t.form_icon_size;
+    let icon = egui::Rect::from_center_size(egui::pos2(inside.left() + side / 2.0, at.center().y), egui::vec2(side, side));
+    crate::icons::paint_icon(ui.painter(), icon, "timeline_play", 1.0);
+    let inside = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_4, inside.top()), inside.max);
     let words = egui::RichText::new(tr!("ui.cam.cut_time")).size(t.font_label).color(t.form_ink);
     let room = (left - t.space_4 - inside.left()).max(0.0);
     let words = egui::WidgetText::from(words).into_galley(ui, Some(egui::TextWrapMode::Truncate), room, egui::FontId::proportional(t.font_label));

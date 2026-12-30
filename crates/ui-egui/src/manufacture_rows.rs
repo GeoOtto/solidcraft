@@ -365,17 +365,26 @@ pub(crate) struct Picked {
     pub chosen: bool,
 }
 
-/// Draws one [`Picked`] line; lit while the pointer is on it, as the thing is on the part.
-pub(crate) fn picked(ui: &mut egui::Ui, label: &str, remove: &str) -> Picked {
-    picked_with(ui, None, false, label, label, remove, None)
+/// What stands before the words of a [`Picked`] line.
+#[derive(Clone, Copy, Hash, Debug)]
+pub(crate) enum Front<'a> {
+    /// Its number, on a round spot.
+    Number(usize),
+    /// A picture of what it is.
+    Picture(&'a str),
 }
 
-/// [`picked`] with its number on a round spot in front, lit too while the pointer is on the thing
+/// Draws one [`Picked`] line; lit while the pointer is on it, as the thing is on the part.
+pub(crate) fn picked(ui: &mut egui::Ui, icon: &str, label: &str, remove: &str) -> Picked {
+    picked_with(ui, Front::Picture(icon), false, label, label, remove, None)
+}
+
+/// [`picked`] with what stands in front, lit too while the pointer is on the thing
 /// itself (`lit`), with `said` as its hover and, before the x, a
 /// choice of its own: its options and the one on, which a press changes.
 pub(crate) fn picked_with(
     ui: &mut egui::Ui,
-    number: Option<usize>,
+    front: Front<'_>,
     lit: bool,
     label: &str,
     said: &str,
@@ -384,7 +393,7 @@ pub(crate) fn picked_with(
 ) -> Picked {
     let t = Tokens::get();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui_kit::row_height()), Sense::hover());
-    let row = ui.interact(rect, ui.scope_id().with(("cam_picked", number, label)), Sense::hover());
+    let row = ui.interact(rect, ui.scope_id().with(("cam_picked", front, label)), Sense::hover());
     let pointed = lit || ui.rect_contains_pointer(rect);
     if pointed {
         fill(ui, rect, t.selected_bg, true);
@@ -393,9 +402,17 @@ pub(crate) fn picked_with(
     let end = Rect::from_min_size(pos2(rect.right() - side, rect.top()), vec2(side, side));
     let ink = if pointed { t.selected_ink } else { t.form_ink };
     let mut left = rect.left() + t.space_4;
-    if let Some(number) = number {
-        let spot = pill_of(ui, pos2(left, rect.center().y), &number.to_string(), t.control_fill, ink);
-        left = spot.right() + t.space_8;
+    match front {
+        Front::Number(number) => {
+            let spot = pill_of(ui, pos2(left, rect.center().y), &number.to_string(), t.control_fill, ink);
+            left = spot.right() + t.space_8;
+        }
+        Front::Picture(icon) => {
+            let side = t.form_icon_size;
+            let at = Rect::from_center_size(pos2(left + side / 2.0, rect.center().y), vec2(side, side));
+            crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
+            left = at.right() + t.space_8;
+        }
     }
     let mut chosen = false;
     // Its choice takes half the line at most, so the words before it stay readable.
@@ -404,7 +421,7 @@ pub(crate) fn picked_with(
     ui.painter().galley(pos2(left, rect.center().y - line.size().y / 2.0), line, ink);
     if let Some((options, on)) = choice {
         let at = Rect::from_min_max(pos2(end.left() - wide, rect.top()), pos2(end.left(), rect.bottom()));
-        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("cam_picked_choice", number, label)).max_rect(at));
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("cam_picked_choice", front, label)).max_rect(at));
         chosen = ui_kit::segmented(&mut ui, on, options, ui_kit::Segments::default());
     }
     row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, said));
@@ -412,7 +429,7 @@ pub(crate) fn picked_with(
         row.on_hover_text(said);
     }
     // Children beside the line, not under it: they take no room of their own below it.
-    let mut x = ui.new_child(egui::UiBuilder::new().id_salt(("cam_picked_x", number, label)).max_rect(end));
+    let mut x = ui.new_child(egui::UiBuilder::new().id_salt(("cam_picked_x", front, label)).max_rect(end));
     let bin = ui_kit::icon_button_colored(&mut x, end, "close", remove, None);
     Picked { removed: bin.clicked(), pointed, chosen }
 }

@@ -134,8 +134,10 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         Card::Opened { .. } => (tr!("manufacture.export.title"), "sc_cam_export"),
         Card::Failed(_) => (tr!("manufacture.export.failed"), "sc_cam_export_failed"),
     };
-    let (closed, action) =
-        ui_kit::Window::new(egui::Id::unique(id), "import", title).actions(tr!("manufacture.export.ok"), "", None).show(ctx, true, |ui| match card {
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique(id), "import", title)
+        .label_icons(crate::manufacture_label_icons::for_label)
+        .actions(tr!("manufacture.export.ok"), "", None)
+        .show(ctx, true, |ui| match card {
             Card::Failed(why) => {
                 ui_kit::status_line(ui, why, ui_kit::StatusTone::Error);
             }

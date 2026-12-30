@@ -69,7 +69,8 @@ impl ContentWidth {
     }
 
     pub fn button(ui: &Ui, label: &str) -> f32 {
-        label_width(ui, label) + 2.0 * ui.spacing().button_padding.x
+        let picture = if super::layout::label_icon(ui, label).is_some() { super::actions::button_picture_room() } else { 0.0 };
+        label_width(ui, label) + picture + 2.0 * ui.spacing().button_padding.x
     }
 
     pub fn dropdown(ui: &Ui, options: &[&str]) -> f32 {

@@ -772,6 +772,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     let mut ask = None;
     let mut hovered = None;
     let (closed, action) = ui_kit::Window::new(window_id(), "compare", &title)
+        .label_icons(crate::manufacture_label_icons::for_label)
         .anchor(egui::Align2::CENTER_BOTTOM, area.center_bottom() - screen.center_bottom())
         .cards((area.width() / t.form_card_width).min(3.0))
         .actions("", "", None)

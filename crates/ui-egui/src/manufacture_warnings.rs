@@ -448,8 +448,11 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, mut popup: Popup) {
     let form = ctx.data(|d| d.get_temp::<Draft>(draft_id())).filter(|_| popup.of == Of::Draft).map(|d| d.form);
     let (pivot, at) = form.map_or_else(|| crate::shell::floating_editor_anchor(app, ctx), |form| beside(form, ctx.content_rect()));
     // `valid` is false so that Enter, which saves the open form, does nothing here.
-    let (closed, action) =
-        ui_kit::Window::new(popup.card, "warning", &title).placed(pivot, at).actions("", tr!("ui.close"), None).show(ctx, false, |ui| {
+    let (closed, action) = ui_kit::Window::new(popup.card, "warning", &title)
+        .label_icons(crate::manufacture_label_icons::for_label)
+        .placed(pivot, at)
+        .actions("", tr!("ui.close"), None)
+        .show(ctx, false, |ui| {
             if groups.is_empty() {
                 ui_kit::status_line(ui, tr!("ui.cam.warnings.none"), ui_kit::StatusTone::Dim);
             }

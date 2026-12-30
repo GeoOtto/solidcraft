@@ -616,7 +616,7 @@ pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
         crate::manufacture_window::side_room(ui, |ui| {
             crate::manufacture_window::in_shop_unit(app, |app| {
                 refresh(app, &mut card);
-                let drawn = list::body(app, ui, &mut card);
+                let drawn = crate::manufacture_label_icons::within(ui, |ui| list::body(app, ui, &mut card));
                 if card.selected != drawn.selected {
                     ui.ctx().request_repaint();
                 }

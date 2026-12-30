@@ -259,6 +259,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     let mut hovered = None;
     let mut lit = card.lit;
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_cam_min_radius"), "fillet", &title)
+        .label_icons(crate::manufacture_label_icons::for_label)
         .placed(pivot, at)
         .actions("", tr!("ui.close"), None)
         .show(ctx, true, |ui| {

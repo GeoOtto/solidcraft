@@ -1263,6 +1263,7 @@ pub struct Window<'a> {
     left_slot: bool,
     wrap_actions: bool,
     page_header_in_titlebar: bool,
+    label_icons: Option<fn(&str) -> Option<&'static str>>,
 }
 
 impl<'a> Window<'a> {
@@ -1289,7 +1290,15 @@ impl<'a> Window<'a> {
             left_slot: false,
             wrap_actions: false,
             page_header_in_titlebar: false,
+            label_icons: None,
         }
+    }
+
+    /// The card's labels, headings and buttons get the pictures `icons` knows for their words, as
+    /// within [`crate::with_label_icons`].
+    pub fn label_icons(mut self, icons: fn(&str) -> Option<&'static str>) -> Self {
+        self.label_icons = Some(icons);
+        self
     }
 
     /// Pin the card at `align` of the screen, `offset` away (it then no longer moves).
@@ -1411,6 +1420,11 @@ impl<'a> Window<'a> {
     }
 
     pub fn content(&self, ui: &mut Ui, valid: bool, body: impl FnOnce(&mut Ui), left: impl FnOnce(&mut Ui)) -> (bool, super::Action) {
+        let icons = self.label_icons;
+        let body = |ui: &mut Ui| match icons {
+            Some(icons) => super::with_label_icons(ui, icons, body),
+            None => body(ui),
+        };
         super::scope(ui, |ui| {
             let t = Tokens::get();
             ui.spacing_mut().item_spacing.y = 0.0;

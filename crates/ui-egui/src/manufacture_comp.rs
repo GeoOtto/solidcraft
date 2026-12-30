@@ -65,7 +65,9 @@ pub(crate) fn button(ui: &mut egui::Ui, doc: &Document, form: &mut OperationForm
         .iter()
         .enumerate()
         .map(|(i, name)| {
-            let item = ui_kit::Item::action(&format!("cam_comp:{i}"), name, "").checked(i == on);
+            let item =
+                ui_kit::Item::action(&format!("cam_comp:{i}"), name, crate::manufacture_label_icons::for_label(name).unwrap_or("offset_symmetric"))
+                    .checked(i == on);
             if i == 0 { item } else { item.off_because(why.map(str::to_string)) }
         })
         .collect();

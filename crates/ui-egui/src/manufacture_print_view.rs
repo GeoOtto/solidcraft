@@ -303,6 +303,7 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
     let screen = ctx.content_rect().size() / SCREEN_STEP;
     let screen = (screen.x.round() as u32, screen.y.round() as u32);
     let (closed, action) = ui_kit::Window::new(egui::Id::unique(("sc_print_view", large, screen)), "measure", title)
+        .label_icons(crate::manufacture_label_icons::for_label)
         .placed(egui::Align2::LEFT_TOP, egui::pos2((room.right() - 16.0 - wide).max(room.left()), room.top() + 16.0))
         .actions("", tr!("ui.close"), None)
         .cards(wide / Tokens::get().form_card_width)

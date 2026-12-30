@@ -2041,7 +2041,9 @@ impl OperationForm {
                 self.cover_undrilled = *cover_undrilled;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, direction, slope, spiral, boundary_by, slope_to, past_part, .. } => {
+            Strategy::Contour3d {
+                faces, passes, tolerance, boundary, surfaces, direction, slope, spiral, boundary_by, slope_to, past_part, ..
+            } => {
                 self.stop_at_part = past_part.is_some();
                 self.past_part = len(past_part.unwrap_or(0.0));
                 self.boundary_by = *boundary_by;
@@ -6204,6 +6206,21 @@ pub(crate) enum RowKind {
     Missing,
 }
 
+impl RowKind {
+    /// Its picture in the pick list.
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Loop => "boundary",
+            Self::Chain => "chain",
+            Self::Edge => "line",
+            Self::Ring => "circle",
+            Self::Hole => "hole",
+            Self::Face => "select_faces_edges",
+            Self::Missing => "status_warning",
+        }
+    }
+}
+
 /// Edges whose heights differ by no more than this (mm) are at one Z in the pick list's words.
 const Z_SAME: f64 = 1e-6;
 
@@ -8006,6 +8023,12 @@ pub(crate) fn action(ui: &mut egui::Ui, key: &str, label: &str, help: &str) -> b
     tip(ui, help, |ui| ui_kit::action_row(ui, key, label))
 }
 
+/// The button that takes every pick off, with a bin: the setup's "Clear" row, a room round the
+/// fixtures, reads the same.
+pub(crate) fn clear_action(ui: &mut egui::Ui, key: &str) -> bool {
+    ui_kit::with_label_icons(ui, |_| Some("delete"), |ui| action(ui, key, tr!("ui.cam_op_clear"), tr!("ui.cam_op_tip_clear")))
+}
+
 /// A tick box with a long line (light cuts, stock left on another toolpath): in a narrow panel it wraps and never
 /// ends in "…" before the number (Verify Vera).
 pub(crate) fn light_cuts_row(ui: &mut egui::Ui, text: &str, on: &mut bool) -> egui::Response {
@@ -8537,7 +8560,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                     let said = format!("{}\n{tips}", row.label);
                     let line = crate::manufacture_rows::picked_with(
                         ui,
-                        Some(i + 1),
+                        crate::manufacture_rows::Front::Number(i + 1),
                         form.pointed_at(row),
                         &long,
                         &said,
@@ -8550,7 +8573,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                     }
                     line
                 }
-                None => crate::manufacture_rows::picked(ui, &row.label, tr!("ui.cam_op_pick_remove")),
+                None => crate::manufacture_rows::picked(ui, row.kind.icon(), &row.label, tr!("ui.cam_op_pick_remove")),
             };
             if line.removed {
                 press = Press::Remove(i);
@@ -8571,7 +8594,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         }
         form.hover_row = hover;
         crate::manufacture_trace_sketch::rows(ui, form);
-        if form.geometry.len() + form.sketch_rows.len() > 1 && action(ui, "cam_op_clear", tr!("ui.cam_op_clear"), tr!("ui.cam_op_tip_clear")) {
+        if form.geometry.len() + form.sketch_rows.len() > 1 && clear_action(ui, "cam_op_clear") {
             press = Press::Clear;
         }
         // Holes by size (George, 2026-12-07): every hole the size of those picked, or in a range.
@@ -9077,9 +9100,7 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
         step_up_row(doc, ui, form);
     }
     if matches!(form.strategy, S::Adaptive | S::Adaptive3d) {
-        tip(ui, tr!("ui.cam_op_tip_corner_to_leave"), |ui| {
-            ui_kit::expr_row(ui, tr!("ui.cam_op_corner_to_leave"), &mut form.corner_to_leave)
-        });
+        tip(ui, tr!("ui.cam_op_tip_corner_to_leave"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_corner_to_leave"), &mut form.corner_to_leave));
     }
     if form.strategy == S::Face {
         tip(ui, tr!("ui.cam_op_tip_finish_depth"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_depth"), &mut form.face_finish_depth));

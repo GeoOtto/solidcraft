@@ -273,6 +273,7 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let MakeSetups { shown, rows, machines, changed, .. } = &mut list;
     let names: Vec<&str> = machines.iter().map(|(_, name)| name.as_str()).chain([tr!("ui.cam.machine_none")]).collect();
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_cam_make_setups"), "cam_setup", tr!("cmd.cam.setups.from_job"))
+        .label_icons(crate::manufacture_label_icons::for_label)
         .cards(3.0)
         .actions(tr!("manufacture.job.make_setups"), tr!("ui.cancel"), None)
         .show(ctx, ok, |ui| {

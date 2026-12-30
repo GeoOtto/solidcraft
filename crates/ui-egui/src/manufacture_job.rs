@@ -237,6 +237,7 @@ fn open_job_card(app: &mut SolveApp, ctx: &egui::Context) {
     let searching = app.manufacture_job.search.is_some();
     let title = tr!("manufacture.job.open_title");
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_cam_open_job"), "open", title)
+        .label_icons(crate::manufacture_label_icons::for_label)
         .actions(tr!("manufacture.job.find"), tr!("ui.cancel"), None)
         .fields()
         .show(ctx, !searching && !card.part.trim().is_empty() && !folder.trim().is_empty(), |ui| {
@@ -295,6 +296,7 @@ fn names_card(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(shown) = app.manufacture_job.names.clone() else { return };
     let renames: Vec<Value> = shown["renames"].as_array().cloned().unwrap_or_default();
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_cam_name_setups"), "rename", tr!("cmd.cam.setups.name"))
+        .label_icons(crate::manufacture_label_icons::for_label)
         .actions(tr!("manufacture.job.rename"), tr!("ui.cancel"), None)
         .show(ctx, !renames.is_empty(), |ui| {
             if renames.is_empty() {

@@ -174,7 +174,7 @@ fn toggle(picks: &mut Vec<SketchCurves>, sketch: u64, id: Option<String>) {
 pub(crate) fn rows(ui: &mut egui::Ui, form: &mut OperationForm) {
     let (mut hover, mut gone) = (None, None);
     for (i, row) in form.sketch_rows.rows.iter().enumerate() {
-        let line = crate::manufacture_rows::picked(ui, &row.label, tr!("ui.cam_op_pick_remove"));
+        let line = crate::manufacture_rows::picked(ui, "sketch", &row.label, tr!("ui.cam_op_pick_remove"));
         if line.removed {
             gone = Some((row.sketch, row.id.clone()));
         }

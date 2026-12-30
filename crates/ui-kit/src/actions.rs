@@ -806,21 +806,65 @@ fn button_widget(label: egui::WidgetText, options: Button) -> impl egui::Widget 
     }
 }
 
+/// The room a picture takes before a button's words.
+pub(crate) fn button_picture_room() -> f32 {
+    let t = Tokens::get();
+    t.space_16 + t.space_6
+}
+
+/// `shown` with room in front for the picture [`crate::with_label_icons`] knows for it, if any.
+/// Words laid out by the caller have their own.
+fn with_picture(ui: &Ui, before: Option<&Response>, shown: egui::WidgetText, options: Button) -> (egui::WidgetText, Option<&'static str>) {
+    if !matches!(shown, egui::WidgetText::Text(_) | egui::WidgetText::RichText(_)) {
+        return (shown, None);
+    }
+    let Some(icon) = super::layout::label_icon(ui, shown.text()) else { return (shown, None) };
+    let tone = match options {
+        Button::Primary => ButtonTone::Primary,
+        Button::DangerOutlined => ButtonTone::DangerOutlined,
+        Button::Ghost => ButtonTone::Ghost,
+        Button::SmallSelected => ButtonTone::Selected,
+        _ => ButtonTone::Normal,
+    };
+    let color = button_appearance(ui, before, tone).ink;
+    let format = egui::TextFormat { font_id: egui::TextStyle::Button.resolve(ui.style()), color, ..Default::default() };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(shown.text(), button_picture_room(), format);
+    (job.into(), Some(icon))
+}
+
+/// Paint `icon` in the room [`with_picture`] left before `words`, which stand in the middle of `rect`.
+fn paint_picture(ui: &Ui, rect: egui::Rect, words: &str, icon: &str, enabled: bool) {
+    let t = Tokens::get();
+    let words = ui.painter().layout_no_wrap(words.to_owned(), egui::TextStyle::Button.resolve(ui.style()), t.form_ink).size().x;
+    let left = rect.center().x - (words + button_picture_room()) / 2.0;
+    let at = egui::Rect::from_center_size(egui::pos2(left + t.space_8, rect.center().y), vec2(t.space_16, t.space_16));
+    crate::icons::paint_icon(ui.painter(), at, icon, if enabled { 1.0 } else { 0.45 });
+}
+
+/// A button with words. Within [`crate::with_label_icons`] words it knows get their picture, as a
+/// row's label does.
 pub fn button(ui: &mut Ui, label: impl Into<egui::WidgetText>, options: Button) -> Response {
     let label = label.into();
     let key = label.text().to_owned();
     if super::settings_search::suppress_chrome(ui) && !super::settings_search::texts_hit(ui, &[&key]) {
         return super::settings_search::hidden_response(ui);
     }
+    let enabled = !matches!(options, Button::Enabled(false));
+    let shown = if matches!(options, Button::Enabled(_)) { solidcraft_ui_text::tr_label(&key).into() } else { label };
+    let words = shown.text().to_owned();
+    let before = ui.ctx().read_response(ui.next_auto_id());
+    let (shown, picture) = with_picture(ui, before.as_ref(), shown, options);
     let response = match options {
-        Button::Enabled(enabled) if super::settings_page_active(ui) => {
-            ui.add_enabled(enabled, button_widget(solidcraft_ui_text::tr_label(&key).into(), options))
-        }
-        Button::Enabled(enabled) => ui.add_enabled_ui(enabled, |ui| ui.add(button_widget(solidcraft_ui_text::tr_label(&key).into(), options))).inner,
-        _ => ui.add(button_widget(label, options)),
+        Button::Enabled(enabled) if super::settings_page_active(ui) => ui.add_enabled(enabled, button_widget(shown, options)),
+        Button::Enabled(enabled) => ui.add_enabled_ui(enabled, |ui| ui.add(button_widget(shown, options))).inner,
+        _ => ui.add(button_widget(shown, options)),
     };
     if !matches!(options, Button::Ghost) {
         Tokens::get().button_bevel(ui, &response, matches!(options, Button::SmallSelected));
+    }
+    if let Some(icon) = picture {
+        paint_picture(ui, response.rect, &words, icon, enabled && ui.is_enabled());
     }
     pointer_on_hover(ui, &response);
     let key = if matches!(options, Button::Enabled(_)) { solidcraft_ui_text::tr_label(&key) } else { &key };
@@ -852,11 +896,20 @@ pub fn button_at(ui: &mut Ui, id: &str, rect: egui::Rect, label: impl Into<egui:
             egui::UiBuilder::new().id_salt(id).max_rect(rect).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
             |ui| {
                 super::scope(ui, |ui| {
+                    let label = if matches!(options, Button::Enabled(_)) { solidcraft_ui_text::tr_label(&key).into() } else { label };
+                    let words = label.text().to_owned();
+                    let before = ui.ctx().read_response(ui.next_auto_id());
+                    let room = ContentWidth::button(ui, &words) <= rect.width();
+                    let (label, picture) = if room { with_picture(ui, before.as_ref(), label, options) } else { (label, None) };
                     let draw = |ui: &mut Ui, label| ui.add_sized(rect.size(), button_widget(label, options));
-                    match options {
-                        Button::Enabled(enabled) => ui.add_enabled_ui(enabled, |ui| draw(ui, solidcraft_ui_text::tr_label(&key).into())).inner,
-                        _ => draw(ui, label),
+                    let (response, enabled) = match options {
+                        Button::Enabled(enabled) => (ui.add_enabled_ui(enabled, |ui| draw(ui, label)).inner, enabled),
+                        _ => (draw(ui, label), true),
+                    };
+                    if let Some(icon) = picture {
+                        paint_picture(ui, response.rect, &words, icon, enabled && ui.is_enabled());
                     }
+                    response
                 })
             },
         )

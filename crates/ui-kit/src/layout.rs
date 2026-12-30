@@ -1017,7 +1017,8 @@ pub fn action_row(ui: &mut Ui, key: &str, label: &str) -> bool {
     let text = solidcraft_ui_text::tr_label(label);
     let t = Tokens::get();
     let words = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(t.font_label), t.text).size().x;
-    let needed = words + 2.0 * (ui.spacing().button_padding.x + t.space_2);
+    let picture = if label_icon(ui, text).is_some() { super::actions::button_picture_room() } else { 0.0 };
+    let needed = words + picture + 2.0 * (ui.spacing().button_padding.x + t.space_2);
     with_control_room(ui, needed, |ui| {
         row(ui, "", |ui| {
             let rect = ui.max_rect();
@@ -1903,7 +1904,8 @@ enum CellTooltip<'a> {
 
 pub fn text(ui: &mut Ui, text: &str, style: Text<'_>) -> Response {
     // A heading [`with_label_icons`] knows carries its picture, as section headings do.
-    if let (Text::Heading(_), Some(icon)) = (&style, label_icon(ui, text)) {
+    let icon = if matches!(style, Text::Heading(_)) { label_icon(ui, text) } else { None };
+    if let Some(icon) = icon {
         let t = Tokens::get();
         return ui
             .horizontal(|ui| {

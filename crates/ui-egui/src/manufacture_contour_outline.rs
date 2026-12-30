@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use solidcraft_engine::doc::manufacture::model::BoundaryAround;
 use solidcraft_engine::doc::naming;
 
-use crate::manufacture_operation_form::{OperationForm, PickInto, StrategyChoice, action, measure, tip};
+use crate::manufacture_operation_form::{OperationForm, PickInto, StrategyChoice, clear_action, measure, tip};
 use crate::{SolveApp, tr, ui_kit};
 
 /// What the toolpath goes along, beside the picks in [`OperationForm::limit`].
@@ -167,7 +167,7 @@ pub(crate) fn rows(ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, help, |ui| ui_kit::value_row(ui, label, &tr!("ui.cam_op_limit_picked", count = &count.to_string())));
     if count == 0 {
         ui_kit::status_line(ui, help, ui_kit::StatusTone::Dim);
-    } else if action(ui, "cam_op_outline_clear", tr!("ui.cam_op_clear"), tr!("ui.cam_op_tip_clear")) {
+    } else if clear_action(ui, "cam_op_outline_clear") {
         form.limit.clear_around();
     }
 }
