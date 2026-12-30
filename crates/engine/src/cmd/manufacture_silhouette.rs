@@ -897,12 +897,15 @@ mod tests {
         let (mut s, setup) = plate();
         run(&mut s, "solid.box", json!({"length": 20, "width": 12, "height": 6, "corner": [20, -12, 0], "operation": "join", "targets": ["Part"]}));
         let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
-        for (bottom, over) in [(6.0, 0), (5.0, 1), (0.0, 1)] {
+        // Stock to leave under zero goes into the block's own walls, and is asked for.
+        for (bottom, stock, over) in [(6.0, 0.0, 0), (5.0, 0.0, 1), (0.0, 0.0, 1), (6.0, -0.1, 0), (5.0, -0.1, 1)] {
             let around = json!({"what": "faces", "faces": [top]});
-            let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [], "side": "outside", "silhouette": around, "passes": passes(21.0, bottom)});
+            let mut passes = passes(21.0, bottom);
+            passes["radial_stock_to_leave"] = json!(stock);
+            let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [], "side": "outside", "silhouette": around, "passes": passes});
             let op = add_op(&mut s, &setup, kind);
             let said = run(&mut s, "cam.operation.generate", json!({"operation": op})).to_string();
-            assert_eq!(said.matches("reaches out past the picked faces").count(), over, "{bottom}: {said}");
+            assert_eq!(said.matches("reaches out past the picked faces").count(), over, "{bottom} {stock}: {said}");
             assert!(!said.contains("part_blocked"), "{bottom}: {said}");
             let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
             near(low, bottom, 1e-9);

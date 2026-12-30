@@ -1221,7 +1221,7 @@ fn made<K: Regions>(
                         }
                     };
                     findings.extend(found);
-                    findings.extend(face_within::into_walls(&moves, &geometry.own_part, face_within::INTO_WALL, tool, stop)?);
+                    findings.extend(face_within::into_walls(&moves, &geometry.own_part, (face_within::INTO_WALL, 0.0), tool, stop)?);
                     moves
                 }
                 None if unread => Vec::new(),
@@ -1441,7 +1441,8 @@ fn made<K: Regions>(
             )?;
             findings = found;
             findings.extend(opened_notes);
-            findings.extend(face_within::into_walls(&moves, &geometry.under_picks, face_within::INTO_BELOW, tool, stop)?);
+            let asked = (-passes.radial_stock_to_leave).max(0.0);
+            findings.extend(face_within::into_walls(&moves, &geometry.under_picks, (face_within::INTO_BELOW, asked), tool, stop)?);
             // Roughing passes asked for: say so when they leave stock standing past the outermost.
             if *stepovers > 1
                 && let Ok(outline) = face::stock_outline(&setup.stock, work_plane.as_ref())

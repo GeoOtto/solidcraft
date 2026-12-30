@@ -32,7 +32,14 @@ pub(crate) const INTO_BELOW: &str =
     "reaches out past the picked faces here, over the Bottom, and the passes cut into it. Set Bottom to where the walls under those faces end";
 
 /// Where `moves` cut deepest into `walls`, what of the picked bodies stands over the cut, and `said` of it.
-pub(crate) fn into_walls(moves: &[Move], walls: &[OwnSection], said: &str, tool: &Tool, stop: Stop) -> Result<Option<Finding>, ToolpathError> {
+/// `asked`: how far into them (mm) is asked for, as stock to leave under zero.
+pub(crate) fn into_walls(
+    moves: &[Move],
+    walls: &[OwnSection],
+    (said, asked): (&str, f64),
+    tool: &Tool,
+    stop: Stop,
+) -> Result<Option<Finding>, ToolpathError> {
     let mut deepest: Option<(f64, Finding)> = None;
     for s in walls {
         stop.check()?;
@@ -56,7 +63,7 @@ pub(crate) fn into_walls(moves: &[Move], walls: &[OwnSection], said: &str, tool:
                 Some((gap, g)) => (reach - gap, g.point_at(g.closest_param(mid))),
                 None => continue,
             };
-            if into > PART_TOUCH && deepest.as_ref().is_none_or(|(had, _)| into > *had) {
+            if into > PART_TOUCH + asked && deepest.as_ref().is_none_or(|(had, _)| into > *had) {
                 let kind = FindingKind::PartNotKept { body: s.name.clone(), why: format!("{} {said}", s.name) };
                 deepest = Some((into, Finding { at: [at.x, at.y, z], kind }));
             }
