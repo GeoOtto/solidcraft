@@ -318,3 +318,61 @@ fn a_click_on_the_vises_bed_sets_zs_zero() {
     assert!(matches!(&rows[1], AxisFrom::Spot(Some(p)) if p["on"] == "fixture" && p["fixture"] == vise.fixture.as_str()), "{rows:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Two spots of the 40 x 30 x 20 part to point at, on faces that turn the tool axis two ways, with
+/// the view turned so that both are in sight. The jaws stand in front of its other sides.
+fn two_faces(h: &mut Harness) -> [[f64; 3]; 2] {
+    h.step(&json!({"call": "ui.view", "params": {"view": "iso"}})).unwrap();
+    h.frames(60);
+    h.app.cam.distance = 400.0;
+    h.frames(2);
+    let world = h.app.session.world_state().unwrap();
+    let part = world.bodies[0].body.exact_bounds().unwrap();
+    let (lo, hi) = (part.min, part.max);
+    let mid = [0, 1, 2].map(|k| f64::midpoint([lo.x, lo.y, lo.z][k], [hi.x, hi.y, hi.z][k]));
+    [[mid[0], mid[1], hi.z], [hi.x, mid[1], mid[2]]]
+}
+
+/// With a fixture in, moving the mouse over the part to pick the orientation
+/// slowed everything down. The zero and the stock follow the pointer; the fixtures stay as drawn,
+/// and with them the whole model scene, until the click.
+#[test]
+fn pointing_at_faces_for_the_orientation_leaves_the_fixtures_as_drawn() {
+    use crate::manufacture_setup::PickFor;
+    crate::i18n::install();
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-orient-hover-{}", std::process::id()));
+    let mut h = zero_waits_for_a_click(&root);
+    fn form(h: &mut Harness) -> &mut crate::manufacture_window::SetupForm {
+        let Some(Form::Setup(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) else { panic!("the setup form") };
+        f
+    }
+    form(&mut h).place.pick = Some(PickFor::ToolAxis);
+    let faces = two_faces(&mut h);
+    for _ in 0..600 {
+        h.frames(1);
+        if !drawing().busy.load(Ordering::Acquire) && current(&h.app).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.frames(2);
+    let made = |h: &mut Harness| form(h).preview.as_ref().and_then(|(_, p)| p.as_ref()?.made.clone()).expect("the setup reads");
+    let (as_set, scene) = (made(&mut h), scene_key(&h.app));
+    assert_ne!(scene.1, 0, "the vise is drawn");
+    let mut ways = Vec::new();
+    for at in faces.iter().chain(&faces) {
+        h.step(&json!({"move": {"world": at}})).unwrap();
+        h.frames(2);
+        ways.push(form(&mut h).drawn().expect("drawn").z);
+        assert!(Arc::ptr_eq(&made(&mut h), &as_set), "the fixtures are not placed again at {at:?}");
+        assert_eq!(scene_key(&h.app), scene, "nor is the scene built again");
+    }
+    assert!(ways[0] != ways[1] && ways[2..] == ways[..2], "zero follows the pointer: {ways:?}");
+    // The click takes what was shown, and the vise goes with it.
+    h.step(&json!({"click": {"world": faces[1]}})).unwrap();
+    h.frames(3);
+    let now = made(&mut h);
+    assert_eq!(now.0.wcs.z_axis, ways[1]);
+    assert_eq!(now.0.workholding.len(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}

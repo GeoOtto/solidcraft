@@ -1509,7 +1509,7 @@ pub fn origin_words(f: &Placement, st: Option<&solidcraft_engine::doc::ModelStat
 
 /// Whether an open setup form has a stock of its own to draw ([`paint`]).
 pub(crate) fn draws_stock(app: &crate::SolveApp) -> bool {
-    matches!(app.manufacture.as_ref().and_then(|w| w.form.as_ref()), Some(crate::manufacture_window::Form::Setup(f)) if matches!(&f.preview, Some((_, Some(_)))))
+    matches!(app.manufacture.as_ref().and_then(|w| w.form.as_ref()), Some(crate::manufacture_window::Form::Setup(f)) if f.drawn().is_some())
 }
 
 /// The setup the open form would make, drawn in the view: the stock as a see-through box (or
@@ -1518,7 +1518,7 @@ pub(crate) fn draws_stock(app: &crate::SolveApp) -> bool {
 pub(crate) fn paint(app: &crate::SolveApp, painter: &egui::Painter, proj: &crate::viewport::Proj) {
     use solidcraft_kernel::api::Vec3;
     let Some(crate::manufacture_window::Form::Setup(f)) = app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { return };
-    let Some((_, Some(p))) = &f.preview else { return };
+    let Some(p) = f.drawn() else { return };
     let t = solidcraft_theme::Tokens::get();
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     // The in-process stock's own color, so the stock is one color from the setup to the last cut

@@ -78,6 +78,9 @@ pub struct SetupForm {
     /// make (`None` when the engine refuses them). The parameters are `Null` while a row does not
     /// read: the stock and zero drawn are then those before it.
     pub preview: Option<(Value, Option<solidcraft_engine::cmd::manufacture_pick::Preview>)>,
+    /// The same with what is under the pointer clicked, while a click is waited for: only its stock
+    /// and zero are drawn, and the fixtures stay as `preview` has them until the click.
+    pub(crate) hovered: Option<(Value, Option<solidcraft_engine::cmd::manufacture_pick::Preview>)>,
     /// What the last setup leaves where the vise is placed on the finished part, read beside the
     /// window: the last setup's toolpaths can be long.
     pub(crate) left_read: crate::manufacture_operation_form::PartRead<solidcraft_engine::cmd::manufacture_stock_holding::LeftRead>,
@@ -811,6 +814,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
         offset_place_was: String::new(),
         material,
         preview: None,
+        hovered: None,
         zero_read: None,
         zero_moved: None,
         models_beside: 0,
@@ -829,6 +833,12 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
 }
 
 impl SetupForm {
+    /// The stock and zero the view draws: with what is under the pointer clicked, else as they stand.
+    pub(crate) fn drawn(&self) -> Option<&solidcraft_engine::cmd::manufacture_pick::Preview> {
+        let hovered = self.hovered.as_ref().and_then(|(_, p)| p.as_ref());
+        hovered.or_else(|| self.preview.as_ref().and_then(|(_, p)| p.as_ref()))
+    }
+
     /// The shop's starting values (`shop-defaults.json`, Preferences > Manufacture): a new
     /// setup's stock round-to and dovetail tenon height, and on any setup the parallels height
     /// filled in when parallels are ticked. `None`: the shop has no file, and the form keeps its
@@ -968,6 +978,7 @@ pub(crate) fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> Set
         template: Default::default(),
         material: crate::manufacture_material::edit_fields(s),
         preview: None,
+        hovered: None,
         zero_read: None,
         zero_moved: None,
         models_beside: 0,
@@ -3633,7 +3644,7 @@ fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm, again: bool) {
     };
     let picks = &picks;
     let mut probe = f.clone();
-    (probe.preview, probe.zero_read) = (None, None);
+    (probe.preview, probe.hovered, probe.zero_read) = (None, None, None);
     let Some(bare) = params_without_picks(&app.session.doc, &probe) else {
         f.zero_read = None;
         return;
@@ -3659,7 +3670,7 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     let Some(around) = f.stock.stock_type().around() else { return };
     let mut probe = f.clone();
     probe.stock.kind = crate::manufacture_stock::index_of(around);
-    (probe.preview, probe.zero_read) = (None, None);
+    (probe.preview, probe.hovered, probe.zero_read) = (None, None, None);
     probe.workholding = crate::manufacture_workholding::new_fields();
     probe.offset = "G54".into();
     probe.offset_place.clone_from(&probe.offset_place_was);
@@ -3832,20 +3843,50 @@ fn refresh_left(app: &SolveApp, ctx: &egui::Context, f: &mut SetupForm) {
     workholding.sides_cut = left_read.read.as_ref().map(|left| !left.findings.iter().any(on_sides));
 }
 
-/// Works the drawn setup out again when the form's parameters changed.
-pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manufacture_setup::Placement>) {
-    let beside = solidcraft_engine::cmd::manufacture_fixture_solids::models_beside_changed();
-    let again = std::mem::replace(&mut f.models_beside, beside) != beside;
-    refresh_zero_read(app, f, again);
+/// The form as the setup is drawn from it.
+fn drawn_from(f: &SetupForm) -> SetupForm {
     let mut probe = f.clone();
-    if let Some(place) = shown {
-        probe.place = place;
-    }
-    (probe.preview, probe.zero_read) = (None, None);
+    (probe.preview, probe.hovered, probe.zero_read) = (None, None, None);
     // Until the casting has its first change, the setup is drawn round the part.
     if probe.stock.is_casting() && probe.stock.casting.copies.is_empty() {
         probe.stock.casting.copies.clone_from(&probe.place.part);
     }
+    probe
+}
+
+/// Works out the stock and zero drawn while the pointer is on what a click would take, `place`.
+/// The fixtures are left out: placed, read and drawn again at every spot the pointer went over,
+/// they held the whole window up.
+fn refresh_hovered(app: &SolveApp, f: &mut SetupForm, place: Option<crate::manufacture_setup::Placement>, again: bool) {
+    let hovered = place.and_then(|place| {
+        let probe = SetupForm { place, ..drawn_from(f) };
+        let params = setup_params(&app.session.doc, &probe).ok().or_else(|| params_without_picks(&app.session.doc, &probe))?;
+        if let Some(last) = f.hovered.take().filter(|(was, _)| !again && *was == params) {
+            return Some(last);
+        }
+        let mut bare = params.clone();
+        if let Some(bare) = bare.as_object_mut() {
+            for of_fixtures in ["run_on", "run_order", "fixture_avoid", "fixture_bodies", "offset_place"] {
+                bare.remove(of_fixtures);
+            }
+            bare.insert("workholding".into(), json!([]));
+        }
+        let read = |params: &Value| solidcraft_engine::cmd::manufacture_pick::preview(&app.session, params).ok();
+        // Zero on a fixture still needs them.
+        let drawn = read(&bare).or_else(|| read(&params));
+        Some((params, drawn))
+    });
+    f.hovered = hovered;
+}
+
+/// Works the drawn setup out again when the form's parameters changed; `shown` is its placement
+/// with what is under the pointer clicked.
+pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manufacture_setup::Placement>) {
+    let beside = solidcraft_engine::cmd::manufacture_fixture_solids::models_beside_changed();
+    let again = std::mem::replace(&mut f.models_beside, beside) != beside;
+    refresh_zero_read(app, f, again);
+    refresh_hovered(app, f, shown, again);
+    let probe = drawn_from(f);
     // While the zero picks do not pin a point yet, the stock is still drawn, with zero where it
     // was.
     let Some(params) = setup_params(&app.session.doc, &probe).ok().or_else(|| params_without_picks(&app.session.doc, &probe)) else {
@@ -4010,7 +4051,7 @@ fn stock_part(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, size: Op
     }
     // The copy changed under the same name: the setup is drawn round it as it is now.
     if f.stock.casting.changes != changes_were {
-        (f.preview, f.zero_read) = (None, None);
+        (f.preview, f.hovered, f.zero_read) = (None, None, None);
     }
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
@@ -4102,7 +4143,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     page::pair(ui, f, machine_row, |ui, f| {
         ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, tr!("ui.cam.on_machine_hint"));
     });
-    let size = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(stock_size);
+    let size = f.drawn().and_then(stock_size);
     for line in long_stock_lines(&app.session.doc, f, size) {
         ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning);
     }
