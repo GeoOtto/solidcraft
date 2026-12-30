@@ -1814,7 +1814,9 @@ impl OperationForm {
                 self.geometry = faces.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, rest, new_passes } => {
+            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, rest, new_passes, corner_to_leave } => {
+                self.corner_to_leave = corner_to_leave.map_or_else(String::new, len);
+                self.filled.corner_to_leave = None;
                 self.geometry = faces.clone();
                 self.rest = *rest;
                 self.read_passes(doc, passes);
@@ -2700,7 +2702,7 @@ impl OperationForm {
         {
             drive(&mut self.top, &mut self.filled.top, t.clone(), typing);
         }
-        if self.strategy == StrategyChoice::Adaptive3d {
+        if matches!(self.strategy, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d) {
             let own = doc.manufacture.tool(&self.tool).map_or(0.0, Tool::round_end);
             drive(&mut self.corner_to_leave, &mut self.filled.corner_to_leave, shown(own), typing);
         }
@@ -3328,6 +3330,11 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
+        // The tool's own is not written, so it follows a change of tool.
+        let corner_to_leave = || match self.corner_to_leave.trim().is_empty() || self.filled.corner_to_leave.as_ref() == Some(&self.corner_to_leave) {
+            true => Ok(None),
+            false => len(&self.corner_to_leave, tr!("ui.cam_op_corner_to_leave").to_string()).map(Some),
+        };
         if self.strategy.is_probe()
             && !self.stock_alone()
             && let Some(need) = self.probe_on.needs(self.geometry.is_empty())
@@ -3439,6 +3446,7 @@ impl OperationForm {
                 heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
                 rest: self.rest,
                 new_passes: self.new_passes,
+                corner_to_leave: corner_to_leave()?,
             },
             StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
             StrategyChoice::Bore => {
@@ -3508,12 +3516,6 @@ impl OperationForm {
                 } else {
                     None
                 };
-                // The tool's own is not written, so it follows a change of tool.
-                let own = self.corner_to_leave.trim().is_empty() || self.filled.corner_to_leave.as_ref() == Some(&self.corner_to_leave);
-                let corner_to_leave = match own {
-                    true => None,
-                    false => Some(len(&self.corner_to_leave, tr!("ui.cam_op_corner_to_leave").to_string())?),
-                };
                 Strategy::Adaptive3d {
                     faces: geometry,
                     passes,
@@ -3526,7 +3528,7 @@ impl OperationForm {
                     flats: self.flats,
                     new_passes: self.new_passes,
                     between_passes: self.between_passes,
-                    corner_to_leave,
+                    corner_to_leave: corner_to_leave()?,
                     past_part: self.past_part(doc)?,
                 }
             }
@@ -9073,6 +9075,8 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
     }
     if form.strategy == S::Adaptive3d {
         step_up_row(doc, ui, form);
+    }
+    if matches!(form.strategy, S::Adaptive | S::Adaptive3d) {
         tip(ui, tr!("ui.cam_op_tip_corner_to_leave"), |ui| {
             ui_kit::expr_row(ui, tr!("ui.cam_op_corner_to_leave"), &mut form.corner_to_leave)
         });

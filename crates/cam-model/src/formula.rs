@@ -134,7 +134,9 @@ impl Strategy {
         match (field, self) {
             ("optimal_load", Strategy::Adaptive2d { optimal_load, .. } | Strategy::Adaptive3d { optimal_load, .. }) => Some(optimal_load),
             ("fine_stepdown", Strategy::Adaptive3d { fine_stepdown, .. }) => fine_stepdown.as_mut(),
-            ("corner_to_leave", Strategy::Adaptive3d { corner_to_leave, .. }) => corner_to_leave.as_mut(),
+            ("corner_to_leave", Strategy::Adaptive2d { corner_to_leave, .. } | Strategy::Adaptive3d { corner_to_leave, .. }) => {
+                corner_to_leave.as_mut()
+            }
             ("finish_stepover", Strategy::Contour2d { finish_stepover, .. }) => Some(finish_stepover),
             ("finish_depth", Strategy::Face { finish_depth, .. }) => Some(finish_depth),
             (

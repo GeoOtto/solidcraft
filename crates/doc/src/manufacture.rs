@@ -1100,9 +1100,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             refs("faces", faces)?;
             check_passes(passes)
         }
-        Strategy::Adaptive2d { faces, passes, optimal_load, .. } => {
+        Strategy::Adaptive2d { faces, passes, optimal_load, corner_to_leave, .. } => {
             refs("faces", faces)?;
             non_negative_length("optimal_load", *optimal_load)?;
+            if let Some(r) = corner_to_leave {
+                non_negative_length("corner_to_leave", *r)?;
+            }
             check_passes(passes)
         }
         Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _, new_passes: _, between_passes: _, corner_to_leave, past_part } => {

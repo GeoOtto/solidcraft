@@ -447,6 +447,10 @@ pub enum Strategy {
         /// and not written, unless ticked.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         new_passes: bool,
+        /// As 3D Adaptive's: the radius left where a wall meets the floor and the part is drawn sharp
+        /// (mm). `None` (saved files): the tool's own corner radius.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corner_to_leave: Option<f64>,
     },
     Slot {
         edges: Vec<String>,

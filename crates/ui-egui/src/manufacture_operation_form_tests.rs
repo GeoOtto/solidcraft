@@ -677,21 +677,30 @@ fn slopes_limits_and_ways_between_passes_are_saved_and_read_back() {
     let (kind, back) = saved(&mut app, &form);
     assert_eq!((kind["between_passes"].as_str(), back.between_passes), (Some("quicker"), BetweenPasses::Quicker));
     // The tool's own corner radius is shown and not saved, so it goes with another tool; a typed one is.
-    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive3d);
-    form.drive_defaults(&app.session.doc);
-    assert!(!form.corner_to_leave.is_empty(), "no box is blank");
-    let (kind, back) = saved(&mut app, &form);
-    assert!(kind.get("corner_to_leave").is_none(), "{kind}");
-    let mut back = back;
-    back.drive_defaults(&app.session.doc);
-    assert_eq!(back.corner_to_leave, form.corner_to_leave);
-    form.corner_to_leave = "3 mm".into();
-    let (kind, back) = saved(&mut app, &form);
-    assert_eq!(kind["corner_to_leave"].as_f64(), Some(3.0));
-    (form.stop_at_part, form.past_part) = (true, "2 mm".into());
-    let (kind, held) = saved(&mut app, &form);
-    assert!(kind["past_part"].as_f64() == Some(2.0) && held.stop_at_part, "{kind}");
-    assert!(!back.corner_to_leave.is_empty() && back.corner_to_leave != "0");
+    for choice in [StrategyChoice::Adaptive, StrategyChoice::Adaptive3d] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        form.drive_defaults(&app.session.doc);
+        if choice == StrategyChoice::Adaptive {
+            let st = app.session.world_state().unwrap();
+            form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+            form.bottom = "12 mm".into();
+        }
+        assert!(!form.corner_to_leave.is_empty(), "no box is blank");
+        let (kind, back) = saved(&mut app, &form);
+        assert!(kind.get("corner_to_leave").is_none(), "{kind}");
+        let mut back = back;
+        back.drive_defaults(&app.session.doc);
+        assert_eq!(back.corner_to_leave, form.corner_to_leave);
+        form.corner_to_leave = "3 mm".into();
+        let (kind, back) = saved(&mut app, &form);
+        assert_eq!(kind["corner_to_leave"].as_f64(), Some(3.0));
+        assert!(!back.corner_to_leave.is_empty() && back.corner_to_leave != "0");
+        if choice == StrategyChoice::Adaptive3d {
+            (form.stop_at_part, form.past_part) = (true, "2 mm".into());
+            let (kind, held) = saved(&mut app, &form);
+            assert!(kind["past_part"].as_f64() == Some(2.0) && held.stop_at_part, "{kind}");
+        }
+    }
 }
 
 /// A Trace takes sketch lines and texts beside edges: a letter is its whole text, a second click

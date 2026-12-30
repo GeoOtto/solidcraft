@@ -45,7 +45,7 @@ use solidcraft_cam_toolpath::stock_beside::StockShape;
 use solidcraft_cam_toolpath::thread::ThreadHole;
 /// What a thread mill cuts when no depth is typed, for the form that shows it.
 pub use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH, PROFILE_ANGLE_TOLERANCE_DEG};
-use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
+use solidcraft_cam_toolpath::{Feet, FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::{ProbeAxis, ProbeKind};
 use solidcraft_doc::manufacture::model::{
     Finding, FindingKind, HeightFrom, Move, MoveKind, Operation, OperationKind, Passes, Setup, SetupFinding, Side, Stock, Strategy, Tabs, Tool, Toolpath,
@@ -602,6 +602,40 @@ fn walls_beside(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> 
         .and_then(|round| Solidcore.region_boolean(&round, &section_near(&section, &round), solidcraft_kernel_api::BoolOp::Intersect, 1e-6).ok())
         .is_some_and(|met| !met.is_empty())
 }
+
+/// How the part's walls meet the floor at `bottom` round the `regions` read off the picked `faces`.
+/// `around`: the part is what stays, and the stock round it is cleared. A part that can't be read counts
+/// as sharp.
+fn feet(st: &ModelState, bodies: &[String], frame: &Frame, faces: &[String], regions: &[Region2], around: bool, bottom: f64) -> Feet {
+    use solidcraft_kernel_api::BoolOp;
+    // Floors picked to be cut: whether a wall stands right at the edge of one.
+    if !around && !faces.iter().any(|r| names_edge(st, bodies, r)) {
+        let sharp = |reference: &String| {
+            locate(st, bodies, reference, RefKind::Face)
+                .and_then(|(b, i)| Ok(floor(frame, b, i, reference)?.iter().any(|r| walls_beside(frame, b, i, r))))
+                .unwrap_or(true)
+        };
+        return if faces.iter().any(sharp) { Feet::Sharp } else { Feet::Drawn };
+    }
+    // Else whether the part spreads out just under the bottom, in what is cleared.
+    let spreads = |b: &ModelBody| -> Option<bool> {
+        let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+        let read = |way: f64| section_clear(frame, b, &[bottom + way * up, bottom + 3.0 * way * up, bottom + 10.0 * way * up]).ok();
+        let (mut under, over) = (read(-1.0)?, read(1.0)?);
+        if !around {
+            under = Solidcore.region_boolean(&section_near(&under, regions), regions, BoolOp::Intersect, 1e-6).ok()?;
+        }
+        if !under.is_empty() && !over.is_empty() {
+            under = Solidcore.region_boolean(&under, &over, BoolOp::Cut, 1e-6).ok()?;
+        }
+        Some(!solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, &under, -LEDGE).ok()?.is_empty())
+    };
+    let bodies: Vec<&ModelBody> = bodies.iter().filter_map(|n| st.body(n)).collect();
+    if bodies.is_empty() || bodies.into_iter().any(|b| b.body.is_mesh() || spreads(b).unwrap_or(true)) { Feet::Sharp } else { Feet::NoFloor }
+}
+
+/// Half the width (mm) under which a ledge at the bottom of a cut is no floor for a wall to meet.
+const LEDGE: f64 = 0.05;
 
 /// The height of the flat face `face` of `b`.
 fn height_of(frame: &Frame, b: &ModelBody, face: usize) -> Option<f64> {
@@ -4073,6 +4107,12 @@ fn geometry_of(
                 read_notes.push(Finding { at: [0.0; 3], kind: FindingKind::note(text, &[]) });
             }
             used.extend(read.used);
+            if let Strategy::Adaptive2d { corner_to_leave: Some(r), .. } = strategy
+                && *r > tool.round_end()
+            {
+                let around = from_outside && (g.regions.is_empty() || g.floors.contains(&FloorSides::Outline));
+                g.feet = feet(st, bodies, frame, faces, &g.regions, around, passes.bottom);
+            }
             if from_outside && g.floors.contains(&FloorSides::Closed) && !g.floors.contains(&FloorSides::Outline) {
                 read_notes.push(Finding {
                     at: [0.0; 3],

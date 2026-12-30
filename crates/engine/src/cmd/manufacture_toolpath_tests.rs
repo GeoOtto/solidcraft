@@ -321,6 +321,80 @@ fn a_picked_floor_over_the_bottom_is_never_cut_below() {
 }
 
 #[test]
+fn a_corner_radius_to_leave_is_left_where_the_part_is_drawn_sharp_only() {
+    // A pocket 50 x 30, 8 deep, drawn sharp at the floor and then with a radius of its own there.
+    for drawn in [None, Some(2.0)] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 70, "width": 50, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        run(&mut s, "solid.box", json!({"length": 50, "width": 30, "height": 8, "corner": [10, 10, 12], "operation": "cut", "targets": ["Part"]}));
+        if let Some(r) = drawn {
+            run(&mut s, "solid.fillet", json!({"edges": [[35, 10, 12], [35, 40, 12], [10, 25, 12], [60, 25, 12]], "radius": r, "body": "Part"}));
+        }
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}});
+        let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+        let floor =
+            face_named(&s, |f: &FaceSurface| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 12.0).abs() < 1e-9));
+        let mut cut = |corner: Option<f64>| {
+            let mut kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [floor], "passes": passes(20.0, 12.0), "optimal_load": 1.0, "from_outside": false});
+            if let Some(r) = corner {
+                kind["corner_to_leave"] = json!(r);
+            }
+            let op = add_op(&mut s, &setup, kind);
+            let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+            let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+            let own = found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("its own radius")));
+            (moves_of(&mut s, &op), own)
+        };
+        let (plain, _) = cut(None);
+        let (left, own) = cut(Some(3.0));
+        // How far the tool's middle goes at the floor.
+        let out = |m: &[Move]| m.iter().filter(|m| (m.to[2] - 12.0).abs() < 1e-9).map(|m| m.to[0]).fold(f64::MIN, f64::max);
+        match drawn {
+            None => {
+                assert!(!own && (out(&plain) - out(&left) - 3.0).abs() < 1e-3, "{} {}", out(&plain), out(&left));
+                assert!(left.iter().any(|m| m.to[2] > 12.01 && m.to[2] < 15.0 && m.to[0] > out(&left) + 1.0), "stepped up to the wall");
+            }
+            Some(_) => assert!(own && plain == left, "it keeps the radius it is drawn with, and says so: {own} {} {}", plain.len(), left.len()),
+        }
+    }
+}
+
+#[test]
+fn a_corner_radius_to_leave_needs_a_floor_for_the_walls_to_meet() {
+    // A block standing on a wider base 8 thick: cleared round its top down to the base there is a corner
+    // to leave a radius in. Down to 4 over the base, or past the bottom of a plain block, there is none.
+    for (base, bottom, corner) in [(true, 8.0, true), (true, 12.0, false), (false, -0.5, false)] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "corner": [20, 20, 0], "operation": "new", "body_name": "Part"}));
+        if base {
+            run(&mut s, "solid.box", json!({"length": 80, "width": 70, "height": 8, "corner": [0, 0, 0], "operation": "join", "targets": ["Part"]}));
+        }
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 0.0, "bottom": 1.0}});
+        let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+        let top =
+            face_named(&s, |f: &FaceSurface| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
+        let op = add_op(
+            &mut s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [top], "passes": passes(20.0, bottom), "optimal_load": 1.0, "from_outside": true, "corner_to_leave": 3.0}),
+        );
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let none = found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("no floor at the bottom")));
+        assert_eq!(none, !corner, "{base} {bottom}: {found:?}");
+        // How near the block the tool's middle comes at the bottom: its radius, and what the corner takes.
+        let off = |v: f64, low: f64, high: f64| (low - v).max(v - high).max(0.0);
+        let moves = moves_of(&mut s, &op);
+        let low = moves.iter().filter(|m| (m.to[2] - bottom).abs() < 1e-9).map(|m| off(m.to[0], 20.0, 60.0).hypot(off(m.to[1], 20.0, 50.0)));
+        let near = low.fold(f64::INFINITY, f64::min);
+        let least = end_mill("T1")["diameter"].as_f64().unwrap() / 2.0 + if corner { 3.0 } else { 0.0 };
+        assert!((near - least).abs() < 0.05, "{base} {bottom}: {near} off the block, not {least}");
+    }
+}
+
+#[test]
 fn a_picked_floor_is_cleared_straight_across_its_holes_and_round_its_boss() {
     // The 13.75 round SurfCAM part (2026-12-23): a 2D Pocket picked by its floor kept every hole
     // in that floor as a wall, so a post of stock stood over each one, not drilled yet, and

@@ -36,6 +36,7 @@ mod clip;
 mod close;
 pub mod comp;
 pub mod contour;
+mod corner;
 mod crumbs;
 mod dilate;
 pub mod drill;
@@ -97,6 +98,19 @@ use solidcraft_cam_model::{
 };
 use solidcraft_kernel_api::regions::Regions;
 
+/// How the part's walls meet the floor a 2D adaptive clears down to: where a corner radius bigger than the
+/// tool's own can be left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Feet {
+    /// Drawn sharp, or not known.
+    #[default]
+    Sharp,
+    /// On a radius the part is drawn with, on every floor picked.
+    Drawn,
+    /// They go on down: the part has no floor there.
+    NoFloor,
+}
+
 /// The geometry an operation cuts, already resolved into its frame (see [`resolve`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Geometry {
@@ -108,6 +122,8 @@ pub struct Geometry {
     /// (missing = [`FloorSides::Outline`]). An open one is cleared off its open sides, up to the
     /// part's walls, which `obstacles` holds.
     pub floors: Vec<FloorSides>,
+    /// For a 2D adaptive: how the part's walls meet the floor it clears down to.
+    pub feet: Feet,
     /// For a pocket or a 2D adaptive: the Z of the flat face each of `regions` was picked as, index
     /// for index (`None` or missing: an area with no floor of its own). It is never cut below that
     /// ([`floors_held`]).
@@ -1699,7 +1715,7 @@ fn made<K: Regions>(
             }
             moves
         }
-        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, new_passes, .. } => {
+        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, new_passes, corner_to_leave, .. } => {
             // INTERFACES: the helix diameter is read only with a ramp angle (without one the
             // entry plunges), so only then is it checked.
             if let Some(d) = passes.helix_diameter
@@ -1731,7 +1747,9 @@ fn made<K: Regions>(
                 true => face::stock_outline(&setup.stock, work_plane.as_ref()).ok(),
                 false => None,
             };
-            let (moves, found) = match outside {
+            // `wide`: the passes that stay farthest from the walls, which say how far out past the stock
+            // the area runs. `foot`: how far off the walls it is cut already, to step a radius up from.
+            let clear = |passes: &Passes, wide: &Passes, foot: Option<&corner::Before>| match outside {
                 Some(outline) => {
                     let stock = vec![rect_region(outline)];
                     let beside = rest::Beside {
@@ -1743,7 +1761,8 @@ fn made<K: Regions>(
                     // comes down beside the stock with (at the deepest level): that ring is the
                     // air the levels are entered from.
                     let reach = beside.reach(passes.bottom).max(cutter.radius);
-                    let grown = offset::offset_regions_until(kernel, &stock, cutter.radius + reach + passes.radial_stock_to_leave + face::RUN_OUT, stop)?;
+                    let grown =
+                        offset::offset_regions_until(kernel, &stock, cutter.radius + reach + wide.radial_stock_to_leave + face::RUN_OUT, stop)?;
                     // The part whole: a pocket inside it is not this operation's. The picks, and
                     // every slab of the part's own prisms that the levels reach (from the
                     // bottom up: the tool's column stands over each level), so a part reaching
@@ -1769,8 +1788,22 @@ fn made<K: Regions>(
                             .region_boolean(&grown, &part, solidcraft_kernel_api::BoolOp::Cut, offset::BOOLEAN_TOLERANCE)
                             .map_err(ToolpathError::kernel)?,
                     };
-                    let rem = if *rest { remaining } else { None };
-                    let (moves, found) = match fixtures {
+                    let left = foot
+                        .map(|f| {
+                            f.left(
+                                kernel,
+                                &floor,
+                                Some(outline),
+                                cutter,
+                                rest.then_some(remaining).flatten(),
+                                fixtures.map(|fx| (fx, tool)),
+                                passes,
+                                stop,
+                            )
+                        })
+                        .transpose()?;
+                    let rem = left.as_ref().map(|l| l as &dyn remaining::Remaining).or(if *rest { remaining } else { None });
+                    let (moves, mut found) = match fixtures {
                         Some(fx) => {
                             let lifted = fixtures::KeepOut::lift(fx, passes);
                             let mut keep = fixtures::KeepOut::new(fx, tool, passes);
@@ -1778,10 +1811,11 @@ fn made<K: Regions>(
                         }
                         None => rest::adaptive_levels(kernel, &floor, cutter, passes, load, &feeds, style, rem, None, Some(&beside), stop)?,
                     };
-                    (moves, found)
+                    found.extend(left.and_then(|l| l.narrow));
+                    Ok((moves, found))
                 }
                 None => {
-                    let off = floors_run_off(kernel, geometry, setup, work_plane.as_ref(), cutter, passes, Some(tool))?;
+                    let off = floors_run_off(kernel, geometry, setup, work_plane.as_ref(), cutter, wide, Some(tool))?;
                     let regions = off.regions.as_slice();
                     // Run off its open sides past stock of a known size: entered straight down in
                     // the air there, as from outside.
@@ -1794,7 +1828,25 @@ fn made<K: Regions>(
                         }),
                         None => None,
                     };
-                    let (moves, mut found) = match (*rest, remaining, &beside) {
+                    let left = foot
+                        .map(|f| {
+                            f.left(
+                                kernel,
+                                regions,
+                                off.outline,
+                                cutter,
+                                rest.then_some(remaining).flatten(),
+                                fixtures.map(|fx| (fx, tool)),
+                                passes,
+                                stop,
+                            )
+                        })
+                        .transpose()?;
+                    let (rest, remaining) = match &left {
+                        Some(left) => (true, Some(left as &dyn remaining::Remaining)),
+                        None => (*rest, remaining),
+                    };
+                    let (moves, mut found) = match (rest, remaining, &beside) {
                         (rest, rem, Some(beside)) => {
                             let rem = if rest { rem } else { None };
                             match fixtures {
@@ -1829,10 +1881,10 @@ fn made<K: Regions>(
                         }
                         _ => adaptive::adaptive_with(kernel, regions, cutter, passes, load, &feeds, style, stop)?,
                     };
-                    found.extend(off.note);
+                    found.extend(off.note.filter(|_| foot.is_none()));
                     // Stock given as a body (or carried from a setup) has no box to enter beside
                     // yet: entered by helix, and said so (George's rule: a toolpath, never a refusal).
-                    if *from_outside && !all_floors {
+                    if *from_outside && !all_floors && foot.is_none() {
                         let at = moves.iter().find(|m| !m.kind.is_marker()).map_or([0.0, 0.0, passes.top], |m| m.to);
                         found.push(Finding {
                             at,
@@ -1842,8 +1894,29 @@ fn made<K: Regions>(
                             ),
                         });
                     }
+                    found.extend(left.and_then(|l| l.narrow));
+                    Ok((moves, found))
+                }
+            };
+            let asked = corner_to_leave.map(|r| r - passes.axial_stock_to_leave.max(0.0)).filter(|r| *r > tool.round_end() + corner::LEAST);
+            let own = match geometry.feet {
+                Feet::Sharp => None,
+                Feet::Drawn => Some(
+                    "The part is drawn with its own radius where the walls meet this floor, so that one is left and not the {} corner radius to leave",
+                ),
+                Feet::NoFloor => Some(
+                    "The part has no floor at the bottom of this cut for its walls to meet, so the {} corner radius to leave has no corner to go in",
+                ),
+            };
+            let (moves, found) = match (asked, own) {
+                (Some(radius), None) => corner::stepped_up(passes, radius, tool.round_end(), tool.diameter, clear)?,
+                (Some(_), Some(text)) => {
+                    let (moves, mut found) = clear(passes, passes, None)?;
+                    let at = moves.iter().find(|m| !m.kind.is_marker()).map_or([0.0, 0.0, passes.top], |m| m.to);
+                    found.push(Finding { at, kind: FindingKind::note(text, &[corner_to_leave.unwrap_or_default()]) });
                     (moves, found)
                 }
+                (None, _) => clear(passes, passes, None)?,
             };
             findings = found;
             if over {
