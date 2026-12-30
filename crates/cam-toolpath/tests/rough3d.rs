@@ -5,15 +5,15 @@
 use cad_geom::det::DetMath;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, FindingKind, MoveKind, MoveRole, Tool, ToolKind};
+use solidcraft_cam_model::{Coolant, Finding, FindingKind, MoveKind, MoveRole, Tool, ToolKind};
 use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, verify::verify};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION,
-    NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE, SPINDLE_STOCK_LEFT, Spread, UNDER_FIXTURE_NOTE,
-    WALL_SKIN_NOTE, levels, rough, rough_among, rough_outside, rough_spread,
+    BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LANE_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN,
+    MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE, SPINDLE_STOCK_LEFT, Spread,
+    UNDER_FIXTURE_NOTE, WALL_SKIN_NOTE, levels, rough, rough_among, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -117,6 +117,7 @@ fn settings() -> Rough3d {
         floors: Vec::new(),
         body_over: None,
         foot_cut: None,
+        lane: true,
     }
 }
 
@@ -693,6 +694,7 @@ fn big_plate_timing() {
         floors: Vec::new(),
         body_over: None,
         foot_cut: None,
+        lane: true,
     };
     let t0 = std::time::Instant::now();
     let all = rough_spread(&K, &part, &stack, cutter, std::slice::from_ref(&region), &s, &feeds(), None, Stop::NEVER, Some(&on_threads)).unwrap();
@@ -1657,11 +1659,180 @@ fn an_open_level_is_entered_from_outside_the_stock_straight_down_in_the_air() {
     assert!(verify(&dome_on_plate(), &stack, None, &got.moves, None, 0.1, Stop::NEVER).is_ok());
 }
 
+/// Stock standing farther past the boundary than the tool reaches closes off a part that is open all
+/// round: the tool comes in from the stock's edge down one lane, the same at every level, and says so.
+#[test]
+fn stock_far_past_the_boundary_is_come_into_down_a_lane_from_its_edge() {
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let stock = BoxStock { half: 45.0, top: 16.0 };
+    let run = |s: &Rough3d, past_boundary: bool, left: Option<&dyn Remaining>| {
+        let outside = Outside { stock: &stock, standing: None, past_boundary };
+        rough_outside(&K, &part, &stack, cutter, &[square(30.0)], s, &feeds(), left, None, Stop::NEVER, None, Some(outside)).unwrap()
+    };
+    let lane = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text == LANE_NOTE);
+    for left in [None, Some(&stock as &dyn Remaining)] {
+        let s = Rough3d { ramp_angle: Some(3f64.to_radians()), ..settings() };
+        let got = run(&s, true, left);
+        // Straight down only, and only where no stock stands.
+        let mut downs = 0;
+        for (p, q) in descents(&got.moves).into_iter().filter(|(p, q)| p[2] - q[2] > 0.01) {
+            assert!((p[0] - q[0]).det_hypot(p[1] - q[1]) < 1e-6, "ramped {p:?} to {q:?}");
+            assert!(q[0].abs().max(q[1].abs()) > 50.0, "down in the stock at {q:?}");
+            downs += 1;
+        }
+        assert!(downs > 0);
+        assert_eq!(got.findings.iter().filter(lane).count(), 1, "{:?}", got.findings);
+        // Past the boundary only in the one lane: a tool diameter wide for the center, on one side.
+        let past: Vec<[f64; 3]> = got.moves.iter().map(|m| m.to).filter(|p| p[2] < 16.0 && p[0].abs().max(p[1].abs()) > 30.5).collect();
+        let along = |k: usize| past.iter().map(|p| p[k]).fold((f64::INFINITY, f64::NEG_INFINITY), |a, v| (a.0.min(v), a.1.max(v)));
+        let (x, y) = (along(0), along(1));
+        assert!((x.1 - x.0).min(y.1 - y.0) < 10.0 + 0.1, "{x:?} {y:?}");
+        assert!(verify(&part, &stack, None, &got.moves, None, 0.1, Stop::NEVER).is_ok());
+        // Not past a boundary the person drew, nor the outline of the faces they picked.
+        for drawn in [run(&s, false, left), run(&Rough3d { lane: false, ..s.clone() }, true, left)] {
+            assert_eq!(drawn.findings.iter().filter(lane).count(), 0);
+            assert!(drawn.moves.iter().all(|m| m.to[2] >= 16.0 || m.to[0].abs().max(m.to[1].abs()) < 30.0 + 1e-6));
+        }
+    }
+}
+
+/// Clamps on three sides: the lane is on the fourth, clear of them. On all four: no lane, a helix, and
+/// nothing said of one. With one side of the stock cut away before, the tool comes in there.
+#[test]
+fn a_lane_keeps_off_the_clamps_and_is_not_cut_where_a_side_is_open() {
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let stock = BoxStock { half: 45.0, top: 16.0 };
+    let s = Rough3d { ramp_angle: Some(3f64.to_radians()), ..settings() };
+    let run = |fixtures: Option<&(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>, left: &(dyn Remaining + Sync)| {
+        let outside = Outside { stock: left, standing: None, past_boundary: true };
+        rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(left), fixtures, Stop::NEVER, None, Some(outside)).unwrap()
+    };
+    let lanes = |g: &solidcraft_cam_toolpath::rough3d::Roughed| {
+        g.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == LANE_NOTE)).map(|f| f.at).collect::<Vec<_>>()
+    };
+    let ramps = |g: &solidcraft_cam_toolpath::rough3d::Roughed| {
+        descents(&g.moves).iter().filter(|(p, q)| p[2] - q[2] > 0.01 && (p[0] - q[0]).det_hypot(p[1] - q[1]) > 1e-6).count()
+    };
+    let sides = [([37.0, -45.0, 0.0], [45.0, 45.0, 20.0]), ([-45.0, -45.0, 0.0], [-37.0, 45.0, 20.0]), ([-45.0, 37.0, 0.0], [45.0, 45.0, 20.0])];
+    let three = Jaws(sides.to_vec());
+    let got = run(Some(&three), &stock);
+    let at = lanes(&got);
+    assert!(at.len() == 1 && at[0][1] < -29.0, "{at:?}");
+    assert_eq!(ramps(&got), 0);
+    let off = 5.0 + solidcraft_cam_model::FixtureAvoid::DEFAULT.radial - 0.01;
+    for m in got.moves.iter().filter(|m| m.to[2] < 20.0) {
+        for (a, b) in &sides {
+            let (dx, dy) = ((a[0] - m.to[0]).max(m.to[0] - b[0]).max(0.0), (a[1] - m.to[1]).max(m.to[1] - b[1]).max(0.0));
+            assert!(dx.det_hypot(dy) >= off, "beside a clamp at {:?}", m.to);
+        }
+    }
+    let four = Jaws(sides.iter().copied().chain([([-45.0, -45.0, 0.0], [45.0, -37.0, 20.0])]).collect());
+    let shut = run(Some(&four), &stock);
+    assert!(lanes(&shut).is_empty() && ramps(&shut) > 0, "{:?}", shut.findings);
+    let cut_before = SideCut(-24.0);
+    let open = run(None, &cut_before);
+    assert!(lanes(&open).is_empty() && ramps(&open) == 0, "{:?} {}", open.findings, ramps(&open));
+}
+
+/// Box stock out to 45 and up to 16, cut away already where y is under this.
+struct SideCut(f64);
+
+impl Remaining for SideCut {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        let c = [[-45.0, self.0], [45.0, self.0], [45.0, 45.0], [-45.0, 45.0]].map(|p| Vec2::new(p[0], p[1]));
+        let outer = Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() };
+        Ok(if low > 16.0 { Vec::new() } else { vec![Region2 { outer, holes: Vec::new() }] })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(16.0)
+    }
+}
+
+/// A tall blank already cut in part above 24: one side of it gone (0), or roughed inside (1), so that
+/// the levels up there don't need a lane, or cut nothing.
+struct Shelf(u8);
+impl Remaining for Shelf {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        let rect = |a: [f64; 2], b: [f64; 2]| {
+            let c = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]].map(|p| Vec2::new(p[0], p[1]));
+            Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }
+        };
+        if low >= 40.0 - 1e-9 {
+            return Ok(Vec::new());
+        }
+        let outer = match self.0 {
+            // One side already cut away above 24.
+            0 if low >= 24.0 - 1e-9 => rect([-45.0, -45.0], [24.0, 45.0]),
+            _ => rect([-45.0, -45.0], [45.0, 45.0]),
+        };
+        // The inside roughed down to 24 before, the outside stands.
+        let holes = if self.0 == 1 && low >= 24.0 - 1e-9 { vec![rect([-34.0, -34.0], [34.0, 34.0]).reversed()] } else { Vec::new() };
+        Ok(vec![Region2 { outer, holes }])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(40.0)
+    }
+}
+
+/// A level takes a lane only where the levels above left no more than its own step over it: with a side
+/// already cut away it comes in there, and roughed out inside a wall still standing it ramps as before.
+#[test]
+fn a_lane_is_no_deeper_than_a_step() {
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    for kind in [0u8, 1] {
+        let stock = Shelf(kind);
+        let s = Rough3d { top: 40.0, retract_height: 45.0, clearance_height: 50.0, ramp_angle: Some(3f64.to_radians()), ..settings() };
+        let outside = Outside { stock: &stock, standing: None, past_boundary: true };
+        let got =
+            rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&stock), None, Stop::NEVER, None, Some(outside)).unwrap();
+        // The lowest pass over each place past the boundary, in the order cut.
+        let mut seen: std::collections::BTreeMap<(i64, i64), f64> = Default::default();
+        let mut worst = (0.0, [0.0; 3]);
+        let mut from: Option<[f64; 3]> = None;
+        for m in &got.moves {
+            if let Some(a) = from
+                && matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })
+                && (a[2] - m.to[2]).abs() < 1e-6
+            {
+                let p = m.to;
+                // The place itself, under the tool's middle.
+                if p[0].abs().max(p[1].abs()) > 36.0 && p[0].abs().max(p[1].abs()) < 44.0 {
+                    let top =
+                        if stock.section(24.0, 40.0, 0.1).unwrap().iter().any(|g| g.outer.contains(Vec2::new(p[0], p[1]))) { 40.0 } else { 24.0 };
+                    let near =
+                        seen.iter().filter(|(k, _)| ((k.0 as f64 - p[0]).det_hypot(k.1 as f64 - p[1])) < 5.0).map(|(_, z)| *z).fold(top, f64::min);
+                    if near - p[2] > worst.0 {
+                        worst = (near - p[2], p);
+                    }
+                    let e = seen.entry((p[0].round() as i64, p[1].round() as i64)).or_insert(p[2]);
+                    *e = e.min(p[2]);
+                }
+            }
+            from = Some(m.to);
+        }
+        assert!(worst.0 <= s.stepdown + 0.05, "{} deep past the boundary at {:?}, stock {kind}", worst.0, worst.1);
+        let lanes: Vec<_> =
+            got.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == LANE_NOTE)).map(|f| f.at).collect();
+        let ramps = descents(&got.moves).iter().filter(|(p, q)| p[2] - q[2] > 0.01 && (p[0] - q[0]).det_hypot(p[1] - q[1]) > 1e-6).count();
+        if kind == 0 {
+            assert!(ramps == 0 && !lanes.is_empty() && lanes.iter().all(|p| p[0] > 29.0), "{lanes:?}, {ramps} ramps");
+        } else {
+            assert!(ramps > 0 && lanes.is_empty(), "{lanes:?}, {ramps} ramps");
+        }
+    }
+}
+
 #[test]
 fn a_level_with_no_room_beside_the_stock_is_entered_by_the_helix() {
-    // Stock 90 x 90: grown by the tool radius it covers all the room the tool has beside the
-    // boundary, so there is no air and each level helixes in, with no warning.
-    let stock = BoxStock { half: 45.0, top: 16.0 };
+    // Stock 200 x 200: its edge is farther than a lane is cut from the boundary, so there is no air
+    // and each level helixes in, with no warning.
+    let stock = BoxStock { half: 100.0, top: 16.0 };
     let got = outside_rough(&stock);
     let downs = descents(&got.moves);
     assert!(downs.iter().any(|(p, q)| (p[0] - q[0]).abs() > 1e-6 || (p[1] - q[1]).abs() > 1e-6), "a helix goes down round, not straight");
