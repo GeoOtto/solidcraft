@@ -1717,6 +1717,16 @@ fn loops_go_round_an_outside_corner_where_two_fillets_meet() {
     assert!(corner <= along + set.tolerance, "{corner} stands round the corner, {along} along the fillets");
 }
 
+/// Under the bottom height nothing is cut on purpose: no gap is named there, however far the ground
+/// is from a pass.
+#[test]
+fn no_gap_is_named_under_the_bottom_height() {
+    let part = boss_on_plate(0.5);
+    let set = SteepShallow { stepdown: 2.0, floor: 1.0, edge_band: Some(EdgeBand { width: 0.3, tool_diameter: 10.0 }), ..settings() };
+    let plan = steep_shallow(&part, &ball(10.0), &square(20.0), &set, Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(gap), "a gap under the bottom: {:?}", plan.findings);
+}
+
 /// With the contours smoothed into arcs, the shallow side sees them where they run, not on the
 /// straight line between an arc's ends: the loops past the steep edge are those of the same part
 /// cut without smoothing.
