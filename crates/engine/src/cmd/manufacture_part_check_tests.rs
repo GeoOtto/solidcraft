@@ -472,6 +472,36 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     assert!(super::made_against_the_part(&edited));
 }
 
+/// A toolpath made from a body in place of the part never looked at the part, so its cuts are checked
+/// against it: a lower body leads the tool into the part, and that is red. The same body beside the
+/// part keeps the tool off both, and its cuts are not asked again.
+#[test]
+fn a_toolpath_on_a_body_in_place_of_the_part_is_checked_against_the_part() {
+    let mut s = crate::Session::default();
+    for (name, height) in [("Part", 10), ("Low", 6)] {
+        run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": height, "corner": [0, 0, 0], "operation": "new", "body_name": name}));
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let stock = json!({"kind": "box", "min": [0, 0, 0], "max": [60, 40, 12]});
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock": stock}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "passes": passes(12.0, 0.0), "angle": 0.0}));
+    let mut check = |in_place: bool| {
+        run(&mut s, "cam.operation.update", json!({"operation": op, "model": {"set": {"bodies": ["Low"], "in_place": in_place}}}));
+        let paths = setup_toolpaths(&mut s, &setup).unwrap();
+        let lowest = paths[0].1.moves.iter().filter(|m| m.kind == MoveKind::Linear).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+        (lowest, super::part_gouges_watched(&s, &setup, &paths, &never, &|_| {}, false).unwrap())
+    };
+    let (lowest, instead) = check(true);
+    assert!(lowest < 6.1, "{lowest}");
+    assert!(instead.hits.iter().any(|h| h.operation == op && h.kind == EventKind::Gouge), "{instead:?}");
+    assert!(instead.made_against_part.is_empty(), "{instead:?}");
+    let (lowest, beside) = check(false);
+    assert!(lowest > 9.9, "{lowest}");
+    assert!(beside.hits.is_empty(), "{beside:?}");
+    assert_eq!(beside.made_against_part, vec![op.clone()]);
+}
+
 /// One edge chamfered alone (Open chain): clean as asked, and .010 in deeper a gouge (Verify Vera,
 /// 2026-12-23). Also where the edge runs smoothly on into a rounded corner, and the tool's own round
 /// goes past its end: an orange note, no gouge (Vera on #697).

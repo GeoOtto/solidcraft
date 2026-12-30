@@ -81,6 +81,7 @@ type Solid = (Box<dyn Obstacle + Sync>, bool);
 /// part deeper than the strategy's own tolerance, so Simulate and Post do not check them again on
 /// feed moves. 2.5D and drilling are always checked: their heights and depths are typed or
 /// picked, and a wrong one cuts into the part.
+/// So is a toolpath made from bodies in place of the part: it never looked at the part itself.
 pub(crate) fn made_against_the_part(op: &Operation) -> bool {
     let st = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => st,
@@ -96,7 +97,8 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
     );
-    three_d && !op.edits.iter().any(|e| e.on)
+    let part_left_out = op.model.as_ref().is_some_and(|m| m.in_place);
+    three_d && !part_left_out && !op.edits.iter().any(|e| e.on)
 }
 
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
