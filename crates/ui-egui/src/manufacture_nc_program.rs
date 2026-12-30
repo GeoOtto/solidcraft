@@ -58,7 +58,7 @@ pub(crate) fn first_asked(
     let mut form = ProgramForm::edit(app, program)?;
     let left = || {
         let asked_for = picked == Some(program);
-        let as_posted = || program_rows(&app.session).iter().any(|r| r.id == program && r.state == ProgramState::Posted);
+        let as_posted = || program_rows(&app.session).iter().any(|r| r.id == program && matches!(r.state, ProgramState::Posted | ProgramState::NotChecked));
         let left = if asked_for { Vec::new() } else { in_no_program(app, setup) };
         let empty = || !app.session.doc.manufacture.setup(&form.setup).is_some_and(|s| s.operations.iter().any(|o| !form.left.contains(&o.id)));
         (!left.is_empty() && (empty() || as_posted())).then(|| tr!("ui.cam.nc.in_none", names = &left.join(", ")).to_string())
@@ -200,13 +200,17 @@ pub(crate) fn state_words(app: &SolveApp, row: &ProgramRow, program: &NcProgram)
         // Nothing takes it off the machine by itself: the row stays until a person deletes it.
         let folder = file.rsplit(['/', '\\']).nth(1).unwrap_or_default();
         (format!("{} · {}", number(last.number), tr!("ui.cam.nc.still_there", folder = folder)), false)
+    } else if row.files_away {
+        (format!("{} · {}", number(last.number), tr!("ui.cam.since.files_away")), false)
+    } else if row.state == ProgramState::NotChecked && last.from.is_empty() {
+        (format!("{} · {}", number(last.number), tr!("ui.cam.since.not_checked")), false)
     } else {
         (format!("{} · {}", number(last.number), tr!("ui.cam.nc.posted_at", time = &at)), false)
     }
 }
 
 /// Whether `program` is a try of a part of a setup whose whole program went out after it.
-fn whole_is_proven(app: &SolveApp, program: &NcProgram) -> bool {
+pub(crate) fn whole_is_proven(app: &SolveApp, program: &NcProgram) -> bool {
     let at = |p: &NcProgram| p.last_post.as_ref().map(|l| l.at.clone());
     let its = app.session.doc.manufacture.nc_programs.iter().filter(|p| p.setup == program.setup && p.try_as.is_none());
     program.try_as.is_some() && its.filter(|p| post_rest::holds_all(app, p)).any(|p| at(p) > at(program))
@@ -251,6 +255,8 @@ fn show_row(app: &SolveApp, ui: &mut egui::Ui, row: &ProgramRow, program: &NcPro
         let s = side * 0.16;
         let line = [mark + vec2(-s, 0.0), mark + vec2(-s * 0.25, s * 0.8), mark + vec2(s * 1.1, -s * 0.8)];
         ui.painter().add(egui::Shape::line(line.to_vec(), egui::Stroke::new(1.6, soft)));
+    } else if row.state == ProgramState::Changed {
+        crate::manufacture_out_of_date::mark(ui.painter(), mark, side * 0.48, t.warning);
     } else {
         ui.painter().circle_stroke(mark, side * 0.13, egui::Stroke::new(1.2, soft));
     }
@@ -266,7 +272,8 @@ fn show_row(app: &SolveApp, ui: &mut egui::Ui, row: &ProgramRow, program: &NcPro
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, picked, format!("{full} · {words}")));
     crate::scenario::publish_target(&format!("cam:nc:{}", row.id), Rect::from_min_max(at.min, pos2(right, rect.bottom())));
     let first = if row.run_first.is_empty() { String::new() } else { format!("\n{}", run_first_words(row)) };
-    response.on_hover_text(format!("{full}\n{words}{first}"))
+    let since: String = crate::manufacture_out_of_date::words(row).iter().map(|w| format!("\n{w}")).collect();
+    response.on_hover_text(format!("{full}\n{words}{since}{first}"))
 }
 
 /// The tries a program is posted as by its menu, one at a time.

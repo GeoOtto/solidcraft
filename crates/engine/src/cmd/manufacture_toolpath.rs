@@ -5726,7 +5726,7 @@ fn bored_feet(toolpath: &Toolpath, tool: &Tool) -> Vec<([f64; 3], f64)> {
 
 /// The setups the stock of setup `setup` comes from (`Stock::FromSetup`, followed back), not
 /// itself; none when the chain can't be followed.
-fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Setup) -> Vec<&'a Setup> {
+pub(super) fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Setup) -> Vec<&'a Setup> {
     let Some(si) = m.setups.iter().position(|x| x.id == setup.id) else { return Vec::new() };
     let chain = super::manufacture_stock_check::stock_chain(m, si).unwrap_or_default();
     chain.into_iter().filter(|k| *k != si).filter_map(|k| m.setups.get(k)).collect()
@@ -6445,6 +6445,13 @@ struct StockUse {
 /// [`begin_generate_draft`] ([`DRAFT_REVISION`]), far above any design's.
 fn is_draft(s: &Session) -> bool {
     s.doc_revision() > u64::MAX / 2
+}
+
+/// The bodies the toolpath kept for `op` was made from (tests).
+#[cfg(test)]
+pub(super) fn bodies_read_by(s: &Session, op: &str) -> Vec<String> {
+    let kept = store();
+    kept.iter().rev().find(|e| e.session == s.uid && e.operation == op).map(|e| e.bodies.iter().map(|(n, _)| n.clone()).collect()).unwrap_or_default()
 }
 
 /// Toolpaths kept, for every open design together ([`status::make_room`]). The tests share one

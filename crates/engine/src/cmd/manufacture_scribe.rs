@@ -148,6 +148,24 @@ pub(crate) fn curve_key(s: &Session, op: &Operation) -> Option<u64> {
     Some(h.finish())
 }
 
+/// [`curve_key`] as a number that is the same from one run of the app to the next, by what the
+/// imports hold; `None` for an operation that is no scribe, `Some(None)` for what can't be read.
+pub(super) fn curve_print(s: &Session, op: &Operation) -> Option<Option<String>> {
+    curves_of(op)?;
+    let mut text = String::new();
+    for id in s.doc.curve_owners() {
+        let Some(FeatureKind::Import { step, records, body_index, .. }) = s.doc.feature(id).map(|f| &f.kind) else { continue };
+        let held = super::manufacture_shape_print::text_print(step.as_bytes());
+        let at = s.doc.feature(id).map(|f| s.doc.component_transform(f.component));
+        text.push_str(&format!("{id} {held} {} {body_index:?} {at:?};", records.is_some()));
+    }
+    for setup in &s.doc.manufacture.setups {
+        let Ok(its) = serde_json::to_string(&(&setup.id, &setup.stock, &setup.wcs)) else { return Some(None) };
+        text.push_str(&its);
+    }
+    Some(Some(super::manufacture_shape_print::written_print(&text)))
+}
+
 /// The scribe toolpath of `op` in `frame` (its own: the WCS, or its work plane) with the design
 /// bodies read for it besides the part, or `None` when `op` is no fixed-axis scribe. It never
 /// refuses (George, 2026-12-08: "I want things to go through by default"): a line that is gone is

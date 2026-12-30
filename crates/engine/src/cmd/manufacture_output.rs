@@ -1958,6 +1958,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         files: written.iter().cloned().chain([sheet_path.to_string_lossy().into_owned()]).collect(),
         at_machine: there,
         made_from: super::manufacture_nc_program::made_from(&s.doc.manufacture, &as_kept, &shared),
+        from: super::manufacture_posted_from::posted_from(s, &as_kept, &shared),
         toolpaths: setup.operations.iter().map(|o| o.id.clone()).collect(),
         alerts: alerts.clone(),
         left_out: missing,

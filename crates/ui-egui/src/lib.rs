@@ -259,6 +259,7 @@ mod manufacture_on_machine;
 mod manufacture_open_forms;
 pub mod manufacture_operation_form;
 mod manufacture_operation_layout;
+mod manufacture_out_of_date;
 mod manufacture_page;
 mod manufacture_part_stock;
 mod manufacture_playback_view;

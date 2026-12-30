@@ -108,6 +108,10 @@ pub const SKIPPED_FUNCTIONS: &[(&str, &str)] = &[
     ("crates/doc/src/project3d.rs:flat_outline", "mesh bodies: the flat patch of an imported mesh's triangles that a face pick on it means"),
     ("crates/engine/src/cmd/file.rs:mesh_data", "mesh bodies: copies a linked mesh body's data"),
     ("crates/engine/src/cmd/file.rs:saved_preview", "the preview picture saved in a design"),
+    (
+        "crates/engine/src/cmd/manufacture_shape_print.rs:print_of_mesh",
+        "mesh bodies: a mesh body's own triangles, told apart from the ones a toolpath was made from",
+    ),
     ("crates/engine/src/cmd/forms_prototype/blend/surface.rs:bodies", "Blender surface export's triangle meshes of evaluated CAD bodies"),
     (
         "crates/engine/src/cmd/manufacture.rs:picture::of",

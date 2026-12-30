@@ -145,6 +145,8 @@ pub struct ManufactureWindow {
     pub(crate) live_saved: crate::manufacture_live::Saved,
     /// The fixture library's files, read beside the window.
     pub(crate) fixture_files: crate::manufacture_fixture_read::FixtureFiles,
+    /// The look at whether the posted programs are still what the design makes.
+    pub(crate) posted_looks: crate::manufacture_out_of_date::Looks,
     /// More operations picked with Ctrl+click or Shift+click, besides `pick`; dragged together.
     pub also: Vec<String>,
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
@@ -238,6 +240,7 @@ pub fn open(app: &mut SolveApp) {
         live_on: app.preferences.cam_live_toolpaths,
         live_saved: crate::manufacture_live::Saved::default(),
         fixture_files: Default::default(),
+        posted_looks: Default::default(),
 
         folded: Vec::new(),
         tabs: Vec::new(),
@@ -1109,6 +1112,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         log::info!("the fixture files or their folder changed: live updates look at the toolpaths again");
         w.live_saved = crate::manufacture_live::Saved::default();
     }
+    w.posted_looks.tick(app, ctx);
     if let Some(refused) = crate::manufacture_making::tick(app, ctx) {
         w.error = Some(refused);
     }
@@ -2592,7 +2596,9 @@ fn program_view(
         let open = !w.folded.contains(&id);
         let icon = Some("cam_setup");
         let time_room = cut_time_room(ui, cut_time.as_ref());
-        let end = mark + time_room + ui_kit::row_height();
+        let out_of_date = crate::manufacture_out_of_date::of_setup(app, &nc_rows, &id);
+        let out_room = if out_of_date.is_empty() { 0.0 } else { crate::manufacture_out_of_date::room() };
+        let end = mark + time_room + out_room + ui_kit::row_height();
         // A machine's name there is no room for is left out, not cut: it is on hover.
         let fits = rows::band_width(ui, &name, &detail, icon) + end <= ui.available_width();
         let beside = if fits { detail.clone() } else { offset_text(&s["wcs"]["offset"]) };
@@ -2615,9 +2621,14 @@ fn program_view(
         // The eye shows on the setup the pointer is on, and stays while its toolpaths are hidden.
         let side = ui_kit::row_height();
         let eye_at = egui::Rect::from_center_size(
-            egui::pos2(row.rect.right() - mark - time_room - side / 2.0, row.rect.center().y),
+            egui::pos2(row.rect.right() - mark - time_room - out_room - side / 2.0, row.rect.center().y),
             egui::vec2(side, side),
         );
+        if !out_of_date.is_empty() {
+            let at = egui::pos2(row.rect.right() - mark - time_room - out_room / 2.0, row.rect.center().y);
+            crate::manufacture_out_of_date::mark(ui.painter(), at, side * 0.48, solidcraft_theme::Tokens::get().warning);
+            solidcraft_ui_registry::publish_handle(&format!("cam:{id}:out-of-date"), at);
+        }
         solidcraft_ui_registry::publish_handle(&format!("cam:{id}:eye"), eye_at.center());
         if !eye || ui.rect_contains_pointer(row.rect) {
             crate::manufacture_tree_row::eye(ui, eye_at, &id, &mut eye);
@@ -2625,7 +2636,13 @@ fn program_view(
         // Hovering a row says what its cut time counts and how long its toolpaths took to generate
         // (a setup: all of its).
         let count = tr!("ui.cam.setup_line", name = &name, offset = &detail, count = &ops.len().to_string()).to_string();
-        let row = hover_times(row, cut_time.as_ref(), Some(made.generated_in(&ops).map_or(count.clone(), |time| format!("{count}\n{time}"))));
+        let mut said = made.generated_in(&ops).map_or(count.clone(), |time| format!("{count}\n{time}"));
+        for p in &out_of_date {
+            let name = p.name.as_deref().unwrap_or(&name);
+            said.push_str(&format!("\n{name}: {}", tr!("ui.cam.nc.changed")));
+            crate::manufacture_out_of_date::words(p).iter().for_each(|w| said.push_str(&format!("\n{w}")));
+        }
+        let row = hover_times(row, cut_time.as_ref(), Some(said));
         if eye != was {
             crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
         }

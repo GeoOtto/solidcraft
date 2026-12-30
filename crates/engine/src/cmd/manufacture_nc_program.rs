@@ -18,6 +18,8 @@ use model::{MoveKind, Setup, Toolpath};
 
 use super::CommandSpec;
 use super::manufacture::{manufacture, new_id};
+pub use super::manufacture_posted_from::Since;
+use super::manufacture_posted_from as posted_from;
 use crate::params::bad;
 use crate::schema::manufacture_nc_program::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -316,7 +318,13 @@ pub(super) fn filed(m: &Manufacture, setup: &str) -> (Vec<String>, Vec<String>) 
 pub(super) fn part_alerts(s: &Session, part: &NcProgram) -> Vec<String> {
     let statuses = super::manufacture_toolpath::statuses(s);
     let now: Made<'_> = statuses.made().iter().map(|(id, t)| (id.as_str(), t.as_ref())).collect();
-    super::manufacture_try_files::red_lines(&s.doc.manufacture, part, |p| state(s, p, &now) == ProgramState::Changed, |id| now.contains_key(id))
+    let found = posted_from::found(s, true);
+    super::manufacture_try_files::red_lines(
+        &s.doc.manufacture,
+        part,
+        |p| state(s, p, &now, found.as_deref()).0 == ProgramState::Changed,
+        |id| now.contains_key(id),
+    )
 }
 
 /// What a program of `setup` is made from: everything typed that reaches the file (its toolpaths'
@@ -375,6 +383,9 @@ pub enum ProgramState {
     Posted,
     /// Something in it was changed since it was posted.
     Changed,
+    /// Nothing tells: posted by a version that didn't say what it was made from, the design was just
+    /// opened and is still being looked at, or a fixture's file can't be read ([`ProgramRow::files_away`]).
+    NotChecked,
 }
 
 /// What the panel says of a saved program without a press, and what its next post goes under.
@@ -382,6 +393,10 @@ pub enum ProgramState {
 pub struct ProgramRow {
     pub id: String,
     pub state: ProgramState,
+    /// What was changed since it was posted, as far as it is known.
+    pub since: Vec<Since>,
+    /// It is not checked because a fixture's file can't be read, or couldn't when it was posted.
+    pub files_away: bool,
     /// The name it posts under, with no try mark; `None` when no op or part is known to name it by.
     pub name: Option<String>,
     pub number: u32,
@@ -397,6 +412,7 @@ struct Kept {
     job: JobContext,
     /// Only looked at for being the same ones: the paths themselves are not kept for it.
     made: Vec<Weak<Toolpath>>,
+    looks: u64,
     rows: Arc<Vec<ProgramRow>>,
 }
 
@@ -414,24 +430,26 @@ pub fn program_rows(s: &Session) -> Arc<Vec<ProgramRow>> {
     let same = |was: &[Weak<Toolpath>]| was.len() == made.len() && was.iter().zip(made).all(|(a, (_, b))| std::ptr::eq(a.as_ptr(), Arc::as_ptr(b)));
     let last = || LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let of = (s.uid, s.doc_revision());
-    if let Some(k) = last().iter().find(|k| k.of == of && same(&k.made) && k.job == s.cam_job) {
+    let found = posted_from::found(s, false);
+    let looks = posted_from::looks();
+    if let Some(k) = last().iter().find(|k| k.of == of && k.looks == looks && same(&k.made) && k.job == s.cam_job) {
         return k.rows.clone();
     }
     let now: Made<'_> = made.iter().map(|(id, t)| (id.as_str(), t.as_ref())).collect();
-    let rows = Arc::new(m.nc_programs.iter().map(|p| row(s, p, &now)).collect::<Vec<_>>());
+    let rows = Arc::new(m.nc_programs.iter().map(|p| row(s, p, &now, found.as_deref())).collect::<Vec<_>>());
     let mut last = last();
     last.retain(|k| k.of.0 != s.uid);
     if last.len() >= MOST_KEPT {
         last.remove(0);
     }
     let made = made.iter().map(|(_, t)| Arc::downgrade(t)).collect();
-    last.push(Kept { of, job: s.cam_job.clone(), made, rows: rows.clone() });
+    last.push(Kept { of, job: s.cam_job.clone(), made, looks, rows: rows.clone() });
     rows
 }
 
 /// What a first program of `setup` would post under, for the form that makes it.
 pub fn first_program(s: &Session, setup: &str) -> ProgramRow {
-    row(s, &NcProgram { setup: setup.to_string(), ..NcProgram::default() }, &HashMap::new())
+    row(s, &NcProgram { setup: setup.to_string(), ..NcProgram::default() }, &HashMap::new(), None)
 }
 
 /// What a post of `setup` (its saved `program`, or its first one) says in red when program number
@@ -452,9 +470,11 @@ pub(super) fn posted_folder(p: &NcProgram) -> Option<&Path> {
 /// The toolpaths made as the design is now, by their operation.
 type Made<'a> = HashMap<&'a str, &'a Toolpath>;
 
-fn row(s: &Session, p: &NcProgram, now: &Made<'_>) -> ProgramRow {
-    let mut row =
-        ProgramRow { id: p.id.clone(), state: state(s, p, now), name: p.name.clone(), number: 0, folder: p.folder.clone(), run_first: Vec::new() };
+fn row(s: &Session, p: &NcProgram, now: &Made<'_>, found: Option<&posted_from::Found>) -> ProgramRow {
+    let (state, since) = state(s, p, now, found);
+    let files_away = state == ProgramState::NotChecked && found.is_some_and(|f| f.iter().any(|(id, told)| *id == p.id && told.files_away));
+    let (name, folder) = (p.name.clone(), p.folder.clone());
+    let mut row = ProgramRow { id: p.id.clone(), state, since, files_away, name, number: 0, folder, run_first: Vec::new() };
     row.run_first = super::manufacture_try_files::before(&s.doc.manufacture, p).programs.iter().map(|x| x.short()).collect();
     let Some(setup) = s.doc.manufacture.setup(&p.setup) else { return row };
     if let Ok(names) = super::manufacture_program_names::program_names(s, setup, Some(p.id.as_str()).filter(|id| !id.is_empty()), p.number) {
@@ -471,15 +491,33 @@ fn row(s: &Session, p: &NcProgram, now: &Made<'_>) -> ProgramRow {
     row
 }
 
-fn state(s: &Session, p: &NcProgram, now: &Made<'_>) -> ProgramState {
-    let m = &s.doc.manufacture;
-    let Some(last) = &p.last_post else { return ProgramState::NotPosted };
-    let Some(mut setup) = m.setup(&p.setup).cloned() else { return ProgramState::Changed };
+/// Whether `p`'s file is what the design makes now, and what was changed when it isn't. `found`: what
+/// the last look at the design's posted programs found.
+fn state(s: &Session, p: &NcProgram, now: &Made<'_>, found: Option<&posted_from::Found>) -> (ProgramState, Vec<Since>) {
+    let Some(last) = &p.last_post else { return (ProgramState::NotPosted, Vec::new()) };
+    let Some(mut setup) = s.doc.manufacture.setup(&p.setup).cloned() else { return (ProgramState::Changed, Vec::new()) };
     if as_posted("cam.program", s, &mut setup, &p.id).is_err() {
-        return ProgramState::Changed;
+        return (ProgramState::Changed, Vec::new());
     }
+    if last.from.is_empty() {
+        // Posted by a version that kept one number for all of it: that one can say it was changed,
+        // but not that nothing was.
+        let changed = by_one_number(s, &setup, last, now) == ProgramState::Changed;
+        return (if changed { ProgramState::Changed } else { ProgramState::NotChecked }, Vec::new());
+    }
+    match found.and_then(|f| f.iter().find(|(id, _)| *id == p.id)) {
+        None => (ProgramState::NotChecked, Vec::new()),
+        Some((_, told)) if !told.since.is_empty() => (ProgramState::Changed, told.since.clone()),
+        Some((_, told)) if told.files_away => (ProgramState::NotChecked, Vec::new()),
+        Some(_) => (ProgramState::Posted, Vec::new()),
+    }
+}
+
+/// Whether `setup`, as its program posts it, gives the one number it was posted with.
+fn by_one_number(s: &Session, setup: &Setup, last: &LastPost, now: &Made<'_>) -> ProgramState {
+    let m = &s.doc.manufacture;
     let Some((values, moves)) = last.made_from.split_once('.') else { return ProgramState::Changed };
-    if values != format!("{:016x}", typed(m, &setup)) {
+    if values != format!("{:016x}", typed(m, setup)) {
         return ProgramState::Changed;
     }
     let own: Option<Vec<&Toolpath>> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| now.get(o.id.as_str()).copied()).collect();

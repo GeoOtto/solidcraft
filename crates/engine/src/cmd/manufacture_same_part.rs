@@ -168,6 +168,18 @@ impl Picks {
         Picks { texts: found.into_iter().collect(), on, gone }
     }
 
+    /// What each of them named as one number, the same from one run of the app to the next: the
+    /// texts that name something and which face, edge or corner of which body it is.
+    pub(super) fn print(&self) -> String {
+        let mut out = String::new();
+        for on in &self.on {
+            let named = self.texts.iter().zip(&on.named).filter(|(_, c)| **c != [None; 3]);
+            named.for_each(|(t, c)| out.push_str(&format!("{:?}{t:?}{c:?}", on.body)));
+        }
+        out.push_str(&format!("{:?}", self.gone));
+        super::manufacture_shape_print::text_print(out.as_bytes())
+    }
+
     /// Whether each of them names what it did, on bodies that are the same part as then. Where a
     /// body's names moved, a pick meant for it that names nothing there counts as moved: nothing
     /// tells where it would be found.
