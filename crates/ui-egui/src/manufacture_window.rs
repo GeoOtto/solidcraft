@@ -1822,19 +1822,29 @@ fn waiting_text(app: &SolveApp, program: &Value, op: &str) -> String {
         .filter(|id| crate::manufacture_making::making(app, id))
         .map(str::to_string)
         .collect();
-    let for_what = solidcraft_engine::cmd::manufacture_generate_order::waits_for(&app.session, op, &left)
-        .and_then(|id| operations(program).find(|(_, o)| o["id"] == id.as_str()).map(|(_, o)| text(&o["name"]).to_string()));
+    let for_what = solidcraft_engine::cmd::manufacture_generate_order::waits_for(&app.session, op, &left).and_then(|id| made_name(app, program, &id));
     match for_what {
         Some(name) => tr!("ui.cam.generate_waiting_for", name = &name).to_string(),
         None => tr!("ui.cam.generate_waiting").to_string(),
     }
 }
 
+/// The name of toolpath `op` where what is generated is said, with its machine when its op is on more
+/// than one: the copies have the same name, and only one of them is in sight in a narrow panel.
+pub(crate) fn made_name(app: &SolveApp, program: &Value, op: &str) -> Option<String> {
+    let (s, o) = operations(program).find(|(_, o)| o["id"] == op)?;
+    let name = text(&o["name"]);
+    Some(match crate::manufacture_versions::machine_among(&app.session.doc.manufacture, text(&s["id"])) {
+        Some(machine) => tr!("ui.cam.versions_named", name = name, machine = &machine).to_string(),
+        None => name.to_string(),
+    })
+}
+
 /// The lines about Generate: the one being made (which operation, how far, and Stop beside it),
 /// or how many the last Stop left. How long one took is on its row's hover.
 fn generate_lines(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut ManufactureWindow) {
     if let Some((now, held)) = crate::manufacture_making::progress(app) {
-        let name = |op: &str| operations(program).find(|(_, o)| o["id"] == op).map_or(op.to_string(), |(_, o)| text(&o["name"]).to_string());
+        let name = |op: &str| made_name(app, program, op).unwrap_or_else(|| op.to_string());
         let line = if held {
             // Not "0%": it says what it waits for.
             Some(tr!("ui.cam.generate_held").to_string())

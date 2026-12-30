@@ -3274,6 +3274,26 @@ fn an_op_on_two_machines_is_one_row_with_a_tab_for_each() {
 /// Pulled wide, the panel has the op's machines beside each other: the same toolpath on one line, and
 /// the column pressed is the one meant. Narrow again it has the tabs, on that machine.
 #[test]
+fn what_is_generated_is_named_with_its_machine_where_the_op_has_more_than_one() {
+    let mut h = Harness::new();
+    let [first, second, after] = op_on_two_machines(&mut h);
+    let passes = h.app.session.doc.manufacture.setup(&first).unwrap().operations[0].clone();
+    let alone = json!({"setup": after, "tool": "em", "kind": passes.kind, "spindle_rpm": 5000.0, "cutting_feed": 500.0, "plunge_feed": 200.0});
+    h.app.run("cam.operation.create", alone).unwrap();
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let said = [&first, &second, &after].map(|x| {
+        let op = &h.app.session.doc.manufacture.setup(x).unwrap().operations[0];
+        (op.name.clone(), made_name(&h.app, &program, &op.id).unwrap())
+    });
+    assert_eq!(said[0].0, said[1].0, "a copy has the name of the first");
+    for (words, machine) in said.iter().zip(["VF-2SS", "VM-3 (2017)"]) {
+        assert_eq!(words.1, tr!("ui.cam.versions_named", name = words.0.as_str(), machine = machine));
+    }
+    assert_eq!(said[2].0, said[2].1);
+    assert_eq!(made_name(&h.app, &program, "gone"), None);
+}
+
+#[test]
 fn a_wide_panel_has_an_ops_machines_beside_each_other() {
     let mut h = Harness::new();
     let [first, second, after] = op_on_two_machines(&mut h);
