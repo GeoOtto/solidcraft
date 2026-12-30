@@ -1728,12 +1728,26 @@ fn along(ring: &[[f64; 3]], at: &[f64], t: f64) -> [f64; 3] {
     [a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]), a[2] + u * (b[2] - a[2])]
 }
 
-/// How far, on the average, the points of `a` stand from the nearest point of `b`, seen from above.
-fn apart(a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return f64::INFINITY;
+/// Whether the points of `a` stand, on the average, within `near` of the nearest point of `b`, seen
+/// from above.
+fn beside(a: &[[f64; 3]], b: &[[f64; 3]], near: f64, stop: Stop) -> Result<bool, SurfaceError> {
+    let span = |pts: &[[f64; 3]], k: usize| pts.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |s, p| [s[0].min(p[k]), s[1].max(p[k])]);
+    // Boxes farther apart than that: no point of one is any nearer to the other.
+    for k in 0..2 {
+        let ([a0, a1], [b0, b1]) = (span(a, k), span(b, k));
+        if !(a0 <= b1 + near && b0 <= a1 + near) {
+            return Ok(false);
+        }
     }
-    a.iter().map(|p| b.iter().map(|q| (q[0] - p[0]).det_hypot(q[1] - p[1])).fold(f64::INFINITY, f64::min)).sum::<f64>() / a.len() as f64
+    let (mut all, most) = (0.0, near * a.len() as f64);
+    for p in a {
+        stop.check()?;
+        all += b.iter().map(|q| (q[0] - p[0]).det_hypot(q[1] - p[1])).fold(f64::INFINITY, f64::min);
+        if all > most {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// One lap from the closed contour `a` down to `b` (turned to start nearest `a`'s start): at
@@ -1786,7 +1800,18 @@ fn spiralled(
         }
         let rings: Vec<Vec<[f64; 3]>> = rings.iter().filter_map(|p| ring(p).map(<[[f64; 3]]>::to_vec)).collect();
         // Which contour here each run above goes down to: one within reach, claimed by no other.
-        let reach: Vec<Vec<usize>> = going.iter().map(|(_, _, a)| (0..rings.len()).filter(|&j| apart(a, &rings[j]) <= near).collect()).collect();
+        let reach: Vec<Vec<usize>> = solidcraft_cam_par::try_map(going.len(), |i| {
+            let stop = Stop::quiet(flag);
+            let mut within = Vec::new();
+            for (j, b) in rings.iter().enumerate() {
+                if let Some((_, _, a)) = going.get(i)
+                    && beside(a, b, near, stop)?
+                {
+                    within.push(j);
+                }
+            }
+            Ok(within)
+        })?;
         let claims = |j: usize| reach.iter().filter(|r| r.contains(&j)).count();
         let mut taken = vec![false; rings.len()];
         let mut next: Vec<(usize, Vec<[f64; 3]>, Vec<[f64; 3]>)> = Vec::new();

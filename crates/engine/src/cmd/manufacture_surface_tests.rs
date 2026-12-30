@@ -1914,6 +1914,13 @@ fn a_finish_held_to_steep_or_to_flat_slopes_leaves_the_rest_alone() {
             assert!(if to < 90.0 { side == 0 } else { side > 0 || strategy == "parallel3d" }, "{what}");
         }
     }
+    // Slopes the part has none of cut nothing, and the reason names them.
+    let mut kind = steep_shallow();
+    (kind["slope_from"], kind["slope_to"]) = (json!(30f64.to_radians()), json!(60f64.to_radians()));
+    let op = add_op(&mut s, &setup, kind);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let mut why = t.findings.iter().filter_map(|f| if let FindingKind::NotMade { why, .. } = &f.kind { Some(why) } else { None });
+    assert!(why.any(|w| w.contains("from 30 to 60 degrees")), "{:?}", t.findings);
     // A range the wrong way round is refused.
     let mut kind = steep_shallow();
     kind["slope_from"] = json!(1.0);

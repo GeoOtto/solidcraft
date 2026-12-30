@@ -716,7 +716,7 @@ pub(crate) fn generate_3d_with(
             ToolKind::BullNoseEndMill => tool.corner_radius,
             _ => 0.0,
         };
-        let kind = nothing_cut([asked_top, asked_bottom], chosen_heights, passes, whole, corner);
+        let kind = nothing_cut([asked_top, asked_bottom], chosen_heights, passes, whole, corner, slopes);
         findings.insert(0, Finding { at: [0.0, 0.0, passes.top], kind });
     }
     let at = moves.first().map_or([0.0; 3], |m| m.to);
@@ -740,8 +740,15 @@ pub(crate) fn generate_3d_with(
 /// set), or the heights left once narrowed to the picked faces (`passes`) leave no room; else no
 /// pass met the part inside the boundary. A finish whose tool touches above its tip (`corner`: its
 /// corner or ball radius) says how low the bottom height has to go for it to reach the bottom of the
-/// faces.
-fn nothing_cut([top, bottom]: [f64; 2], picked: Option<(f64, f64)>, passes: &Passes, part: Option<(f64, f64)>, corner: f64) -> FindingKind {
+/// faces. Held to some slopes (radians from flat), it names them.
+fn nothing_cut(
+    [top, bottom]: [f64; 2],
+    picked: Option<(f64, f64)>,
+    passes: &Passes,
+    part: Option<(f64, f64)>,
+    corner: f64,
+    slopes: Option<[f64; 2]>,
+) -> FindingKind {
     let not_made = |why: &str, lengths: &[f64]| FindingKind::NotMade { why: why.to_string(), lengths: lengths.to_vec() };
     match (picked, part) {
         (Some((lo, hi)), _) if lo > top || hi < bottom => not_made(
@@ -759,6 +766,12 @@ fn nothing_cut([top, bottom]: [f64; 2], picked: Option<(f64, f64)>, passes: &Pas
         (Some((lo, _)), _) if corner > 0.0 && passes.bottom > lo - corner + 1e-6 => not_made(
             "Nothing cut: a ball or corner radius touches a sloped face above its tip, so the tip has to go lower than the face to cut it. The bottom height ({}) stops it; try a bottom height of {} ({} below the lowest of the picked faces)",
             &[passes.bottom, lo - corner, corner],
+        ),
+        _ if let Some([from, to]) = slopes.map(|s| s.map(f64::to_degrees)) => not_made(
+            &format!(
+                "Nothing cut: no pass met a face from {from:.0} to {to:.0} degrees steep inside the boundary between the top ({{}}) and bottom ({{}}) heights; check the slopes, the boundary and the heights"
+            ),
+            &[passes.top, passes.bottom],
         ),
         _ => not_made(
             "Nothing cut: no pass met the part inside the boundary between the top ({}) and bottom ({}) heights; check the boundary, where the stock is placed and the heights",
