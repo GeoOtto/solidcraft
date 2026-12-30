@@ -7,7 +7,10 @@
     "ui.cam_op_stick_out_use": "Press to use it for {tool}, in every toolpath that has it. The holder and spindle stay {clear} clear of the part, the stock left and the fixtures.",
     "ui.cam_op_stick_out_wait": "The tool can't be made shorter yet. Other toolpaths with it not checked: {count}.",
     "ui.cam_op_tip_stick_out": "How far the tool sticks out of its holder, and the shortest it could and still clear this toolpath.",
-    "ui.cam_tools_column_shortest": "Shortest"
+    "ui.cam_tools_column_shortest": "Shortest",
+    "ui.cam_tools_shortest_checking": "Checking",
+    "ui.cam_tools_shortest_stick_out": "Shortest stick-out",
+    "ui.cam_tools_shortest_unknown": "Not known"
   },
   "ar": {
     "ui.cam_op_stick_out_other": "يحتاج هذا المسار إلى {own}، لكن {toolpath} يحتاج إلى {value}.",
@@ -17,7 +20,10 @@
     "ui.cam_op_stick_out_use": "اضغط لاستخدامه مع {tool} في كل مسار يستخدمها. يبقى الحامل والمغزل بعيدين {clear} عن القطعة والخام المتبقي والمثبتات.",
     "ui.cam_op_stick_out_wait": "لا يمكن تقصير الأداة بعد. المسارات الأخرى التي تستخدمها ولم تُفحص: {count}.",
     "ui.cam_op_tip_stick_out": "مقدار بروز الأداة من حاملها، وأقصر بروز يبقى معه هذا المسار خاليًا من التصادم.",
-    "ui.cam_tools_column_shortest": "الأقصر"
+    "ui.cam_tools_column_shortest": "الأقصر",
+    "ui.cam_tools_shortest_checking": "جارٍ الفحص",
+    "ui.cam_tools_shortest_stick_out": "أقصر بروز",
+    "ui.cam_tools_shortest_unknown": "غير معروف"
   },
   "de": {
     "ui.cam_op_stick_out_other": "Dieser Werkzeugweg braucht {own}, aber {toolpath} braucht {value}.",
@@ -27,7 +33,10 @@
     "ui.cam_op_stick_out_use": "Drücken, um sie für {tool} in jedem Werkzeugweg damit zu verwenden. Halter und Spindel bleiben {clear} von Teil, Restmaterial und Spannmitteln entfernt.",
     "ui.cam_op_stick_out_wait": "Das Werkzeug lässt sich noch nicht kürzer einstellen. Andere Werkzeugwege damit, nicht geprüft: {count}.",
     "ui.cam_op_tip_stick_out": "Wie weit das Werkzeug aus dem Halter ragt, und die kürzeste Länge, die diesen Werkzeugweg noch frei lässt.",
-    "ui.cam_tools_column_shortest": "Kürzeste"
+    "ui.cam_tools_column_shortest": "Kürzeste",
+    "ui.cam_tools_shortest_checking": "Prüfung läuft",
+    "ui.cam_tools_shortest_stick_out": "Kürzeste Ausspannlänge",
+    "ui.cam_tools_shortest_unknown": "Unbekannt"
   },
   "he": {
     "ui.cam_op_stick_out_other": "המסלול הזה צריך {own}, אבל {toolpath} צריך {value}.",
@@ -37,7 +46,10 @@
     "ui.cam_op_stick_out_use": "לחצו כדי להשתמש בה עבור {tool} בכל מסלול שמשתמש בו. המחזיק והציר נשארים במרחק {clear} מהחלק, מהחומר שנשאר ומהמתקנים.",
     "ui.cam_op_stick_out_wait": "עדיין אי אפשר לקצר את הכלי. מסלולים אחרים עם הכלי שלא נבדקו: {count}.",
     "ui.cam_op_tip_stick_out": "כמה הכלי בולט מהמחזיק, והבליטה הקצרה ביותר שעדיין פנויה במסלול הזה.",
-    "ui.cam_tools_column_shortest": "הקצר ביותר"
+    "ui.cam_tools_column_shortest": "הקצר ביותר",
+    "ui.cam_tools_shortest_checking": "בבדיקה",
+    "ui.cam_tools_shortest_stick_out": "הבליטה הקצרה ביותר",
+    "ui.cam_tools_shortest_unknown": "לא ידוע"
   },
   "ja": {
     "ui.cam_op_stick_out_other": "このツールパスは {own} で足りますが、{toolpath} には {value} が必要です。",
@@ -47,7 +59,10 @@
     "ui.cam_op_stick_out_use": "押すと {tool} を使うすべてのツールパスに適用します。ホルダーと主軸は部品、残った素材、治具から {clear} 離れます。",
     "ui.cam_op_stick_out_wait": "まだ短くできません。この工具を使う他の {count} 件のツールパスが確認されていません。",
     "ui.cam_op_tip_stick_out": "工具がホルダーから突き出す長さと、このツールパスで干渉しない最短の長さ。",
-    "ui.cam_tools_column_shortest": "最短"
+    "ui.cam_tools_column_shortest": "最短",
+    "ui.cam_tools_shortest_checking": "確認中",
+    "ui.cam_tools_shortest_stick_out": "最短の突き出し",
+    "ui.cam_tools_shortest_unknown": "不明"
   },
   "ko": {
     "ui.cam_op_stick_out_other": "이 툴패스에는 {own}이(가) 필요하지만 {toolpath}에는 {value}이(가) 필요합니다.",
@@ -57,7 +72,10 @@
     "ui.cam_op_stick_out_use": "누르면 {tool}을(를) 쓰는 모든 툴패스에 적용됩니다. 홀더와 스핀들은 부품, 남은 소재, 고정구에서 {clear} 떨어집니다.",
     "ui.cam_op_stick_out_wait": "아직 공구를 더 짧게 할 수 없습니다. 이 공구를 쓰는 다른 툴패스 {count}개가 검사되지 않았습니다.",
     "ui.cam_op_tip_stick_out": "공구가 홀더에서 나온 길이와 이 툴패스에서 간섭이 없는 가장 짧은 길이.",
-    "ui.cam_tools_column_shortest": "최단"
+    "ui.cam_tools_column_shortest": "최단",
+    "ui.cam_tools_shortest_checking": "검사 중",
+    "ui.cam_tools_shortest_stick_out": "최단 돌출 길이",
+    "ui.cam_tools_shortest_unknown": "알 수 없음"
   },
   "vi": {
     "ui.cam_op_stick_out_other": "Đường chạy dao này cần {own}, nhưng {toolpath} cần {value}.",
@@ -67,7 +85,10 @@
     "ui.cam_op_stick_out_use": "Nhấn để dùng cho {tool} trong mọi đường chạy dao có nó. Đầu kẹp và trục chính cách chi tiết, phôi còn lại và đồ gá {clear}.",
     "ui.cam_op_stick_out_wait": "Chưa thể rút ngắn dao: {count} đường chạy dao khác dùng dao này chưa được kiểm tra.",
     "ui.cam_op_tip_stick_out": "Dao nhô ra khỏi đầu kẹp bao nhiêu, và độ nhô ngắn nhất mà đường chạy dao này vẫn không va chạm.",
-    "ui.cam_tools_column_shortest": "Ngắn nhất"
+    "ui.cam_tools_column_shortest": "Ngắn nhất",
+    "ui.cam_tools_shortest_checking": "Đang kiểm tra",
+    "ui.cam_tools_shortest_stick_out": "Độ nhô ngắn nhất",
+    "ui.cam_tools_shortest_unknown": "Chưa biết"
   },
   "zh": {
     "ui.cam_op_stick_out_other": "此刀路需要 {own}，但 {toolpath} 需要 {value}。",
@@ -77,6 +98,9 @@
     "ui.cam_op_stick_out_use": "按下后，所有使用 {tool} 的刀路都改用它。刀柄和主轴与零件、剩余毛坯和夹具保持 {clear} 的距离。",
     "ui.cam_op_stick_out_wait": "还不能把刀具缩短：另有 {count} 条使用它的刀路尚未检查。",
     "ui.cam_op_tip_stick_out": "刀具伸出刀柄的长度，以及此刀路不干涉的最短长度。",
-    "ui.cam_tools_column_shortest": "最短"
+    "ui.cam_tools_column_shortest": "最短",
+    "ui.cam_tools_shortest_checking": "检查中",
+    "ui.cam_tools_shortest_stick_out": "最短伸出",
+    "ui.cam_tools_shortest_unknown": "未知"
   }
 }

@@ -1395,11 +1395,16 @@ pub(crate) fn operation_check(app: &SolveApp, operation: &str) -> OpCheck {
         }
         return OpCheck::Clear;
     }
-    let covered = c.running.as_ref().is_some_and(|r| {
+    if check_covers(app, operation) { OpCheck::Checking } else { OpCheck::NotChecked }
+}
+
+/// Whether the check running now covers `operation` as it is now, whatever it has found so far.
+fn check_covers(app: &SolveApp, operation: &str) -> bool {
+    let c = &app.manufacture_actions.check;
+    c.running.as_ref().is_some_and(|r| {
         r.revision == revision(app, &r.run.setup)
             && c.path_now(operation).is_some_and(|p| path_of(&r.toolpaths, operation).is_none_or(|q| Arc::ptr_eq(p, q)))
-    });
-    if covered { OpCheck::Checking } else { OpCheck::NotChecked }
+    })
 }
 
 /// How many problems the last background check found in `operation`, while the design and that
@@ -1419,6 +1424,11 @@ pub(crate) fn stick_out<'a>(app: &'a SolveApp, operation: &str) -> Option<&'a cr
     let c = &app.manufacture_actions.check;
     let done = c.all_done().find(|d| d.finished && !d.so_far && c.holds_for(d, operation) && d.revision == revision(app, &d.setup))?;
     done.stick_outs.iter().find(|s| s.operation == operation)
+}
+
+/// Whether [`stick_out`] has yet to tell of `operation`: its toolpath is being made or checked now.
+pub(crate) fn stick_out_coming(app: &SolveApp, operation: &str) -> bool {
+    crate::manufacture_making::making(app, operation) || check_covers(app, operation)
 }
 
 /// How many problems the check before the last change found in `operation`, until a check tells how

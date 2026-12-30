@@ -43,6 +43,8 @@ pub(crate) struct OfTool {
     pub(crate) longest: Option<(f64, String)>,
     /// How many of them have no answer that still holds.
     pub(crate) unknown: usize,
+    /// One of those is being worked out now.
+    pub(crate) coming: bool,
     pub(crate) too_short: bool,
     /// How many toolpaths have the tool.
     pub(crate) used: usize,
@@ -52,6 +54,16 @@ impl OfTool {
     /// The shortest that clears all of them; `None` until every one of them is told.
     pub(crate) fn shortest(&self) -> Option<f64> {
         self.longest.as_ref().filter(|_| self.unknown == 0).map(|(mm, _)| *mm)
+    }
+}
+
+/// What the Tools list says under Shortest: never nothing, so that a check still going on isn't taken
+/// for a tool that has no answer.
+pub(crate) fn shortest_words(doc: &Document, all: &OfTool) -> String {
+    match all.shortest() {
+        Some(mm) => tool_size(doc, mm).trim_end_matches(crate::length_input::unit(doc)).trim().to_owned(),
+        None if all.coming => tr!("ui.cam_tools_shortest_checking").to_owned(),
+        None => tr!("ui.cam_tools_shortest_unknown").to_owned(),
     }
 }
 
@@ -66,7 +78,10 @@ pub(crate) fn of_tool(app: &SolveApp, id: &str) -> OfTool {
         match found.and_then(|f| f.shortest) {
             Some(mm) if out.longest.as_ref().is_none_or(|(most, _)| mm > *most) => out.longest = Some((mm, op.name.clone())),
             Some(_) => {}
-            None => out.unknown += 1,
+            None => {
+                out.unknown += 1;
+                out.coming |= found.is_none() && crate::manufacture_actions::stick_out_coming(app, &op.id);
+            }
         }
     }
     out

@@ -323,8 +323,10 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
                     hover = format!("{hover}\n{m}");
                 }
                 // What the names left no room for.
-                for column in [ToolColumn::StickOut, ToolColumn::Uses].into_iter().filter(|c| !shown_columns.contains(c)) {
-                    hover = format!("{hover}\n{}: {}", column_label(column), words(doc, t, *kind, (*used, shortest), column));
+                let no_room = |c: &ToolColumn| !shown_columns.contains(c) && (*c != ToolColumn::Shortest || *used > 0);
+                for column in [ToolColumn::StickOut, ToolColumn::Shortest, ToolColumn::Uses].into_iter().filter(no_room) {
+                    let label = if column == ToolColumn::Shortest { tr!("ui.cam_tools_shortest_stick_out") } else { column_label(column) };
+                    hover = format!("{hover}\n{label}: {}", words(doc, t, *kind, (*used, shortest), column));
                 }
                 let line = tip(line, &hover);
                 if line.double_clicked() {
@@ -478,6 +480,7 @@ fn cell(
         ToolColumn::StickOut | ToolColumn::Shortest if shortest.is_some_and(|s| s.too_short) => tokens.error,
         ToolColumn::Uses | ToolColumn::Shortest if used == 0 => tokens.form_dim,
         _ if open => tokens.selected_ink,
+        ToolColumn::Shortest if shortest.is_some_and(|s| s.shortest().is_none()) => tokens.form_dim,
         _ => tokens.form_ink,
     };
     let rect = ui.available_rect_before_wrap();
@@ -495,7 +498,7 @@ fn words(doc: &Document, t: &Value, kind: ToolKind, (used, shortest): (usize, Op
         ToolColumn::FluteLength => size_text(doc, &t["flute_length"]),
         ToolColumn::StickOut => size_text(doc, &t["body_length"]),
         ToolColumn::Shortest if used == 0 => tr!("ui.cam_tools_not_used").to_string(),
-        ToolColumn::Shortest => shortest.and_then(OfTool::shortest).map(|mm| size_text(doc, &json!(mm))).unwrap_or_default(),
+        ToolColumn::Shortest => shortest.map(|all| crate::manufacture_stick_out::shortest_words(doc, all)).unwrap_or_default(),
         ToolColumn::Holder => holder_name(t).to_string(),
         ToolColumn::Uses => uses_text(used),
     }
@@ -554,7 +557,8 @@ fn more(
 ) -> Option<Press> {
     let doc = &app.session.doc;
     offsets_box(ui, t, run);
-    sizes(ui, doc, t, kind);
+    let shortest = (!ops.is_empty()).then(|| crate::manufacture_stick_out::of_tool(app, id)).filter(|all| all.used > 0);
+    sizes(ui, doc, t, kind, shortest.map(|all| crate::manufacture_stick_out::shortest_words(doc, &all)));
     let (speed, feed) = speeds(doc, t);
     let line = |ui: &mut egui::Ui, label: &str, value: &str| {
         if !value.is_empty() {
@@ -603,10 +607,10 @@ fn more(
     press
 }
 
-/// The tool drawn to its sizes, and the sizes beside it; the one pointed at lights up.
-fn sizes(ui: &mut egui::Ui, doc: &Document, t: &Value, kind: ToolKind) {
-    let tokens = Tokens::get();
-    let mut lines: Vec<(Option<ToolDim>, &str, String)> = figure_dims(kind)
+/// A tool's sizes in words, each with the size its drawing lights up. `shortest` is what is known of the
+/// shortest it can stick out: at the panel's usual width the list has no column for it.
+pub(crate) fn size_lines(doc: &Document, t: &Value, kind: ToolKind, shortest: Option<String>) -> Vec<(Option<ToolDim>, &'static str, String)> {
+    let mut lines: Vec<(Option<ToolDim>, &'static str, String)> = figure_dims(kind)
         .into_iter()
         .map(|d| {
             let len = |key: &str| size_text(doc, &t[key]);
@@ -628,9 +632,20 @@ fn sizes(ui: &mut egui::Ui, doc: &Document, t: &Value, kind: ToolKind) {
         })
         .filter(|(_, _, v)| !v.is_empty())
         .collect();
+    if let Some(shortest) = shortest {
+        let at = lines.iter().position(|(d, ..)| *d == Some(ToolDim::StickOut)).map_or(lines.len(), |i| i + 1);
+        lines.insert(at, (None, tr!("ui.cam_tools_shortest_stick_out"), shortest));
+    }
     if let Some(n) = t["flutes"].as_u64().filter(|n| *n > 0) {
         lines.push((None, tr!("ui.cam_tool_flutes"), n.to_string()));
     }
+    lines
+}
+
+/// The tool drawn to its sizes, and the sizes beside it; the one pointed at lights up.
+fn sizes(ui: &mut egui::Ui, doc: &Document, t: &Value, kind: ToolKind, shortest: Option<String>) {
+    let tokens = Tokens::get();
+    let lines = size_lines(doc, t, kind, shortest);
     let step = tokens.font_label + tokens.space_8;
     let height = (lines.len() as f32 * step).max(ui_kit::row_height() * 5.0);
     // On a wide panel the numbers stay near their names.

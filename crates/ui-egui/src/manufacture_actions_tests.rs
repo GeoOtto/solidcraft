@@ -1216,3 +1216,43 @@ fn a_post_with_many_problems_leaves_one_red_line_and_lists_each_hit_once() {
     let (words, red) = crate::manufacture_warnings::summary(found_counts(&h.app, "s")).unwrap();
     assert!(red && words.contains("31") && words.contains("20"), "{words}");
 }
+
+/// The Tools list's Shortest is never blank for a tool in use: it says when the answer is still coming
+/// and when there is none, and has the number once the check is done.
+#[test]
+fn the_tools_list_says_when_the_shortest_stick_out_is_still_coming() {
+    use crate::manufacture_stick_out::{StickOut, of_tool, shortest_words};
+    let (mut app, setup) = crate::manufacture_operation_form::tests::job();
+    let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let form = crate::manufacture_operation_form::OperationForm::new(
+        &app.session.doc,
+        &program,
+        &setup,
+        crate::manufacture_operation_form::StrategyChoice::Face,
+    );
+    let tool = form.tool.clone();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = app.run(id, params).unwrap()["operation"].as_str().unwrap().to_owned();
+    let says = |app: &SolveApp| shortest_words(&app.session.doc, &of_tool(app, &tool));
+    let (checking, unknown) = (tr!("ui.cam_tools_shortest_checking"), tr!("ui.cam_tools_shortest_unknown"));
+    assert_eq!(says(&app), unknown, "not checked yet");
+    let at = revision(&app, &setup);
+    let (mut run, tx) = waiting("cam.simulate");
+    run.setup.clone_from(&setup);
+    let c = &mut app.manufacture_actions.check;
+    c.now = vec![(op.clone(), path())];
+    c.running = Some(Started { run, revision: at, toolpaths: c.now.clone(), every: false, beside: false });
+    assert_eq!(says(&app), checking);
+    tx.send(Ok(json!({"issues": [], "checked": true, "unchecked_whole": false, "stick_outs": [{"operation": op, "shortest": 31.0}]}))).unwrap();
+    // The check has ended, however the window hears of it: its answer is in the list.
+    let ctx = egui::Context::default();
+    let kept = app.manufacture_actions.check.now.clone();
+    check_tick(&mut app, &ctx, Some(&setup), true);
+    app.manufacture_actions.check.now = kept.clone();
+    let done = app.manufacture_actions.check.done.as_mut().expect("ended");
+    assert_eq!(done.stick_outs, [StickOut { operation: op.clone(), shortest: Some(31.0), too_short: false }]);
+    done.toolpaths = kept;
+    assert_eq!(says(&app), "31");
+    app.manufacture_actions.check.done.as_mut().unwrap().stick_outs.clear();
+    assert_eq!(says(&app), unknown, "checked, and it couldn't be told");
+}

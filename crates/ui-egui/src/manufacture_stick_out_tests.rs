@@ -4,6 +4,7 @@ use crate::manufacture_operation_form::OperationForm;
 use crate::manufacture_window::Form;
 use crate::scenario::Harness;
 use solidcraft_engine::Session;
+use solidcraft_engine::doc::manufacture::model::ToolKind;
 
 /// A block with two facing toolpaths on one tool, that stands 60 mm out of a holder.
 fn job() -> (Harness, String, [String; 2]) {
@@ -225,4 +226,18 @@ fn the_shortest_is_in_sight_however_narrow_the_panel() {
             assert!(row.expand(1.0).contains_rect(shortest), "at {width}: {shortest} in {row}");
         }
     });
+}
+
+/// The Tools list, opened at a tool, has the shortest right under what the tool sticks out now, at any
+/// width of the panel.
+#[test]
+fn an_opened_tool_has_the_shortest_under_its_stick_out() {
+    let (h, _, _) = job();
+    let (doc, all) = (&h.app.session.doc, of_tool(&h.app, "em"));
+    let (t, said) = (serde_json::to_value(tool(&h.app)).unwrap(), shortest_words(doc, &all));
+    assert!(said.parse::<f64>().is_ok(), "{said}");
+    let lines = crate::manufacture_tools::list::size_lines(doc, &t, ToolKind::FlatEndMill, Some(said.clone()));
+    let at = lines.iter().position(|(_, label, _)| *label == tr!("ui.cam_tools_column_stick_out")).unwrap();
+    assert_eq!((lines[at].2.as_str(), lines[at + 1].1, &lines[at + 1].2), ("60", tr!("ui.cam_tools_shortest_stick_out"), &said));
+    assert_eq!(crate::manufacture_tools::list::size_lines(doc, &t, ToolKind::FlatEndMill, None).len(), lines.len() - 1, "a tool not in use");
 }
