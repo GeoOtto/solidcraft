@@ -3012,6 +3012,57 @@ fn a_pocket_the_spindle_keeps_the_tool_out_of_is_said_in_red_down_to_its_floor()
     assert!(enough.is_empty(), "that much more clears both: {enough:?}");
 }
 
+/// A pocket a hair deeper than the tool reaches under its holder: the bottom level has room only in the
+/// middle. The finer steps are cut out to the walls down to where the holder comes over the part, and the
+/// line says that height, not the last full level's.
+#[test]
+fn a_pocket_a_hair_deeper_than_the_holder_reaches_is_cut_down_to_where_it_clears() {
+    // Walls 35 high round a floor at 0, 24 from the middle.
+    let block = |l: [f64; 3], h: [f64; 3]| -> Vec<[[f64; 3]; 3]> {
+        let p = |k: usize| [if k & 1 == 0 { l[0] } else { h[0] }, if k & 2 == 0 { l[1] } else { h[1] }, if k & 4 == 0 { l[2] } else { h[2] }];
+        [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]]
+            .iter()
+            .flat_map(|q| [[p(q[0]), p(q[1]), p(q[2])], [p(q[0]), p(q[2]), p(q[3])]])
+            .collect()
+    };
+    let blocks = [
+        block([-50.0, -50.0, -5.0], [50.0, 50.0, 0.0]),
+        block([-50.0, 24.0, 0.0], [50.0, 50.0, 35.0]),
+        block([-50.0, -50.0, 0.0], [50.0, -24.0, 35.0]),
+        block([24.0, -24.0, 0.0], [50.0, 24.0, 35.0]),
+        block([-50.0, -24.0, 0.0], [-24.0, 24.0, 35.0]),
+    ];
+    let part = solidcraft_cam_surface::facets::Facets::new(blocks.into_iter().flatten().map(|t| (t, 0usize)).collect::<Vec<_>>(), 0.01).unwrap();
+    let stock = BoxStock { half: 50.0, top: 35.0 };
+    let tool = flat_tool(8.0);
+    // The holder, 20 across, sits 33 up the tool: it clears the walls with the tip at 2 and over.
+    let mut stack = Stack::of(&tool, 0.0).unwrap();
+    stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(10.0, 33.0, solidcraft_cam_surface::Part::Holder));
+    let s = Rough3d {
+        top: 35.0,
+        bottom: 0.0,
+        stepdown: 12.0,
+        fine_stepdown: Some(1.2),
+        ae: 3.0,
+        retract_height: 45.0,
+        clearance_height: 50.0,
+        ..settings()
+    };
+    let outside = Outside { stock: &stock, standing: None, past_boundary: false };
+    let cutter = Cutter::of(&tool).unwrap();
+    let got = rough_outside(&K, &part, &stack, cutter, &[square(24.0)], &s, &feeds(), None, None, Stop::NEVER, None, Some(outside)).unwrap();
+    let reach = |z: f64| level_cuts(&got.moves).iter().filter(|(_, q)| q[2] <= z).map(|(_, q)| q[0].abs().max(q[1].abs())).fold(0.0, f64::max);
+    assert!(reach(3.0) > 19.5, "at 3 it goes out to {}", reach(3.0));
+    assert!(reach(1.9) < 14.1, "with the holder beside the walls it goes out to {}", reach(1.9));
+    let from = got.findings.iter().find_map(|f| match &f.kind {
+        FindingKind::LeftUncut { why, lengths } | FindingKind::Note { text: why, lengths } if why.starts_with("The holder would hit") => {
+            Some(lengths[0])
+        }
+        _ => None,
+    });
+    assert!(from.is_some_and(|z| z > 2.0 && z < 3.5), "{from:?}");
+}
+
 /// Vera, 2026-12-24: a tall boss with floor round it at 10 and a ledge down to 0 far from it. The lowest
 /// level is only the ledge, clear of the boss; the floor over it is where the holder has no room.
 #[test]
