@@ -246,10 +246,11 @@ pub(super) struct Piece {
 }
 
 /// Edge `index` of `b` as a piece: a line or an arc exactly, another as lines within [`FINE`]. `None` for
-/// one seen on end. `reference` is what a refusal calls it.
-pub(super) fn edge_seen(b: &ModelBody, index: usize, reference: &str, frame: &Frame) -> Result<Option<Piece>, String> {
+/// one seen on end. `reference` is what a refusal calls it. `q` reads `b`: made once for all its edges, since
+/// making it reads the whole body.
+pub(super) fn edge_seen(b: &ModelBody, q: &BodyQuery<'_>, index: usize, reference: &str, frame: &Frame) -> Result<Option<Piece>, String> {
     let unread = || format!("`{reference}`, an edge its boundary runs along, could not be read");
-    let points = BodyQuery::of(&b.body).edge_points(index, FINE).ok_or_else(unread)?;
+    let points = q.edge_points(index, FINE).ok_or_else(unread)?;
     let points: Vec<[f64; 3]> = points.iter().map(|(_, p)| frame.point_in([p.x, p.y, p.z])).collect();
     let (Some(first), Some(last)) = (points.first(), points.last()) else { return Err(unread()) };
     let z = points.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |z, p| [z[0].min(p[2]), z[1].max(p[2])]);
@@ -274,7 +275,7 @@ fn edges_seen(st: &ModelState, machined: &[String], edges: &[String], frame: &Fr
             continue;
         }
         had.push(this);
-        pieces.extend(edge_seen(b, index, reference, frame)?);
+        pieces.extend(edge_seen(b, &BodyQuery::of(&b.body), index, reference, frame)?);
     }
     if pieces.is_empty() {
         return Err("no edge is picked for its boundary to run along".into());

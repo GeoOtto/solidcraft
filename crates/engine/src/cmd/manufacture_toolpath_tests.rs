@@ -9293,7 +9293,7 @@ fn a_dovetail_foot_that_ends_inside_the_part_is_not_entered_through_its_lip() {
 
 /// `text`, a STEP file, with every point moved by up to `by` mm each way: what faces stitched into a
 /// solid are like, their edges missing each other by a hair at the corners.
-fn loosened(text: &str, by: f64) -> String {
+pub(crate) fn loosened(text: &str, by: f64) -> String {
     let mut n = 3_u32;
     let mut out = String::new();
     for l in text.lines() {

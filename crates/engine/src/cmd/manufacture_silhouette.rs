@@ -4,6 +4,7 @@
 //! over along the tool (a pin on its side) is read off fine facets, up to where it turns.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use solidcraft_cam_surface::region::{area2, check_region, inside};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Stop};
@@ -33,6 +34,9 @@ const LEAST_LEAN: f64 = 1e-6;
 /// How far what is picked may stand out of the outline read for it, mm: facets and the arcs along them
 /// stand off it by as much.
 const OFF: f64 = 4.0 * FINE;
+
+/// How near the ends of an outline's lines have to be to count as one place, mm.
+const MEETS: f64 = 1e-9;
 
 /// The fewest sides of facets in a row read as one line or arc: a part's own corners are left alone.
 const LEAST_SIDES: usize = 6;
@@ -100,13 +104,17 @@ pub(super) fn seen(st: &ModelState, machined: &[String], around: &BoundaryAround
     // matter where the others cover it, as a thread down a hole. Those that aren't are read off their
     // facets, the ones that hardly lean too, and asked for again once all of those are joined on.
     let mut out_of_it = Vec::new();
+    let mut fine: BTreeMap<&str, BTreeMap<usize, Vec<Facet>>> = BTreeMap::new();
     for (b, mut reach) in reaches {
         going(stop)?;
         if covered(&all, &reach.sides) {
             continue;
         }
         if let Some(face) = reach.face {
-            let of_body = facets(b, frame, FINE)?;
+            let of_body = match fine.entry(b.name.as_str()) {
+                Entry::Occupied(had) => had.into_mut(),
+                Entry::Vacant(new) => new.insert(facets(b, frame, FINE)?),
+            };
             let of_face: &[Facet] = of_body.get(&face).map_or(&[], Vec::as_slice);
             for up in [true, false] {
                 let leaning = of_face.iter().filter(|t| if up { lean(t) > LEAST_LEAN } else { lean(t) < -LEAST_LEAN });
@@ -196,6 +204,39 @@ fn on_curves(outer: Loop2) -> Loop2 {
         }
     }
     Loop2 { segs: out }
+}
+
+/// `outer` with the ends of its lines and arcs, that miss each other by a hair on a loosely fitted part,
+/// brought together: the kernel joins only areas whose ends meet. A whole circle meets itself.
+fn closed_up(outer: Loop2) -> Option<Loop2> {
+    let n = outer.segs.len();
+    let next = |i: usize| outer.segs.get((i + 1) % n);
+    if n < 2 || outer.segs.iter().enumerate().all(|(i, s)| next(i).is_some_and(|t| s.end().dist(t.start()) <= MEETS)) {
+        return Some(outer);
+    }
+    let starts: Vec<Vec2> = outer.segs.iter().map(Seg2::start).collect();
+    let mut segs = Vec::new();
+    for (i, (s, a)) in outer.segs.iter().zip(&starts).enumerate() {
+        let (a, b) = (*a, *starts.get((i + 1) % n)?);
+        match s {
+            Seg2::Line { .. } => segs.push(Seg2::Line { a, b }),
+            // The arc of the same turn through both ends, where they are far enough apart to tell it.
+            Seg2::Arc { sweep, .. } if a.dist(b) > OFF && sweep.abs() < 1.5 * std::f64::consts::PI => {
+                let (half, to) = (0.5 * sweep, (b - a) * 0.5);
+                let center = a + to + Vec2::new(-to.y, to.x) * (half.det_cos() / half.det_sin());
+                let from = a - center;
+                segs.push(Seg2::Arc { center, radius: from.length(), start: from.y.det_atan2(from.x), sweep: *sweep });
+            }
+            _ => {
+                let mut points = as_lines(&Loop2 { segs: vec![*s] }, FINE)?;
+                *points.first_mut()? = [a.x, a.y];
+                let points = points.into_iter().map(|p| Vec2::new(p[0], p[1])).chain([b]).collect::<Vec<_>>();
+                segs.extend(points.windows(2).filter_map(|w| <[Vec2; 2]>::try_from(w).ok()).map(|[a, b]| Seg2::Line { a, b }));
+            }
+        }
+    }
+    segs.retain(|s| s.length() > MEETS);
+    Some(Loop2 { segs })
 }
 
 /// The line or arc that the lines `run`, end to end, lie within [`FINE`] of, from the first's start to
@@ -302,11 +343,13 @@ fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2],
     let by_edges = |f: usize, z: &mut [f64; 2]| -> Option<Area> {
         let mut pieces = Vec::new();
         for e in borders.get(&f).into_iter().flatten() {
-            pieces.extend(edge_seen(b, *e, &format!("{}::edge{e}", b.name), frame).ok()?);
+            pieces.extend(edge_seen(b, &q, *e, &format!("{}::edge{e}", b.name), frame).ok()?);
         }
         let heights = pieces.iter().fold(*z, |z, p| [z[0].min(p.z[0]), z[1].max(p.z[1])]);
         let loops = areas_of(pieces).ok()?;
-        let (outer, points) = loops.into_iter().max_by(|a, b| area2(&a.1).total_cmp(&area2(&b.1)))?;
+        let (outer, _) = loops.into_iter().max_by(|a, b| area2(&a.1).total_cmp(&area2(&b.1)))?;
+        let outer = closed_up(outer)?;
+        let points = as_lines(&outer, FINE)?;
         *z = heights;
         Some(Area { outer, points })
     };
@@ -314,7 +357,7 @@ fn areas(b: &ModelBody, only: Option<&[usize]>, frame: &Frame, z: &mut [f64; 2],
     let edges = |f: usize| -> Option<Vec<Side>> {
         let mut out = Vec::new();
         for e in borders.get(&f).into_iter().flatten() {
-            for s in edge_seen(b, *e, "", frame).ok()?.into_iter().flat_map(|p| p.segs) {
+            for s in edge_seen(b, &q, *e, "", frame).ok()?.into_iter().flat_map(|p| p.segs) {
                 let n = pieces_of(&s);
                 let at = |k: usize| s.point_at(k as f64 / n as f64);
                 out.extend((0..n).map(|k| ([at(k).x, at(k).y], [at(k + 1).x, at(k + 1).y])));
@@ -502,7 +545,7 @@ mod tests {
     use serde_json::json;
     use solidcraft_doc::manufacture::model::{Wcs, WorkOffset};
 
-    use super::super::manufacture_toolpath::tests::{add_op, end_mill, face_named, moves_of, passes, plate, run};
+    use super::super::manufacture_toolpath::tests::{add_op, end_mill, face_named, loosened, moves_of, passes, plate, run};
     use super::*;
     use crate::Session;
 
@@ -659,6 +702,35 @@ mod tests {
         let (_, segs, around) = shape(&out.regions[0]);
         assert!((around[1] - 20.0).abs() <= OFF, "{around:?}: its edges are .048 further in");
         assert!(segs < 40, "{segs}");
+    }
+
+    /// Its corners a hair off its edges and faces, an imported part still gives the outline it had.
+    #[test]
+    fn a_loosely_fitted_part_gives_its_outline() {
+        let (mut exact, _) = plate();
+        let foot = json!({"length": 20, "width": 12, "height": 6, "corner": [20, -12, 0], "operation": "join", "targets": ["Part"]});
+        run(&mut exact, "solid.box", foot);
+        for (base, axis) in [([60, 20, 20], [0, 0, 1]), ([50, 20, 10], [1, 0, 0])] {
+            let pin = json!({"radius": 8, "height": 20, "base": base, "axis": axis, "operation": "join", "targets": ["Part"]});
+            run(&mut exact, "solid.cylinder", pin);
+        }
+        let text = {
+            let st = exact.world_state().unwrap();
+            solidcraft_kernel::step_export(&[&st.body("Part").unwrap().body], "look-alike").unwrap()
+        };
+        let (area, _, around) = shape(&read(&exact, &["Part"], &BoundaryAround::Part).unwrap().regions[0]);
+        for by in [0.0, 1e-5, 1e-4, 1e-3] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("Part.step");
+            std::fs::write(&path, loosened(&text, by)).unwrap();
+            let mut s = Session::default();
+            run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+            let out = read(&s, &["Part"], &BoundaryAround::Part).unwrap_or_else(|e| panic!("{by}: {e}"));
+            assert_eq!(out.regions.len(), 1, "{by}");
+            let (a, _, box_) = shape(&out.regions[0]);
+            near(a, area, 400.0 * (by + 2.0 * FINE));
+            assert!(around.iter().zip(box_).all(|(a, b)| (a - b).abs() <= 2.0 * by + 2.0 * FINE), "{by}: {box_:?}");
+        }
     }
 
     #[test]
