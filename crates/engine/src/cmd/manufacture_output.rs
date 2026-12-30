@@ -392,6 +392,8 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         cam_sim::EventKind::FixtureCollision { part: cam_sim::ToolPart::Spindle } => 3,
         _ => 2,
     };
+    let machine = setup.machine.as_deref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == id));
+    let guessed = machine.is_some_and(|m| super::manufacture_stock_check::spindle_of(m).is_ok_and(|(_, guess)| guess));
     let mut said = std::collections::BTreeSet::new();
     let issues: Vec<SimulationIssue> = hits
         .iter()
@@ -426,6 +428,9 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     Some(rest) => format!("{RAPID}into {met}{rest}"),
                     None => said,
                 };
+            }
+            if guessed && super::manufacture_stock_check::of_spindle(&event) {
+                issue.message += super::manufacture_stock_check::GUESSED_SPINDLE;
             }
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue

@@ -2449,6 +2449,37 @@ fn a_hit_is_listed_for_every_vise_it_happens_in() {
     assert!(in_stock.hits.iter().any(|h| h.message.starts_with(&starts)), "{:?}", in_stock.hits);
 }
 
+/// The tool in a vise's jaw on one move and the machine's spindle on it on another: both are said, and
+/// the spindle's says where its size is a guess, as it does of the stock.
+#[test]
+fn the_tool_and_the_spindle_in_one_vise_are_both_said_and_a_guessed_spindle_says_so() {
+    use crate::cmd::manufacture_part_check::tests::plate_in_three_vises;
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, setup, op, jaw) = plate_in_three_vises(library.path());
+    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 12.0, upper_diameter: 12.0 }];
+    let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+    m.tools[0].holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let length = cam_sim::Cutter::from_tool(&m.tools[0]).unwrap().length();
+    m.machines.extend([solidcraft_cam_kinematics::vf_2ss(), solidcraft_cam_kinematics::vm_6()]);
+    let (x, y, top) = ((jaw.min.x + jaw.max.x) / 2.0, (jaw.min.y + jaw.max.y) / 2.0, jaw.max.z);
+    // Move 2 puts the tool in the jaw; move 5, beside it, the spindle's face under the jaw's top.
+    let beside = jaw.min.x - 30.0;
+    let at = [(x, 300.0), (x, top - 5.0), (x, 300.0), (beside, 300.0), (beside, top - 10.0 - length), (beside, 300.0)];
+    let moves = at.map(|(x, z)| mv(MoveKind::Rapid, [x, y, z], 0.0)).to_vec();
+    let tool = s.doc.manufacture.tools[0].id.clone();
+    let path = Arc::new(path_of(&op, &tool, moves));
+    for (machine, guess) in [("haas-vf-2ss", false), ("haas-vm-6", true)] {
+        Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].machine = Some(machine.into());
+        let su = s.doc.manufacture.setup(&setup).unwrap().clone();
+        let found = part_issues(&s, &su, &[(op.clone(), path.clone())], &Watch::NONE, false, DisplayUnits::Inches.into());
+        let on = |k: usize| found.hits.iter().filter(move |h| h.move_index == Some(k) && h.kind == "fixture").map(|h| &h.message).collect::<Vec<_>>();
+        assert!(!on(1).is_empty() && !on(1).iter().any(|m| m.contains("spindle")), "{:?}", found.hits);
+        assert!(on(4).iter().any(|m| m.contains("the machine's spindle")), "{:?}", found.hits);
+        assert!(on(4).iter().all(|m| m.ends_with("(the spindle's size is a guess, not measured)") == guess), "{:?}", found.hits);
+    }
+}
+
 /// Vera's rule 4 for the shop defaults (plan "Lean forms and shop defaults"): no command that
 /// makes or posts a toolpath reads `shop-defaults.json`, so changing every default leaves a saved
 /// job's toolpaths and G-code byte for byte the same.

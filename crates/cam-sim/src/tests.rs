@@ -3504,11 +3504,34 @@ fn a_stretch_cleared_by_one_look_hides_no_touch_of_the_part() {
         assert!(each.events.len() > 15, "{} events", each.events.len());
         // The same hits, as deep to the resolution: a look at the whole tool ends the search of a
         // pose sooner.
-        assert_eq!(quick.events.len(), each.events.len());
-        for (q, e) in quick.events.iter().zip(&each.events) {
+        // A rapid straight up with the flutes where the cut under it left them is that cut's hit,
+        // said once, where the part can say that the column over them is clear.
+        let of_the_cut = |e: &SimEvent| {
+            let (m, at) = (&moves[e.move_index], &moves[e.move_index - 1]);
+            e.kind == EventKind::PartCollision { part: ToolPart::Flutes }
+                && m.to[..2] == at.to[..2]
+                && m.to[2] > at.to[2]
+                && each
+                    .events
+                    .iter()
+                    .any(|c| c.move_index + 1 == e.move_index && c.kind == EventKind::Gouge && c.depth >= e.depth - options.resolution)
+        };
+        let twice = each.events.iter().filter(|e| of_the_cut(e)).count();
+        assert_eq!(twice, usize::from(flutes_on_feeds));
+        let once: Vec<_> = each.events.iter().filter(|e| !of_the_cut(e)).collect();
+        assert_eq!(quick.events.len(), once.len());
+        for (q, e) in quick.events.iter().zip(once) {
             assert!((q.move_index, q.kind) == (e.move_index, e.kind) && (q.depth - e.depth).abs() <= options.resolution, "{q:?} against {e:?}");
         }
         assert!(20 * quick.cells_searched < 19 * each.cells_searched, "{} against {}", quick.cells_searched, each.cells_searched);
+    }
+    // The same posts as fixtures, whose deepest pose of a move is looked at first.
+    let options = PartCheckOptions { resolution: 0.05, max_events: 100_000, ..PartCheckOptions::default() };
+    let [quick, each] = [true, false].map(|says| check_part(&path(moves.clone()), &mill, None, Some(&posts(says)), &options).unwrap());
+    assert!(each.events.len() > 15 && each.left_out.is_empty(), "{} events, {:?}", each.events.len(), each.left_out);
+    assert_eq!(quick.events.len(), each.events.len());
+    for (q, e) in quick.events.iter().zip(&each.events) {
+        assert!((q.move_index, q.kind) == (e.move_index, e.kind) && (q.depth - e.depth).abs() <= options.resolution, "{q:?} against {e:?}");
     }
 }
 
@@ -6714,5 +6737,100 @@ fn a_tool_with_no_edge_at_its_middle_goes_down_a_small_pilot_hole() {
         run(&flat(4.7625), x);
         assert!(run(&end, x).is_empty(), "down the pilot hole at {x}, {y}");
         assert!(!run(&end, x + 20.0).is_empty(), "beside it");
+    }
+}
+
+/// A part whose first few distances can't be measured.
+struct AnswersLate {
+    part: SaysMisses,
+    refusals: std::sync::atomic::AtomicUsize,
+}
+
+impl AnswersLate {
+    fn refuses(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let left = self.refusals.load(Relaxed);
+        self.refusals.store(left.saturating_sub(1), Relaxed);
+        left > 0
+    }
+}
+
+impl Obstacle for AnswersLate {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        if self.refuses() { Err(ObstacleError::Failed("the kernel did not answer".into())) } else { self.part.signed_distance(p) }
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.part.bounds()
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        self.part.misses_cylinder(base, axis, h0, h1, radius)
+    }
+}
+
+#[test]
+fn a_lift_out_of_a_cut_too_deep_is_said_once_whatever_is_over_the_flutes() {
+    // A drill under a holder with a groove in it, so the whole tool does not widen all the way up.
+    let segment = |height: f64, d: f64| HolderSegment { height, lower_diameter: d, upper_diameter: d };
+    let holder = Holder { description: "h".into(), product_id: None, segments: vec![segment(20.0, 30.0), segment(5.0, 24.0), segment(20.0, 30.0)] };
+    let bare = tool(ToolKind::Drill, 6.0, 0.0, 30.0, 40.0, 6.0);
+    let held = Tool { holder: Some(holder.clone()), ..bare.clone() };
+    let block = || BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(50.0, 30.0, 20.0) };
+    let opts = PartCheckOptions::default();
+    let hits = |moves: Vec<Move>, t: &Tool, part: &(dyn Obstacle + Sync)| -> Vec<(usize, bool, f64)> {
+        let r = check_part(&path(moves), t, Some(part), None, &opts).unwrap();
+        r.events.iter().map(|e| (e.move_index, e.kind == EventKind::Gouge, e.depth)).collect()
+    };
+    let at = |z: f64| [25.0, 15.0, z];
+    // 0.5 into the block by a feed, and straight up: the cut's hit alone, in one lift or two.
+    let ups = [vec![rapid(at(40.0))], vec![rapid(at(21.0)), rapid(at(40.0))]];
+    for (t, up) in [&bare, &held].into_iter().flat_map(|t| ups.iter().map(move |up| (t, up))) {
+        let mut moves = vec![rapid(at(40.0)), line(at(19.5))];
+        moves.extend(up.clone());
+        let found = hits(moves, t, &SaysMisses(block()));
+        assert!(matches!(found[..], [(1, true, d)] if near(d, 0.5, 0.05)), "{found:?}");
+    }
+    // A rapid down that starts the cut under the top still shows, and so does one the lift follows.
+    let found = hits(vec![rapid(at(40.0)), rapid(at(19.7)), line(at(19.5)), rapid(at(40.0))], &held, &SaysMisses(block()));
+    assert!(matches!(found[..], [(1, false, _), (2, true, _)]), "{found:?}");
+    let found = hits(vec![rapid(at(40.0)), rapid(at(19.5)), rapid(at(40.0))], &held, &SaysMisses(block()));
+    assert!(found.iter().any(|h| h.0 == 1 && !h.1) && found.iter().any(|h| h.0 == 2 && !h.1), "{found:?}");
+    // Up through metal over its flutes: a cutter wider than its shank, under a shelf.
+    let necked = Tool { holder: Some(holder), ..tool(ToolKind::FlatEndMill, 10.0, 0.0, 5.0, 40.0, 4.0) };
+    let shelf = BoxSolid { min: Vec3::new(29.0, 0.0, 30.0), max: Vec3::new(50.0, 30.0, 35.0) };
+    let found = hits(vec![rapid([10.0, 15.0, 20.0]), line([25.0, 15.0, 20.0]), rapid(at(60.0))], &necked, &SaysMisses(shelf));
+    assert!(found.iter().any(|h| h.0 == 2 && !h.1), "{found:?}");
+    // Where the part has no answer for any of the cut's deep poses, the hit is told on the way up.
+    let mut told_by_the_lift = 0;
+    for refusals in 1..200 {
+        let part = AnswersLate { part: SaysMisses(block()), refusals: std::sync::atomic::AtomicUsize::new(refusals) };
+        let moves = vec![rapid(at(40.0)), line(at(19.5)), rapid(at(40.0))];
+        let r = solidcraft_cam_par::with_threads(1, || check_part(&path(moves), &held, Some(&part), None, &opts)).unwrap();
+        let hit = |m: usize| r.events.iter().any(|e| e.move_index == m);
+        if r.left_out.iter().any(|l| l.move_index == 2) {
+            break;
+        }
+        assert!(hit(1) || hit(2), "{refusals}: {:?}", r.events);
+        told_by_the_lift += usize::from(!hit(1));
+    }
+    assert!(told_by_the_lift > 0);
+}
+
+/// Only the deepest place of a move is searched for, after a look at the whole tool there and at the
+/// other poses: wherever along the move that is, and also where the tool is in past its middle.
+#[test]
+fn a_tool_running_deeper_into_a_jaw_is_told_as_deep_as_it_gets() {
+    let jaw = BoxSolid { min: Vec3::new(0.0, -40.0, 0.0), max: Vec3::new(50.0, -12.0, 40.0) };
+    let opts = PartCheckOptions::default();
+    for (kind, corner) in [(ToolKind::FlatEndMill, 0.0), (ToolKind::BullNoseEndMill, 1.0), (ToolKind::BallEndMill, 5.0)] {
+        let mill = tool(kind, 10.0, corner, 50.0, 60.0, 10.0);
+        for [from, to] in [[0.1, 0.4], [0.4, 0.1], [-1.0, 2.0], [2.0, -1.0], [3.0, 7.0], [7.0, 3.0], [6.0, 6.0]] {
+            let y = |deep: f64| -12.0 + 5.0 - deep;
+            let p = path(vec![rapid([-20.0, y(-2.0), 15.0]), line([10.0, y(from), 15.0]), line([40.0, y(to), 15.0])]);
+            let r = check_part(&p, &mill, None, Some(&jaw), &opts).unwrap();
+            let last = r.events.iter().find(|e| e.move_index == 2).unwrap_or_else(|| panic!("{kind:?} {from} to {to}: {:?}", r.events));
+            let truly = from.max(to);
+            assert!((truly - 0.05..=truly + 1e-9).contains(&last.depth), "{kind:?} {from} to {to}: {last:?}");
+            assert!(r.left_out.is_empty(), "{:?}", r.left_out);
+        }
     }
 }
