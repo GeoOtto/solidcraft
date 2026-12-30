@@ -160,12 +160,13 @@ fn bodies_named(value: &impl serde::Serialize, is: impl Fn(&str) -> bool) -> BTr
     found.into_iter().chain(owners).filter(|n| is(n)).collect()
 }
 
-/// `setup` without what holds it: a fixture is told by itself ([`uses_text`]), and the bodies of one
-/// that is a component of the design are not among the bodies the setup names.
+/// `setup` without what holds it, its stock's own component and the setup it is a copy of: a fixture
+/// is told by itself ([`uses_text`]), and the bodies of one that is a component of the design are not
+/// among the bodies the setup names.
 ///
 /// [`uses_text`]: super::manufacture_fixture_piece::uses_text
 fn without_fixtures(setup: &Setup) -> Setup {
-    Setup { workholding: Vec::new(), findings: Vec::new(), ..setup.clone() }
+    Setup { workholding: Vec::new(), findings: Vec::new(), stock_piece: None, copy_of: None, ..setup.clone() }
 }
 
 /// A setup's own name: it holds no toolpath of this program and reads nothing.
@@ -217,7 +218,7 @@ impl Reads<'_> {
         // Of its name only what the program's own is made of.
         let (mut name, _) = naming::setup_program("", setup.op_number.unwrap_or(0), &setup.name, false);
         name.spelled = Spelled { stage: true, rev: true };
-        let rest = serde_json::to_value(bare(setup)).ok().map(|mut v| {
+        let rest = serde_json::to_value(bare(&without_fixtures(setup))).ok().map(|mut v| {
             if let Some(fields) = v.as_object_mut() {
                 for its_own in ["machine", "wcs", "zero_from", "offset_place", "stock", "stock_rule", "workholding", "fixture_bodies", "part_bodies"]
                 {
