@@ -705,10 +705,15 @@ pub(crate) fn earlier_setups(program: &Value, this: Option<&str>) -> Vec<(String
         .collect()
 }
 
+/// The design's body names.
+pub(crate) fn design_bodies(app: &SolveApp) -> Vec<String> {
+    app.session.world_state().map(|st| st.bodies.iter().map(|b| b.name.clone()).collect()).unwrap_or_default()
+}
+
 /// The design's body names, and the program's setups other than `except` as `(id, name)`, for
 /// the stock pickers.
 fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<String>, Vec<(String, String)>) {
-    let bodies = app.session.world_state().map(|st| st.bodies.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
+    let bodies = design_bodies(app);
     let setups = program["setups"]
         .as_array()
         .into_iter()

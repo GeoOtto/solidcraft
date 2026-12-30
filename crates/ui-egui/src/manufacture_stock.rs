@@ -135,6 +135,9 @@ pub struct StockFields {
     /// that is gone from the design stays picked, so an edit doesn't change the stock by itself.
     pub bodies: Vec<String>,
     pub picked: Vec<String>,
+    /// The design's bodies when the stock began to be drawn from here: the ones made since are the
+    /// stock once the form is on screen again ([`take_drawn`]).
+    pub drawing: Option<Vec<String>>,
     /// Whether the stock's bodies are still exact copies of the part, and the design revision and
     /// the bodies that was read for.
     pub still_part: Option<(u64, Vec<String>, bool)>,
@@ -1197,6 +1200,39 @@ pub(crate) fn show_more(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFiel
     }
 }
 
+/// What the component a drawn stock is made in is called.
+const DRAWN_STOCK: &str = "Stock";
+
+/// Draws the stock with the design's own tools (George, 2026-12-29): a new component for it is
+/// made, the design's tab opened and a sketch started. The setup form stays as it is behind the tab.
+pub(crate) fn draw_stock(app: &mut SolveApp, f: &mut StockFields) {
+    let before = crate::manufacture_window::design_bodies(app);
+    if app.run("component.create", json!({ "name": DRAWN_STOCK })).is_err() {
+        return;
+    }
+    f.drawing = Some(before);
+    app.ui.tab = "MODEL".into();
+    app.start("sketch.create");
+}
+
+/// Back at the form, the bodies made since [`draw_stock`] are the picked stock, and the whole design
+/// is worked in again. Nothing made yet: it goes on waiting.
+pub(crate) fn take_drawn(app: &mut SolveApp, f: &mut StockFields) {
+    let Some(before) = &f.drawing else { return };
+    if app.ui.tab != crate::manufacture_window::TAB {
+        return;
+    }
+    let now = crate::manufacture_window::design_bodies(app);
+    let made: Vec<String> = now.iter().filter(|b| !before.contains(b)).cloned().collect();
+    if made.is_empty() {
+        return;
+    }
+    f.drawing = None;
+    f.bodies = now;
+    f.picked = made;
+    let _ = app.run("component.activate", json!({ "component": 0 }));
+}
+
 /// The stock grows by the tenon's height when a dovetail blank is picked, and gives it back when
 /// one is left (George 2026-12-09: "when dt it the stock should know that it needs to be .080
 /// taller"): the blank keeps its size above the part's bottom and the tenon is under it. A box
@@ -1248,6 +1284,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     }
     match t {
         StockType::Body => {
+            take_drawn(app, f);
             for (body, gone) in f.body_rows() {
                 let mut on = f.picked.contains(&body);
                 let label = if gone { tr!("ui.cam.stock_body_gone", body = &body).to_string() } else { body.clone() };
@@ -1256,6 +1293,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
                         f.toggle_picked(std::slice::from_ref(&body));
                     }
                 });
+            }
+            if ui_kit::icon_label_button(ui, tr!("ui.cam.stock_draw"), "sketch", true, false).on_hover_text(tr!("help.cam.stock_draw")).clicked() {
+                draw_stock(app, f);
             }
         }
         StockType::Casting => crate::manufacture_casting_form::show(app, ui, &mut f.casting),

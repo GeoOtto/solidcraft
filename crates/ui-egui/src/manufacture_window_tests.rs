@@ -210,6 +210,31 @@ fn a_stock_to_one_side_of_the_part_is_sent_and_read_back() {
     assert!(close(&p["size"][0], 76.2) && close(&p["off_center"][0], 12.7) && close(&p["top"], 1.27), "{p}");
 }
 
+/// The stock drawn from the setup form: a component of its own to draw it in, and what was made in
+/// it is the stock once the form is on screen again.
+#[test]
+fn a_stock_drawn_from_the_form_is_picked_when_the_form_is_back() {
+    use crate::manufacture_stock::{draw_stock, new_fields, take_drawn};
+    let mut app = SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+    app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    app.ui.tab = TAB.into();
+    let bodies = design_bodies(&app);
+    let mut f = new_fields(&app.session.doc, bodies.clone(), vec![]);
+    draw_stock(&mut app, &mut f);
+    assert_eq!(app.ui.tab, "MODEL");
+    assert_ne!(app.session.active_component, 0, "drawn in a component of its own");
+    // Looked at with nothing drawn yet: it goes on waiting.
+    app.ui.tab = TAB.into();
+    take_drawn(&mut app, &mut f);
+    assert!(f.drawing.is_some() && f.picked.is_empty());
+    app.run("solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Bar"})).unwrap();
+    take_drawn(&mut app, &mut f);
+    assert_eq!(f.picked.len(), 1);
+    assert!(!bodies.contains(&f.picked[0]) && f.bodies.len() == 2);
+    assert!(f.drawing.is_none());
+    assert_eq!(app.session.active_component, 0, "back in the whole design");
+}
+
 #[test]
 fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     use crate::manufacture_stock::{STOCK_TYPES, StockFields, StockType, edit_fields, stock_param};

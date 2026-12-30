@@ -1,49 +1,65 @@
 {
   "en": {
+    "help.cam.stock_draw": "Sketch and extrude the stock in a component of its own. Come back to Manufacture and it's picked.",
     "help.cam.stock_extra": "Extra stock on one side of the part: 0.5 is on the plus side, -0.5 on the minus side.",
     "help.cam.stock_off_center": "How far the middle of the stock is from the middle of the part.",
+    "ui.cam.stock_draw": "Draw the Stock",
     "ui.cam.stock_extra": "More on One Side",
     "ui.cam.stock_off_center": "Off Center"
   },
   "ar": {
+    "help.cam.stock_draw": "ارسم الخام وابثقه في مكوّن خاص به، ثم عد إلى التصنيع وسيكون محددًا.",
     "help.cam.stock_extra": "خام إضافي في جانب واحد من القطعة: القيمة الموجبة للجهة الموجبة والسالبة للجهة السالبة.",
     "help.cam.stock_off_center": "بُعد منتصف الخام عن منتصف القطعة.",
+    "ui.cam.stock_draw": "ارسم الخام",
     "ui.cam.stock_extra": "زيادة في جانب واحد",
     "ui.cam.stock_off_center": "الإزاحة عن المنتصف"
   },
   "de": {
+    "help.cam.stock_draw": "Rohteil in einer eigenen Komponente skizzieren und extrudieren. Zurück in Fertigung ist es ausgewählt.",
     "help.cam.stock_extra": "Zusätzliches Rohmaterial auf einer Seite des Bauteils: 0.5 auf der Plus-Seite, -0.5 auf der Minus-Seite.",
     "help.cam.stock_off_center": "Abstand der Rohteilmitte von der Bauteilmitte.",
+    "ui.cam.stock_draw": "Rohteil zeichnen",
     "ui.cam.stock_extra": "Mehr auf einer Seite",
     "ui.cam.stock_off_center": "Außermittig"
   },
   "he": {
+    "help.cam.stock_draw": "שרטטו ומשכו את חומר הגלם ברכיב משלו. בחזרה לייצור הוא כבר נבחר.",
     "help.cam.stock_extra": "חומר גלם נוסף בצד אחד של החלק: ערך חיובי בצד החיובי וערך שלילי בצד השלילי.",
     "help.cam.stock_off_center": "המרחק בין אמצע חומר הגלם לאמצע החלק.",
+    "ui.cam.stock_draw": "שרטוט חומר הגלם",
     "ui.cam.stock_extra": "תוספת בצד אחד",
     "ui.cam.stock_off_center": "הסטה מהמרכז"
   },
   "ja": {
+    "help.cam.stock_draw": "専用のコンポーネントで素材をスケッチして押し出します。製造に戻ると選択されています。",
     "help.cam.stock_extra": "部品の片側だけに素材を増やします。0.5 はプラス側、-0.5 はマイナス側です。",
     "help.cam.stock_off_center": "素材の中心と部品の中心の距離です。",
+    "ui.cam.stock_draw": "素材を描く",
     "ui.cam.stock_extra": "片側に追加",
     "ui.cam.stock_off_center": "中心からのずれ"
   },
   "ko": {
+    "help.cam.stock_draw": "별도 구성요소에서 소재를 스케치하고 돌출합니다. 제조로 돌아오면 선택되어 있습니다.",
     "help.cam.stock_extra": "부품 한쪽에만 소재를 더합니다. 0.5는 플러스 쪽, -0.5는 마이너스 쪽입니다.",
     "help.cam.stock_off_center": "소재 중심과 부품 중심 사이의 거리입니다.",
+    "ui.cam.stock_draw": "소재 그리기",
     "ui.cam.stock_extra": "한쪽에 추가",
     "ui.cam.stock_off_center": "중심에서 벗어남"
   },
   "vi": {
+    "help.cam.stock_draw": "Phác thảo và đùn phôi trong một thành phần riêng. Quay lại Gia công thì phôi đã được chọn.",
     "help.cam.stock_extra": "Phôi thêm ở một phía của chi tiết: 0.5 là phía dương, -0.5 là phía âm.",
     "help.cam.stock_off_center": "Khoảng cách từ tâm phôi đến tâm chi tiết.",
+    "ui.cam.stock_draw": "Vẽ phôi",
     "ui.cam.stock_extra": "Thêm ở một phía",
     "ui.cam.stock_off_center": "Lệch tâm"
   },
   "zh": {
+    "help.cam.stock_draw": "在单独的零部件中绘制草图并拉伸毛坯。返回制造后即已选中。",
     "help.cam.stock_extra": "仅在零件一侧增加毛坯：0.5 在正侧，-0.5 在负侧。",
     "help.cam.stock_off_center": "毛坯中心与零件中心的距离。",
+    "ui.cam.stock_draw": "绘制毛坯",
     "ui.cam.stock_extra": "单侧加料",
     "ui.cam.stock_off_center": "偏离中心"
   }
