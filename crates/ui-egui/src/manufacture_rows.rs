@@ -219,9 +219,9 @@ pub(crate) fn fold_once_opened(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<OpenedOnce>(opened_once()));
 }
 
-/// Something folded or finished on one line: its picture, its name, what it comes to, and an arrow
-/// at its end, with a mark by the arrow while it is closed and something in it `warns`. A press
-/// opens it.
+/// Something folded or finished on one line: an arrow in front, as a [`band`]'s, then its picture
+/// and its name, and at its end what it comes to, with a mark while it is closed and something in
+/// it `warns`. A press opens it.
 fn line(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str, summary: &str, open: bool, warns: bool) -> Response {
     let t = Tokens::get();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAND), Sense::hover());
@@ -230,15 +230,15 @@ fn line(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str, summary: &
         fill(ui, rect, t.hover, false);
     }
     ui.painter().hline(ui.clip_rect().x_range(), rect.top(), egui::Stroke::new(1.0, t.border));
-    let side = ui_kit::row_height() * 0.7;
-    let mut left = rect.left();
+    let arrow = ui_kit::row_height() * 0.8;
+    ui_kit::disclosure(ui.painter(), pos2(rect.left() + arrow / 2.0, rect.center().y), open, t.form_dim);
+    let mut left = rect.left() + arrow + t.space_4;
     if let Some(icon) = icon {
+        let side = ui_kit::row_height() * 0.7;
         crate::icons::paint_icon(ui.painter(), Rect::from_min_size(pos2(left, rect.center().y - side / 2.0), vec2(side, side)), icon, 1.0);
         left += side + t.space_8;
     }
-    let arrow = pos2(rect.right() - side / 2.0, rect.center().y);
-    ui_kit::disclosure(ui.painter(), arrow, open, t.form_dim);
-    let mut right = arrow.x - side / 2.0 - t.space_4;
+    let mut right = rect.right() - t.space_4;
     if warns && !open {
         right = warn_mark(ui, pos2(right, rect.center().y)) - t.space_4;
     }
