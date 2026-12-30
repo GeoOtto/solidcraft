@@ -229,3 +229,27 @@ fn math_kept_in_a_toolpath_follows_the_tool_picked_for_several() {
     run(&mut app, "edit.undo", json!({}));
     assert_eq!((stepover(&app, 0), stepover(&app, 1)), (Some(5.0), Some(7.0)));
 }
+
+/// The tool they have now is the Tool list's first line and isn't listed again below it; toolpaths
+/// with different tools have every one of them to pick.
+#[test]
+fn the_tool_they_have_now_is_in_the_list_once() {
+    let (app, ops) = picked();
+    let doc = &app.session.doc;
+    let listed = |ops: &[String], tool: Option<&str>| {
+        let mut f = ChangeForm::new(ops.to_vec());
+        f.typed.tool = tool.map(Into::into);
+        f.outcome = outcome(&app.session, ops, &f.typed, "");
+        let (first, rest) = tool_choices(doc, &f);
+        (first, rest.iter().map(|t| t.id.clone()).collect::<Vec<_>>())
+    };
+    let own = tool_label(doc, doc.manufacture.tool("em10").unwrap());
+    let (first, rest) = listed(&ops[..2], None);
+    assert_eq!(first, own);
+    assert!(rest.contains(&"em8".to_string()) && !rest.contains(&"em10".to_string()), "{rest:?}");
+    // With another one picked it is still the first line, the way back.
+    assert_eq!(listed(&ops[..2], Some("em8")), (own, rest));
+    let (first, rest) = listed(&ops, None);
+    assert_eq!(first, tr!("ui.cam_several_differ").to_string());
+    assert!(["em10", "em8", "dr5"].iter().all(|id| rest.iter().any(|r| r == id)), "{rest:?}");
+}

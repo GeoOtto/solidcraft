@@ -290,13 +290,19 @@ fn value_box(ui: &mut egui::Ui, label: &str, shares: String, typed: &mut Option<
 }
 
 /// The Tool row: the job's tools that suit any of the picked toolpaths.
-fn tool_row(ui: &mut egui::Ui, doc: &Document, f: &mut ChangeForm) {
-    let fits = |t: &Tool| f.outcome.after.iter().any(|a| a.strategy.is_some_and(|s| s.suits(t)));
-    let mut tools: Vec<&Tool> = doc.manufacture.tools.iter().filter(|t| fits(t)).collect();
-    tools.sort_by_key(|t| t.number);
-    // What they have now, whatever is picked: the first line puts it back.
+/// The Tool list: what they have now first, whatever is picked, so that it puts it back; then the
+/// other tools that suit any of them, by number.
+fn tool_choices<'d>(doc: &'d Document, f: &ChangeForm) -> (String, Vec<&'d Tool>) {
     let own = shared(f.ops.iter().filter_map(|id| find(doc, id)).map(|o| o.tool));
-    let own = doc.manufacture.tool(&own).map_or_else(|| tr!("ui.cam_several_differ").to_string(), |t| tool_label(doc, t));
+    let own = doc.manufacture.tool(&own);
+    let fits = |t: &Tool| f.outcome.after.iter().any(|a| a.strategy.is_some_and(|s| s.suits(t)));
+    let mut tools: Vec<&Tool> = doc.manufacture.tools.iter().filter(|t| own.is_none_or(|own| own.id != t.id) && fits(t)).collect();
+    tools.sort_by_key(|t| t.number);
+    (own.map_or_else(|| tr!("ui.cam_several_differ").to_string(), |t| tool_label(doc, t)), tools)
+}
+
+fn tool_row(ui: &mut egui::Ui, doc: &Document, f: &mut ChangeForm) {
+    let (own, tools) = tool_choices(doc, f);
     let mut names = vec![own];
     names.extend(tools.iter().map(|t| tool_label(doc, t)));
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
