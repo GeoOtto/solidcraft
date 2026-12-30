@@ -3,7 +3,7 @@
 //! view's top right while the G-code is played.
 
 use egui::{Rect, Response, Sense, pos2, vec2};
-use solidcraft_engine::cmd::manufacture_playback::Player;
+use solidcraft_engine::cmd::manufacture_playback::{Player, PlayerOp};
 use solidcraft_theme::Tokens;
 
 use super::{
@@ -68,9 +68,9 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
     let generating = st.waiting.as_deref().is_some_and(|setup| crate::manufacture_making::making_setup(app, setup));
     if !generating && let Some(setup) = st.waiting.take() {
         // `open` starts afresh: keep the operation Simulate was pressed on.
-        let start_at = st.start_at.take();
+        let (start_at, only) = (st.start_at.take(), st.only.take());
         open(app, ctx, &mut st, &setup, None);
-        st.start_at = start_at;
+        (st.start_at, st.only) = (start_at, only);
     }
     tick(app, ctx, &mut st);
     if !st.on {
@@ -89,8 +89,10 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
                 ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Report("cam_playback_failed", true));
             } else if let Some((key, player)) = st.player.clone() {
                 let revision = crate::manufacture_actions::revision(app, &key.2);
-                let found = marks_for(&mut st, &key.2, revision).map(|m| (m.list.clone(), m.left.clone()));
-                let icon = st.player.as_ref().and_then(|_| player.operation(st.at)).map(|o| o.id.clone()).and_then(|id| icon_of(app, &id));
+                let only = st.only.clone().filter(|id| player.operations().iter().any(|o| o.id == *id));
+                let of_it = |m: &&PlayMark| only.as_ref().is_none_or(|id| m.operation == *id);
+                let found = marks_for(&mut st, &key.2, revision).map(|m| (m.list.iter().filter(of_it).cloned().collect::<Vec<_>>(), m.left.clone()));
+                let icon = st.operation(&player).map(|o| o.id.clone()).and_then(|id| icon_of(app, &id));
                 let made_up =
                     st.machine.is_some() && !st.hide_machine && app.session.doc.manufacture.setup(&key.2).is_some_and(|s| s.offset_place.is_none());
                 // What is drawn otherwise than the job.
@@ -176,8 +178,9 @@ fn controls(
         .menu(&found)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| list(ui, st, player, found_by_it, &times, drawn_so));
-    if let Some(at) = strip(ui, player, st.at, marks, &times) {
-        st.at = at.clamp(0.0, player.duration());
+    let span = st.span(player);
+    if let Some(at) = strip(ui, player, st.operation(player), span, st.at, marks, &times) {
+        st.at = at.clamp(span.0, span.1);
         // It waits where it is let go.
         st.playing = false;
     }
@@ -203,7 +206,8 @@ fn head(ui: &mut egui::Ui, st: &State, player: &Player, icon: &str, found: Found
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), side), Sense::hover());
     let middle = rect.center().y;
     let small = egui::FontId::proportional(t.font_label);
-    let time = tr!("ui.cam.playback_clock", at = &clock(st.at), total = &clock(player.duration()));
+    let (from, to) = st.span(player);
+    let time = tr!("ui.cam.playback_clock", at = &clock(st.at - from), total = &clock(to - from));
     let time = rows::words(ui, &time, small.clone(), t.form_ink, rect.width() / 2.0);
     let mut right = rect.right() - time.size().x;
     ui.painter().galley(pos2(right, middle - time.size().y / 2.0), time, t.form_ink);
@@ -244,7 +248,7 @@ fn head(ui: &mut egui::Ui, st: &State, player: &Player, icon: &str, found: Found
     let picture = side * 0.8;
     let at = Rect::from_min_size(pos2(rect.left(), middle - picture / 2.0), vec2(picture, picture));
     crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
-    if let Some(op) = player.operation(st.at) {
+    if let Some(op) = st.operation(player) {
         let left = at.right() + t.space_8;
         let tool = rows::words(ui, &op.tool, small, t.form_dim, (right - left) * 0.4);
         let name = rows::words(ui, &op.name, ui_kit::type_face::semibold(t.font_button), t.form_ink, right - left - tool.size().x - t.space_16);
@@ -273,7 +277,7 @@ fn list(ui: &mut egui::Ui, st: &mut State, player: &Player, found_by_it: Found<'
             None => {
                 ui_kit::text(ui, tr!("ui.cam.playback_not_checked"), ui_kit::Text::Note("cam_playback_not_checked"));
             }
-            Some((marks, left)) => found_rows(ui, st, player.duration(), marks, left, times),
+            Some((marks, left)) => found_rows(ui, st, st.span(player), marks, left, times),
         }
         for (k, line) in drawn_so.iter().enumerate() {
             ui_kit::text(ui, line, ui_kit::Text::Note(&format!("cam_playback_drawn_{k}")));
@@ -284,7 +288,7 @@ fn list(ui: &mut egui::Ui, st: &mut State, player: &Player, found_by_it: Found<'
     });
 }
 
-fn found_rows(ui: &mut egui::Ui, st: &mut State, duration: f64, marks: &[PlayMark], left: &[String], times: &[Option<f64>]) {
+fn found_rows(ui: &mut egui::Ui, st: &mut State, (from, to): (f64, f64), marks: &[PlayMark], left: &[String], times: &[Option<f64>]) {
     for (k, (line, red)) in found_lines(marks, left, times.iter().any(Option::is_some)).into_iter().enumerate() {
         let key = format!("cam_playback_found_{k}");
         let quiet = marks.is_empty() && !red;
@@ -300,12 +304,12 @@ fn found_rows(ui: &mut egui::Ui, st: &mut State, duration: f64, marks: &[PlayMar
             ui_kit::text(ui, &tr!("ui.cam.playback_mark_missing", text = &mark.text), ui_kit::Text::Report(&key, mark.red));
             continue;
         };
-        let line = format!("{} · {}", clock(at), mark.text);
+        let line = format!("{} · {}", clock(at - from), mark.text);
         let row = ui_kit::text(ui, &line, ui_kit::Text::Report(&key, mark.red));
         let row = ui.interact(row.rect, egui::Id::unique(&key), Sense::click()).on_hover_text(tr!("help.cam.playback_mark"));
         crate::scenario::publish_target(&format!("cam:playback-mark:{k}"), row.rect);
         if row.clicked() {
-            st.at = at.clamp(0.0, duration);
+            st.at = at.clamp(from, to);
             st.playing = false;
         }
     }
@@ -315,28 +319,39 @@ fn found_rows(ui: &mut egui::Ui, st: &mut State, duration: f64, marks: &[PlayMar
     }
 }
 
-/// The setup from its start to its end, one block for each played toolpath (every other one
+/// The setup, or the one toolpath played, `from` its start `to` its end, one block for each played toolpath (every other one
 /// lighter, the one being cut in the accent colour), a warning mark where one is skipped,
 /// Simulate's marks (red or warning) at the moments `found` for them, and where the playback is.
 /// Hovering names what is under the pointer. A press or a drag answers the time to go to; a press
 /// on a mark, the mark's.
-fn strip(ui: &mut egui::Ui, player: &Player, at: f64, marks: &[PlayMark], found: &[Option<f64>]) -> Option<f64> {
+fn strip(
+    ui: &mut egui::Ui,
+    player: &Player,
+    now: Option<&PlayerOp>,
+    (from, to): (f64, f64),
+    at: f64,
+    marks: &[PlayMark],
+    found: &[Option<f64>],
+) -> Option<f64> {
     let t = Tokens::get();
     // Over and under the blocks, room for the marks and the place to stand out.
     let (bar, hover) = ui.allocate_exact_size(vec2(ui.available_width(), STRIP + 2.0 * t.space_4), Sense::click_and_drag());
     crate::scenario::publish_target("cam:playback-slider", bar);
-    let duration = player.duration();
+    let duration = to - from;
     let blocks_at = bar.shrink2(vec2(0.0, t.space_4));
-    let ops = player.operations();
-    let played: Vec<(f64, f64)> = ops.iter().map(|o| (o.start, o.end)).collect();
-    let places: Vec<f64> = player.skipped().iter().map(|k| k.at).collect();
+    // Of one toolpath alone, neither the others nor the places of those left out are on the bar.
+    let whole = duration >= player.duration();
+    let ops: Vec<_> = player.operations().iter().filter(|o| whole || (o.start >= from && o.end <= to)).collect();
+    let left_out = if whole { player.skipped() } else { &[] };
+    let played: Vec<(f64, f64)> = ops.iter().map(|o| (o.start - from, o.end - from)).collect();
+    let places: Vec<f64> = left_out.iter().map(|k| k.at - from).collect();
     let (blocks, skips) = lanes(duration, &played, &places);
     let x = |f: f32| bar.left() + f * bar.width();
-    let now = player.operation(at).map(|o| o.id.as_str());
+    let now = now.map(|o| o.id.as_str());
     let painter = ui.painter();
     let mut named = None;
     let near = |p: egui::Pos2, f: f32| (p.x - x(f)).abs() <= t.space_4;
-    for (k, (&(a, b), op)) in blocks.iter().zip(ops).enumerate() {
+    for (k, (&(a, b), op)) in blocks.iter().zip(&ops).enumerate() {
         // A hair's gap between blocks, so two toolpaths never read as one.
         let block = Rect::from_min_max(pos2(x(a), blocks_at.top()), pos2((x(b) - 1.0).max(x(a) + 1.0), blocks_at.bottom()));
         // The others in the same blue, lighter, every other one a shade apart: a near-black block
@@ -347,7 +362,7 @@ fn strip(ui: &mut egui::Ui, player: &Player, at: f64, marks: &[PlayMark], found:
             named = Some(format!("{} · {}", op.name, clock(op.end - op.start)));
         }
     }
-    for (&f, skip) in skips.iter().zip(player.skipped()) {
+    for (&f, skip) in skips.iter().zip(left_out) {
         painter.rect_filled(Rect::from_x_y_ranges(x(f) - 1.5..=x(f) + 1.5, blocks_at.y_range()), 0.0, t.warning);
         if hover.hover_pos().is_some_and(|p| near(p, f)) {
             named = Some(tr!("ui.cam.playback_skipped", names = &format!("'{}'", skip.name)).to_string());
@@ -356,20 +371,21 @@ fn strip(ui: &mut egui::Ui, player: &Player, at: f64, marks: &[PlayMark], found:
     // Simulate's marks go over the blocks and win a press: they are what the bar is read for.
     let pressed = hover.interact_pointer_pos().filter(|_| hover.clicked());
     let mut to_mark = None;
-    for ((&place, mark), &time) in mark_places(duration, found).iter().zip(marks).zip(found) {
+    let along: Vec<_> = found.iter().map(|t| t.map(|t| t - from)).collect();
+    for ((&place, mark), &time) in mark_places(duration, &along).iter().zip(marks).zip(found) {
         let (Some(f), Some(time)) = (place, time) else { continue };
         let tick = Rect::from_x_y_ranges(x(f) - 1.0..=x(f) + 1.0, blocks_at.top() - t.space_2..=blocks_at.bottom() + t.space_2);
         painter.rect_filled(tick, 0.0, if mark.red { t.error } else { t.warning });
         if hover.hover_pos().is_some_and(|p| near(p, f)) {
-            named = Some(format!("{} · {}", clock(time), mark.text));
+            named = Some(format!("{} · {}", clock(time - from), mark.text));
         }
         if pressed.is_some_and(|p| near(p, f)) {
             to_mark = Some(time);
         }
     }
-    let place = lanes(duration, &[], &[at]).1.first().map_or(bar.left(), |&f| x(f));
+    let place = lanes(duration, &[], &[at - from]).1.first().map_or(bar.left(), |&f| x(f));
     painter.rect_filled(Rect::from_x_y_ranges(place - 1.5..=place + 1.5, bar.y_range()), t.radius_sm, t.form_ink);
-    let along = |p: egui::Pos2| f64::from(((p.x - bar.left()) / bar.width().max(1.0)).clamp(0.0, 1.0)) * duration;
+    let along = |p: egui::Pos2| f64::from(((p.x - bar.left()) / bar.width().max(1.0)).clamp(0.0, 1.0)) * duration + from;
     let dragged = hover.interact_pointer_pos().filter(|_| hover.dragged() || hover.clicked());
     hover.on_hover_text(named.unwrap_or_else(|| tr!("help.cam.playback_slider").to_string()));
     to_mark.or_else(|| dragged.map(along))
@@ -398,7 +414,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State, player: &Player) {
             control.show_as(ui, at, st.playing, "cam:playback-", labels()).clicked()
         };
         if clicked {
-            press(st, control, player.duration(), |at, forward| player.step(at, forward));
+            press(st, control, st.span(player), |at, forward| player.step(at, forward));
         }
     }
 }

@@ -1502,12 +1502,19 @@ fn since_id() -> egui::Id {
     egui::Id::unique("sc_cam_output_since")
 }
 
-/// Draws the two buttons for `setup`; [`show`] draws the lines that go with them. With no setup
+/// Draws the two buttons for `setup`; [`show`] draws the lines that go with them. Simulate plays
+/// only `one`, the toolpath picked when it is a single one. With no setup
 /// picked (several setups, none chosen) the buttons are greyed and say to pick one. Post posts the
 /// setup's saved program again: the `picked` one when it is the setup's, else the first that has
 /// something to post. Given back is the form Post opens in place of that, and what it says
 /// ([`first_asked`](crate::manufacture_nc_program::first_asked)).
-pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>, picked: Option<&str>) -> Option<(crate::manufacture_nc_program::ProgramForm, Option<String>)> {
+pub(crate) fn buttons(
+    app: &mut SolveApp,
+    ui: &mut egui::Ui,
+    setup: Option<&str>,
+    one: Option<&str>,
+    picked: Option<&str>,
+) -> Option<(crate::manufacture_nc_program::ProgramForm, Option<String>)> {
     let has_operations = setup.is_some_and(|id| has_operations(app, id));
     tick(&mut app.manufacture_actions);
     keep_posted(app);
@@ -1537,7 +1544,7 @@ pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>
             if let Some(id) = setup
                 && simulate_button.clicked()
             {
-                simulate(app, ui.ctx(), id);
+                simulate_from(app, ui.ctx(), id, one);
             }
         }
         let mut post_button = ui_kit::icon_label_button(ui, tr!("manufacture.output.post"), "cam_post", has_operations && !busy && !making, false);
@@ -1646,12 +1653,8 @@ pub(crate) fn found_line(app: &SolveApp, ui: &mut egui::Ui, setup: &str) {
 
 /// Simulate pressed on `setup`: the playback opens, and the check starts now when this design
 /// has not been checked and none is running (the switch off, or pressed before the quiet moment).
-pub(crate) fn simulate(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
-    simulate_from(app, ctx, setup, None);
-}
-
-/// [`simulate`], the playback starting at `operation` (Simulate on an operation's right-click
-/// menu); the check covers the whole setup, as the operations before it shape its stock.
+/// With `operation` (that one is picked, or its right-click menu) only it is played; the check
+/// covers the whole setup, as the operations before it shape its stock.
 pub(crate) fn simulate_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str, operation: Option<&str>) {
     app.manufacture_actions.simulate_off = None;
     // While Generate makes its toolpaths, it waits: reading the setup now would make the same

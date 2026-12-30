@@ -383,7 +383,7 @@ fn buttons(app: &mut SolveApp, setup: Option<&str>) -> Vec<(String, bool)> {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-        super::buttons(app, ui, setup, None);
+        super::buttons(app, ui, setup, None, None);
         show(app, ui, setup, None);
     });
     out.textures_delta.clear();
@@ -426,7 +426,7 @@ fn while_a_simulation_is_open_the_simulate_button_is_the_way_out_of_it() {
         let input =
             egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
-            super::buttons(app, ui, None, None);
+            super::buttons(app, ui, None, None, None);
         });
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();

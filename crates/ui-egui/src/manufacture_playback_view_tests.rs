@@ -64,20 +64,20 @@ fn the_step_controls_stop_the_playback_and_play_starts_over_at_the_end() {
     // A playback 10 s long whose moves start every 2 s.
     let step = |at: f64, forward: bool| if forward { ((at / 2.0).floor() * 2.0 + 2.0).min(10.0) } else { ((at / 2.0).ceil() * 2.0 - 2.0).max(0.0) };
     let mut st = State { on: true, playing: true, at: 3.0, ..State::default() };
-    press(&mut st, T::Forward, 10.0, step);
+    press(&mut st, T::Forward, (0.0, 10.0), step);
     assert!(!st.playing && st.at == 4.0);
-    press(&mut st, T::Back, 10.0, step);
+    press(&mut st, T::Back, (0.0, 10.0), step);
     assert_eq!(st.at, 2.0);
-    press(&mut st, T::Last, 10.0, step);
+    press(&mut st, T::Last, (0.0, 10.0), step);
     assert_eq!(st.at, 10.0);
     // Play at the end starts over; pressed again it pauses where it is.
-    press(&mut st, T::Play, 10.0, step);
+    press(&mut st, T::Play, (0.0, 10.0), step);
     assert!(st.playing && st.at == 0.0);
     st.at = 5.0;
-    press(&mut st, T::Play, 10.0, step);
+    press(&mut st, T::Play, (0.0, 10.0), step);
     assert!(!st.playing && st.at == 5.0);
     st.playing = true;
-    press(&mut st, T::First, 10.0, step);
+    press(&mut st, T::First, (0.0, 10.0), step);
     assert!(st.at == 0.0 && !st.playing);
 }
 
@@ -324,6 +324,46 @@ fn the_simulation_is_worked_from_the_bar_along_the_bottom_of_the_view() {
     crate::manufacture_window::set_panel_visible(&mut h.app, false);
     h.frames(2);
     assert_eq!((phase(&h.ctx).as_str(), bar::card_rect(&h.ctx)), ("closed", None));
+}
+
+/// George, 2026-12-29: with one toolpath picked, Simulate plays only that one.
+#[test]
+fn with_one_toolpath_picked_only_it_is_played_on_the_stock_left_for_it() {
+    let mut h = crate::manufacture_window::tests::two_faces();
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    let ids: Vec<String> = h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect();
+    for (k, id) in ids.iter().enumerate() {
+        start(&h.ctx, &setup, Some(id));
+        crate::manufacture_window::tests::wait_for(&mut h, "playing", &|h| phase(&h.ctx) == "playing");
+        h.frames(2);
+        let (from, to) = {
+            let shared = state(&h.ctx);
+            let mut st = shared.lock().unwrap();
+            st.playing = false;
+            let ops = st.player.as_ref().unwrap().1.operations();
+            assert_eq!(ops.len(), 2);
+            (ops[k].start, ops[k].end)
+        };
+        let at = |h: &Harness| state(&h.ctx).lock().unwrap().at;
+        click(&mut h, "cam:playback-first");
+        assert_eq!((at(&h), cutting(&h.ctx)), (from, Some(id.clone())));
+        // A step back goes no further than its start.
+        click(&mut h, "cam:playback-back");
+        assert_eq!(at(&h), from);
+        click(&mut h, "cam:playback-last");
+        assert_eq!((at(&h), cutting(&h.ctx)), (to, Some(id.clone())));
+        // The bar is that toolpath alone: its middle is the middle of it.
+        let strip = spot("cam:playback-slider");
+        h.step(&serde_json::json!({"click": [strip.x, strip.y]})).unwrap();
+        h.frames(2);
+        assert!((at(&h) - (from + to) / 2.0).abs() < 0.02 * (to - from), "{} in {from} to {to}", at(&h));
+        // Played from there it stops at its end.
+        state(&h.ctx).lock().unwrap().speed = SPEEDS.len() - 1;
+        click(&mut h, "cam:playback-play");
+        crate::manufacture_window::tests::wait_for(&mut h, "its end", &|h| state(&h.ctx).lock().is_ok_and(|st| !st.playing));
+        assert_eq!(at(&h), to);
+        exit(&h.ctx);
+    }
 }
 
 /// Opens on the G-code when a Haas is picked, else the toolpaths. The lines of the program

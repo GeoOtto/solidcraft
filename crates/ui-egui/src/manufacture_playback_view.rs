@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Stroke};
 use solidcraft_engine::cmd::manufacture_play_program::PlayedText;
-use solidcraft_engine::cmd::manufacture_playback::{MachineAt, Player, TailPiece, ToolOutline, begin_playback};
+use solidcraft_engine::cmd::manufacture_playback::{MachineAt, Player, PlayerOp, TailPiece, ToolOutline, begin_playback};
 use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock};
 use solidcraft_engine::doc::manufacture::model::Primitive;
 use solidcraft_kernel::api::Vec3;
@@ -167,6 +167,9 @@ struct State {
     marks: Option<Marks>,
     /// The operation the playback starts at once it is read (Simulate on an operation's row).
     start_at: Option<String>,
+    /// The one toolpath played (Simulate with one picked, or on its row): the bar runs from its
+    /// start to its end, on the stock the ones before it leave. `None` plays the whole setup.
+    only: Option<String>,
     /// Whether the machine is left out of the drawing (the bar's view button). Kept when the
     /// playback closes.
     hide_machine: bool,
@@ -183,6 +186,21 @@ struct State {
     picked: Option<bool>,
     /// How a playback read again for [`State::program`] goes on.
     go_on: Option<GoOn>,
+}
+
+impl State {
+    /// From when to when `player` plays, seconds of the setup's time: the one toolpath asked for
+    /// ([`State::only`]), else all of it.
+    fn span(&self, player: &Player) -> (f64, f64) {
+        let one = self.only.as_ref().and_then(|id| player.operations().iter().find(|o| o.id == *id));
+        one.map_or((0.0, player.duration()), |o| (o.start, o.end))
+    }
+
+    /// The toolpath being cut: the one asked for all through it, its end too, where the next begins.
+    fn operation<'a>(&self, player: &'a Player) -> Option<&'a PlayerOp> {
+        let one = self.only.as_ref().and_then(|id| player.operations().iter().find(|o| o.id == *id));
+        one.or_else(|| player.operation(self.at))
+    }
 }
 
 /// What a playback read again keeps of the one before it.
@@ -286,7 +304,7 @@ pub(crate) fn cutting(ctx: &egui::Context) -> Option<String> {
     let shared = state(ctx);
     let st = shared.lock().ok().filter(|st| st.on)?;
     let (_, player) = st.player.as_ref()?;
-    player.operation(st.at).map(|o| o.id.clone())
+    st.operation(player).map(|o| o.id.clone())
 }
 
 /// The program line played now, for tests; `None` when the toolpaths are.
@@ -358,7 +376,9 @@ fn play_program(app: &SolveApp, ctx: &egui::Context, st: &mut State, program: bo
     });
     let go_on = GoOn { at, playing: st.playing, speed: st.speed };
     st.picked = Some(program);
+    let only = st.only.take();
     open(app, ctx, st, &key.2, Some(go_on));
+    st.only = only;
     st.opened = ctx.input(|i| i.time);
 }
 
@@ -376,8 +396,9 @@ pub(crate) fn lines_round(run: Option<(&PlayedText, usize)>, wide: usize) -> Str
 }
 
 fn ready(st: &mut State, key: Key, player: Player) {
-    st.speed = first_speed(player.duration());
-    st.at = st.start_at.take().and_then(|op| player.time_of(&op, 0)).unwrap_or(0.0);
+    let (from, to) = st.span(&player);
+    st.speed = first_speed(to - from);
+    st.at = st.start_at.take().and_then(|op| player.time_of(&op, 0)).unwrap_or(from);
     st.playing = true;
     if let Some(GoOn { at, playing, speed }) = st.go_on.take() {
         (st.playing, st.speed) = (playing, speed);
@@ -535,12 +556,12 @@ fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
         return;
     }
     let now = ctx.input(|i| i.time);
-    let Some(duration) = st.player.as_ref().map(|(_, p)| p.duration()) else { return };
+    let Some((_, end)) = st.player.as_ref().map(|(_, p)| st.span(p)) else { return };
     if st.playing {
         let dt = st.moved.map_or(0.0, |m| (now - m).clamp(0.0, 0.25));
-        st.at = (st.at + dt * SPEEDS.get(st.speed).copied().unwrap_or(1.0)).min(duration);
+        st.at = (st.at + dt * SPEEDS.get(st.speed).copied().unwrap_or(1.0)).min(end);
         st.moved = Some(now);
-        if st.at >= duration {
+        if st.at >= end {
             st.playing = false;
         }
         ctx.request_repaint();
@@ -557,7 +578,7 @@ fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
 
 /// Opens the playback of `setup` and plays it as soon as it is read: what Simulate does
 /// (George, 2026-12-08: one Simulate button, "watch the playback"; the check runs behind it),
-/// from the start of `operation` when one is given and has moves to play.
+/// only `operation` when one is given and has moves to play, on the stock the ones before it leave.
 pub(crate) fn start(ctx: &egui::Context, setup: &str, operation: Option<&str>) {
     let shared = state(ctx);
     if let Ok(mut st) = shared.lock() {
@@ -565,6 +586,7 @@ pub(crate) fn start(ctx: &egui::Context, setup: &str, operation: Option<&str>) {
         st.on = true;
         st.waiting = Some(setup.to_string());
         st.start_at = operation.map(str::to_string);
+        st.only = operation.map(str::to_string);
         st.opened = ctx.input(|i| i.time);
     }
 }
@@ -629,23 +651,23 @@ fn place_machine(st: &mut State) {
     }
 }
 
-/// What one of the five controls does to a playback `duration` seconds long; `step` is the
-/// player's (the time one move on or back from a time).
-fn press(st: &mut State, control: ui_kit::HistoryTransport, duration: f64, step: impl Fn(f64, bool) -> f64) {
+/// What one of the five controls does to a playback from `from` to `to`; `step` is the player's
+/// (the time one move on or back from a time).
+fn press(st: &mut State, control: ui_kit::HistoryTransport, (from, to): (f64, f64), step: impl Fn(f64, bool) -> f64) {
     use ui_kit::HistoryTransport as T;
     match control {
         T::Play => {
             // Play at the end starts again from the beginning.
-            if !st.playing && st.at >= duration {
-                st.at = 0.0;
+            if !st.playing && st.at >= to {
+                st.at = from;
             }
             st.playing = !st.playing;
             return;
         }
-        T::First => st.at = 0.0,
-        T::Back => st.at = step(st.at, false),
-        T::Forward => st.at = step(st.at, true),
-        T::Last => st.at = duration,
+        T::First => st.at = from,
+        T::Back => st.at = step(st.at, false).max(from),
+        T::Forward => st.at = step(st.at, true).min(to),
+        T::Last => st.at = to,
     }
     // A step is looked at standing still.
     st.playing = false;

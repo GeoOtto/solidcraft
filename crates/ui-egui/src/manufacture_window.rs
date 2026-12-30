@@ -1377,7 +1377,9 @@ fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut Manufa
     ui.horizontal(|ui| {
         if shows {
             let target = target_setup(w, setups);
-            if let Some((form, why)) = crate::manufacture_actions::buttons(app, ui, target.as_deref(), w.nc.as_deref()) {
+            let picked = picked_operations(w);
+            let one = if let [one] = picked.as_slice() { Some(one.as_str()) } else { None };
+            if let Some((form, why)) = crate::manufacture_actions::buttons(app, ui, target.as_deref(), one, w.nc.as_deref()) {
                 w.open_form(Form::Program(Box::new(form)));
                 w.error = why;
             }
