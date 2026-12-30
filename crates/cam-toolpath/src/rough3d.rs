@@ -368,6 +368,17 @@ const UNDER_FIXTURE_ONE: &str = " is in the way of all there is to cut at height
 /// The note beside the red finding where a flat floor is left high.
 pub const FLOOR_HIGH_NOTE: &str = "Up to {} of stock is left on the flat floor at height {}";
 
+/// The note where the tool fits nowhere on `n` of the part's flat floors, with the height of the widest.
+#[must_use]
+pub fn no_room_note(n: usize) -> String {
+    match n {
+        1 => "The tool doesn't fit down to the flat floor at height {}, so the stock over it stays. A smaller tool has to rough it".to_string(),
+        n => format!(
+            "The tool doesn't fit down to {n} flat floors, the widest at height {{}}, so the stock over them stays. A smaller tool has to rough them"
+        ),
+    }
+}
+
 /// The note where flats are off and the levels leave stock standing on a flat face.
 pub const FLOOR_LEFT_NOTE: &str =
     "Find flats is off: up to {} of stock stays on the flat face at height {}, between two levels. Turn Find flats on, or set a level there";
