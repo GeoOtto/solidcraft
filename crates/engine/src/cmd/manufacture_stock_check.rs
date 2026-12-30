@@ -84,10 +84,20 @@ fn in_doubt(e: &cam_sim::SimEvent, edge: f64) -> bool {
         && (e.within_erosion || (e.depth.is_finite() && e.depth <= edge))
 }
 
-/// Whether a stock event is of the machine's spindle.
-fn of_spindle(e: &cam_sim::SimEvent) -> bool {
+/// What a hit of a spindle nobody has measured says at its end.
+pub(crate) const GUESSED_SPINDLE: &str = " (the spindle's size is a guess, not measured)";
+
+/// Whether an event is of the machine's spindle: in the stock, or in a fixture or the stock in
+/// another vise.
+pub(crate) fn of_spindle(e: &cam_sim::SimEvent) -> bool {
     use cam_sim::{EventKind as K, ToolPart::Spindle};
-    matches!(e.kind, K::RapidIntoStock { part: Spindle } | K::StockCollision { part: Spindle })
+    matches!(
+        e.kind,
+        K::RapidIntoStock { part: Spindle }
+            | K::StockCollision { part: Spindle }
+            | K::FixtureCollision { part: Spindle }
+            | K::PartCollision { part: Spindle }
+    )
 }
 
 /// A machine's spindle nose and head over the spindle's face, and whether any of it is a stand-in
@@ -512,7 +522,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 may_touch.push((issue, false));
             } else {
                 if guessed && of_spindle(e) {
-                    issue.message += " (the spindle's size is a guess, not measured)";
+                    issue.message += GUESSED_SPINDLE;
                 }
                 out.issues.push(issue);
             }
