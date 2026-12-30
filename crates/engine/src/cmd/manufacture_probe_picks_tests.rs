@@ -1225,3 +1225,106 @@ fn the_top_of_the_stock_is_touched_in_its_middle_whatever_was_picked_on_the_part
         assert!((at[0] - 45.0).abs() < 1.0 && (at[1] - 25.0).abs() < 1.0 && faults(t).is_empty(), "{t:?}");
     }
 }
+
+/// A side, corner or angle probe picked on the part and measured on the stock touches the stock's own
+/// side where it stands now, and says so in red where that was cut away in Design.
+#[test]
+fn a_side_or_corner_picked_on_the_part_is_red_where_the_stock_was_cut_away_in_design() {
+    let (right, back) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let wants: [(&str, &[Point], [f64; 2]); 3] =
+        [("surface_x", &[right], [15.0, 20.0]), ("corner_external", &[right, back], [40.0, 20.0]), ("angle_x", &[right], [40.0, 20.0])];
+    for (probe, faces, [from, long]) in wants {
+        // What is cut away: nothing the probe comes to (a .020 in corner), then the wall where it does.
+        for (size, corner, there) in [([20.0, 20.0, 60.0], [59.5, 49.5, -40.0], true), ([20.0, long, 60.0], [50.0, from, -40.0], false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = job(blank(), None, dir.path());
+            let id = setup(&s).id.clone();
+            let target = part_faces(&s, faces);
+            let (op, typed) = probe_in(&mut s, &id, probe, json!({"from_stock": true, "target": target}));
+            assert!(cycles(&typed).len() == 1 && faults(&typed).is_empty(), "{probe}: {typed:?}");
+            // On the stock as typed it goes where it always has: 5.08 off the wall and the ball 1 under its radius.
+            let start = cycles(&typed)[0].to;
+            let y = if probe == "corner_external" { 58.08 } else { 25.0 };
+            assert!(near(start, [68.08, y, -7.0]), "{probe}: {start:?}");
+            cut_in_design(&mut s, size, corner);
+            let t = toolpath_of(&mut s, &op);
+            if there {
+                assert_eq!(t.moves, typed.moves, "{probe}: {:?}", t.findings);
+                assert!(faults(&t).is_empty(), "{probe}: {:?}", t.findings);
+            } else {
+                assert!(cycles(&t).is_empty() && format!("{:?}", t.findings).contains("was cut away in Design"), "{probe}: {t:?}");
+            }
+        }
+    }
+}
+
+/// Only the angle's second touch, or only one of the corner's two walls, is cut away: red all the same.
+#[test]
+fn a_probing_with_one_of_its_two_touches_cut_away_is_not_made() {
+    let (right, back) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    // The angle's touches are 4 mm in from the wall's ends, the corner's 8.08 from the corner.
+    let wants: [(&str, &[Point], Point, Point); 2] = [
+        ("angle_x", &[right], [20.0, 20.0, 60.0], [50.0, -12.0, -40.0]),
+        ("corner_external", &[right, back], [5.0, 20.0, 60.0], [49.0, 45.0, -40.0]),
+    ];
+    for (probe, faces, size, corner) in wants {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = job(blank(), None, dir.path());
+        let id = setup(&s).id.clone();
+        let target = part_faces(&s, faces);
+        let (op, _) = probe_in(&mut s, &id, probe, json!({"from_stock": true, "target": target}));
+        cut_in_design(&mut s, size, corner);
+        let t = toolpath_of(&mut s, &op);
+        assert!(cycles(&t).is_empty() && format!("{:?}", t.findings).contains("was cut away in Design"), "{probe}: {t:?}");
+    }
+}
+
+/// .050 in off the bar's back, held in the vise: the touch and the place it expects both move in,
+/// and the probe stays clear of the jaw beside it.
+#[test]
+fn a_side_moved_in_by_design_is_probed_where_it_is_now_clear_of_the_jaw() {
+    use solidcraft_doc::manufacture::model::ProbeCycle;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    let id = setup(&s).id.clone();
+    let target = part_faces(&s, &[[0.0, 1.0, 0.0]]);
+    let (op, typed) = probe_in(&mut s, &id, "surface_y", json!({"from_stock": true, "target": target}));
+    cut_in_design(&mut s, [90.0, 20.0, 60.0], [-20.0, 48.73, -40.0]);
+    let moved = toolpath_of(&mut s, &op);
+    for (t, wall) in [(&typed, 50.0), (&moved, 48.73)] {
+        let place = |m: &&Move| match &m.kind {
+            MoveKind::Probe { cycle: ProbeCycle::Surface { target, .. }, .. } => Some(*target),
+            _ => None,
+        };
+        let at = cycles(t).iter().find_map(place).unwrap();
+        assert!((at - wall).abs() < NEAR && (cycles(t)[0].to[1] - wall - 8.08).abs() < NEAR && faults(t).is_empty(), "{t:?}");
+        assert_eq!(said(&s, &json!(op), t), 0);
+    }
+}
+
+/// The same on what an earlier setup left: what is touched of the bar's own sides is only what still
+/// stands of them, as with those sides picked.
+#[test]
+fn a_side_or_corner_picked_on_the_part_is_probed_on_what_the_first_setup_left_of_the_bar() {
+    let (mut s, _, second) = flipped(10.0);
+    // The design's Y plus side is the flipped setup's Y minus.
+    let (right, back) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let side = |name: &str| json!({"on": "stock", "geometry": {"kind": "face", "name": name}});
+    let wants: [(&str, &[Point], &[&str]); 5] = [
+        ("surface_x", &[right], &["+x"]),
+        ("surface_y", &[back], &["-y"]),
+        ("angle_x", &[right], &["+x"]),
+        ("angle_y", &[back], &["-y"]),
+        ("corner_external", &[right, back], &["+x", "-y"]),
+    ];
+    for (probe, faces, sides) in wants {
+        let target = part_faces(&s, faces);
+        let (_, on_part) = probe_in(&mut s, &second, probe, json!({"from_stock": true, "target": target}));
+        let picks: Vec<Value> = sides.iter().map(|n| side(n)).collect();
+        let (_, picked) = probe_in(&mut s, &second, probe, json!({"picks": picks}));
+        // An angle probe after another toolpath says so, and that is all there is to say.
+        let only_its_order = faults(&picked).iter().all(|k| matches!(k, FindingKind::AngleProbeNotFirst { .. }));
+        assert!(cycles(&picked).len() == 1 && only_its_order, "{probe}: {picked:?}");
+        assert_eq!(on_part.moves, picked.moves, "{probe}");
+    }
+}

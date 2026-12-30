@@ -50,7 +50,12 @@ mod what {
 /// Named fixes, by the kind of toolpath, that make one from before them not to be trusted: it could
 /// have gouged, crashed or left stock. Whoever makes such a fix adds a name here for every kind it
 /// touches, and never takes one away. A program posted from a toolpath without one says so.
-const FIXES: &[(&str, &[&str])] = &[("steep_shallow3d", &["last_pass_at_a_sharp_edge"]), ("adaptive3d", &["comes_in_past_the_holder"])];
+const FIXES: &[(&str, &[&str])] = &[
+    ("steep_shallow3d", &["last_pass_at_a_sharp_edge"]),
+    ("adaptive3d", &["comes_in_past_the_holder"]),
+    // A side, corner or angle of a changed stock was probed where it had been cut away.
+    ("probe", &["side_of_a_changed_stock"]),
+];
 
 /// The same for what writes the program itself.
 const POST_FIXES: &[&str] = &["feed_at_every_start"];

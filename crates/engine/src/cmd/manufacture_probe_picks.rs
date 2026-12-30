@@ -51,8 +51,8 @@ use super::manufacture_plane::Plane;
 use super::manufacture_soft_jaws as soft_jaws;
 use super::manufacture_surface::StockLeft;
 use super::manufacture_toolpath::{
-    Frame, ProbeFaces, STOPPED, Window, block_before_operation, fixture_stock_box, prisms_above, probe_target, probe_window, same_bore,
-    stock_before_operation, stopped,
+    Frame, ProbeFaces, RefKind, STOPPED, Window, block_before_operation, fixture_stock_box, locate, prisms_above, probe_shape, probe_target,
+    probe_window, same_bore, stock_before_operation, stopped,
 };
 use crate::Session;
 
@@ -688,34 +688,66 @@ impl<'a> Standing<'a> {
     }
 }
 
-/// An operation that probes a side or the top of the stock without picks (`Probe::from_stock`), in
-/// a setup whose stock an earlier one left or a person changed in Design, as the same operation with
-/// that stock's sides picked. The box round such a stock is the whole bar, and a side of the bar may
-/// be cut away for most of its height ([`left_of`], [`metal_of`]). Any other operation as it is.
-pub(super) fn by_sides<'a>(setup: &Setup, op: &'a Operation) -> Cow<'a, Operation> {
-    let whole = |p: &Probe| p.from_stock && p.picks.is_empty() && p.probe.found_on_stock();
-    let mut out = Cow::Borrowed(op);
-    if !(matches!(setup.stock, Stock::FromSetup { .. }) || setup.stock_typed.is_some())
-        || !matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. } if whole(p))
-    {
-        return out;
+/// An operation that probes the stock as a whole (`Probe::from_stock`), in a setup whose stock an
+/// earlier one left or a person changed in Design, as the same operation with that stock's sides
+/// picked. The box round such a stock is the whole bar, and a side of the bar may be cut away for
+/// most of its height or where the probe comes to it ([`left_of`], [`metal_of`]). Any other operation
+/// as it is.
+pub(super) fn by_sides<'a>(st: &ModelState, setup: &Setup, op: &'a Operation) -> Cow<'a, Operation> {
+    let as_it_is = Cow::Borrowed(op);
+    if !(matches!(setup.stock, Stock::FromSetup { .. }) || setup.stock_typed.is_some()) {
+        return as_it_is;
     }
-    if let OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. } = &mut out.to_mut().kind {
-        let sides: &[&str] = match p.probe {
-            ProbeKind::SurfaceZ => &["+z"],
-            ProbeKind::WebX => &["-x", "+x"],
-            ProbeKind::WebY => &["-y", "+y"],
-            ProbeKind::RectBoss => &["-x", "+x", "-y", "+y"],
-            _ => &[],
-        };
+    let (OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. }) = &op.kind else {
+        return as_it_is;
+    };
+    if !p.from_stock || !p.picks.is_empty() {
+        return as_it_is;
+    }
+    let sides: Vec<&str> = match p.probe {
+        ProbeKind::SurfaceZ => vec!["+z"],
+        ProbeKind::WebX => vec!["-x", "+x"],
+        ProbeKind::WebY => vec!["-y", "+y"],
+        ProbeKind::RectBoss => vec!["-x", "+x", "-y", "+y"],
+        ProbeKind::Boss => Vec::new(),
+        ProbeKind::SurfaceX | ProbeKind::SurfaceY | ProbeKind::CornerExternal | ProbeKind::AngleX | ProbeKind::AngleY => {
+            match sides_faced(st, setup, &p.target) {
+                Some(sides) => sides,
+                None => return as_it_is,
+            }
+        }
+        _ => return as_it_is,
+    };
+    let round = p.probe == ProbeKind::Boss;
+    let mut op = op.clone();
+    if let OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. } = &mut op.kind {
         // The part's faces only said to measure the stock: left in, they would be probed as well.
         p.target.clear();
         p.picks = sides.iter().map(|name| ZeroPick::Stock { geometry: ZeroGeometry::Face { name: (*name).into() } }).collect();
-        if p.probe == ProbeKind::Boss {
+        if round {
             p.picks.push(ZeroPick::Stock { geometry: ZeroGeometry::Axis { name: ROUND_SIDE.into() } });
         }
     }
-    out
+    Cow::Owned(op)
+}
+
+/// The sides of the stock the part's faces `target` look the same way as, each once; `None` where one
+/// of them is gone or square to none of the sides.
+fn sides_faced(st: &ModelState, setup: &Setup, target: &[String]) -> Option<Vec<&'static str>> {
+    let frame = Frame::of_wcs(&setup.wcs).ok()?;
+    let mut sides = Vec::new();
+    for reference in target {
+        let (b, face) = locate(st, &setup.part_bodies, reference, RefKind::Face).ok()?;
+        let side = match probe_shape(&frame, b, face, reference, false).ok()? {
+            ProbeFeature::Side { axis: ProbeAxis::X, outward, .. } => ["-x", "+x"][usize::from(outward > 0.0)],
+            ProbeFeature::Side { axis: ProbeAxis::Y, outward, .. } => ["-y", "+y"][usize::from(outward > 0.0)],
+            _ => return None,
+        };
+        if !sides.contains(&side) {
+            sides.push(side);
+        }
+    }
+    (!sides.is_empty()).then_some(sides)
 }
 
 /// How far (mm) inside a wall the stock behind it is asked for.
@@ -734,20 +766,57 @@ impl Touch {
     }
 }
 
-/// Where a ball of radius `ball` touches `feature`: a side in one place, a round wall in four, a
-/// top nowhere.
-fn touches(feature: &ProbeFeature, probe: ProbeKind, ball: f64) -> Vec<Touch> {
+/// How a probing comes to the walls it touches.
+struct Reach {
+    probe: ProbeKind,
+    /// The ball's radius, mm.
+    ball: f64,
+    /// Its cycle's clearance, mm.
+    clearance: f64,
+    /// The flat walls picked: the axis each is square to, its place and the way it looks.
+    walls: Vec<(ProbeAxis, f64, f64)>,
+}
+
+impl Reach {
+    fn new(settings: &Probe, ball: f64, features: &[ProbeFeature]) -> Reach {
+        let wall = |f: &ProbeFeature| if let ProbeFeature::Side { axis, at, outward, .. } = f { Some((*axis, *at, *outward)) } else { None };
+        Reach { probe: settings.probe, ball, clearance: settings.clearance, walls: features.iter().filter_map(wall).collect() }
+    }
+
+    /// Where along a flat wall square to `axis`, from `along.0` to `along.1`, the ball touches it.
+    fn along(&self, axis: ProbeAxis, along: (f64, f64)) -> Vec<f64> {
+        let middle = (along.0 + along.1) / 2.0;
+        match self.probe {
+            // So far from the other wall.
+            ProbeKind::CornerExternal | ProbeKind::CornerInternal => {
+                let way = if self.probe == ProbeKind::CornerInternal { 1.0 } else { -1.0 };
+                let from = |(_, at, outward): &(ProbeAxis, f64, f64)| at + way * outward * (self.ball + self.clearance);
+                self.walls.iter().find(|(a, ..)| *a != axis).map_or_else(|| vec![along.0, middle, along.1], |w| vec![from(w)])
+            }
+            // Near both ends.
+            ProbeKind::AngleX | ProbeKind::AngleY => {
+                let half = ((along.1 - along.0) / 2.0 - self.ball - probe::WALL_MARGIN).max(0.0);
+                vec![middle - half, middle + half]
+            }
+            _ => vec![middle],
+        }
+    }
+}
+
+/// Where the ball of `reach` touches `feature`: a side in one place (which may be two spots apart), a
+/// round wall in four, a top nowhere.
+fn touches(feature: &ProbeFeature, reach: &Reach) -> Vec<Touch> {
     match feature {
         ProbeFeature::Side { axis, outward, at, along, .. } => {
-            // A corner and an angle touch the wall away from its middle: all of it has to stand.
-            let middle = (along.0 + along.1) / 2.0;
-            let (from, to) = match probe {
-                ProbeKind::CornerExternal | ProbeKind::CornerInternal | ProbeKind::AngleX | ProbeKind::AngleY => (along.0 + INSIDE, along.1 - INSIDE),
-                _ => ((middle - ball).max(along.0 + INSIDE), (middle + ball).min(along.1 - INSIDE)),
-            };
-            let steps = ((to - from) / ball.max(1.0)).ceil().clamp(2.0, 1000.0);
+            let (low, high) = (along.0 + INSIDE, along.1 - INSIDE);
+            let ball = reach.ball;
             let on_x = *axis == ProbeAxis::X;
-            let spots = (0..=steps as usize).map(|i| from + (to - from) * i as f64 / steps).map(|q| if on_x { (*at, q) } else { (q, *at) }).collect();
+            let near = |place: f64| {
+                let (from, to) = ((place - ball).min(high).max(low), (place + ball).max(low).min(high));
+                let steps = ((to - from) / ball.max(1.0)).ceil().clamp(2.0, 1000.0);
+                (0..=steps as usize).map(move |i| from + (to - from) * i as f64 / steps)
+            };
+            let spots = reach.along(*axis, *along).into_iter().flat_map(near).map(|q| if on_x { (*at, q) } else { (q, *at) }).collect();
             vec![Touch { spots, inward: if on_x { (-outward, 0.0) } else { (0.0, -outward) } }]
         }
         ProbeFeature::Cylinder { center, diameter, internal, .. } => {
@@ -773,26 +842,20 @@ fn between(feature: ProbeFeature, (low, high): (f64, f64)) -> ProbeFeature {
 const SKIMMED: f64 = 0.79375;
 
 /// What the toolpaths before a probing surely left of `feature`, a side or the top of the bar,
-/// where the ball (its radius `ball`) comes to it; `None` for nothing. A wall keeps its place and
+/// where the ball of `reach` comes to it; `None` for nothing. A wall keeps its place and
 /// loses height, a top keeps its height and loses room. `skims` for a wall they may have cut by
 /// less than `left` can show: such heights are passed over while there are others to touch, and
 /// else what was taken off at each of [`touches`] is the second answer.
 ///
 /// # Errors
 /// The simulated stock can't be read, in words; [`STOPPED`].
-fn left_of(
-    left: &StockLeft<'_>,
-    feature: &ProbeFeature,
-    probe: ProbeKind,
-    ball: f64,
-    skims: &Skims<'_>,
-) -> Result<Option<(ProbeFeature, Taken)>, String> {
+fn left_of(left: &StockLeft<'_>, feature: &ProbeFeature, reach: &Reach, skims: &Skims<'_>) -> Result<Option<(ProbeFeature, Taken)>, String> {
     /// The squares (mm) the stock's section under a top is read in.
     const SQUARE: f64 = 0.1;
     match feature.clone() {
         ProbeFeature::Side { bottom, top, .. } | ProbeFeature::Cylinder { bottom, top, .. } => {
             let ends = (bottom, top);
-            let places = touches(feature, probe, ball);
+            let places = touches(feature, reach);
             let skin = left.wall_skin();
             let at = |deep: f64| {
                 let spots = places.iter().flat_map(|t| t.inside(deep));
@@ -846,16 +909,16 @@ fn left_of(
 }
 
 /// What stands in `solids`, a stock changed in Design, of `feature`, a side or the top of the stock as
-/// it was typed, where the ball (its radius `ball`) comes to it; `None` for nothing. A wall loses the
+/// it was typed, where the ball of `reach` comes to it; `None` for nothing. A wall loses the
 /// heights it is cut away at, and a top is the faces left at its height.
-fn metal_of(solids: &[StockSolid], frame: &Frame, feature: &ProbeFeature, probe: ProbeKind, ball: f64) -> Option<ProbeFeature> {
+fn metal_of(solids: &[StockSolid], frame: &Frame, feature: &ProbeFeature, reach: &Reach) -> Option<ProbeFeature> {
     /// How near (mm) a face is to the stock's top to be the top.
     const SAME: f64 = 1e-4;
     match feature {
         ProbeFeature::Side { bottom, top, .. } | ProbeFeature::Cylinder { bottom, top, .. } => {
             let ends = (*bottom, *top);
             let stands = |q| solids.iter().flat_map(|s| upright(&s.body.body, frame, q, ends)).collect::<Vec<_>>();
-            let spots = touches(feature, probe, ball);
+            let spots = touches(feature, reach);
             let spans = spots.iter().flat_map(|t| t.inside(INSIDE)).fold(vec![ends], |spans, q| both(&spans, &stands(q)));
             tallest(&spans).filter(fits).map(|span| between(feature.clone(), span))
         }
@@ -1238,10 +1301,12 @@ pub(super) fn read(
     let ball = tool.diameter / 2.0;
     let skims = Skims { s, st, setup, oi, work_plane, frame, stop };
     let mut taken_off: Vec<(String, ProbeFeature, Taken)> = Vec::new();
-    for pick in &settings.picks {
-        let read = standing.find(pick).and_then(|f| Ok((probe_target(frame, &f.body, f.face, "this pick")?, f)));
+    let read = |pick| standing.find(pick).and_then(|f| Ok((probe_target(frame, &f.body, f.face, "this pick")?, f)));
+    let found: Vec<Result<(ProbeFeature, Found), String>> = settings.picks.iter().map(read).collect();
+    let reach = Reach::new(settings, ball, &found.iter().flatten().map(|(feature, _)| feature.clone()).collect::<Vec<_>>());
+    for (pick, read) in settings.picks.iter().zip(found) {
         let read = read.and_then(|(feature, f)| match (&remains, pick) {
-            (Ok(Some(left)), ZeroPick::Stock { .. }) => match left_of(left, &feature, settings.probe, ball, &skims)? {
+            (Ok(Some(left)), ZeroPick::Stock { .. }) => match left_of(left, &feature, &reach, &skims)? {
                 Some((feature, taken)) => {
                     taken_off.push((f.name.clone(), feature.clone(), taken));
                     Ok((feature, f))
@@ -1251,7 +1316,7 @@ pub(super) fn read(
             (Err(why), ZeroPick::Stock { .. }) => Err(format!("what is left of the {} could not be read ({why})", f.name)),
             _ if f.side => {
                 let solids = standing.stock.as_deref().unwrap_or_default();
-                match metal_of(solids, frame, &feature, settings.probe, ball) {
+                match metal_of(solids, frame, &feature, &reach) {
                     Some(feature) => Ok((feature, f)),
                     None => Err(format!("the {} was cut away in Design where the probe comes to it: pick a place where there is stock", f.name)),
                 }
