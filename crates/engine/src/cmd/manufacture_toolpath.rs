@@ -7375,6 +7375,16 @@ fn surface_toolpath(
         Setup { stock: b.stock, ..setup.clone() }
     });
     let cut_setup = boxed.as_ref().unwrap_or(setup);
+    // Holes the stock before the operation still fills. A stock that can't be read says no, and the
+    // holes are cut as they stand in the part. A roughing that reads no stock (rest off, or first on a
+    // plain block) takes the block as whole, or the stock body as it came; a tube is open down its
+    // middle.
+    let kept = left.as_ref().ok().and_then(|l| l.as_ref().ok()).map(|(l, _)| l);
+    let filled = |at: [f64; 2], z: f64| match kept.or(body_stock.as_ref()) {
+        Some(l) => matches!(l.top_over_point(at), Some(Some(top)) if top > z),
+        None => unread.is_none() && !matches!(setup.stock, Stock::Tube { .. }),
+    };
+    let tells = kept.is_some() || rough;
     let made = super::manufacture_surface::generate_3d_with(
         st,
         &mfg.setups,
@@ -7385,6 +7395,7 @@ fn surface_toolpath(
         body_stock.as_ref().map(|l| l as &dyn solidcraft_cam_toolpath::remaining::Remaining),
         keep,
         finish,
+        tells.then_some(&filled as super::manufacture_surface::Filled<'_>),
         surface_stop,
     )?;
     if stopped(stop) {

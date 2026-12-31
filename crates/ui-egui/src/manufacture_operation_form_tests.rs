@@ -388,6 +388,44 @@ fn a_bore_and_a_trace_save_and_read_back() {
     assert_eq!(back.geometry, edges);
 }
 
+/// Holes and openings in the 3D forms: a new one passes over holes not drilled yet and rides over no
+/// opening; ticked, up to twice the tool in roughing and 1 in in a finish, until a width is typed. What
+/// is turned off is saved off.
+#[test]
+fn a_3d_form_passes_over_holes_and_rides_over_openings() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    for choice in [StrategyChoice::Adaptive3d, StrategyChoice::Parallel, StrategyChoice::SteepShallow] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        let saved = |app: &mut SolveApp, form: &OperationForm| {
+            let (id, params) = form.command(&app.session.doc).unwrap();
+            let op = run(app, id, params)["operation"].as_str().unwrap().to_string();
+            let now = program(app);
+            let ops = now["setups"][0]["operations"].as_array().unwrap().clone();
+            let kind = ops.iter().find(|o| o["id"] == op.as_str()).unwrap()["kind"].clone();
+            (kind, OperationForm::edit(&app.session.doc, &now, &op).unwrap())
+        };
+        let cap = |kind: &Value| kind.get("cap_openings").and_then(Value::as_f64);
+        assert!(form.cover_undrilled && !form.cap_holes, "{choice:?}");
+        let (kind, _) = saved(&mut app, &form);
+        assert!(kind["cover_undrilled"] == json!(true) && cap(&kind).is_none(), "{kind}");
+        form.cap_holes = true;
+        form.drive_defaults(&app.session.doc);
+        let tool = app.session.doc.manufacture.tool(&form.tool).unwrap().diameter;
+        let (kind, back) = saved(&mut app, &form);
+        assert_eq!(cap(&kind), Some(if choice == StrategyChoice::Adaptive3d { 2.0 * tool } else { 25.4 }), "{choice:?}");
+        assert!(back.cap_holes && back.cap_width == form.cap_width);
+        form.cap_width = "7 mm".into();
+        form.drive_defaults(&app.session.doc);
+        assert_eq!(cap(&saved(&mut app, &form).0), Some(7.0), "a typed width stays");
+        form.cap_width = "0 mm".into();
+        assert!(form.command(&app.session.doc).is_err(), "no width to ride over");
+        (form.cover_undrilled, form.cap_holes) = (false, false);
+        let (kind, back) = saved(&mut app, &form);
+        assert!(kind.get("cover_undrilled").is_none_or(|v| *v == json!(false)) && !back.cover_undrilled && !back.cap_holes, "{kind}");
+    }
+}
+
 /// The 3D finishes' slopes, what limits them in a drawn boundary and how the shallow passes run: what a
 /// new form starts with, saved and read back.
 #[test]

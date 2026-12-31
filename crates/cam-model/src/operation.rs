@@ -539,6 +539,14 @@ pub enum Strategy {
         /// Saved files read off.
         #[serde(default)]
         flats: bool,
+        /// Closed openings in the part's top no wider than this (mm) are ridden over instead of
+        /// dropped into. `None` (saved files) goes down into every one the tool fits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cap_openings: Option<f64>,
+        /// Round holes the stock before the operation still fills are passed over until they are
+        /// drilled. Saved files read off; a new operation starts with it on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cover_undrilled: bool,
     },
     /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
     /// counter-clockwise from +X seen from +Z), followed over the faces.
@@ -566,6 +574,14 @@ pub enum Strategy {
         /// right angle. Saved files without it go to upright.
         #[serde(default = "upright", skip_serializing_if = "is_upright")]
         slope_to: f64,
+        /// Closed openings in the part's top no wider than this (mm) are ridden over instead of
+        /// dropped into. `None` (saved files) goes down into every one the tool fits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cap_openings: Option<f64>,
+        /// Round holes the stock before the operation still fills are passed over until they are
+        /// drilled. Saved files read off; a new operation starts with it on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cover_undrilled: bool,
     },
     /// Flow finishing (aka Flowline): passes that follow the picked faces' own lines, one way or
     /// the other (`along`), no more than `passes.stepover` apart measured on the face, each
@@ -709,6 +725,14 @@ pub enum Strategy {
         /// to it over one lap instead of stepping down; one way round. Saved files without it step.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         spiral: bool,
+        /// Closed openings in the part's top no wider than this (mm) are ridden over instead of
+        /// dropped into. `None` (saved files) goes down into every one the tool fits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cap_openings: Option<f64>,
+        /// Round holes the stock before the operation still fills are passed over until they are
+        /// drilled. Saved files read off; a new operation starts with it on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cover_undrilled: bool,
     },
     Engrave(Engrave),
     /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
