@@ -301,16 +301,16 @@ pub(super) fn with_library_changes(s: &Session, mut setup: Setup) -> Setup {
     };
     let differs = |u: &&FixtureUse| {
         !super::manufacture_new_plate::only_in_design(&u.def)
-            && read.imported.library.fixtures.iter().any(|now| now.id == u.def.id && numbers(now) != numbers(&u.def) && !own_shape(u, now))
+            && read
+                .imported
+                .library
+                .fixtures
+                .iter()
+                .any(|now| now.id == u.def.id && !super::manufacture_fixture_solids::same_fixture(now, &u.def) && !own_shape(u, now))
     };
     let found: Vec<_> = own.workholding.iter().filter(differs).map(|u| SetupFinding::LibraryDiffers { fixture: u.use_id().to_string() }).collect();
     setup.findings.extend(found);
     setup
-}
-
-/// What of a fixture says where it stands and what it is made of, without what it is called.
-fn numbers(def: &FixtureDef) -> FixtureDef {
-    FixtureDef { name: String::new(), source: String::new(), nickname: None, proshop: None, configs: Vec::new(), ..def.clone() }
 }
 
 fn frame_json(f: &solidcraft_doc::manufacture::model::Frame) -> Value {

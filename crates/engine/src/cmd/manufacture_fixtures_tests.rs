@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FixtureDef, FixtureKind, FixturePart, Frame, ModelRef, PartRole, Seat, SetupFinding, Slide};
+use solidcraft_doc::manufacture::model::{FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, PartRole, Seat, SetupFinding, Slide};
 
 use crate::Session;
 
@@ -129,6 +129,14 @@ fn a_vise_corrected_in_the_library_is_said_until_the_setup_takes_it() {
     def["nickname"] = json!("The old Kurt");
     add(&def);
     assert_eq!(said(&s, &setup), []);
+    // Jaws picked or cut in this setup are its own: the library's vise is still the same.
+    let was = serde_json::to_value(&s.doc.manufacture.setup(&setup).unwrap().workholding).unwrap();
+    let mut stepped: Vec<FixtureUse> = serde_json::from_value(was.clone()).unwrap();
+    stepped[0].config.jaw_set = Some(solidcraft_cam_fixture::pair::fit_step(&mut stepped[0].def).unwrap());
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": stepped}));
+    assert!(s.doc.manufacture.setup(&setup).unwrap().workholding[0].def.jaw_sets.iter().any(|j| j.pair.is_some()));
+    assert_eq!(said(&s, &setup), []);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": was}));
     def["seat"]["frame"]["origin"] = json!([0, 25, 50]);
     add(&def);
     let found = said(&s, &setup);
