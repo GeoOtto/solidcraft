@@ -1141,6 +1141,11 @@ fn made<K: Regions>(
     let moves = match strategy {
         Strategy::Face { passes, ends, finish_depth, direction, outline: picked } => {
             let ends = ends.unwrap_or_else(|| FaceEnds::for_tool(tool.diameter));
+            // A tool given a corner radius after the stepover was set.
+            let flat = Passes { stepover: face::stepover_for(cutter, passes.stepover), ..passes.clone() };
+            let filled = (passes.stepover - face::USUAL_STEPOVER * tool.diameter).abs() < 1e-3 * tool.diameter;
+            let closer = (flat.stepover < passes.stepover && !filled).then_some(flat.stepover);
+            let passes = &flat;
             let area = if !geometry.regions.is_empty() {
                 Some(face::regions_bounds(&geometry.regions)?)
             } else {
@@ -1170,24 +1175,33 @@ fn made<K: Regions>(
             // With no face picked the area is the stock itself.
             let metal = around.or(area.filter(|_| geometry.regions.is_empty()));
             let outline = metal.or(area).unwrap_or(([0.0; 2], [0.0; 2]));
+            // Nothing of the part stands higher than the face.
+            let nothing_higher = geometry.part_top.is_some_and(|t| t <= passes.bottom + geom2::TOL);
             // An outline picked to face inside of: the rows stop at it.
             let within = match picked.is_empty() || geometry.regions.is_empty() {
                 true => None,
                 false => {
                     // Over fixtures the depths are the same: only the heights above them go up.
                     let levels = face::levels(passes, *finish_depth)?;
-                    Some(face_within::Within::new(kernel, &geometry.regions, &levels, passes.top, remaining, stop)?)
+                    let beside = nothing_higher.then_some(tool.diameter);
+                    Some(face_within::Within::new(kernel, &geometry.regions, &levels, passes.top, remaining, beside, stop)?)
                 }
             };
             // None of the picks could be read, which the caller has said: the whole stock is not what
             // was asked for.
             let unread = !picked.is_empty() && geometry.regions.is_empty();
             let area = area.filter(|_| !unread && within.as_ref().is_none_or(|w| !w.is_empty()));
+            // Out to the stock left round the outline, where that is faced too.
+            let faced = within.as_ref().filter(|_| nothing_higher).and_then(face_within::Within::bounds);
+            let area = area.map(|([x0, y0], [x1, y1])| match faced {
+                Some((lo, hi)) => ([x0.min(lo[0]), y0.min(lo[1])], [x1.max(hi[0]), y1.max(hi[1])]),
+                None => ([x0, y0], [x1, y1]),
+            });
             // The strip of stock beside a part no higher than the face is run off at the ends of the
             // passes, up to a tool's diameter of it, not come down on.
             let mut ends = ends;
             if let (Some(_), Some((lo, hi)), Some((l, h))) = (&within, area, metal)
-                && geometry.part_top.is_some_and(|t| t <= passes.bottom + geom2::TOL)
+                && nothing_higher
             {
                 let past = [lo[0] - l[0], lo[1] - l[1], h[0] - hi[0], h[1] - hi[1]].into_iter().fold(0.0, f64::max);
                 if past <= tool.diameter {
@@ -1250,6 +1264,9 @@ fn made<K: Regions>(
                         }
                     };
                     findings.extend(found);
+                    if let (Some(stepover), Some(at)) = (closer, moves.first()) {
+                        findings.push(Finding { at: at.to, kind: FindingKind::note(face::CLOSER, &[stepover]) });
+                    }
                     findings.extend(face_within::into_walls(&moves, &geometry.own_part, (face_within::INTO_WALL, 0.0), tool, stop)?);
                     moves
                 }

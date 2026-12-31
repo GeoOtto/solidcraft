@@ -67,6 +67,8 @@ const FIXES: &[(&str, &[&str])] = &[
     // A slot of the floor that runs out to the wall was left standing.
     ("pocket2d", &["slots_out_to_the_wall"]),
     ("adaptive2d", &["slots_out_to_the_wall", "tight_hole_all_round", "crumb_after_its_floor", "middle_of_a_near_ring"]),
+    // A cutter with a corner radius left strips standing between its passes.
+    ("face", &["flat_of_the_cutter"]),
     // A side, corner or angle of a changed stock was probed where it had been cut away.
     ("probe", &["side_of_a_changed_stock"]),
 ];

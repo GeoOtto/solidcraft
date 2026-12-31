@@ -2275,7 +2275,14 @@ impl OperationForm {
                 StrategyChoice::Face => 0.7,
                 _ => 0.4,
             };
-            self.stepover = len(preset.and_then(|p| p.stepover).unwrap_or(d * share));
+            let across = preset.and_then(|p| p.stepover).unwrap_or(d * share);
+            // A Face leaves no strip standing under the tool's corner radius.
+            let across = if self.strategy == StrategyChoice::Face {
+                solidcraft_engine::cmd::manufacture_toolpath::face_stepover(tool, across)
+            } else {
+                across
+            };
+            self.stepover = len(across);
             self.stepdown = match (self.strategy, preset.and_then(|p| p.stepdown)) {
                 (_, Some(s)) => len(self.within_tool(tool, s)),
                 (StrategyChoice::Contour, None) => String::new(),
@@ -8490,6 +8497,8 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 from_outside_row(doc, ui, form);
             }
         }
+    } else if form.strategy == StrategyChoice::Face && layout::band(ui, "cut", tr!("ui.cam_op_section_cut"), "", || warns(doc, form, "cut")) {
+        face_outline_row(ui, form);
     }
 
     if form.strategy.has_passes() {
@@ -9421,7 +9430,6 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
         }
         S::Face => {
             face_ends_row(doc, ui, form);
-            face_outline_row(ui, form);
         }
         S::Contour if form.contour_open_chain => {
             tip(ui, tr!("ui.cam_op_tip_both_ways_open"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_both_ways"), &mut form.both_ways));

@@ -178,15 +178,43 @@ fn checked(ends: FaceEnds) -> Result<FaceEnds, ToolpathError> {
 /// cutter's diameter. The first row's cut is wider than the stepover by no more than this.
 const FAR_EDGE_OVERLAP: f64 = 0.02;
 
+/// The least flat a cutter's end has, as a share of its radius, for a Face to go by it: under that it
+/// is a ball or as good as one, which leaves ridges at any stepover.
+const FLAT_ENOUGH: f64 = 0.1;
+
+/// How far from its middle the cutter leaves the floor flat: its radius less its corner's. All of the
+/// radius for a round end, which has no flat to go by.
+fn flat_of(cutter: Cutter) -> f64 {
+    let flat = cutter.radius - cutter.corner.max(0.0);
+    if flat >= FLAT_ENOUGH * cutter.radius { flat } else { cutter.radius }
+}
+
+/// The stepover a new Face starts at, as a share of the cutter's diameter.
+pub const USUAL_STEPOVER: f64 = 0.7;
+
+/// What a Face says when it steps over by less than the stepover somebody gave it. One still at
+/// [`USUAL_STEPOVER`] was filled in, before the tool had its corner radius: that one just follows.
+pub const CLOSER: &str = "Stepped over by {}, the flat of the tool: its corner radius would leave strips standing at the stepover given";
+
+/// The stepover a Face runs at when `s` is asked for: no wider than the flat of the cutter's end, a
+/// little less, or the corner radius would leave a strip standing between two rows.
+#[must_use]
+pub fn stepover_for(cutter: Cutter, s: f64) -> f64 {
+    let flat = flat_of(cutter);
+    if flat < cutter.radius { s.min(2.0 * flat * (1.0 - FAR_EDGE_OVERLAP)) } else { s }
+}
+
 fn rows(area: Rect, cutter: Cutter, s: f64, ends: FaceEnds) -> Result<Rows, ToolpathError> {
     let ([x0, y0], [x1, y1]) = area;
     let r = cutter.radius;
     if !(s.is_finite() && s > 0.0 && s <= 2.0 * r) {
         return Err(ToolpathError::Parameter { name: "stepover", value: s });
     }
-    // Row centres: the first row's cutter reaches `s` into the area, the last one's covers y1.
+    // Row centres: the first row's cutter reaches `s` into the area, the flat of the last one's covers
+    // y1.
+    let flat = flat_of(cutter);
     let first = y0 - r + s;
-    let rows = ((y1 - r - first) / s - 1e-9).ceil().max(0.0);
+    let rows = if y1 - y0 <= s + 1e-9 * s { 0.0 } else { ((y1 - flat - first) / s - 1e-9).ceil().max(1.0) };
     if rows + 1.0 > MAX_LEVELS as f64 {
         return Err(ToolpathError::TooManyPasses);
     }
@@ -198,8 +226,8 @@ fn rows(area: Rect, cutter: Cutter, s: f64, ends: FaceEnds) -> Result<Rows, Tool
     let first = if rows < 1.0 {
         0.5 * (y0 + y1)
     } else {
-        let far = first + rows * s + r - y1;
-        let near = 2.0 * r - s;
+        let far = first + rows * s + flat - y1;
+        let near = r + flat - s;
         first + (FAR_EDGE_OVERLAP * 2.0 * r - far).min(0.5 * (near - far)).max(0.0)
     };
     let past = checked(ends)?.extension;

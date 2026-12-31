@@ -188,13 +188,17 @@ struct Pass {
 }
 
 impl Within {
-    /// `outline` at the depths `levels`, over the stock `remaining` where it is known.
+    /// `outline` at the depths `levels`, over the stock `remaining` where it is known. `beside`: how
+    /// wide a strip of stock standing round the outline is faced with it (mm), as roughing leaves
+    /// round a boss; stock that goes on farther is stopped at the outline.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new<K: Regions>(
         kernel: &K,
         outline: &[Region2],
         levels: &[f64],
         top: f64,
         remaining: Option<&dyn Remaining>,
+        beside: Option<f64>,
         stop: Stop,
     ) -> Result<Within, ToolpathError> {
         // An opening in the outline is stock like any other until the stock says it is air.
@@ -212,21 +216,50 @@ impl Within {
             let cut = Sides::of(&whole);
             return Ok(Within { depths: levels.iter().map(|&z| Depth { z, cut: cut.clone(), stands: None }).collect(), skin: 0.0 });
         };
+        let reach = match beside {
+            Some(d) => crate::offset::grown_about(kernel, &whole, d).ok(),
+            None => None,
+        };
         let mut above = rem.top().map_or(top, |t| t.max(top));
         let mut depths = Vec::new();
         for &z in levels {
             stop.check()?;
             let low = (z + rem.floor_skin() + crate::geom2::TOL).min(above);
             let section = crate::remaining::section_of(rem, low, above.max(low), STOCK_TOL)?;
-            let cut = if section.is_empty() {
-                Vec::new()
-            } else {
-                kernel.region_boolean(&whole, &section, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+            let inside = |stock: &[Region2]| {
+                if stock.is_empty() {
+                    return Ok(Vec::new());
+                }
+                kernel.region_boolean(&whole, stock, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
+            };
+            let (mut faced, mut stopped) = (Vec::new(), Vec::new());
+            for piece in &section {
+                stop.check()?;
+                let one = std::slice::from_ref(piece);
+                // One that can't be told is stopped at the outline.
+                let ends_beside = reach.as_ref().is_some_and(|reach| {
+                    kernel.region_boolean(one, reach, BoolOp::Cut, crate::offset::BOOLEAN_TOLERANCE).is_ok_and(|past| past.is_empty())
+                        && inside(one).is_ok_and(|over| !over.is_empty())
+                });
+                if ends_beside { faced.push(piece.clone()) } else { stopped.push(piece.clone()) }
+            }
+            let cut = match inside(&stopped) {
+                // The pieces of the stock are apart, so none is in twice.
+                Ok(cut) => faced.into_iter().chain(cut).collect(),
+                Err(_) if !faced.is_empty() => inside(&section)?,
+                Err(e) => return Err(e),
             };
             depths.push(Depth { z, cut: Sides::of(&cut), stands: Some(Sides::of(&section)) });
             above = z;
         }
         Ok(Within { depths, skin: rem.wall_skin() + rem.section_spread(STOCK_TOL) })
+    }
+
+    /// The rectangle round everything there is to cut, at any depth.
+    pub(crate) fn bounds(&self) -> Option<crate::face::Rect> {
+        let mut b = solidcraft_math::Aabb2::EMPTY;
+        self.depths.iter().flat_map(|d| &d.cut.0).flatten().for_each(|p| b.add(*p));
+        (!b.is_empty()).then(|| ([b.min.x, b.min.y], [b.max.x, b.max.y]))
     }
 
     /// Whether there is anything to cut at any depth.

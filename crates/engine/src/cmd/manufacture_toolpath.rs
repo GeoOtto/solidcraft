@@ -7317,6 +7317,13 @@ fn stock_of(
     Ok(stock)
 }
 
+/// The stepover a Face with `tool` runs at when `across` is asked for
+/// ([`solidcraft_cam_toolpath::face::stepover_for`]).
+#[must_use]
+pub fn face_stepover(tool: &solidcraft_doc::manufacture::model::Tool, across: f64) -> f64 {
+    solidcraft_cam_toolpath::Cutter::of(tool).map_or(across, |c| solidcraft_cam_toolpath::face::stepover_for(c, across))
+}
+
 /// The highest point of the stock the operations before `oi` of setup `si` left, along the Z of
 /// `work_plane` (or the WCS). Makes no toolpath: `Ok(None)` while one of them has no current one,
 /// to be asked again when [`toolpaths_made`] moves. Else the stock's top and how much of it can be

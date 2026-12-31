@@ -3484,6 +3484,149 @@ fn the_last_face_row_hangs_over_the_far_edge() {
     assert!(lo[1] == hi[1] && (lo[1] - 25.4).abs() < 1e-9, "{lo:?} {hi:?}");
 }
 
+/// A thin ring of stock roughing left round a boss whose top is picked is faced with it, by the flat of
+/// a tool with a corner radius, on a round top and on a square one. Wider stock beside the pick is
+/// stopped at, and so is any with part standing over the face.
+#[test]
+fn a_face_takes_the_stock_left_round_a_picked_top_with_it() {
+    use solidcraft_cam_toolpath::remaining::Remaining;
+    const IN: f64 = 25.4;
+    struct Left(Vec<Region2>);
+    impl Remaining for Left {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(self.0.clone())
+        }
+        fn top(&self) -> Option<f64> {
+            Some(0.05 * IN)
+        }
+    }
+    let round = |r: f64| region(circle(v(0.0, 0.0), r), vec![]);
+    let square = |r: f64| region(rect(-r, -r, r, r), vec![]);
+    let half = 0.9 * IN;
+    let mut mill = tool();
+    (mill.diameter, mill.shaft_diameter, mill.corner_radius, mill.kind) = (0.8 * IN, 0.8 * IN, 0.15 * IN, ToolKind::BullNoseEndMill);
+    let flat = 0.25 * IN;
+    let mut su = setup();
+    su.stock = Stock::Box { min: [-3.0 * IN, -3.0 * IN, -IN], max: [3.0 * IN, 3.0 * IN, 0.05 * IN], tenon: None };
+    let made = |top: Region2, left: Region2, over: f64, direction: FaceDirection| {
+        let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.05 * IN, 0.0, 0.05 * IN, 0.56 * IN) };
+        let face = Strategy::Face { passes, ends: None, finish_depth: 0.0, direction, outline: vec!["Part::top".into()] };
+        let geo = Geometry { regions: vec![top], part_top: Some(over), ..Default::default() };
+        generate_with(&K, &su, &op(face), &mill, &geo, Some(&Left(vec![left])), None, Stop::NEVER).unwrap()
+    };
+    // Whether the flat of the tool goes over `p`.
+    let faced = |tp: &Toolpath, p: Vec2| {
+        tp.moves.windows(2).any(|w| {
+            let ([ax, ay, az], [bx, by, bz]) = (w[0].to, w[1].to);
+            let (dx, dy) = (bx - ax, by - ay);
+            let t = (((p.x - ax) * dx + (p.y - ay) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+            w[1].kind == MoveKind::Linear && az.abs() < 1e-9 && bz.abs() < 1e-9 && (ax + t * dx - p.x).hypot(ay + t * dy - p.y) <= flat + 1e-9
+        })
+    };
+    let ring = 0.045 * IN;
+    // The rim of the leftover stock and its whole top, as points.
+    let points = |is_round: bool, r: f64| {
+        let n = 24;
+        (-n..=n)
+            .flat_map(move |i| (-n..=n).map(move |j| v(f64::from(i) * r / f64::from(n), f64::from(j) * r / f64::from(n))))
+            .filter(move |p| !is_round || p.x.hypot(p.y) <= r)
+    };
+    for direction in [FaceDirection::AlongX, FaceDirection::AlongY, FaceDirection::Automatic] {
+        for (is_round, shape) in [(true, &round as &dyn Fn(f64) -> Region2), (false, &square)] {
+            let tp = made(shape(half), shape(half + ring), 0.0, direction);
+            for p in points(is_round, half + ring) {
+                assert!(faced(&tp, p), "{direction:?}, round {is_round}: a cusp at {p:?}");
+            }
+            // Stock going on for more than the tool, or part standing higher: no farther than the pick.
+            let wide = made(shape(half), shape(half + 2.0 * IN), 0.0, direction);
+            let higher = made(shape(half), shape(half + ring), IN, direction);
+            for (tp, r) in [(&wide, half + IN), (&higher, half + ring)] {
+                assert!(!points(is_round, r).all(|p| faced(tp, p)), "{direction:?}, round {is_round}");
+            }
+        }
+    }
+}
+
+/// A kernel that refuses anywhere on the way there never ends a Face with stock left round its pick: at
+/// worst that stock is stopped at the outline, and the pick itself is faced.
+#[test]
+fn a_face_the_kernel_refuses_beside_its_outline_still_faces_the_pick() {
+    use solidcraft_cam_toolpath::remaining::Remaining;
+    const IN: f64 = 25.4;
+    struct Left(Vec<Region2>);
+    impl Remaining for Left {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(self.0.clone())
+        }
+        fn top(&self) -> Option<f64> {
+            Some(0.05 * IN)
+        }
+    }
+    let round = |r: f64| region(circle(v(0.0, 0.0), r), vec![]);
+    let (half, ring) = (0.9 * IN, 0.045 * IN);
+    let mut mill = tool();
+    (mill.diameter, mill.shaft_diameter, mill.corner_radius, mill.kind) = (0.8 * IN, 0.8 * IN, 0.15 * IN, ToolKind::BullNoseEndMill);
+    let mut su = setup();
+    su.stock = Stock::Box { min: [-3.0 * IN, -3.0 * IN, -IN], max: [3.0 * IN, 3.0 * IN, 0.05 * IN], tenon: None };
+    let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.05 * IN, 0.0, 0.05 * IN, 0.35 * IN) };
+    let face = Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: FaceDirection::AlongX, outline: vec!["Part::top".into()] };
+    let geo = Geometry { regions: vec![round(half)], part_top: Some(0.0), ..Default::default() };
+    // The ring round the pick, and a loose piece past the reach beside it.
+    let left = Left(vec![round(half + ring), region(circle(v(2.5 * IN, 0.0), 0.2 * IN), vec![])]);
+    // How far out along X the rows start, and in Y the outermost the flat of the tool covers.
+    let reach = |tp: &Toolpath| {
+        let at_depth = || tp.moves.iter().filter(|m| m.to[2].abs() < 1e-9);
+        [at_depth().map(|m| m.to[0].abs()).fold(0.0, f64::max), at_depth().map(|m| m.to[1].abs()).fold(0.0, f64::max) + 0.25 * IN]
+    };
+    let asked = |after: usize| {
+        let kernel = Refusing { asked: Default::default(), after, of: 1 };
+        let tp = generate_with(&kernel, &su, &op(face.clone()), &mill, &geo, Some(&left), None, Stop::NEVER);
+        (tp, kernel.asked.load(std::sync::atomic::Ordering::Relaxed))
+    };
+    let (whole, asks) = asked(usize::MAX - 1);
+    let [x, y] = reach(&whole.unwrap());
+    assert!(x >= half + ring && y >= half + ring - 1e-6, "{x} {y}");
+    assert!(asks > 2, "{asks}");
+    let mut stopped = 0;
+    for after in 0..asks {
+        let (tp, _) = asked(after);
+        let [far, side] = reach(&tp.unwrap_or_else(|e| panic!("refused at {after}: {e:?}")));
+        assert!(far >= half && side >= half - 1e-6, "refused at {after}: {far} {side}");
+        stopped += usize::from(far < x - ring / 2.0);
+    }
+    assert!(stopped > 0, "no refusal reached the ring");
+}
+
+/// A tool given a corner radius after its stepover was set: no strip is left standing between two rows
+/// or at the far edge, and it says what it stepped over by where the stepover was typed. A flat one, and one whose flat covers the
+/// stepover, run at the stepover given.
+#[test]
+fn a_face_with_a_corner_radius_leaves_no_strips() {
+    const IN: f64 = 25.4;
+    let mut su = setup();
+    su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [3.0 * IN, 2.2 * IN, 0.0], tenon: None };
+    for (corner, step, said) in [(0.0, 0.56, false), (0.03, 0.56, false), (0.2, 0.56, false), (0.2, 0.6, true), (0.3, 0.6, true)] {
+        let mut mill = tool();
+        (mill.diameter, mill.shaft_diameter, mill.corner_radius) = (0.8 * IN, 0.8 * IN, corner * IN);
+        mill.kind = if corner > 0.0 { ToolKind::BullNoseEndMill } else { ToolKind::FlatEndMill };
+        let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.05 * IN, 0.05 * IN, step * IN) };
+        let face =
+            Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: solidcraft_cam_model::FaceDirection::AlongX, outline: Vec::new() };
+        let t = generate(&K, &su, &op(face), &mill, &Geometry::default()).unwrap();
+        // The rows: the long moves along X at the depth.
+        let long = t.moves.windows(2).filter(|w| w[1].kind == MoveKind::Linear && (w[0].to[0] - w[1].to[0]).abs() > 2.0 * IN);
+        let mut rows: Vec<f64> = long.map(|w| w[1].to[1]).collect();
+        rows.sort_by(f64::total_cmp);
+        let flat = (0.4 - corner) * IN;
+        assert!(rows[0] - flat <= 1e-9 && rows[rows.len() - 1] + flat >= 2.2 * IN - 1e-9, "{corner}: {rows:?}");
+        assert!(rows.windows(2).all(|w| w[1] - w[0] <= 2.0 * flat - 1e-3), "{corner}: {rows:?}");
+        assert_eq!(t.findings.iter().any(|f| format!("{:?}", f.kind).contains("Stepped over by")), said, "{corner}: {:?}", t.findings);
+        if corner < 0.1 {
+            assert!(rows.windows(2).all(|w| (w[1] - w[0] - 0.56 * IN).abs() < 1e-6), "{corner}: {rows:?}");
+        }
+    }
+}
+
 /// One core or all of them, in rows or in rings round a clamp: the same Face.
 #[test]
 fn a_face_is_the_same_on_one_core_and_on_all() {
