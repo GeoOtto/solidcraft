@@ -45,6 +45,7 @@ pub(crate) use list::{state_colour, tag_colour};
 pub const PRINT_ROWS: &str = "print.rows";
 const ACCEPT: &str = "print.accept";
 const LEAVE_OFF: &str = "print.leave_off";
+pub(crate) const MOVE_WORDS: &str = "print.move_words";
 const ZERO_MOVE: &str = "print.zero_move";
 const READ: &str = "print.read";
 const NOTE_FACE: &str = "print.note_face";
@@ -855,6 +856,11 @@ enum Ask {
         plane: u64,
         number: u64,
     },
+    /// Its words, dragged on the part, back to where the app puts them.
+    WordsBack {
+        plane: u64,
+        number: u64,
+    },
     /// How many places a TYP with no number covers.
     Places {
         plane: u64,
@@ -1120,6 +1126,7 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         }
         Ask::Accept { plane, row } => app.run(ACCEPT, json!({"plane": plane, "rows": [row]})),
         Ask::AcceptAll { plane } => app.run(ACCEPT, json!({"plane": plane, "confirmed": true})),
+        Ask::WordsBack { plane, number } => app.run(MOVE_WORDS, json!({"plane": plane, "rows": [number]})),
         Ask::LeaveOff { plane, number } => app.run(LEAVE_OFF, json!({"plane": plane, "rows": [number]})),
         Ask::Places { plane, number, count } => app.run(PLACES_SAID, json!({"plane": plane, "row": number, "count": count})),
         Ask::ZeroMove { plane } => app.run(ZERO_MOVE, json!({"plane": plane})),

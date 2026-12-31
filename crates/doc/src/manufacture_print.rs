@@ -242,6 +242,9 @@ pub struct PrintRow {
     /// accepted dimension went on one of them, and Accept all left one not accepted for that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one_of: Option<u32>,
+    /// Where a person dragged the middle of its words to, model mm. None where the app puts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words_at: Option<[f64; 3]>,
 }
 
 /// One place of a callout that covers several.
@@ -323,7 +326,15 @@ fn with_tolerance(text: &str, value: f64, [upper, lower]: [f64; 2], other: f64) 
         if (upper + lower).abs() <= 1e-9 {
             return format!(" \u{00B1}{}", of(upper.abs()));
         }
-        let sign = |v: f64, zero: char| if v > 0.0 { '+' } else if v < 0.0 { '-' } else { zero };
+        let sign = |v: f64, zero: char| {
+            if v > 0.0 {
+                '+'
+            } else if v < 0.0 {
+                '-'
+            } else {
+                zero
+            }
+        };
         format!(" {}{}/{}{}", sign(upper, '+'), of(upper), sign(lower, '-'), of(lower))
     };
     // Where the value stands: the first number that is it (a count may come before).

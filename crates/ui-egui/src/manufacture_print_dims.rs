@@ -113,6 +113,8 @@ struct Dim {
     own_size: bool,
     /// Not OK'd or left off yet: while its print is being checked it stays where the print has it.
     open: bool,
+    /// Where a person dragged its words to, once it is checked.
+    words_at: Option<Vec3>,
     /// A sentence beside the views, for nothing on the part: shown only when it is meant.
     general: bool,
 }
@@ -177,7 +179,28 @@ impl OnView {
     }
 }
 
+/// A callout's words being dragged: whose they are, from the pointer to their middle, and where
+/// that is now, once it has moved.
+#[derive(Clone, Copy)]
+struct Drag {
+    key: Key,
+    grip: egui::Vec2,
+    at: Option<Vec3>,
+}
+
 impl Dim {
+    /// OK'd: its words can be dragged.
+    fn accepted(&self) -> bool {
+        self.state == "accepted" && self.on_view.is_some()
+    }
+
+    /// Where its words are at rest: what they are dragged across the screen at the depth of.
+    fn rest(&self) -> Option<Vec3> {
+        let on_face = self.on_faces.first().map(|p| Vec3::from(p.middle));
+        let view = || self.on_view.as_ref().map(|v| Vec3::from(v.corners[0]) + (Vec3::from(v.corners[2]) - Vec3::from(v.corners[0])) * 0.5);
+        self.words_at.or(on_face).or_else(view)
+    }
+
     fn placed(&self) -> bool {
         self.on_view.is_some() || self.note.is_some() || self.annotation.is_some()
     }
@@ -305,6 +328,8 @@ thread_local! {
     /// The callout under the pointer over the part.
     static HOVERED: RefCell<Option<Hit>> = const { RefCell::new(None) };
     static SIGHT: RefCell<Vec<Sight>> = const { RefCell::new(Vec::new()) };
+    /// The callout whose words are being dragged.
+    static DRAG: RefCell<Option<Drag>> = const { RefCell::new(None) };
     /// A callout clicked on the part, until the list has jumped to it.
     static CLICKED: RefCell<Option<Hit>> = const { RefCell::new(None) };
 }
@@ -515,6 +540,7 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
                 state,
                 status: status.map(str::to_owned),
                 open: !kept.accepted && !kept.left_off && !off,
+                words_at: kept.words_at.map(Vec3::from).filter(|_| kept.accepted),
                 general: on_view.is_none() && kept.general_note(),
                 on_view,
                 on_faces,
@@ -534,7 +560,8 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
             known.checking.insert(print.plane);
         }
         if !print.print_lines {
-            let drawn: HashSet<u64> = known.dims.iter().filter(|d| d.key.0 == print.plane && !d.on_faces.is_empty()).map(|d| d.key.1).collect();
+            let drawn: HashSet<u64> =
+                known.dims.iter().filter(|d| d.key.0 == print.plane && (!d.on_faces.is_empty() || d.words_at.is_some())).map(|d| d.key.1).collect();
             for view in print.laid.iter().filter(|v| !solidcraft_engine::cmd::print_view_is_section(v)) {
                 let Some(texts) = &view.texts else { continue };
                 let waits = |t: &&LaidText| t.number.is_some_and(|n| open.contains(&u64::from(n)) && !drawn.contains(&u64::from(n)));
@@ -659,27 +686,42 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         let side = (show == Show::Side).then(|| side_faced(k, proj)).flatten();
         let mut callouts: Vec<labels::Callout> = Vec::new();
         let mut shown: HashSet<Key> = HashSet::new();
+        let held = DRAG.with(|d| *d.borrow());
+        // Where a person has its words, or is dragging them now.
+        let moved = |dim: &Dim, waits: bool| {
+            let own = held.filter(|h| h.key == dim.key).and_then(|h| h.at).or(dim.words_at).filter(|_| !waits)?;
+            proj.to_screen(own)
+        };
+        let put = |c: labels::Callout, dim: &Dim, waits: bool| match moved(dim, waits) {
+            Some(at) => labels::Callout { at: c.at.moved(at), ..c },
+            None => c,
+        };
         for (i, dim) in k.dims.iter().enumerate() {
             let checking = k.checking.contains(&dim.key.0);
             let waits = checking && dim.open && dim.on_view.is_some();
             let of_side = !checking && side.is_some_and(|s| dim.of_side(s));
-            let on = meant.has(dim) || (!dim.general && (show == Show::All || waits || of_side));
+            let on = held.is_some_and(|h| h.key == dim.key) || meant.has(dim) || (!dim.general && (show == Show::All || waits || of_side));
             if on {
                 shown.insert(dim.key);
             }
             if !dim.on_faces.is_empty() {
-                callouts.extend(on.then(|| on_face(app, proj, i, dim, axis, &meant, waits, &mut sight)).flatten().or_else(|| {
+                let own = on.then(|| on_face(app, proj, i, dim, axis, &meant, waits, &mut sight)).flatten().or_else(|| {
                     // What it is for is out of sight: where its view has it.
                     let v = dim.on_view.as_ref().filter(|v| waits && !off_the_tool(app, v.canvas, v.out()))?;
                     on_print(app, proj, i, dim, v, waits, &cuts)
-                }));
+                });
+                callouts.extend(own.map(|c| put(c, dim, waits)));
                 continue;
             }
             let own = match (&dim.on_view, &dim.annotation) {
                 (Some(v), _) if off_the_tool(app, v.canvas, v.out()) || axis.is_some_and(|a| v.across(a)) => None,
                 // Its words were in a picture that is put away.
                 (Some(v), _) if show != Show::All && k.texts.contains_key(&v.canvas) => {
-                    callouts.extend(on.then(|| on_print(app, proj, i, dim, v, waits, &cuts)).flatten());
+                    callouts.extend(on.then(|| on_print(app, proj, i, dim, v, waits, &cuts)).flatten().map(|c| put(c, dim, waits)));
+                    None
+                }
+                (Some(v), _) if moved(dim, waits).is_some() => {
+                    callouts.extend(on_print(app, proj, i, dim, v, waits, &cuts).map(|c| put(c, dim, waits)));
                     None
                 }
                 (Some(v), _) => on_view(app, painter, proj, dim, v, &cuts, ink),
@@ -773,6 +815,70 @@ pub(crate) fn click(app: &SolveApp, p: Pos2, held: egui::Modifiers) -> bool {
     let Some(hit) = on.filter(|_| with_known(app, |_| ()).is_some()) else { return false };
     CLICKED.with(|c| *c.borrow_mut() = Some(hit));
     true
+}
+
+/// Whether a callout's words are being dragged now: the view draws no selection box for it.
+pub(crate) fn dragging() -> bool {
+    DRAG.with(|d| d.borrow().is_some())
+}
+
+/// Dragging the words of an OK'd callout on the part: they follow the pointer, and stay there, saved
+/// with the design, once it is let go. `free` when nothing else wants the drag.
+pub(crate) fn drag(app: &mut SolveApp, proj: &Proj, resp: &egui::Response, free: bool) {
+    let primary = egui::PointerButton::Primary;
+    let (press, now, down) = resp.ctx.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos(), i.pointer.primary_down()));
+    let form = crate::manufacture_window::form_open(app) || manufacture_print_rows::pointing(app);
+    let idle = free && app.tool.is_none() && app.dialog.is_none() && !form;
+    if idle && resp.drag_started_by(primary) {
+        let on = |p: Pos2| {
+            DRAWN
+                .with(|d| d.borrow().iter().rev().find(|(t, (_, sub), q)| sub.is_none() && t.contains(p) && holds(q, p)).map(|(_, (key, _), _)| *key))
+        };
+        let grabbed = press.and_then(|p| Some((p, on(p)?))).and_then(|(p, key)| {
+            let own = with_known(app, |k| k.dims.iter().any(|d| d.key == key && d.accepted() && d.rest().is_some()))?;
+            // Its plate, not its tag, which lies on it.
+            let plates = DRAWN.with(|d| {
+                d.borrow().iter().filter(|(t, hit, _)| t.contains(p) && *hit == (key, None)).map(|(.., q)| Rect::from_points(q)).collect::<Vec<_>>()
+            });
+            let plate = plates.into_iter().max_by(|a, b| a.area().total_cmp(&b.area()))?;
+            own.then(|| Drag { key, grip: plate.center() - p, at: None })
+        });
+        DRAG.with(|d| *d.borrow_mut() = grabbed);
+    }
+    let Some(mut held) = DRAG.with(|d| *d.borrow()) else {
+        // A hand over words that can be moved.
+        if let Some((key, None)) = hovered().filter(|_| idle && resp.hovered()) {
+            let can = with_known(app, |k| k.dims.iter().any(|d| d.key == key && d.accepted() && d.rest().is_some()));
+            if can == Some(true) {
+                resp.ctx.set_cursor_icon(egui::CursorIcon::Grab);
+            }
+        }
+        return;
+    };
+    let rest = with_known(app, |k| k.dims.iter().find(|d| d.key == held.key)?.rest()).flatten();
+    let far = matches!((press, now), (Some(a), Some(b)) if a.distance(b) > 3.0) || held.at.is_some();
+    if let (Some(rest), Some(p), true) = (rest, now, far) {
+        let (from, way) = proj.ray(p + held.grip);
+        let back = proj.cam.back();
+        let steep = way.dot(back);
+        let at = from + way * ((rest - from).dot(back) / steep);
+        if steep.abs() > 1e-9 && at.is_finite() {
+            held.at = Some(at);
+        }
+    }
+    if down && rest.is_some() {
+        DRAG.with(|d| *d.borrow_mut() = Some(held));
+        resp.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        resp.ctx.request_repaint();
+        return;
+    }
+    DRAG.with(|d| *d.borrow_mut() = None);
+    if let Some(at) = held.at.filter(|_| rest.is_some()) {
+        let (plane, row) = held.key;
+        if let Err(e) = app.run(manufacture_print_rows::MOVE_WORDS, serde_json::json!({"plane": plane, "rows": [row], "at": [at.x, at.y, at.z]})) {
+            app.set_status(e, true);
+        }
+    }
 }
 
 /// A callout a laid view draws: its place on screen when it faces us, is not cut away and is big

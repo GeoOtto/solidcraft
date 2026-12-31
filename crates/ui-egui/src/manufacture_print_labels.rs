@@ -261,12 +261,24 @@ pub(crate) enum At {
     Beside(Vec<Pos2>),
     /// At a place of the print with nothing on the part to point at.
     Here(Pos2),
+    /// Where a person dragged them, `at` their middle, a leader to the nearest of `tips`.
+    Moved { at: Pos2, tips: Vec<Pos2> },
 }
 
 impl At {
+    /// The same callout with its words dragged to `at`.
+    pub(crate) fn moved(self, at: Pos2) -> Self {
+        let tips = match self {
+            Self::Line(p) | Self::Here(p) => vec![p],
+            Self::Beside(points) | Self::Moved { tips: points, .. } => points,
+            Self::Print { at, tip, .. } => vec![tip.unwrap_or(at)],
+        };
+        Self::Moved { at, tips }
+    }
+
     fn point(&self) -> Option<Pos2> {
         match self {
-            Self::Line(p) | Self::Here(p) | Self::Print { at: p, .. } => Some(*p),
+            Self::Line(p) | Self::Here(p) | Self::Print { at: p, .. } | Self::Moved { at: p, .. } => Some(*p),
             Self::Beside(points) => points.first().copied(),
         }
     }
@@ -355,8 +367,17 @@ fn placed(callouts: &[(&At, Vec2)], part: Rect, view: Rect, sight: Rect) -> (Vec
             *o = Some(own);
         }
     }
+    // What a person dragged stands where they left it, over whatever is there.
+    for ((at, size), o) in callouts.iter().zip(&mut out) {
+        let At::Moved { at, .. } = at else { continue };
+        if at.x.is_finite() && at.y.is_finite() && view.contains(*at) {
+            let own = Rect::from_center_size(*at, *size);
+            taken.push(own);
+            *o = Some(own);
+        }
+    }
     for (i, (at, size)) in callouts.iter().enumerate() {
-        if matches!(at, At::Print { .. }) {
+        if matches!(at, At::Print { .. } | At::Moved { .. }) {
             continue;
         }
         let Some(point) = at.point().filter(|p| p.x.is_finite() && p.y.is_finite()) else { continue };
@@ -417,7 +438,11 @@ fn leader_tip(at: &At, plate: Rect) -> Option<Pos2> {
     match at {
         At::Line(p) | At::Here(p) => (!plate.contains(*p)).then_some(*p),
         At::Print { tip, .. } => tip.filter(|p| !plate.contains(*p)),
-        At::Beside(points) => points.iter().copied().min_by(|a, b| plate.distance_sq_to_pos(*a).total_cmp(&plate.distance_sq_to_pos(*b))),
+        At::Beside(points) | At::Moved { tips: points, .. } => points
+            .iter()
+            .copied()
+            .min_by(|a, b| plate.distance_sq_to_pos(*a).total_cmp(&plate.distance_sq_to_pos(*b)))
+            .filter(|p| matches!(at, At::Beside(_)) || !plate.contains(*p)),
     }
 }
 

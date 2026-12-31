@@ -984,6 +984,12 @@ fn faces_buttons(ui: &mut egui::Ui, card: &Card, row: &Value, key: (u64, u64), s
         }
         return;
     }
+    if !row["words_at"].is_null()
+        && tip(ui_kit::icon_label_action(ui, tr!("ui.print_rows.words_back"), Some("undo"), true, false), tr!("ui.print_rows.words_back_tip"))
+            .clicked()
+    {
+        out.ask = Some(Ask::WordsBack { plane, number });
+    }
     let point = (tr!("ui.print_rows.point"), tr!("ui.print_rows.point_tip"));
     let measured = measured_by(row).filter(|_| state == "waiting");
     let Some((need, label, hover)) = measured else {

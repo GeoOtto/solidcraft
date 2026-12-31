@@ -12,8 +12,8 @@ use super::CommandSpec;
 use super::print_accept::{is_confirmed, makes_dimension, standing, word};
 use crate::params::bad;
 use crate::schema::print_features::{
-    PrintAsideListed, PrintCropListed, PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintNoteFaceParams, PrintNoteFaced,
-    PrintPlaceListed, PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
+    PrintAsideListed, PrintCropListed, PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintMoveWordsParams,
+    PrintMovedWords, PrintNoteFaceParams, PrintNoteFaced, PrintPlaceListed, PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
@@ -23,6 +23,8 @@ const LEAVE_OFF: &str = "print.leave_off";
 const ROWS_CONTRACT: TypedContract<PrintRowsParams> = TypedContract::new();
 const LEAVE_OFF_CONTRACT: TypedContract<PrintLeaveOffParams> = TypedContract::new();
 const NOTE_FACE: &str = "print.note_face";
+const MOVE_WORDS: &str = "print.move_words";
+const MOVE_WORDS_CONTRACT: TypedContract<PrintMoveWordsParams> = TypedContract::new();
 const NOTE_FACE_CONTRACT: TypedContract<PrintNoteFaceParams> = TypedContract::new();
 /// Most rows one call leaves off.
 const MAX_LEAVE_OFF: usize = 2000;
@@ -58,6 +60,16 @@ pub static COMMANDS: &[CommandSpec] = &[
             "plane (the print's), row (balloon number), face: {body, index} → number, note, anchor [x, y, z] mm. The row's note, waiting \
              or OK'd, moves onto the face (a point on its edge, on the exact model), and a rerun of print.to_model keeps it there. One \
              undo step.",
+        ),
+    CommandSpec::new(MOVE_WORDS, "Move Print Callout Words", crate::checked!("print.move_words", move_words))
+        .begins_edit()
+        .icon("measure")
+        .contract(&MOVE_WORDS_CONTRACT)
+        .output(output_schema_for::<PrintMovedWords>)
+        .params(
+            "plane (the print's), rows: [balloon numbers] (default every row), at?: [x, y, z] model mm, the middle of the words of one \
+             row → moved: [numbers]. The words stand there with their leader still on the part, saved with the design; without at they \
+             go back to where the app puts them. One undo step.",
         ),
 ];
 
@@ -200,6 +212,7 @@ fn listed(
         check_op,
         final_inspection: found.final_inspection,
         kept_as_note: row.accepted && matches!(row.annotation, Some(PrintAnnotation::Note { .. })),
+        words_at: row.words_at,
         one_of: row.one_of.filter(|_| state == "accepted" || !row.accepted && !ready),
         general_note: row.general_note() && super::print_views::on_view(s, &print.laid, row) != Some(true),
         on_view: super::print_views::on_view(s, &print.laid, row),
@@ -319,4 +332,29 @@ fn note_face(s: &mut Session, p: &Value) -> Result<Value> {
     }
     super::manufacture::manufacture(s).prints[index] = record;
     serde_json::to_value(PrintNoteFaced { number, note, anchor: [at.x, at.y, at.z] }).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+fn move_words(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintMoveWordsParams = crate::schema::read(MOVE_WORDS, p)?;
+    let prints = &s.doc.manufacture.prints;
+    let index = prints
+        .iter()
+        .position(|r| r.plane == request.plane)
+        .ok_or_else(|| bad(MOVE_WORDS, format!("no print on annotation plane {}", request.plane)))?;
+    let has = |number: &u32| prints.get(index).is_some_and(|r| r.rows.iter().any(|row| row.number == *number));
+    if let Some(number) = request.rows.iter().find(|n| !has(n)) {
+        return Err(bad(MOVE_WORDS, format!("{number} is not a row of this print")));
+    }
+    if request.at.is_some_and(|at| request.rows.len() != 1 || at.iter().any(|v| !v.is_finite())) {
+        return Err(bad(MOVE_WORDS, "`at` is where the words of one row go"));
+    }
+    let meant = |number: u32| request.rows.is_empty() || request.rows.contains(&number);
+    let mut moved = Vec::new();
+    if let Some(record) = super::manufacture::manufacture(s).prints.get_mut(index) {
+        for row in record.rows.iter_mut().filter(|r| meant(r.number) && r.words_at != request.at) {
+            row.words_at = request.at;
+            moved.push(row.number);
+        }
+    }
+    serde_json::to_value(PrintMovedWords { moved }).map_err(|e| EngineError::Other(e.to_string()))
 }

@@ -213,6 +213,7 @@ fn waiting(number: u64, on_view: Option<OnView>, on_faces: Vec<Place>) -> Dim {
         faces: Vec::new(),
         own_size: false,
         open: true,
+        words_at: None,
         general: false,
     }
 }
@@ -361,6 +362,7 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
         own_size: false,
         open: true,
         general: false,
+        words_at: None,
     };
     let known = Known {
         document: String::new(),
@@ -631,4 +633,66 @@ fn a_callout_for_several_holes_stands_at_the_one_pointed_at() {
         assert_eq!(stands_at(Some(hole), Some(0)), hole, "the first one selected");
     }
     KNOWN.with(|k| *k.borrow_mut() = None);
+}
+
+/// An OK'd dimension's words are dragged where they are wanted and stay there, saved with the
+/// design, one undo step; from its line they go back. No selection box is drawn on the way.
+#[test]
+fn an_okd_dimensions_words_are_dragged_and_put_back() {
+    let _one = one_at_a_time();
+    let (mut h, plane, folder) = plate_with_print("moved");
+    ask(Ask::Lay { plane });
+    h.frames(1);
+    settle(&mut h);
+    let rows: Vec<_> = [1, 2].map(|n| json!({"number": n, "plus_mm": 0.1, "minus_mm": 0.1})).into();
+    let accepted = h.app.run("print.accept", json!({"plane": plane, "rows": rows})).unwrap();
+    assert_eq!(accepted["accepted"].as_array().map(Vec::len), Some(2), "{accepted}");
+    labels::set_show(Show::All);
+    let toward = known(&h.app, |k| k.dims.iter().flat_map(|d| &d.on_faces).map(|p| p.sheet().toward()).next()).expect("one on a face");
+    let half = std::f64::consts::FRAC_PI_2;
+    let ways = (0..4).flat_map(|y| (-1..=1).map(move |p| (f64::from(y) * half, f64::from(p) * half)));
+    let back = |(yaw, pitch): (f64, f64)| solidcraft_viewport::Camera { yaw, pitch, ..h.app.cam }.back();
+    let (yaw, pitch) = ways.max_by(|a, b| back(*a).dot(toward).total_cmp(&back(*b).dot(toward))).unwrap();
+    (h.app.cam.yaw, h.app.cam.pitch, h.app.cam.roll) = (yaw, pitch, 0.0);
+    h.app.home.open = false;
+    let around = crate::viewport::body_bounds(&h.app, &h.app.session.model.state()).first().unwrap().1;
+    h.app.cam.target = (around.min + around.max) * 0.5;
+    h.app.cam.distance = (around.max - around.min).length() * 3.0;
+    h.frames(4);
+    let words = |key: Key| DRAWN.with(|d| d.borrow().iter().find(|(_, hit, _)| *hit == (key, None)).map(|(.., q)| Rect::from_points(q)));
+    let key = known(&h.app, |k| k.dims.iter().filter(|d| d.accepted()).map(|d| d.key).find(|k| words(*k).is_some())).expect("one is written");
+    let kept =
+        |h: &crate::scenario::Harness| h.app.session.doc.manufacture.prints[0].rows.iter().find(|r| u64::from(r.number) == key.1).unwrap().words_at;
+    let from = words(key).unwrap().center();
+    let by = vec2(60.0, -45.0);
+    let button =
+        |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.frame_with(vec![egui::Event::PointerMoved(from)]);
+    h.frame_with(vec![button(from, true)]);
+    for k in 1..=6 {
+        h.frame_with(vec![egui::Event::PointerMoved(from + by * (k as f32 / 6.0))]);
+        assert!(h.app.viewport.boxsel.is_none(), "step {k} drew a selection box");
+    }
+    assert!(dragging() && kept(&h).is_none(), "kept once it is let go");
+    h.frame_with(vec![button(from + by, false)]);
+    h.frames(3);
+    assert!(!dragging() && h.app.session.selection.is_empty());
+    assert!(kept(&h).is_some(), "saved with the design");
+    let now = words(key).expect("still written").center();
+    assert!((now - from - by).length() < 2.0, "from {from} by {by} to {now}");
+    // Turned, it stays with the part; the camera turned back, it is where it was left.
+    h.app.cam.yaw += 0.2;
+    h.frames(2);
+    h.app.cam.yaw -= 0.2;
+    h.frames(2);
+    assert!((words(key).unwrap().center() - now).length() < 1.0);
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert!(kept(&h).is_none(), "one undo step");
+    h.app.run("edit.redo", json!({})).unwrap();
+    assert!(kept(&h).is_some());
+    h.app.run(manufacture_print_rows::MOVE_WORDS, json!({"plane": plane, "rows": [key.1]})).unwrap();
+    h.frames(3);
+    assert!(kept(&h).is_none() && (words(key).unwrap().center() - from).length() < 2.0, "put back");
+    labels::set_show(Show::Picked);
+    let _ = std::fs::remove_dir_all(folder);
 }

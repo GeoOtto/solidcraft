@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.print_rows.words_back": "Put its words back",
+    "ui.print_rows.words_back_tip": "Its words were dragged on the part. They go back to where Millmold puts them."
+  },
+  "ar": {
+    "ui.print_rows.words_back": "إرجاع نصه إلى مكانه",
+    "ui.print_rows.words_back_tip": "سُحب نصه على القطعة. يعود إلى المكان الذي يضعه فيه Millmold."
+  },
+  "de": {
+    "ui.print_rows.words_back": "Text zurücksetzen",
+    "ui.print_rows.words_back_tip": "Sein Text wurde auf dem Teil verschoben. Er kommt wieder dorthin, wo Millmold ihn setzt."
+  },
+  "he": {
+    "ui.print_rows.words_back": "החזר את הטקסט למקומו",
+    "ui.print_rows.words_back_tip": "הטקסט שלו נגרר על החלק. הוא חוזר למקום שבו Millmold שם אותו."
+  },
+  "ja": {
+    "ui.print_rows.words_back": "文字を元の位置に戻す",
+    "ui.print_rows.words_back_tip": "文字は部品上でドラッグされました。Millmold が置く位置に戻ります。"
+  },
+  "ko": {
+    "ui.print_rows.words_back": "글자를 제자리로",
+    "ui.print_rows.words_back_tip": "글자를 부품 위에서 끌어 옮겼습니다. Millmold가 놓는 자리로 돌아갑니다."
+  },
+  "vi": {
+    "ui.print_rows.words_back": "Đưa chữ về chỗ cũ",
+    "ui.print_rows.words_back_tip": "Chữ của nó đã được kéo trên chi tiết. Chữ trở về chỗ Millmold đặt."
+  },
+  "zh": {
+    "ui.print_rows.words_back": "文字放回原位",
+    "ui.print_rows.words_back_tip": "其文字在零件上被拖动过。放回 Millmold 所放的位置。"
+  }
+}

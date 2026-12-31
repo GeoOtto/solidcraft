@@ -2445,10 +2445,7 @@ fn the_part_moves_to_the_prints_zero_on_a_press() {
     }
 
     // Stock typed in a setup is a component of the design of its own: it goes along once.
-    let third = create(
-        &mut s,
-        json!({"op_number": 30, "part_bodies": [body], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
-    );
+    let third = create(&mut s, json!({"op_number": 30, "part_bodies": [body], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
     let stock_of = |s: &Session, id: &str| {
         let component = s.doc.manufacture.setup(id).unwrap().stock_piece.as_ref().unwrap().component;
         let st = s.model.state();
@@ -4682,4 +4679,33 @@ fn a_print_read_again_keeps_what_was_okd_at_its_place() {
     run(&mut s, "print.to_model", read(json!([table, dim(1, 2.362, 100.0), dim(2, 0.787, 200.0)])));
     let rows: Vec<(u32, String, bool)> = s.doc.manufacture.prints[0].rows.iter().map(|r| (r.number, r.text.clone(), r.accepted)).collect();
     assert_eq!(rows, [(1, "2.362".to_owned(), true), (2, "0.787".to_owned(), false)], "{rows:?}");
+}
+
+/// A callout's words put where a person dragged them stay there when the print is read again, go
+/// back with one undo or with the command, and a place for two rows at once is refused.
+#[test]
+fn dragged_words_are_kept_with_the_row() {
+    let mut s = drilled_block();
+    let dim = |n: u64, v: f64, x: f64| {
+        json!({"number": n, "page": 1, "kind": "dimension", "value": v, "places": 3, "lines": [format!("{v}")],
+        "box_mm": [[x, 100.0], [x + 10.0, 103.0]]})
+    };
+    let read = json!({"callouts": [dim(1, 2.362, 100.0), dim(2, 0.787, 200.0)], "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99991", "revision": "A"}, "print": {"file": "c.pdf"}, "units": "in"});
+    let plane = run(&mut s, "print.to_model", read.clone())["plane"].as_u64().unwrap();
+    run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    let at = |s: &Session| s.doc.manufacture.prints[0].rows[0].words_at;
+    let moved = run(&mut s, "print.move_words", json!({"plane": plane, "rows": [1], "at": [5.0, -8.0, 30.0]}));
+    assert_eq!((&moved["moved"], at(&s)), (&json!([1]), Some([5.0, -8.0, 30.0])), "{moved}");
+    run(&mut s, "print.to_model", read);
+    assert_eq!(at(&s), Some([5.0, -8.0, 30.0]), "read again");
+    assert_eq!(run(&mut s, "print.rows", json!({}))["prints"][0]["rows"][0]["words_at"], json!([5.0, -8.0, 30.0]));
+    run(&mut s, "print.move_words", json!({"plane": plane}));
+    assert_eq!(at(&s), None, "every row's back");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(at(&s).is_some());
+    for wrong in [json!({"plane": plane, "rows": [1, 2], "at": [0, 0, 0]}), json!({"plane": plane, "rows": [9]}), json!({"plane": 9999, "rows": [1]})]
+    {
+        assert!(s.execute("print.move_words", &wrong).is_err(), "{wrong}");
+    }
 }

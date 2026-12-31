@@ -397,6 +397,9 @@ pub struct PrintRowListed {
     /// is asked of it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub general_note: bool,
+    /// Where a person dragged its words to on the part, model mm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words_at: Option<[f64; 3]>,
     /// The face a person pointed its note at ("Point at face").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pointed: Option<PrintFaceListed>,
@@ -555,6 +558,29 @@ pub struct PrintNoteFaced {
     pub number: u32,
     pub note: u64,
     pub anchor: [f64; 3],
+}
+
+/// `print.move_words`: a callout's words put where a person dragged them.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintMoveWordsParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The balloon numbers (default: every row, to put them all back).
+    #[serde(default)]
+    pub rows: Vec<u32>,
+    /// The middle of the words, model mm (one row only); left out, they go back to where the app
+    /// puts them.
+    #[serde(default)]
+    pub at: Option<[f64; 3]>,
+}
+
+/// What `print.move_words` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintMovedWords {
+    /// The rows whose words stand somewhere else now.
+    pub moved: Vec<u32>,
 }
 
 /// What `print.leave_off` did.

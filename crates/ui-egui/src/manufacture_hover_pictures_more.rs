@@ -508,6 +508,7 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
     ("ui.print_rows.typed_tip", Picture::One(|p| row(p, p.c.mark, "1.000 \u{b1}", 0))),
     ("ui.print_rows.use_tip", Picture::One(|p| row(p, p.c.good, "1.000", 1))),
     ("ui.print_rows.view_tip", Picture::One(page_and_list)),
+    ("ui.print_rows.words_back_tip", Picture::One(|p| on_the_model(p, "1.000", true))),
     ("ui.print_rows.work_stop_tip", Picture::One(stopped)),
     ("ui.print_rows.zero_move_tip", Picture::Two([("ui.cam_pic.before", |p| to_print_zero(p, false)), ("ui.cam_pic.moved", |p| to_print_zero(p, true))])),
     ("ui.print_view.larger_tip", Picture::Two([(forms::SMALL, |p| page_size(p, false)), (forms::BIG, |p| page_size(p, true))])),

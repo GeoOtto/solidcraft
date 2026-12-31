@@ -12828,6 +12828,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     {
         crate::sketch_line_arc::start_drag(app, &proj, a);
     }
+    crate::manufacture_print_dims::drag(app, &proj, &resp, !freehand && !held && primary_nav.is_none() && mods.is_none());
     if let Some(p) = hover.filter(|_| inside && !finger_double_tap) {
         // A click on a drawn toolpath picks its pass or the whole toolpath (Manufacture), not what lies under it.
         let resp = crate::manufacture_toolpath_pick::take_click(app, &proj, p, resp.clone());
