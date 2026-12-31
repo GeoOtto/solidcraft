@@ -62,9 +62,9 @@ pub use picture::StockPicture;
 pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
 pub use plunge::{Plunge, at_a_glance, no_center_edge};
 pub use process::{
-    ConservativeSkin, Earlier, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock, SetupEnd,
-    SetupNotRun, SetupRun, SetupStock, StockModel, StockView, SureHits, conservative_erosion, conservative_skin, run_ends, run_from, same_cut,
-    snapshot_growth, spindle_comes_below, spindle_comes_down_to, sure_hits, sure_hits_closer,
+    CloserLook, ConservativeSkin, Earlier, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock,
+    SetupEnd, SetupNotRun, SetupRun, SetupStock, StockModel, StockView, SureHits, conservative_erosion, conservative_skin, run_ends, run_from,
+    same_cut, snapshot_growth, spindle_comes_below, spindle_comes_down_to, sure_hits, sure_hits_at_rapids, sure_hits_closer,
 };
 pub use round::{RoundWall, round_walls};
 pub use sim::{

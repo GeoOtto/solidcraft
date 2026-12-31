@@ -1688,6 +1688,66 @@ fn a_shank_beside_a_wall_that_leans_in_by_a_hair_is_not_said_to_rub_by_a_cell() 
     assert!(rubs.len() > 100, "{} {:?}", rubs.len(), rubs.first());
 }
 
+/// Levels cut twice, 4 either side of the way of a last cut deeper than the flutes, so that the two
+/// meet just at the edge of the lift out of it: the check keeps more than its skin there.
+#[test]
+fn a_lift_where_two_cuts_meet_is_red_only_where_stock_is_left() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut short = end_mill();
+    short["id"] = json!("short");
+    short["number"] = json!(2);
+    short["flute_length"] = json!(3.0);
+    short["shoulder_length"] = json!(40.0);
+    short["shaft_diameter"] = json!(8.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [short]}));
+    let mut su = boxed(&mut s, &setup);
+    su.stock = Stock::Box { min: [0.0, 0.0, -10.0], max: [900.0, 140.0, 0.0], tenon: None };
+    put_setup(&mut s, &su);
+    let lifts = |left: f64| {
+        let mut moves = Vec::new();
+        let mut ups = Vec::new();
+        for k in 0..30 {
+            let (sn, cs) = (0.21 * f64::from(k)).sin_cos();
+            let to = |kind: MoveKind, x: f64, y: f64, z: f64| {
+                let feed = if kind == MoveKind::Rapid { 0.0 } else { 500.0 };
+                mv(kind, [30.0 + 28.137 * f64::from(k) + x * cs - y * sn, 70.0 + x * sn + y * cs, z], feed)
+            };
+            for z in [-2.5, -5.0, -7.5] {
+                moves.push(to(MoveKind::Rapid, -4.0, -4.0, 5.0));
+                moves.push(to(MoveKind::Linear, -4.0, -4.0, z));
+                for (x, y) in [(-4.0, 2.0 - left), (-4.0, -4.0), (4.0, -4.0), (4.0, 2.0 - left)] {
+                    moves.push(to(MoveKind::Linear, x, y, z));
+                }
+                moves.push(to(MoveKind::Rapid, 4.0, 2.0 - left, 5.0));
+            }
+            moves.push(to(MoveKind::Rapid, 0.0, -4.0, 5.0));
+            moves.push(to(MoveKind::Linear, 0.0, -4.0, -10.0));
+            moves.push(to(MoveKind::Linear, 0.0, 0.0, -10.0));
+            ups.push(moves.len());
+            moves.push(to(MoveKind::Rapid, 0.0, 0.0, 5.0));
+        }
+        (path_of(&op, "short", moves), ups)
+    };
+    let red = |left: f64| {
+        let (path, ups) = lifts(left);
+        let found = stock_of(&s, &su, vec![path]);
+        holding(&found)
+            .into_iter()
+            .filter(|i| !i.may_touch && i.move_index.is_some_and(|m| ups.contains(&m)))
+            .map(|i| i.message.clone())
+            .collect::<Vec<_>>()
+    };
+    let none = red(0.0);
+    assert!(none.is_empty(), "{none:?}");
+    // A point .008 in tall left at each: every one that reads over the skin stays red. (One that
+    // reads within it may only touch, unless the closer look's wider cells find it.)
+    let some = red(0.2);
+    assert!(some.iter().any(|m| !m.contains("at least")) && some.len() > 15, "{some:?}");
+    // .020 in: all of them.
+    let all = red(0.5);
+    assert!(all.len() == 30 && all.iter().all(|m| m.contains("through the side of stock")), "{all:?}");
+}
+
 /// The holder is in no skin of the cut: .010 in into the uncut side of a long block it is red.
 #[test]
 fn a_holder_a_little_into_the_uncut_side_of_a_long_block_is_red() {

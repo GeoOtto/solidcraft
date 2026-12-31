@@ -159,6 +159,22 @@ fn in_by_the_skin(e: &cam_sim::SimEvent, edge: f64) -> bool {
         && e.aside.is_some_and(|a| !a.at_least && a.by <= 0.5 * edge + SURE_INSIDE)
 }
 
+/// Whether a rapid, whichever way it goes, reads the flutes or the shank in from the stock's side by
+/// more than one skin ([`in_by_the_skin`]) but within the whole margin `edge`. Where the cuts of two
+/// levels higher up meet just at the edge of a rapid the check keeps more than a skin of what both
+/// took, so this may be nothing at all: it is a hit unless a look of its own with small cells
+/// ([`cam_sim::sure_hits_at_rapids`]) goes all the way through and finds none.
+fn rapid_over_the_skin(e: &cam_sim::SimEvent, edge: f64) -> bool {
+    use cam_sim::{EventKind as K, ToolPart as P};
+    matches!(e.kind, K::RapidIntoStock { part: P::Flutes | P::Shank }) && !in_doubt(e, edge) && e.aside.is_some_and(|a| !a.at_least && a.by <= edge)
+}
+
+/// The widest cells, mm (.003 in), such a rapid may have been looked at with for "nothing there" to
+/// count: what two cuts leave between those rows is no more than .010 in (Verify Vera, 2026-12-31).
+const RAPID_SEEN: f64 = 0.075;
+/// The most, mm (.002 in), the tool may have been drawn in by for it to count.
+const RAPID_DRAWN_IN: f64 = 0.05;
+
 /// Whether a stock event is of the machine's spindle.
 fn of_spindle(e: &cam_sim::SimEvent) -> bool {
     use cam_sim::{EventKind as K, ToolPart::Spindle};
@@ -233,10 +249,15 @@ pub(crate) fn spindles(m: &Manufacture, setups: &[usize]) -> BTreeMap<String, Sp
 /// read only "may touch" (SurfCAM rows 236 and 188, 2026-12-22).
 fn doubtful_moves(done: &cam_sim::SetupEnd) -> BTreeMap<String, BTreeSet<usize>> {
     let edge = margin(done.end.dexels.cell());
+    moves_with(done, |e| in_doubt(e, edge))
+}
+
+/// The moves of a setup's operations with an event `like` this.
+fn moves_with(done: &cam_sim::SetupEnd, like: impl Fn(&cam_sim::SimEvent) -> bool) -> BTreeMap<String, BTreeSet<usize>> {
     let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     for o in &done.operations {
         let Ok(report) = &o.report else { continue };
-        let moves: BTreeSet<usize> = report.events.iter().filter(|e| in_doubt(e, edge)).map(|e| e.move_index).collect();
+        let moves: BTreeSet<usize> = report.events.iter().filter(|e| like(e)).map(|e| e.move_index).collect();
         if !moves.is_empty() {
             out.insert(o.operation.clone(), moves);
         }
@@ -472,8 +493,11 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     // touch" are sure.
     let earlier = earlier_runs(m, &made, &stock);
     let earlier_known = earlier.is_some();
+    // Rapids that read further in than one skin, and what a look of their own says of them.
+    let over = done.map(|d| moves_with(d, |e| rapid_over_the_skin(e, margin(d.end.dexels.cell())))).unwrap_or_default();
+    let mut at_rapids = cam_sim::CloserLook::default();
     let sure = match (made.last(), done) {
-        (Some((_, ops)), Some(d)) if !doubtful.is_empty() => {
+        (Some((_, ops)), Some(d)) if !doubtful.is_empty() || !over.is_empty() => {
             let run = SetupRun { setup, operations: ops.iter().map(|(t, tool, _)| OperationRun { toolpath: t, tool }).collect() };
             let runs = earlier.unwrap_or_default();
             let mut before = cam_sim::Earlier::new(&runs);
@@ -482,8 +506,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             // A body stock's columns end within a hundredth of a cell of its solid.
             let inside = SURE_INSIDE + proud + if solids.is_empty() { 0.0 } else { cell / 100.0 };
             // Stopped or not made: the lines stay "may touch", the safe side.
-            let seen = |look: Result<Option<cam_sim::SureHits>, cam_sim::SimError>| look.ok().flatten().unwrap_or_default();
-            let mut hits = seen(cam_sim::sure_hits(&mut before, &run, &bodies, cell, inside, &doubtful, cancel));
+            let mut hits = cam_sim::sure_hits(&mut before, &run, &bodies, cell, inside, &doubtful, cancel).ok().flatten().unwrap_or_default();
             clock.lap("near hits looked at again");
             // The moves it is not certain of, with smaller cells just where they pass: a tool .030
             // in into a side can stand between two rows of a big plate's cells (Verify Vera,
@@ -496,12 +519,17 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             }
             left.retain(|_, moves| !moves.is_empty());
             if !left.is_empty() && !cancel() {
-                for (op, events) in seen(cam_sim::sure_hits_closer(&mut before, &run, &bodies, cell, inside, &left, cancel)) {
+                let look = cam_sim::sure_hits_closer(&mut before, &run, &bodies, cell, inside, &left, cancel);
+                for (op, events) in look.ok().flatten().unwrap_or_default() {
                     match hits.iter_mut().find(|(o, _)| *o == op) {
                         Some((_, all)) => all.extend(events),
                         None => hits.push((op, events)),
                     }
                 }
+            }
+            if !over.is_empty() && inside <= RAPID_DRAWN_IN && !cancel() {
+                let look = cam_sim::sure_hits_at_rapids(&mut before, &run, &bodies, cell, inside, &over, cancel);
+                at_rapids = look.ok().flatten().unwrap_or_default();
             }
             hits
         }
@@ -589,7 +617,12 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             }
             // One in doubt is said by how much of the stock's height it goes through, as its margin is.
             // Where it is its reach in from a side that is in doubt, that reach is what is said.
-            let by_the_side = !e.within_erosion && e.depth > edge && in_by_the_skin(e, edge);
+            // A rapid over the skin with nothing in it: any hit of that move keeps it red.
+            let not_there = rapid_over_the_skin(e, edge)
+                && at_rapids.through.contains(op)
+                && at_rapids.cell <= RAPID_SEEN
+                && !at_rapids.hits.iter().any(|(o, hits)| o == op && hits.iter().any(|h| h.move_index == e.move_index));
+            let by_the_side = not_there || !e.within_erosion && e.depth > edge && in_by_the_skin(e, edge);
             let e = &cam_sim::SimEvent { aside: e.aside.filter(|_| by_the_side || !in_doubt(e, edge)), ..*e };
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
             if holds(&issue.kind) && e.within_erosion && (e.in_cut_skin || (earlier_known && e.in_earlier_cut_skin)) {
@@ -606,7 +639,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 );
                 issue.may_touch = true;
                 may_touch.push((issue, true));
-            } else if holds(&issue.kind) && (by_the_side && in_doubt(e, edge) || e.depth.is_finite() && e.depth <= edge) {
+            } else if holds(&issue.kind) && (by_the_side && (not_there || in_doubt(e, edge)) || e.depth.is_finite() && e.depth <= edge) {
                 issue.message = format!("{} (may touch: within the stock check's {} margin)", issue.message, length_words(edge, units));
                 issue.may_touch = true;
                 may_touch.push((issue, false));

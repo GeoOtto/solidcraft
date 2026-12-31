@@ -7867,3 +7867,78 @@ fn a_lift_beside_a_wall_a_hair_out_of_line_reads_no_further_in_than_the_skin_and
         assert_eq!((over > 0, sure), (real, if real { 20 } else { 0 }), "{short}: {over} over the skin");
     }
 }
+
+/// A lift out of the bottom of a slot with 3 long flutes on a thinner shank, where every level over
+/// it went in twice, `apart` either side, the two cuts meeting `short` before the lift's edge.
+fn lift_at_a_cusp(apart: f64, short: f64, k: u32) -> [Toolpath; 2] {
+    let (sn, cs) = (0.21 * f64::from(k)).sin_cos();
+    let p = |x: f64, y: f64, z: f64| [50.0 + 0.137 * f64::from(k) + x * cs - y * sn, 20.0 + 0.0713 * f64::from(k % 9) + x * sn + y * cs, z];
+    let end = 5.0 - short - (25.0 - apart * apart).sqrt();
+    let mut moves = vec![rapid(p(-apart, -90.0, 5.0))];
+    for z in [-2.5, -5.0, -7.5] {
+        let to = [(-apart, end), (-apart, -4.0), (apart, -4.0), (apart, end), (apart, -90.0)];
+        moves.push(rapid(p(-apart, -90.0, z)));
+        moves.extend(to.map(|(x, y)| line(p(x, y, z))));
+    }
+    moves.push(rapid(p(apart, -90.0, 5.0)));
+    let lift = vec![rapid(p(0.0, -90.0, 5.0)), rapid(p(0.0, -90.0, -10.0)), line(p(0.0, 0.0, -10.0)), rapid(p(0.0, 0.0, 5.0))];
+    [named("open", moves), named("lift", lift)]
+}
+
+#[test]
+fn where_two_cuts_meet_at_a_lifts_edge_the_closer_look_says_whether_anything_is_there() {
+    let mut thin = tool(ToolKind::FlatEndMill, 10.0, 0.0, 3.0, 40.0, 8.0);
+    thin.shoulder_length = 40.0;
+    let cell = 0.65;
+    let skin = cell * std::f64::consts::FRAC_1_SQRT_2;
+    let look = |setup: &Setup, earlier: &[SetupRun<'_>], ops: &[Toolpath; 2]| {
+        let run = SetupRun { setup, operations: ops.iter().map(|toolpath| OperationRun { toolpath, tool: &thin }).collect() };
+        let asked = std::iter::once(("lift".to_string(), std::collections::BTreeSet::from([3]))).collect();
+        crate::sure_hits_at_rapids(&mut Earlier::new(earlier), &run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+    };
+    let on = |stock| setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
+    let mut over = 0;
+    for k in 0..60 {
+        for short in [0.0, 0.2] {
+            let ops = lift_at_a_cusp(4.0, short, k);
+            let s = on(plate());
+            let run = SetupRun { setup: &s, operations: ops.iter().map(|toolpath| OperationRun { toolpath, tool: &thin }).collect() };
+            let options = ProcessOptions { cell: Some(cell), model: StockModel::Conservative, ..ProcessOptions::default() };
+            let p = process::run(&[run], &[], &options, &|| false).unwrap();
+            let events = &p.operation("op1", "lift").unwrap().report.as_ref().unwrap().events;
+            let by = events.iter().filter(|e| e.move_index == 3).filter_map(|e| e.aside).map(|a| a.by).fold(0.0, f64::max);
+            assert!(by <= 2.0 * skin || short > 0.0, "{k}: {by}");
+            over += usize::from(short == 0.0 && by > skin + 0.025);
+            let seen = look(&s, &[], &ops);
+            assert!(seen.through.contains("lift") && seen.cell < 0.06, "{k}, {short}: {seen:?}");
+            let hit = seen.hits.iter().any(|(op, e)| op == "lift" && e.iter().any(|e| e.move_index == 3));
+            assert_eq!(hit, short > 0.0, "{k}, {short}: {seen:?}");
+        }
+    }
+    assert!(over > 0, "the skin was never deeper at a cusp: this shows nothing");
+    // A rib .010 in thick left between two slots, the lift's edge right through it.
+    for k in 0..30 {
+        let (sn, cs) = (0.21 * f64::from(k)).sin_cos();
+        let p = |x: f64, y: f64, z: f64| [50.0 + 0.137 * f64::from(k) + x * cs - y * sn, 20.0 + 0.0713 * f64::from(k % 9) + x * sn + y * cs, z];
+        let mut moves = vec![rapid(p(-90.0, 0.0, 5.0))];
+        for y in [0.0, 10.254] {
+            for z in [-2.5, -5.0, -7.5] {
+                moves.extend([rapid(p(-90.0, y, z)), line(p(90.0, y, z)), rapid(p(90.0, y, 5.0)), rapid(p(-90.0, y, 5.0))]);
+            }
+        }
+        let y = 0.254;
+        let lift = vec![rapid(p(-90.0, y, 5.0)), rapid(p(-90.0, y, -10.0)), line(p(0.0, y, -10.0)), rapid(p(0.0, y, 5.0))];
+        let seen = look(&on(plate()), &[], &[named("open", moves), named("lift", lift)]);
+        let hit = seen.hits.iter().any(|(op, e)| op == "lift" && e.iter().any(|e| e.move_index == 3));
+        assert!(hit && seen.cell < 0.06, "{k}: {seen:?}");
+    }
+    // Where what may be gone counts as gone, or no cells are finer, nothing found says nothing.
+    let ops = lift_at_a_cusp(4.0, 0.0, 0);
+    let tenon = solidcraft_cam_model::Tenon { width: 20.0, height: 1.0, angle: 0.26, along: solidcraft_cam_model::StockAxis::X };
+    let SetupStockKind::Box { min, max, .. } = plate() else { panic!() };
+    assert!(look(&on(SetupStockKind::Box { min, max, tenon: Some(tenon) }), &[], &ops).through.is_empty());
+    let first = on(plate());
+    let before = [SetupRun { setup: &first, operations: Vec::new() }];
+    let next = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new(), tenon: None });
+    assert!(look(&next, &before, &ops).through.is_empty());
+}

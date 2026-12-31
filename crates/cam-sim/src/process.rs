@@ -776,7 +776,28 @@ pub fn sure_hits(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<SureHits>, SimError> {
     let Some(from) = first_stock(earlier.runs, setup) else { return Ok(Some(Vec::new())) };
-    sure_hits_in(earlier, setup, &from, bodies, cell, inside, asked, None, cancel)
+    Ok(sure_hits_in(earlier, setup, &from, bodies, cell, inside, asked, None, cancel)?.map(|seen| seen.hits))
+}
+
+/// What one look at a setup saw ([`sure_hits_in`]).
+#[derive(Default)]
+struct Seen {
+    hits: SureHits,
+    /// The operations looked at to the end, every move of theirs followed and every hit listed.
+    through: BTreeSet<String>,
+}
+
+/// What [`sure_hits_at_rapids`] saw.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CloserLook {
+    pub hits: SureHits,
+    /// The operations whose `asked` moves were all looked at, each in a window that ran to the end
+    /// of the operation on all the material there may be: a move of theirs with no hit has none
+    /// that reaches `cell` further in than `inside`. None where the stock comes from another setup
+    /// or stands on a dovetail tenon, as there what may be gone counts as gone.
+    pub through: BTreeSet<String>,
+    /// The widest cells it looked with, mm.
+    pub cell: f64,
 }
 
 /// Each operation's hits that are certain, by operation in program order.
@@ -812,16 +833,64 @@ pub fn sure_hits_closer(
     asked: &BTreeMap<String, BTreeSet<usize>>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<SureHits>, SimError> {
+    let look = closer_look(earlier, setup, bodies, cell, inside, asked, (CLOSER_CELL, CLOSER_COLUMNS), cancel)?;
+    Ok(look.map(|seen| seen.hits))
+}
+
+/// [`sure_hits_closer`] for a few rapids, `asked`, whose own small round of stock can be looked
+/// at with cells of [`RAPID_CELL`], and whether it was looked at all the way through. What two cuts
+/// that meet beside a rapid leave between them comes to a point, which stands between two rows of
+/// the closer look's cells while it is .008 in tall.
+///
+/// # Errors
+/// As [`sure_hits_closer`].
+pub fn sure_hits_at_rapids(
+    earlier: &mut Earlier<'_>,
+    setup: &SetupRun<'_>,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+    inside: f64,
+    asked: &BTreeMap<String, BTreeSet<usize>>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<CloserLook>, SimError> {
+    closer_look(earlier, setup, bodies, cell, inside, asked, (RAPID_CELL, RAPID_COLUMNS), cancel)
+}
+
+/// The cell [`sure_hits_at_rapids`] looks with where it can, mm (.002 in), and the most columns in
+/// all of its windows.
+const RAPID_CELL: f64 = 0.0508;
+const RAPID_COLUMNS: f64 = 4_000_000.0;
+
+/// [`sure_hits_closer`] with cells of `finest` where that takes no more than `columns` in all.
+#[allow(clippy::too_many_arguments)]
+fn closer_look(
+    earlier: &mut Earlier<'_>,
+    setup: &SetupRun<'_>,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+    inside: f64,
+    asked: &BTreeMap<String, BTreeSet<usize>>,
+    (finest, columns): (f64, f64),
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<CloserLook>, SimError> {
     crate::finite("inside", inside)?;
     let mut found: BTreeMap<&str, Vec<SimEvent>> = BTreeMap::new();
-    let Some(from) = first_stock(earlier.runs, setup) else { return Ok(Some(Vec::new())) };
-    for (window, closer) in closer_windows(setup, &from, bodies, cell, asked)? {
-        let hits = match sure_hits_in(earlier, setup, &from, bodies, closer, inside, asked, Some(&window), cancel) {
-            Ok(Some(hits)) => hits,
+    let Some(from) = first_stock(earlier.runs, setup) else { return Ok(Some(CloserLook::default())) };
+    let (windows, all) = closer_windows(setup, &from, bodies, cell, asked, (finest, columns))?;
+    let whole = all && earlier.runs.is_empty() && !matches!(&setup.setup.stock, Stock::Box { tenon: Some(_), .. });
+    let mut through: BTreeSet<String> = asked.iter().filter(|(_, m)| whole && !m.is_empty()).map(|(op, _)| op.clone()).collect();
+    let widest = windows.iter().map(|(_, c)| *c).fold(0.0, f64::max);
+    for (window, closer) in windows {
+        let seen = match sure_hits_in(earlier, setup, &from, bodies, closer, inside, asked, Some(&window), cancel) {
+            Ok(Some(seen)) => seen,
             Ok(None) => return Ok(None),
-            Err(_) => continue,
+            Err(_) => {
+                through.clear();
+                continue;
+            }
         };
-        for (op, events) in hits {
+        through.retain(|op| seen.through.contains(op));
+        for (op, events) in seen.hits {
             let Some(op) = setup.operations.iter().map(|o| o.toolpath.operation.as_str()).find(|o| *o == op) else { continue };
             let all = found.entry(op).or_default();
             for e in events {
@@ -841,17 +910,19 @@ pub fn sure_hits_closer(
             out.push((o.toolpath.operation.clone(), events));
         }
     }
-    Ok(Some(out))
+    Ok(Some(CloserLook { hits: out, through, cell: widest }))
 }
 
-/// The windows of the stock [`sure_hits_closer`] looks at, each with its cell.
+/// The windows of the stock [`sure_hits_closer`] looks at, each with its cell, and whether every
+/// place the `asked` moves pass over is in one of them.
 fn closer_windows(
     setup: &SetupRun<'_>,
     from: &Setup,
     bodies: &[(&str, &(dyn Obstacle + Sync))],
     cell: f64,
     asked: &BTreeMap<String, BTreeSet<usize>>,
-) -> Result<Vec<(Window, f64)>, SimError> {
+    (finest, columns): (f64, f64),
+) -> Result<(Vec<(Window, f64)>, bool), SimError> {
     let frame = wcs_frame(&from.wcs)?;
     let around = |c: &[f64; 3], r: f64| Window { lo: [c[0] - r, c[1] - r], hi: [c[0] + r, c[1] + r] };
     let whole = match &from.stock {
@@ -860,23 +931,34 @@ fn closer_windows(
         Stock::Tube { center, outer_radius, .. } => around(center, *outer_radius),
         stock @ Stock::Body { .. } => {
             let name = stock.solid_name().unwrap_or_default();
-            let Some((_, solid)) = bodies.iter().find(|(n, _)| *n == name) else { return Ok(Vec::new()) };
+            let Some((_, solid)) = bodies.iter().find(|(n, _)| *n == name) else { return Ok((Vec::new(), false)) };
             let (min, max) = box_in(&frame, *solid);
             Window { lo: [min.x, min.y], hi: [max.x, max.y] }
         }
-        Stock::FromSetup { .. } => return Ok(Vec::new()),
+        Stock::FromSetup { .. } => return Ok((Vec::new(), false)),
     };
+    let mut all = true;
     let chord = SimOptions::default().chord_tol;
     let mut windows: Vec<Window> = Vec::new();
     for op in &setup.operations {
-        let Ok(tp) = into_stock(op.toolpath, &setup.setup.wcs, &frame) else { break };
+        let Ok(tp) = into_stock(op.toolpath, &setup.setup.wcs, &frame) else {
+            all = false;
+            break;
+        };
         if turns_while_cutting(&tp) {
+            all = false;
             break;
         }
         let Some(moves) = asked.get(&op.toolpath.operation).filter(|m| !m.is_empty()) else { continue };
-        let Ok(cutter) = Cutter::from_tool(op.tool) else { break };
+        let Ok(cutter) = Cutter::from_tool(op.tool) else {
+            all = false;
+            break;
+        };
         let (wide, long) = (cutter.max_radius(|_| true) + cell, cutter.length());
-        let Ok((spans, _)) = spans_through(&tp, None, chord) else { break };
+        let Ok((spans, _)) = spans_through(&tp, None, chord) else {
+            all = false;
+            break;
+        };
         let mut last: Option<(usize, Window)> = None;
         for s in spans.iter().filter(|s| moves.contains(&s.move_index)) {
             // The tip's way and the tool's top's: a tool that turns can lean anywhere between.
@@ -897,20 +979,22 @@ fn closer_windows(
     }
     // The columns shared out: a small window has all it wants, the big ones what is left.
     windows.sort_by(|a, b| a.area().total_cmp(&b.area()));
-    let mut left = CLOSER_COLUMNS;
+    let mut left = columns;
     let count = windows.len();
     let mut out = Vec::with_capacity(count);
     for (k, w) in windows.into_iter().enumerate() {
         let share = (left / (count - k) as f64).min(CLOSER_WINDOW);
         // A few rows short of the cap, for the part cells at a window's edges.
         let most = (w.area() / (0.98 * MAX_COLUMNS as f64)).sqrt();
-        let closer = (w.area() / share).sqrt().clamp(CLOSER_CELL, CLOSER_WIDEST).max(most);
+        let closer = (w.area() / share).sqrt().clamp(finest, CLOSER_WIDEST).max(most);
         if closer < 0.9 * cell {
             left = (left - w.area() / (closer * closer)).max(0.0);
             out.push((w, closer));
+        } else {
+            all = false;
         }
     }
-    Ok(out)
+    Ok((out, all))
 }
 
 /// `window` put among `windows`: into the one it adds the least to where the two together are no
@@ -1066,8 +1150,8 @@ fn sure_hits_in(
     asked: &BTreeMap<String, BTreeSet<usize>>,
     window: Option<&Window>,
     cancel: &dyn Fn() -> bool,
-) -> Result<Option<SureHits>, SimError> {
-    let mut out = Vec::new();
+) -> Result<Option<Seen>, SimError> {
+    let mut out = Seen::default();
     // The last operation asked about: the ones after it need not be run.
     let Some(last) = setup.operations.iter().rposition(|o| asked.get(&o.toolpath.operation).is_some_and(|m| !m.is_empty())) else {
         return Ok(Some(out));
@@ -1099,10 +1183,13 @@ fn sure_hits_in(
         let lost = report.left_out.iter().map(|l| l.move_index).min();
         let events: Vec<SimEvent> = report.events.into_iter().filter(|e| lost.is_none_or(|m| e.move_index < m)).collect();
         if !events.is_empty() {
-            out.push((op.toolpath.operation.clone(), events));
+            out.hits.push((op.toolpath.operation.clone(), events));
         }
         if lost.is_some() {
             break;
+        }
+        if !report.truncated {
+            out.through.insert(op.toolpath.operation.clone());
         }
     }
     Ok(Some(out))
