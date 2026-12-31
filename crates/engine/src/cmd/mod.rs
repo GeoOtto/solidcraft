@@ -347,6 +347,7 @@ mod manufacture_fixture_steps;
 pub mod manufacture_fixture_to_library;
 pub mod manufacture_fixture_view;
 mod manufacture_fixtures;
+mod manufacture_floor_openings;
 pub mod manufacture_formulas;
 pub mod manufacture_generate_order;
 pub mod manufacture_height_levels;

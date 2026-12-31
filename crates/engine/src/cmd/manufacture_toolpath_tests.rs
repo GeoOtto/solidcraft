@@ -10223,3 +10223,61 @@ fn a_bottom_that_cuts_a_fillet_at_the_walls_foot_or_a_pockets_floor_is_said() {
         assert_eq!(said_under_the_edges(&mut s, &setup, "T1", &rim, "inside", false, bottom), over, "in the pocket, {bottom}");
     }
 }
+
+#[test]
+fn a_slot_that_runs_out_to_the_wall_is_milled_over_with_the_floor() {
+    // A 4 x 3 x 1 in block with a pocket 3 x 2, .25 deep. A slot in its floor runs up to the wall
+    // or under it: the floor's outline goes round it, and the stock over it was left standing.
+    let deep_near = |moves: &[Move], x: f64, y: f64| {
+        let within = |w: &[Move]| {
+            let ([ax, ay, az], [bx, by, bz]) = (w[0].to.map(|v| v / IN), w[1].to.map(|v| v / IN));
+            let (ux, uy) = (bx - ax, by - ay);
+            let along = ux * ux + uy * uy;
+            let t = if along > 0.0 { (((x - ax) * ux + (y - ay) * uy) / along).clamp(0.0, 1.0) } else { 0.0 };
+            az.max(bz) < 0.7501 && (ax + t * ux - x).hypot(ay + t * uy - y) < 5.0 / IN
+        };
+        moves.windows(2).any(within)
+    };
+    const IN: f64 = 25.4;
+    // The slot below the floor (its size and corner), a spot over it, and whether it is milled over.
+    // The last is wide enough for a toolpath of its own.
+    for (size, corner, spot, over) in [
+        ([0.4, 1.2, 0.5], [1.8, 1.6, 0.25], [2.0, 2.2], true),
+        ([0.75, 0.9, 0.5], [1.6, 1.6, 0.25], [1.975, 2.2], true),
+        ([3.0, 0.6, 0.5], [0.5, 1.9, 0.25], [2.0, 2.2], true),
+        ([1.4, 1.4, 0.5], [1.0, 1.1, 0.25], [1.7, 2.0], false),
+    ] {
+        let mut s = Session::default();
+        let mut block = |[l, w, h]: [f64; 3], [x, y, z]: [f64; 3], operation: &str| {
+            let targets: &[&str] = if operation == "new" { &[] } else { &["Part"] };
+            let p = json!({"length": l * IN, "width": w * IN, "height": h * IN, "corner": [x * IN, y * IN, z * IN], "operation": operation, "targets": targets, "body_name": "Part"});
+            run(&mut s, "solid.box", p);
+        };
+        block([4.0, 3.0, 1.0], [0.0; 3], "new");
+        block([3.0, 2.0, 0.25], [0.5, 0.5, 0.75], "cut");
+        block(size, corner, "cut");
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let around = json!({"side": 0.0, "top": 0.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let floor = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 0.75 * IN).abs() < 1e-6));
+        for strategy in ["pocket2d", "adaptive2d"] {
+            let mut kind = json!({"kind": "three_axis", "strategy": strategy, "faces": [&floor], "passes": passes(IN, 0.75 * IN)});
+            if strategy == "adaptive2d" {
+                kind["optimal_load"] = json!(2.0);
+                kind["from_outside"] = json!(false);
+            }
+            let op = add_op(&mut s, &setup, kind);
+            run(&mut s, "cam.operation.generate", json!({"operation": op}));
+            let moves = moves_of(&mut s, &op);
+            assert_eq!(deep_near(&moves, spot[0], spot[1]), over, "{strategy}, slot {size:?}");
+            // The walls stay: the tool's centre keeps its radius off them.
+            let inside = |m: &&Move| m.to[2] < 0.7501 * IN;
+            let half = 5.0 / IN;
+            for m in moves.iter().filter(inside) {
+                let [x, y, _] = m.to.map(|v| v / IN);
+                assert!(x > 0.499 + half && x < 3.501 - half && y > 0.499 + half && y < 2.501 - half, "{strategy}, slot {size:?}: {x}, {y}");
+            }
+        }
+    }
+}

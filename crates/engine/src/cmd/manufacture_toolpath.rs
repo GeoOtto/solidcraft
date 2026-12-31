@@ -60,6 +60,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use super::manufacture_true_shape as true_shape;
 use super::CommandSpec;
 use super::manufacture_fixture_files::{Stamps, folder_of, stamps_now};
+use super::manufacture_floor_openings::with_openings_beside;
 use super::manufacture_generate_order::Order;
 use super::manufacture_looks::{Looks, looks_of};
 use super::manufacture_same_part::{Picks, same_part};
@@ -344,8 +345,23 @@ fn disc_of(s: &Seg2) -> Option<Region2> {
 /// the part itself stands above the floor (a boss, an island) is kept. A round hole open at the
 /// floor's edge (half in a wall) is a bite out of the outline: its disc is cleared too, up to the
 /// wall, and nothing beyond it (Verify Vera, 2026-12-23: a curved slot's inner side is such an arc
-/// round whatever its middle holds).
+/// round whatever its middle holds). A slot running out to a wall is cleared the same way, up to an
+/// inch wide ([`with_openings_beside`]).
 fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
+    let regions = floor_over_holes(frame, b, face, reference)?;
+    let Some(at) = height_of(frame, b, face) else { return Ok(regions) };
+    let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+    let above = section_clear(frame, b, &[at + up, at + 3.0 * up, at + 10.0 * up]).map_err(|e| format!("`{reference}`: {e}"))?;
+    let above = section_near(&above, &regions);
+    let below = || section_clear(frame, b, &[at - up, at - 3.0 * up, at - 10.0 * up]);
+    Ok(with_openings_beside(regions.clone(), &above, below).unwrap_or_else(|why| {
+        log::warn!("{reference}: the openings beside the floor could not be read: {why}");
+        regions
+    }))
+}
+
+/// The floor's own area, across the holes inside it and the round ones bitten out of its outline.
+fn floor_over_holes(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
     use solidcraft_math::prelude::*;
     let mut regions = floor(frame, b, face, reference)?;
     // An outline runs with its area on the left, so an arc turning right bites into it.
@@ -543,7 +559,7 @@ fn boxes_apart(a: &Window, b: &Window) -> bool {
 /// `section` with only what matters to a boolean that stays inside `at`: without the regions
 /// whose boxes stand off all of `at`, nor the holes that do. A plate's section has every pocket of
 /// the plate in it, and one floor meets one of them.
-fn section_near(section: &[Region2], at: &[Region2]) -> Vec<Region2> {
+pub(super) fn section_near(section: &[Region2], at: &[Region2]) -> Vec<Region2> {
     let near: Vec<Window> = at.iter().filter_map(|r| box_of(&r.outer)).collect();
     let off = |lp: &Loop2| box_of(lp).is_some_and(|bx| near.iter().all(|n| boxes_apart(&bx, n)));
     let kept = section.iter().filter(|r| !off(&r.outer));
