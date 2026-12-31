@@ -1652,6 +1652,8 @@ fn a_face_faces_the_box_circle_chain_or_sketch_drawn_for_it() {
         assert!(findings_of(s, &op).iter().all(|(kind, _)| kind == "note"));
         let cuts = cuts_at(s, &op, 20.0);
         assert!(!cuts.is_empty());
+        // Each from the raw stock: what the one before faced would be left out.
+        run(s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
         (op, cuts.iter().fold([f64::MAX, f64::MIN], |[lo, hi], p| [lo.min(p[1]), hi.max(p[1])]))
     };
     let near = |got: [f64; 2], lo: f64, hi: f64| {
@@ -1667,6 +1669,7 @@ fn a_face_faces_the_box_circle_chain_or_sketch_drawn_for_it() {
     near(rows(&mut s, drawn(3.0)).1, 5.0, 35.0);
     let (op, span) = rows(&mut s, drawn(0.0));
     near(span, 8.0, 32.0);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": false}));
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let current = |s: &Session| super::shown_toolpaths(s).iter().any(|t| t.operation == op);
     assert!(current(&s));

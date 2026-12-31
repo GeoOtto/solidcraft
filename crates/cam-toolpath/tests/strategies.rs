@@ -7633,8 +7633,11 @@ impl solidcraft_cam_toolpath::remaining::Remaining for Slab {
 /// pass lies loses the note, never the passes.
 #[test]
 fn a_contour_the_kernel_cannot_place_in_its_stock_is_cut_all_the_same() {
-    // The stock is a frame all round the part, out of the tool's reach.
-    let frame = region(rect(-60.0, -60.0, 100.0, 100.0), vec![rect(-30.0, -30.0, 70.0, 70.0)]);
+    // The stock is a frame all round the part, out of the tool's reach. Its opening has a corner
+    // level with the middle of the part's side, where only the kernel can say what lies inside.
+    let at = [(-30.0, -30.0), (70.0, -30.0), (75.0, 20.0), (70.0, 70.0), (-30.0, 70.0)].map(|(x, y)| Vec2::new(x, y));
+    let opening = Loop2 { segs: (0..5).map(|k| Seg2::Line { a: at[k], b: at[(k + 1) % 5] }).collect() };
+    let frame = region(rect(-60.0, -60.0, 100.0, 100.0), vec![opening]);
     let stock = Slab(vec![frame]);
     let s = Strategy::Contour2d {
         edges: vec![],
