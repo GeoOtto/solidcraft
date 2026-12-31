@@ -54,6 +54,10 @@ const MAX_TRIANGLES: usize = 4_000_000;
 /// The largest number of triangles in one leaf of the search tree.
 const LEAF: usize = 4;
 
+/// The most parts more than there are triangles that slim ones are cut into, for a mesh of few
+/// ([`Facets::in_parts`]); no more than one more for each triangle for one of many.
+const PARTS_LEAST: usize = 2048;
+
 /// The size coordinates are welded to, mm: two mesh nodes of neighbouring faces at the same
 /// place are one node. Far below any chord used.
 const WELD: f64 = 1e-7;
@@ -177,6 +181,9 @@ struct Facets {
     edge_normal: Vec<[Vec3; 3]>,
     tree: Vec<Node>,
     order: Vec<u32>,
+    /// A tree and its order for [`Facets::nearest`] alone, where some triangles are long and slim: each
+    /// in it several times, in boxes of its parts ([`Facets::in_parts`]). Empty where none is.
+    parts: (Vec<Node>, Vec<u32>),
     lo: Vec3,
     hi: Vec3,
     /// The value is the mesh's signed distance less this.
@@ -1188,21 +1195,25 @@ impl Facets {
         }
     }
 
-    /// Tells each box of the tree the most any triangle in it is allowed.
+    /// Tells each box of the trees the most any triangle in it is allowed.
     fn tell_the_tree(&mut self) {
-        // A box's two halves come after it.
-        for at in (0..self.tree.len()).rev() {
-            let Some(node) = self.tree.get(at).copied() else { continue };
-            let first = node.first as usize;
-            let most = if node.count == 0 {
-                [first, first + 1].iter().filter_map(|&n| self.tree.get(n)).map(|n| n.extra).fold(0.0, f64::max)
-            } else {
-                self.order.get(first..first + node.count as usize).unwrap_or(&[]).iter().map(|&t| self.most_at(t as usize)).fold(0.0, f64::max)
-            };
-            if let Some(n) = self.tree.get_mut(at) {
-                n.extra = most;
+        let (mut tree, mut parts) = (std::mem::take(&mut self.tree), std::mem::take(&mut self.parts));
+        for (tree, order) in [(&mut tree, &self.order), (&mut parts.0, &parts.1)] {
+            // A box's two halves come after it.
+            for at in (0..tree.len()).rev() {
+                let Some(node) = tree.get(at).copied() else { continue };
+                let first = node.first as usize;
+                let most = if node.count == 0 {
+                    [first, first + 1].iter().filter_map(|&n| tree.get(n)).map(|n| n.extra).fold(0.0, f64::max)
+                } else {
+                    order.get(first..first + node.count as usize).unwrap_or(&[]).iter().map(|&t| self.most_at(t as usize)).fold(0.0, f64::max)
+                };
+                if let Some(n) = tree.get_mut(at) {
+                    n.extra = most;
+                }
             }
         }
+        (self.tree, self.parts) = (tree, parts);
     }
 
     /// What each corner of triangle `t` is allowed over the slack.
@@ -1411,6 +1422,7 @@ impl Facets {
             edge_normal,
             tree: Vec::new(),
             order: Vec::new(),
+            parts: (Vec::new(), Vec::new()),
             lo: Vec3::default(),
             hi: Vec3::default(),
             slack,
@@ -1440,66 +1452,139 @@ impl Facets {
                 (a.min(b).min(c), a.max(b).max(c), (a + b + c) * (1.0 / 3.0))
             })
             .collect();
-        #[allow(clippy::cast_possible_truncation)]
-        let mut order: Vec<u32> = (0..n as u32).collect();
-        let mut tree: Vec<Node> = Vec::with_capacity(2 * n / LEAF + 2);
-        tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0, extra: 0.0 });
-        // (node, range of `order`) still to split.
-        let mut todo = vec![(0usize, 0usize, n)];
-        while let Some((node, start, end)) = todo.pop() {
-            // The top splits go over every facet each.
-            stop.look(if end - start > LOOK_EVERY { 0 } else { tree.len() })?;
-            let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-            let mut hi = -lo;
-            let mut clo = lo;
-            let mut chi = hi;
-            for &t in order.get(start..end).unwrap_or(&[]) {
-                if let Some(&(blo, bhi, c)) = boxes.get(t as usize) {
-                    lo = lo.min(blo);
-                    hi = hi.max(bhi);
-                    clo = clo.min(c);
-                    chi = chi.max(c);
-                }
-            }
-            let span = chi - clo;
-            #[allow(clippy::cast_possible_truncation)]
-            let leaf = Node { lo, hi, first: start as u32, count: (end - start) as u32, extra: 0.0 };
-            if end - start <= LEAF {
-                if let Some(slot) = tree.get_mut(node) {
-                    *slot = leaf;
-                }
-                continue;
-            }
-            let axis = if span.x >= span.y && span.x >= span.z {
-                0
-            } else if span.y >= span.z {
-                1
-            } else {
-                2
-            };
-            let key = |t: &u32| boxes.get(*t as usize).map_or(0.0, |b| [b.2.x, b.2.y, b.2.z][axis]);
-            let mid = start + (end - start) / 2;
-            if let Some(part) = order.get_mut(start..end) {
-                part.select_nth_unstable_by(mid - start, |a, b| key(a).total_cmp(&key(b)));
-            }
-            let left = tree.len();
-            tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0, extra: 0.0 });
-            tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0, extra: 0.0 });
-            if let Some(slot) = tree.get_mut(node) {
-                #[allow(clippy::cast_possible_truncation)]
-                let branch = Node { lo, hi, first: left as u32, count: 0, extra: 0.0 };
-                *slot = branch;
-            }
-            todo.push((left, start, mid));
-            todo.push((left + 1, mid, end));
-        }
-        if let Some(root) = tree.first() {
+        (self.tree, self.order) = tree_of(&boxes, stop)?;
+        if let Some(root) = self.tree.first() {
             self.lo = root.lo;
             self.hi = root.hi;
         }
-        self.tree = tree;
-        self.order = order;
+        self.parts = self.in_parts(&boxes, stop)?;
         Ok(())
+    }
+
+    /// The tree of [`Facets::nearest`] where triangles are much smaller than their boxes: a flat face
+    /// with a hole in it is all slivers from the hole to the face's corners, and a point by the hole is
+    /// in the box of nearly every one. The worst of them are cut in half across their boxes, over and
+    /// over, each part put in the tree in a box of its own: the nearest point of a triangle is in one of
+    /// them, and that box is no further than it. Up to twice the boxes; empty where no box is worth it, as on a casting of small ones.
+    #[allow(clippy::cast_possible_truncation)]
+    fn in_parts(&self, boxes: &[(Vec3, Vec3, Vec3)], stop: &Stopping) -> Result<(Vec<Node>, Vec<u32>), String> {
+        /// A part of triangle `of`, by how much of its box's sides it leaves empty.
+        struct Part {
+            empty: f64,
+            of: u32,
+            corners: Vec<Vec3>,
+        }
+        impl PartialEq for Part {
+            fn eq(&self, o: &Part) -> bool {
+                self.cmp(o).is_eq()
+            }
+        }
+        impl Eq for Part {}
+        impl PartialOrd for Part {
+            fn partial_cmp(&self, o: &Part) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(o))
+            }
+        }
+        impl Ord for Part {
+            fn cmp(&self, o: &Part) -> std::cmp::Ordering {
+                self.empty.total_cmp(&o.empty).then(o.of.cmp(&self.of))
+            }
+        }
+        let span = |c: &[Vec3]| {
+            c.iter().fold(
+                (Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY), -Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY)),
+                |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+            )
+        };
+        let part = |of: u32, corners: Vec<Vec3>| {
+            let (lo, hi) = span(&corners);
+            let e = hi - lo;
+            // Twice its shadow along each axis.
+            let shadow = corners.windows(2).skip(1).fold(Vec3::default(), |sum, w| match (corners.first(), w) {
+                (Some(a), [b, c]) => sum + (*b - *a).cross(*c - *a),
+                _ => sum,
+            });
+            let empty = e.x * e.y + e.y * e.z + e.z * e.x - (shadow.x.abs() + shadow.y.abs() + shadow.z.abs()) / 2.0;
+            Part { empty, of, corners }
+        };
+        let e = self.hi - self.lo;
+        // A ten-thousandth of the part's own: no smaller box is worth a cut.
+        let least = 1e-4 * (e.x * e.y + e.y * e.z + e.z * e.x);
+        let mut left: std::collections::BinaryHeap<Part> = std::collections::BinaryHeap::new();
+        for t in 0..boxes.len() {
+            stop.look(t)?;
+            let p = part(t as u32, self.corners(t).to_vec());
+            if p.empty > least {
+                left.push(p);
+            }
+        }
+        if left.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let mut more = boxes.len().max(PARTS_LEAST);
+        let mut done: Vec<Part> = Vec::new();
+        while more > 0
+            && let Some(p) = left.pop()
+        {
+            stop.look(more)?;
+            more -= 1;
+            let (lo, hi) = span(&p.corners);
+            let e = hi - lo;
+            let along = |q: Vec3| {
+                if e.x >= e.y && e.x >= e.z {
+                    q.x
+                } else if e.y >= e.z {
+                    q.y
+                } else {
+                    q.z
+                }
+            };
+            let mid = (along(lo) + along(hi)) / 2.0;
+            let (mut under, mut over) = (Vec::with_capacity(p.corners.len() + 1), Vec::with_capacity(p.corners.len() + 1));
+            for (a, b) in p.corners.iter().zip(p.corners.iter().cycle().skip(1)) {
+                let (da, db) = (along(*a) - mid, along(*b) - mid);
+                if da <= 0.0 {
+                    under.push(*a);
+                }
+                if da >= 0.0 {
+                    over.push(*a);
+                }
+                if da * db < 0.0 {
+                    let at = *a + (*b - *a) * (da / (da - db));
+                    under.push(at);
+                    over.push(at);
+                }
+            }
+            for half in [under, over] {
+                let half = part(p.of, half);
+                if half.empty > least { left.push(half) } else { done.push(half) }
+            }
+        }
+        done.extend(left);
+        done.sort_by_key(|p| p.of);
+        // A hair wider than the parts, so that rounding at a cut leaves nothing between two boxes.
+        let hair = 1e-9 * (e.len() + self.lo.len());
+        let hair = Vec3::new(hair, hair, hair);
+        let mut of: Vec<u32> = Vec::with_capacity(boxes.len() + done.len());
+        let mut parted: Vec<(Vec3, Vec3, Vec3)> = Vec::with_capacity(boxes.len() + done.len());
+        let mut next = done.iter().peekable();
+        for (t, whole) in boxes.iter().enumerate() {
+            let t = t as u32;
+            if next.peek().is_none_or(|p| p.of != t) {
+                of.push(t);
+                parted.push(*whole);
+            }
+            while let Some(p) = next.next_if(|p| p.of == t) {
+                let (lo, hi) = span(&p.corners);
+                of.push(t);
+                parted.push((lo - hair, hi + hair, (lo + hi) * 0.5));
+            }
+        }
+        let (tree, mut order) = tree_of(&parted, stop)?;
+        for o in &mut order {
+            *o = of.get(*o as usize).copied().unwrap_or(u32::MAX);
+        }
+        Ok((tree, order))
     }
 
     /// The signed distance from `p` to the mesh, exact for a closed one.
@@ -1518,17 +1603,18 @@ impl Facets {
         // Both `best` where no facet near is loose.
         let (mut least, mut most) = (f64::INFINITY, f64::INFINITY);
         let mut near: Option<(usize, Feature, Vec3)> = None;
+        let (tree, order) = if self.parts.0.is_empty() { (&self.tree, &self.order) } else { (&self.parts.0, &self.parts.1) };
         let mut stack: Vec<u32> = vec![0];
         while let Some(at) = stack.pop() {
-            let Some(node) = self.tree.get(at as usize) else { continue };
+            let Some(node) = tree.get(at as usize) else { continue };
             let gap = box_gap(p, node.lo, node.hi);
             if gap >= most && gap - node.extra >= least {
                 continue;
             }
             if node.count == 0 {
                 let (l, r) = (node.first, node.first + 1);
-                let gl = self.tree.get(l as usize).map_or(f64::INFINITY, |n| box_gap(p, n.lo, n.hi));
-                let gr = self.tree.get(r as usize).map_or(f64::INFINITY, |n| box_gap(p, n.lo, n.hi));
+                let gl = tree.get(l as usize).map_or(f64::INFINITY, |n| box_gap(p, n.lo, n.hi));
+                let gr = tree.get(r as usize).map_or(f64::INFINITY, |n| box_gap(p, n.lo, n.hi));
                 // Nearer child last, so it is searched first.
                 if gl < gr {
                     stack.push(r);
@@ -1540,7 +1626,7 @@ impl Facets {
                 continue;
             }
             let first = node.first as usize;
-            for &t in self.order.get(first..first + node.count as usize).unwrap_or(&[]) {
+            for &t in order.get(first..first + node.count as usize).unwrap_or(&[]) {
                 let t = t as usize;
                 let (q, f) = closest_on_triangle(p, self.corners(t));
                 let d = p.dist(q);
@@ -2580,6 +2666,66 @@ fn meshed_chord(chord: f64, size: f64, diagonal: f64) -> f64 {
 /// The finest the mesher goes, as a share of the body's size (`MeshTolerance::rules`).
 const MESHER_FLOOR: f64 = 1e-6;
 
+/// The search tree over `boxes`, each its two corners and a middle to sort it by, and the order its
+/// leaves hold them in.
+fn tree_of(boxes: &[(Vec3, Vec3, Vec3)], stop: &Stopping) -> Result<(Vec<Node>, Vec<u32>), String> {
+    let n = boxes.len();
+    #[allow(clippy::cast_possible_truncation)]
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    let mut tree: Vec<Node> = Vec::with_capacity(2 * n / LEAF + 2);
+    tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0, extra: 0.0 });
+    // (node, range of `order`) still to split.
+    let mut todo = vec![(0usize, 0usize, n)];
+    while let Some((node, start, end)) = todo.pop() {
+        // The top splits go over every facet each.
+        stop.look(if end - start > LOOK_EVERY { 0 } else { tree.len() })?;
+        let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut hi = -lo;
+        let mut clo = lo;
+        let mut chi = hi;
+        for &t in order.get(start..end).unwrap_or(&[]) {
+            if let Some(&(blo, bhi, c)) = boxes.get(t as usize) {
+                lo = lo.min(blo);
+                hi = hi.max(bhi);
+                clo = clo.min(c);
+                chi = chi.max(c);
+            }
+        }
+        let span = chi - clo;
+        #[allow(clippy::cast_possible_truncation)]
+        let leaf = Node { lo, hi, first: start as u32, count: (end - start) as u32, extra: 0.0 };
+        if end - start <= LEAF {
+            if let Some(slot) = tree.get_mut(node) {
+                *slot = leaf;
+            }
+            continue;
+        }
+        let axis = if span.x >= span.y && span.x >= span.z {
+            0
+        } else if span.y >= span.z {
+            1
+        } else {
+            2
+        };
+        let key = |t: &u32| boxes.get(*t as usize).map_or(0.0, |b| [b.2.x, b.2.y, b.2.z][axis]);
+        let mid = start + (end - start) / 2;
+        if let Some(part) = order.get_mut(start..end) {
+            part.select_nth_unstable_by(mid - start, |a, b| key(a).total_cmp(&key(b)));
+        }
+        let left = tree.len();
+        tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0, extra: 0.0 });
+        tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0, extra: 0.0 });
+        if let Some(slot) = tree.get_mut(node) {
+            #[allow(clippy::cast_possible_truncation)]
+            let branch = Node { lo, hi, first: left as u32, count: 0, extra: 0.0 };
+            *slot = branch;
+        }
+        todo.push((left, start, mid));
+        todo.push((left + 1, mid, end));
+    }
+    Ok((tree, order))
+}
+
 /// The nearest point to `p` on triangle `t`, and which part of it that is (Ericson, Real-Time
 /// Collision Detection, 5.1.5, by regions).
 fn closest_on_triangle(p: Vec3, t: [Vec3; 3]) -> (Vec3, Feature) {
@@ -2825,6 +2971,36 @@ mod facet_tests {
             tris.push([q[0], q[2], q[3]]);
         }
         (points, tris)
+    }
+
+    /// A flat face with a hole or a round end in it is all slivers: each is looked for in boxes of its
+    /// parts, and the nearest is the one that asking every triangle gives.
+    #[test]
+    fn slivers_looked_for_in_parts_give_the_nearest_of_all_the_triangles() {
+        // A round bar of 160 sides, each end one fan from a point of its rim.
+        let n = 160u32;
+        let at = |k: u32, z: f64| {
+            let (s, c) = (std::f64::consts::TAU * f64::from(k) / f64::from(n)).sin_cos();
+            Vec3::new(20.0 * c, 20.0 * s, z)
+        };
+        let points: Vec<Vec3> = (0..n).map(|k| at(k, 0.0)).chain((0..n).map(|k| at(k, 6.0))).collect();
+        let mut tris: Vec<[u32; 3]> = (1..n - 1).flat_map(|k| [[0, k + 1, k], [n, n + k, n + k + 1]]).collect();
+        tris.extend((0..n).flat_map(|k| [[k, (k + 1) % n, n + k], [(k + 1) % n, n + (k + 1) % n, n + k]]));
+        let f = Facets::closed(&points, &tris, 0.0).unwrap();
+        assert!(!f.parts.0.is_empty() && f.parts.1.len() > tris.len(), "{} of {}", f.parts.1.len(), tris.len());
+        let mut k = 0u32;
+        let mut some = |span: f64| {
+            k = k.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (f64::from(k >> 8) / f64::from(1u32 << 24) - 0.5) * span
+        };
+        for _ in 0..4000 {
+            let p = Vec3::new(some(50.0), some(50.0), 3.0 + some(12.0));
+            let all = (0..tris.len()).map(|t| p.dist(closest_on_triangle(p, f.corners(t)).0)).fold(f64::INFINITY, f64::min);
+            let got = f.nearest(p);
+            assert!(got.far == all, "{p:?}: {} against {all}", got.far);
+            let inside = p.z > 0.0 && p.z < 6.0 && p.x.hypot(p.y) < 20.0 * (std::f64::consts::PI / f64::from(n)).cos();
+            assert!(!inside || got.side < 0.0, "{p:?}");
+        }
     }
 
     #[test]
