@@ -676,8 +676,7 @@ pub(crate) fn looked() -> (egui::Rect, f32) {
     VIEW.with(|v| v.borrow().as_ref().map_or((egui::Rect::NOTHING, 0.0), |k| (k.canvas, k.look.zoom)))
 }
 
-/// The view's error, if the page could not be drawn (for the tests).
-#[cfg(test)]
+/// The view's error, if the page could not be drawn.
 pub(crate) fn error() -> Option<String> {
     VIEW.with(|v| v.borrow().as_ref().and_then(|k| k.picture.as_ref().and_then(|p| p.as_ref().err().cloned())))
 }

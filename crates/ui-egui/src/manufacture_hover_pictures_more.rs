@@ -446,6 +446,7 @@ fn folder_again(p: &Pen<'_>, off: bool) {
 #[rustfmt::skip]
 pub(crate) const PICTURES: &[(&str, Picture)] = &[
     ("ui.cam.print_show_tip", Picture::Two([(forms::OFF, |p| lines_on_part(p, false, false)), (forms::ON, |p| lines_on_part(p, true, false))])),
+    ("ui.cam.print_view_tip", Picture::One(|p| page(p, 81.0, true))),
     ("ui.cam_op_tip_group_add", Picture::One(set_apart)),
     ("ui.cam_op_tip_limit_sides", Picture::One(box_sides)),
     ("ui.cam_op_tip_probe_null_band", Picture::Two([("ui.cam_pic.left_alone_in", |p| tolerance_zone(p, true)), ("ui.cam_pic.corrected_out", |p| tolerance_zone(p, false))])),

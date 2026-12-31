@@ -416,6 +416,68 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// The Manufacture panel shows the print with the list closed, and a click on
+/// a tag opens the list at its row. The wrong PDF is not shown again.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_print_shows_with_the_list_closed() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    let folder = std::env::temp_dir().join(format!("print-alone-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let pdf = folder.join("2-99995_Rev_A.pdf");
+    std::fs::write(&pdf, tiny_print(&[(300.0, 500.0, "2.362")])).unwrap();
+    let path = pdf.to_string_lossy().into_owned();
+    let plane = h.app.run("print.read", json!({"path": path})).unwrap()["plane"].as_u64().unwrap();
+    let drawn = |h: &mut crate::scenario::Harness| {
+        for _ in 0..500 {
+            h.frames(1);
+            if let Some((rect, true)) = crate::manufacture_print_view::shown() {
+                return rect;
+            }
+            assert_eq!(crate::manufacture_print_view::error(), None);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the page is not drawn");
+    };
+    // The file found under the name it was read by; one of another name is not taken for it.
+    show_found(&mut h.app, plane, Ok((Some(path.clone()), Vec::new(), None)));
+    assert!(!open(&h.app));
+    let image = drawn(&mut h);
+    let area = h.app.session.doc.manufacture.prints[0].rows[0].area.expect("a place on the page").map(|v| v as f32);
+    let (tag, _) = crate::manufacture_print_view::tag_place(image, area);
+    h.frame_with(vec![egui::Event::PointerMoved(tag)]);
+    let press = |pressed| egui::Event::PointerButton { pos: tag, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![press(true), press(false)]);
+    h.frames(2);
+    assert!(open(&h.app), "the click opens the list");
+    assert_eq!(crate::manufacture_print_view::viewing(&h.app), Some(plane), "and the print stays");
+    close(&mut h.app);
+    // Its docked panel goes with it a frame later.
+    h.frames(2);
+
+    // Pressed twice: shown, then gone.
+    view_print(&mut h.app, plane);
+    drawn(&mut h);
+    view_print(&mut h.app, plane);
+    assert_eq!(crate::manufacture_print_view::viewing(&h.app), None);
+
+    // A PDF changed since is refused, and closing it forgets it.
+    std::fs::write(&pdf, tiny_print(&[(600.0, 300.0, "2.300")])).unwrap();
+    view_print(&mut h.app, plane);
+    for _ in 0..500 {
+        h.frames(1);
+        if crate::manufacture_print_view::error().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    view_print(&mut h.app, plane);
+    assert!(PDFS.with(|c| c.borrow().is_empty()) && WRONG_PDF.with(|w| w.borrow().is_some()));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// The print beside the list drags to any size and keeps it, and a row opened in the list is brought
 /// into sight on it and stays lit, on the model too (George, 2026-12-24).
 #[cfg(not(target_arch = "wasm32"))]

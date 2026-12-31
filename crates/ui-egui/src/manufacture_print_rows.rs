@@ -121,6 +121,15 @@ struct Measuring {
 type Found = Result<(Option<String>, Vec<String>, Option<String>), String>;
 
 thread_local! {
+    /// The print whose PDF is being looked for only to show it, not to read it.
+    #[cfg(not(target_arch = "wasm32"))]
+    static SHOW_FOUND: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// The print whose last PDF was another one's: the next is picked by hand.
+    #[cfg(not(target_arch = "wasm32"))]
+    static WRONG_PDF: RefCell<Option<(String, u64)>> = const { RefCell::new(None) };
+    /// What the print's window lists while the card is closed, as last read.
+    #[cfg(not(target_arch = "wasm32"))]
+    static ALONE: RefCell<Option<(String, u64, Vec<Value>)>> = const { RefCell::new(None) };
     static CARD: RefCell<Option<Card>> = const { RefCell::new(None) };
     /// Where each print's PDF was read from, by (design, plane): scan rows' pictures are cut from it.
     static PDFS: RefCell<HashMap<(String, u64), String>> = RefCell::new(HashMap::new());
@@ -516,6 +525,9 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
     };
     let mut toggle: Option<(Vec<u64>, bool)> = None;
     let mut card = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut view = None;
+    let several = prints.len() > 1;
     let summary = prints.first().map_or_else(|| tr!("ui.cam.print_none_short").to_string(), |p| p.1.clone());
     if crate::manufacture_rows::fold(ui, "cam_print", Some("measure"), tr!("ui.cam.print"), &summary, false) {
         if prints.is_empty() {
@@ -523,17 +535,33 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
         for (n, (planes, name, shown, ok, waiting)) in prints.iter().enumerate() {
             ui.push_id(("cam_print", n), |ui| {
+                if several {
+                    ui_kit::text(ui, name, ui_kit::Text::Inline);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(plane) = planes.first() {
+                    let viewing = crate::manufacture_print_view::viewing(app) == Some(*plane);
+                    let label = if viewing { tr!("ui.print_rows.view_hide") } else { tr!("ui.print_rows.view") };
+                    let button = ui_kit::icon_label_button(ui, label, "drawing_print", viewing || !working(), false);
+                    if button.backing_on_hover_text(tr!("ui.cam.print_view_tip")).clicked() {
+                        view = Some(*plane);
+                    }
+                }
                 let mut on = *shown;
-                if ui_kit::checkbox(ui, name, &mut on).backing_on_hover_text(tr!("ui.cam.print_show_tip")).changed() {
+                if ui_kit::checkbox(ui, tr!("ui.cam.print_on_part"), &mut on).backing_on_hover_text(tr!("ui.cam.print_show_tip")).changed() {
                     toggle = Some((planes.clone(), !on));
                 }
                 let counts = tr!("ui.cam.print_counts", ok = &ok.to_string(), waiting = &waiting.to_string());
-                ui_kit::text(ui, &counts, ui_kit::Text::Cell);
+                ui_kit::text(ui, &counts, ui_kit::Text::Inline);
             });
         }
         if ui_kit::icon_label_button(ui, tr!("cmd.print_rows"), "measure", true, false).clicked() {
             card = true;
         }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(plane) = view {
+        view_print(app, plane);
     }
     if let Some((planes, hidden)) = toggle {
         // The print's planes together: one undo step, all or none (Vera).
@@ -545,6 +573,99 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     if card && !crate::panel_runtime::bring_to_front(app, "print-callouts") && !open(app) {
         start(app, PRINT_ROWS);
+    }
+}
+
+/// Shows the print on `plane` in its window, or closes it. A PDF not known yet is looked for where
+/// ProShop keeps the part's prints, and picked by hand when it isn't there.
+#[cfg(not(target_arch = "wasm32"))]
+fn view_print(app: &mut SolveApp, plane: u64) {
+    let key = (app.session.document_id.clone(), plane);
+    if crate::manufacture_print_view::viewing(app) == Some(plane) {
+        if crate::manufacture_print_view::error().is_some() {
+            PDFS.with(|c| c.borrow_mut().remove(&key));
+            WRONG_PDF.with(|w| *w.borrow_mut() = Some(key));
+        }
+        crate::manufacture_print_view::close_view();
+        return;
+    }
+    if let Some(pdf) = PDFS.with(|c| c.borrow().get(&key).cloned()) {
+        open_print(app, plane, pdf);
+    } else if WRONG_PDF.with(|w| w.borrow().as_ref() == Some(&key)) {
+        show_found(app, plane, Ok((None, Vec::new(), None)));
+    } else if !working() {
+        SHOW_FOUND.with(|f| f.set(Some(plane)));
+        if let Some(answer) = start_find(app) {
+            SHOW_FOUND.with(|f| f.set(None));
+            show_found(app, plane, answer);
+        }
+    }
+}
+
+/// Opens the print's window on the first page a callout is on.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_print(app: &SolveApp, plane: u64, pdf: String) {
+    let Some(print) = app.session.doc.manufacture.prints.iter().find(|p| p.plane == plane) else { return };
+    let page = print.rows.iter().filter_map(|r| r.page).min().unwrap_or(1);
+    crate::manufacture_print_view::open_view(app, plane, pdf, print.sha256.clone().unwrap_or_default(), page);
+}
+
+/// The PDF looked for to show a print: the one with the name it was read under, else picked.
+#[cfg(not(target_arch = "wasm32"))]
+fn show_found(app: &mut SolveApp, plane: u64, answer: Found) {
+    let file = app.session.doc.manufacture.prints.iter().find(|p| p.plane == plane).map(|p| p.file.clone()).unwrap_or_default();
+    let named = |path: &String| path.rsplit(['/', '\\']).next().is_some_and(|name| !file.is_empty() && name.eq_ignore_ascii_case(&file));
+    let known = answer.ok().and_then(|(path, choices, _)| path.into_iter().chain(choices).find(named));
+    let key = (app.session.document_id.clone(), plane);
+    if let Some(path) = known {
+        PDFS.with(|c| c.borrow_mut().insert(key, path.clone()));
+        open_print(app, plane, path);
+        return;
+    }
+    app.pick_file(tr!("ui.print_rows.view_pick"), &["pdf"], move |app, path| {
+        if let Some(path) = path {
+            PDFS.with(|c| c.borrow_mut().insert(key, path.clone()));
+            WRONG_PDF.with(|w| *w.borrow_mut() = None);
+            open_print(app, plane, path);
+        }
+    });
+}
+
+/// The print's window while the card is closed: opened from the Manufacture panel. A click on a
+/// tag opens the card at its row.
+#[cfg(not(target_arch = "wasm32"))]
+fn view_alone(app: &mut SolveApp, ctx: &egui::Context) {
+    if crate::manufacture_print_view::viewing(app).is_none() {
+        ALONE.with(|a| *a.borrow_mut() = None);
+        return;
+    }
+    let (document, revision) = (app.session.document_id.clone(), app.session.revision);
+    let kept = ALONE.with(|a| a.borrow_mut().take()).filter(|(d, r, _)| *d == document && *r == revision);
+    let prints = match kept {
+        Some((.., prints)) => prints,
+        None => match app.run(PRINT_ROWS, json!({})) {
+            Ok(reply) => reply["prints"].as_array().cloned().unwrap_or_default(),
+            Err(e) => {
+                app.set_status(e.to_string(), true);
+                Vec::new()
+            }
+        },
+    };
+    let lit = crate::manufacture_print_dims::hovered().map(|(row, _)| row);
+    let from_print = crate::manufacture_print_view::show(app, ctx, &prints, lit, None);
+    ALONE.with(|a| *a.borrow_mut() = Some((document, revision, prints)));
+    if from_print.sized.is_some() {
+        app.preferences.cam_print_window = from_print.sized;
+    }
+    if let Some(row) = from_print.clicked {
+        start(app, PRINT_ROWS);
+        CARD.with(|c| {
+            if let Some(card) = c.borrow_mut().as_mut() {
+                card.print = Some(row.0);
+                card.scroll_to = Some(row);
+            }
+        });
+        ctx.request_repaint();
     }
 }
 
@@ -647,7 +768,22 @@ thread_local! {
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     // Said with the list closed too: the copy was asked for, and its worker goes on.
     #[cfg(not(target_arch = "wasm32"))]
-    finish_tagged(app, ctx);
+    {
+        finish_tagged(app, ctx);
+        if let Some(plane) = SHOW_FOUND.with(std::cell::Cell::get) {
+            let answer = finish_find(app, ctx);
+            if !finding() {
+                SHOW_FOUND.with(|f| f.set(None));
+            }
+            if let Some(answer) = answer {
+                end_work();
+                show_found(app, plane, answer);
+            }
+        }
+        if !open(app) {
+            crate::manufacture_window::in_shop_unit(app, |app| view_alone(app, ctx));
+        }
+    }
     let Some(mut card) = CARD.with(|c| c.borrow_mut().take()) else { return };
     if card.document != app.session.document_id {
         // Another design is open: a "Point at face" waiting here is dropped (Vera).
@@ -904,31 +1040,7 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         }
         Ask::ViewPrint { plane } => {
             #[cfg(not(target_arch = "wasm32"))]
-            {
-                if crate::manufacture_print_view::viewing(app) == Some(plane) {
-                    crate::manufacture_print_view::close_view();
-                    return;
-                }
-                let document = app.session.document_id.clone();
-                let print =
-                    card.reply.as_ref().ok().and_then(|r| r["prints"].as_array().and_then(|p| p.iter().find(|p| p["plane"] == plane)).cloned());
-                let sha = print.as_ref().and_then(|p| p["sha256"].as_str()).unwrap_or_default().to_owned();
-                // The first page a row is on.
-                let page = print
-                    .as_ref()
-                    .and_then(|p| p["rows"].as_array().and_then(|r| r.iter().filter_map(|r| r["page"].as_u64()).min()))
-                    .and_then(|p| u32::try_from(p).ok())
-                    .unwrap_or(1);
-                match PDFS.with(|c| c.borrow().get(&(document.clone(), plane)).cloned()) {
-                    Some(pdf) => crate::manufacture_print_view::open_view(app, plane, pdf, sha, page),
-                    None => app.pick_file(tr!("ui.print_rows.view_pick"), &["pdf"], move |app, path| {
-                        if let Some(path) = path {
-                            PDFS.with(|c| c.borrow_mut().insert((document, plane), path.clone()));
-                            crate::manufacture_print_view::open_view(app, plane, path, sha, page);
-                        }
-                    }),
-                }
-            }
+            view_print(app, plane);
             #[cfg(target_arch = "wasm32")]
             let _ = plane;
             return;

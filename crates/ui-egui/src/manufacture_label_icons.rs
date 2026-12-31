@@ -736,6 +736,7 @@ const LABELS: &[(&str, &str)] = &[
     ("manufacture.job.setup_by_hand", "edit"),
     // Print Callouts and the print's window.
     ("ui.cam.print", "drawing_print"),
+    ("ui.cam.print_on_part", "body"),
     ("ui.print_rows.show", "filter"),
     ("ui.print_rows.accept", "finish"),
     ("ui.print_rows.accept_anyway", "finish"),
