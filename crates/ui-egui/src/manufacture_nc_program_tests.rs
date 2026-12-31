@@ -417,3 +417,52 @@ fn a_posted_program_out_of_date_is_marked_and_an_opened_job_has_its_toolpaths() 
     wait_for(&mut h, "the change", &|h| state(h) == ProgramState::Changed);
     assert_eq!(marks(&mut h), [true, true]);
 }
+
+/// A program posted before the check had ended gets the check's red lines on its row once it ends,
+/// kept with it in the design.
+#[test]
+fn what_a_check_finds_after_a_post_is_counted_on_the_programs_row() {
+    let (mut h, _) = in_a_jobs_folder();
+    h.app.manufacture_actions.check.off = true;
+    click(&mut h, "cam:post");
+    with_part(&mut h);
+    click(&mut h, "cam:form-first");
+    let id = programs(&h)[0].id.clone();
+    wait_for_post(&mut h, &id, None);
+    let last = |h: &Harness| programs(h)[0].last_post.clone().unwrap();
+    let before = last(&h);
+    assert!(before.unchecked, "{before:?}");
+    // The job has no hit of its own: the check's answers are put in place of real ones.
+    let setup = programs(&h)[0].setup.clone();
+    let check = |h: &mut Harness, answer: Result<serde_json::Value, String>| {
+        crate::manufacture_actions::tests::check_says(h, &setup, answer);
+        h.frames(3);
+    };
+    let not_checked = solidcraft_engine::cmd::manufacture_output::NOT_CHECKED_AT_POST;
+    // One that failed says nothing, and one that left something out is no check of it.
+    check(&mut h, Err("it broke".into()));
+    assert_eq!(last(&h), before);
+    let (left, found) = ("the vise is not checked", "Face cuts into the part");
+    // While a change can be redone it waits: kept then, it would take Redo away with nothing pressed.
+    h.app.run("cam.setup.update", json!({"setup": setup, "name": "Side 1"})).unwrap();
+    h.app.run("edit.undo", json!({})).unwrap();
+    check(&mut h, Ok(json!({"issues": [], "checked": true, "unchecked": [left], "alerts": [found, left]})));
+    h.frames(3);
+    assert_eq!((h.app.session.redo.len(), last(&h)), (1, before.clone()));
+    h.app.session.redo.clear();
+    wait_for(&mut h, "what a check short of something found", &|h| last(h).alerts.iter().any(|a| a == found));
+    assert!(last(&h).unchecked && last(&h).alerts.iter().any(|a| a == not_checked), "{:?}", last(&h));
+    check(&mut h, Ok(json!({"issues": [], "checked": true, "unchecked_whole": false, "alerts": [found]})));
+    wait_for(&mut h, "the check's red line", &|h| !last(h).unchecked);
+    let after = last(&h);
+    assert_eq!(after.alerts[0], found, "{after:?}");
+    assert!(!after.alerts.iter().any(|a| a == not_checked), "{after:?}");
+    assert_eq!((&after.files, &after.at, &after.made_from), (&before.files, &before.at, &before.made_from));
+    crate::scenario::clear_handles();
+    h.frames(2);
+    assert!(crate::scenario::handle_at(&format!("cam:nc-alerts:{id}")).is_some(), "the count on its row");
+    // Undo takes it back, and it stays taken back.
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(3);
+    assert!(last(&h).unchecked);
+}

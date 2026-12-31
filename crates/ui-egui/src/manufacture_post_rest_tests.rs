@@ -29,6 +29,8 @@ fn let_go(h: &mut Harness, setup: &str) {
 #[test]
 fn the_rest_goes_out_as_a_try_and_then_the_whole_setup() {
     let (mut h, setup) = in_a_jobs_folder();
+    // What a check finds after a post is kept with it: here the post is compared as it was written.
+    h.app.manufacture_actions.check.off = true;
     let ops = ops(&h);
     let part = json!({"setup": setup, "operations": [ops[0]], "try_to": "part", "try_as": "R"});
     let rough = h.app.run("cam.program.create", part).unwrap()["program"].as_str().unwrap().to_string();
@@ -72,6 +74,8 @@ fn the_rest_goes_out_as_a_try_and_then_the_whole_setup() {
 #[test]
 fn a_rough_posted_as_the_setup_is_written_over_only_when_asked() {
     let (mut h, setup) = in_a_jobs_folder();
+    // What a check finds after a post is kept with it: here the post is compared as it was written.
+    h.app.manufacture_actions.check.off = true;
     let ops = ops(&h);
     let own = h.app.run("cam.program.create", json!({"setup": setup, "operations": [ops[0]], "try_to": "part"})).unwrap()["program"]
         .as_str()
@@ -137,6 +141,7 @@ fn one_toolpath_is_posted_by_itself() {
 /// picked for it or, with none, where Save As was answered. With that folder.
 fn posted_with_no_job(picked: bool) -> (Harness, String, std::path::PathBuf) {
     let (mut h, setup) = in_a_jobs_folder();
+    h.app.manufacture_actions.check.off = true;
     h.app.run("cam.job.set", json!({})).unwrap();
     assert!(h.app.session.cam_job.sheet_folder.is_none());
     h.app.run("cam.setup.update", json!({"setup": setup, "name": "OP50"})).unwrap();

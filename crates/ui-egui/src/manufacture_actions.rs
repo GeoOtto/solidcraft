@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_stock_view::Bites;
 use solidcraft_engine::cmd::manufacture_output::OutputStep;
 use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
-use solidcraft_engine::doc::manufacture_program::NcProgram;
+use solidcraft_engine::doc::manufacture_program::{LastPost, NcProgram};
 
 use crate::manufacture_check_reads::Reads;
 use crate::manufacture_playback_view::PlayMark;
@@ -59,6 +59,9 @@ pub(crate) struct State {
     pub(crate) names: crate::manufacture_post_rest::Names,
     /// What a finished post wrote, until it is kept with its saved program.
     to_keep: Vec<ToKeep>,
+    /// The posts a check's red lines were kept with after they were written: program, time, and
+    /// whether the check left nothing out.
+    found_kept: Vec<(String, String, bool)>,
     /// The saved program whose post `last` is, once it is kept.
     pub(crate) posted: Option<String>,
     /// The folder picked for the open program form.
@@ -1710,6 +1713,53 @@ pub(crate) fn found_for_post(app: &SolveApp, setup: &str) -> Option<[Vec<String>
         .map(|d| [d.outcome.alerts.clone(), d.outcome.rubs.clone()])
 }
 
+/// Keeps what the background check found on a setup with each of its programs that was posted before
+/// a check had looked, so its row counts the red lines as if Post had waited. One changed since its
+/// post is left as it is: the check was of other toolpaths than the file has. With a check that left
+/// something out the program still says it was not checked, beside what was found. Done once for a
+/// post and each of the two, so that Undo can take it back. It waits while something can be redone:
+/// nobody asked for this change, and it would take their Redo away.
+fn keep_found(app: &mut SolveApp) {
+    if !app.session.redo.is_empty() {
+        return;
+    }
+    let mut setups: Vec<String> = Vec::new();
+    for p in app.session.doc.manufacture.nc_programs.iter().filter(|p| p.last_post.as_ref().is_some_and(|l| l.unchecked)) {
+        if !setups.contains(&p.setup) {
+            setups.push(p.setup.clone());
+        }
+    }
+    for setup in &setups {
+        keep_found_of(app, setup);
+    }
+}
+
+fn keep_found_of(app: &mut SolveApp, setup: &str) {
+    use solidcraft_engine::cmd::manufacture_nc_program::{ProgramState, program_rows};
+    use solidcraft_engine::cmd::manufacture_output::NOT_CHECKED_AT_POST;
+    let whole = app.manufacture_actions.check.last_of(setup).is_some_and(|d| d.left.reasons().is_empty());
+    let done = &app.manufacture_actions.found_kept;
+    let is_waiting = |p: &NcProgram, l: &LastPost| l.unchecked && !done.iter().any(|(id, at, all)| *id == p.id && *at == l.at && *all == whole);
+    let waiting = |p: &&NcProgram| p.setup == setup && p.last_post.as_ref().is_some_and(|l| is_waiting(p, l));
+    if !app.session.doc.manufacture.nc_programs.iter().any(|p| waiting(&p)) {
+        return;
+    }
+    let Some([found, _]) = found_for_post(app, setup) else { return };
+    let rows = program_rows(&app.session);
+    let as_posted = |p: &&NcProgram| rows.iter().any(|r| r.id == p.id && r.state == ProgramState::Posted);
+    let programs = app.session.doc.manufacture.nc_programs.iter().filter(waiting).filter(as_posted);
+    let looked_at: Vec<_> = programs.filter_map(|p| Some((p.id.clone(), p.last_post.clone()?))).collect();
+    for (id, mut last) in looked_at {
+        let own = std::mem::take(&mut last.alerts).into_iter().filter(|a| !(whole && a == NOT_CHECKED_AT_POST) && !found.contains(a));
+        last.alerts = found.iter().cloned().chain(own).collect();
+        last.unchecked = !whole;
+        app.manufacture_actions.found_kept.push((id.clone(), last.at.clone(), whole));
+        if let Err(e) = app.run("cam.program.posted", json!({ "setup": setup, "program": id, "posted": last })) {
+            log::warn!("what the check found is not kept with the posted program: {e}");
+        }
+    }
+}
+
 /// The line under a running Simulate or Post, seen from `setup`'s buttons: what it does and the
 /// step it is on.
 pub(crate) fn running_words(r: &Running, setup: &str) -> String {
@@ -1756,6 +1806,7 @@ pub(crate) fn buttons(
     tick(&mut app.manufacture_actions);
     keep_posted(app);
     check_tick(app, ui.ctx(), setup, has_operations);
+    keep_found(app);
     let busy = app.manufacture_actions.running.is_some();
     let making = setup.is_some_and(|id| crate::manufacture_making::making_setup(app, id));
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
@@ -2116,4 +2167,4 @@ fn found_counts(app: &SolveApp, setup: &str) -> crate::manufacture_warnings::Cou
 
 #[cfg(test)]
 #[path = "manufacture_actions_tests.rs"]
-mod tests;
+pub(crate) mod tests;

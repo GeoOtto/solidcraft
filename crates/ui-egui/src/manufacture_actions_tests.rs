@@ -1316,3 +1316,15 @@ fn a_shank_that_rubs_stock_is_yellow_and_the_holder_red() {
     driven["may_touch"] = json!(true);
     assert!(marks_of(&json!({"issues": [driven]})).iter().all(|m| !m.red));
 }
+
+/// The background check of `setup`, as it is now, ends with `answer`.
+pub(crate) fn check_says(h: &mut crate::scenario::Harness, setup: &str, answer: Result<Value, String>) {
+    let ctx = egui::Context::default();
+    check_tick(&mut h.app, &ctx, Some(setup), true);
+    let (mut run, tx) = waiting("cam.simulate");
+    run.setup = setup.into();
+    let (revision, toolpaths) = (revision(&h.app, setup), all_toolpaths(&h.app, Some(setup)).0);
+    let every = h.app.preferences.cam_check_every_operation;
+    h.app.manufacture_actions.check.running = Some(Started { run, revision, toolpaths, every, beside: false });
+    tx.send(answer).unwrap();
+}
