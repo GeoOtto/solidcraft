@@ -96,6 +96,12 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) {
     if !same {
         app.session.cam_machines.clone_from(&shelf.list);
         crate::manufacture_tool_shelf::machines_are(shelf.list.as_ref());
+    } else if let (Some(a), Some(b)) = (&app.session.cam_machines, &shelf.list)
+        && !Arc::ptr_eq(a, b)
+    {
+        // Read again and unchanged: the one in use, so the two aren't compared whole each frame.
+        shelf.list = Some(Arc::clone(a));
+        changed = true;
     }
     if changed {
         put(ctx, shelf);

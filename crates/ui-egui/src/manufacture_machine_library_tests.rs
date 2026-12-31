@@ -88,6 +88,44 @@ fn a_machine_is_added_in_the_library_then_proved_removed_and_put_back() {
 }
 
 #[test]
+fn a_copied_machine_starts_with_no_tool_library_and_keeps_the_one_picked() {
+    let doc = Document::default();
+    let machines = shop_machines().into_iter().take(2);
+    let [first, second]: [Listed; 2] = machines
+        .map(|mut machine| {
+            machine.tool_library = Some("Its own tools".into());
+            Listed { based_on: machine.id.clone(), machine, entry: None }
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    assert_eq!(Edit::of(&doc, &first, false, 0).library.as_deref(), Some("Its own tools"));
+    let mut e = Edit { name: "New mill".into(), ..Edit::of(&doc, &first, true, 0) };
+    assert_eq!((&e.library, e.machine(&doc).unwrap().tool_library), (&None, None));
+    e.start_from(&doc, &second, 1);
+    assert_eq!((e.library.as_deref(), e.name.as_str(), e.from), (None, "New mill", 1));
+    e.library = Some("New mill tools".into());
+    e.start_from(&doc, &first, 0);
+    assert_eq!(e.machine(&doc).unwrap().tool_library.as_deref(), Some("New mill tools"));
+}
+
+#[test]
+fn a_missing_name_is_said_until_there_is_one() {
+    let dir = temp("name");
+    let mut h = harness(&dir);
+    h.app.start("cam.machines.library");
+    read(&mut h);
+    press(&mut h, tr!("ui.cam.machine_add"));
+    press(&mut h, tr!("ui.cam.fixlib_save"));
+    let said = |h: &Harness| h.widget(tr!("ui.cam.machlib_need_name")).is_some();
+    assert!(edit(&mut h).unread && said(&h));
+    edit(&mut h).name = "S".into();
+    h.frames(2);
+    assert!(!edit(&mut h).unread && !said(&h));
+    assert!(!dir.join("machines.json").exists(), "typing a name saves nothing");
+}
+
+#[test]
 fn add_a_machine_from_a_setup_gives_the_waiting_setup_the_new_machine() {
     let dir = temp("setup");
     let mut h = harness(&dir);

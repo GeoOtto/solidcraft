@@ -88,6 +88,8 @@ pub struct Edit {
     new_library: Option<String>,
     proshop: String,
     note: Option<Result<String, String>>,
+    /// Save was pressed with a row that doesn't read: which one is said until it does.
+    unread: bool,
 }
 
 /// The Machine library panel.
@@ -190,7 +192,8 @@ impl Edit {
     fn of(doc: &Document, l: &Listed, copy: bool, from: usize) -> Edit {
         let mut entry = engine::shown(l);
         if copy {
-            entry = Entry { id: String::new(), name: String::new(), proshop_resources: None, model: None, proved: None, ..entry };
+            // Nor the tools standing in the other machine.
+            entry = Entry { id: String::new(), name: String::new(), proshop_resources: None, tool_library: None, model: None, proved: None, ..entry };
         }
         Edit {
             was: (!copy).then(|| engine::hash_of(l)),
@@ -207,12 +210,21 @@ impl Edit {
             new_library: None,
             proshop: entry.proshop_resources.iter().flatten().cloned().collect::<Vec<_>>().join(", "),
             note: None,
+            unread: false,
             entry,
         }
     }
 
     fn is_new(&self) -> bool {
         self.was.is_none()
+    }
+
+    /// A new machine starts from `l` instead. Its names and its tool library are its own, whatever
+    /// it starts from.
+    fn start_from(&mut self, doc: &Document, l: &Listed, from: usize) {
+        let (name, proshop) = (std::mem::take(&mut self.name), std::mem::take(&mut self.proshop));
+        let (library, new_library, unread) = (self.library.take(), self.new_library.take(), self.unread);
+        *self = Edit { name, proshop, library, new_library, unread, ..Edit::of(doc, l, true, from) };
     }
 
     /// The machine the rows make, ready to save.
@@ -484,9 +496,7 @@ fn edit_rows(app: &mut SolveApp, ui: &mut egui::Ui, folder: &str, f: &mut Machin
         if from != e.from
             && let Some(l) = list.machines.get(from)
         {
-            // The name and the ProShop name are the new machine's own, whatever it starts from.
-            let (name, proshop) = (std::mem::take(&mut e.name), std::mem::take(&mut e.proshop));
-            *e = Edit { name, proshop, ..Edit::of(&app.session.doc, l, true, from) };
+            e.start_from(&app.session.doc, l, from);
         }
     }
     ui_kit::text_row(ui, tr!("ui.cam.machlib_name"), &mut e.name, tr!("ui.cam.machlib_name_hint"));
@@ -554,6 +564,14 @@ fn edit_rows(app: &mut SolveApp, ui: &mut egui::Ui, folder: &str, f: &mut Machin
         }
         None => {}
     }
+    if e.unread {
+        match e.machine(&app.session.doc) {
+            Ok(_) => e.unread = false,
+            Err(why) => {
+                ui_kit::text(ui, &why, ui_kit::Text::Error("cam_machlib_unread"));
+            }
+        }
+    }
     // A setup can ask for a machine where no folder is picked: said where the save would be.
     let can = !folder.is_empty() && !list.newer;
     if !can {
@@ -565,9 +583,13 @@ fn edit_rows(app: &mut SolveApp, ui: &mut egui::Ui, folder: &str, f: &mut Machin
         (save, ui_kit::icon_label_button(ui, tr!("ui.cam.fixlib_cancel"), "close", true, false).clicked())
     });
     if saves {
-        match save(app, folder, e) {
-            Ok(id) => return After::Saved(id),
-            Err(why) => e.note = Some(Err(why)),
+        e.note = None;
+        match e.machine(&app.session.doc) {
+            Err(_) => e.unread = true,
+            Ok(machine) => match save(app, folder, e, machine) {
+                Ok(id) => return After::Saved(id),
+                Err(why) => e.note = Some(Err(why)),
+            },
         }
     }
     if cancels {
@@ -698,8 +720,7 @@ fn tool_library_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MachinesForm
     }
 }
 
-fn save(app: &mut SolveApp, folder: &str, e: &Edit) -> Result<String, String> {
-    let machine = e.machine(&app.session.doc)?;
+fn save(app: &mut SolveApp, folder: &str, e: &Edit, machine: Entry) -> Result<String, String> {
     let machine = serde_json::to_value(machine).map_err(|x| x.to_string())?;
     let answer = run(app, "cam.machines.save", json!({ "folder": folder, "machine": machine, "was": e.was }))?;
     Ok(answer["machine"].as_str().unwrap_or_default().to_string())
