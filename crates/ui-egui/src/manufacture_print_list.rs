@@ -605,11 +605,23 @@ fn list(
     // Room for "Look" whole beside the X; a narrow panel shows its icon.
     let narrow = ui.available_width() < NARROW;
     let look = side * 1.5 + ui_kit::icon_label_width(ui, tr!("ui.print_rows.look"), None, false) + 8.0;
-    let actions = if narrow { side * 3.0 } else { look.max(side * 3.0) };
+    // At its narrowest the line has no "Look" beside the sizes: a press on the line does the same.
+    let bare = ui.available_width() < BARE;
+    let accepts = || {
+        rows.iter().any(|r| {
+            let typed = r["number"].as_u64().and_then(|number| typed_mm(&card.typed, (plane, number), unit));
+            matches!(check_of(r, typed.is_some(), len), Check::Accept(_))
+        })
+    };
+    let actions = match (narrow, bare && !accepts()) {
+        (_, true) => side * 1.5,
+        (true, false) => side * 3.0,
+        (false, false) => look.max(side * 3.0),
+    };
     let columns = [
         ui_kit::Column::new(tr!("ui.print_rows.col_tag"), 0.1).min_content_width(side + 2.0),
         ui_kit::Column::new(tr!("ui.print_rows.col_print"), 1.0).flex(),
-        ui_kit::Column::new(tr!("ui.print_rows.col_model"), 0.1).min_content_width(MODEL_WIDTH),
+        ui_kit::Column::new(tr!("ui.print_rows.col_model"), 0.1).min_content_width(if bare { BARE_MODEL_WIDTH } else { MODEL_WIDTH }),
         ui_kit::Column::new(tr!("ui.print_rows.col_ok"), 0.4).icon_only().min_content_width(actions),
     ];
     // A tag clicked on the print opens its line, whatever the list was showing.
@@ -647,10 +659,12 @@ fn list(
                 cells.cell(|ui| on_text = ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell).clicked());
                 cells.cell(|ui| {
                     let (text, bad) = if nowhere { (tr!("ui.print_rows.not_found").to_string(), true) } else { model_text(row, len) };
+                    // Every line is in the job's unit: the number is what has to be read.
+                    let text = if bare { text.strip_suffix(unit).map(|n| n.trim_end().to_owned()).unwrap_or(text) } else { text };
                     ui_kit::text(ui, &text, ui_kit::Text::Value("print_rows_model", bad));
                 });
                 cells.cell(|ui| {
-                    if let Some(ask) = row_buttons(ui, row, key, check, typed, narrow) {
+                    if let Some(ask) = row_buttons(ui, row, key, check, typed, [narrow, bare]) {
                         match ask {
                             RowPress::Ask(ask) => out.ask = Some(ask),
                             RowPress::Open => card.open = if is_open { None } else { Some(key) },
@@ -706,7 +720,7 @@ fn accept(key: (u64, u64), pick: Option<usize>, outside_ok: bool, tolerance: Opt
 }
 
 /// The check and the X at a line's right end.
-fn row_buttons(ui: &mut egui::Ui, row: &Value, key: (u64, u64), check: Check, typed: Option<f64>, narrow: bool) -> Option<RowPress> {
+fn row_buttons(ui: &mut egui::Ui, row: &Value, key: (u64, u64), check: Check, typed: Option<f64>, [narrow, bare]: [bool; 2]) -> Option<RowPress> {
     let mut press = None;
     ui.push_id(("print_rows_buttons", key), |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -719,6 +733,7 @@ fn row_buttons(ui: &mut egui::Ui, row: &Value, key: (u64, u64), check: Check, ty
                         press = Some(RowPress::Ask(accept(key, pick, false, typed)));
                     }
                 }
+                Check::Look if bare => {}
                 Check::Look => {
                     let look = if narrow {
                         ui_kit::icon_action(ui, tr!("ui.print_rows.look_tip"), "eye", true, false)
@@ -739,8 +754,14 @@ fn row_buttons(ui: &mut egui::Ui, row: &Value, key: (u64, u64), check: Check, ty
 /// The model's size whole, "12.5000 in".
 const MODEL_WIDTH: f32 = 76.0;
 
+/// The model's size without its unit, in the narrowest list.
+const BARE_MODEL_WIDTH: f32 = 56.0;
+
 /// The list narrower than this shows "Look" as its icon.
 const NARROW: f32 = 370.0;
+
+/// The list narrower than this has no "Look" and no units on its lines.
+const BARE: f32 = 270.0;
 
 /// A callout this short is never cut on its line, characters.
 const SHORT_CALLOUT: usize = 6;

@@ -1024,3 +1024,30 @@ fn a_newer_print_may_be_there_goes_with_the_print_it_was_said_of() {
     close(&mut h.app);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// In the narrowest panel a line's sizes and its X are whole: "Look" is a press on the line there.
+#[test]
+fn the_narrowest_list_shows_a_lines_sizes_whole() {
+    let (mut h, _, folder) = crate::manufacture_print_on_part::tests::plate_with_print("narrowest");
+    crate::manufacture_print_rows::start(&mut h.app, crate::manufacture_print_rows::PRINT_ROWS);
+    let ctx = crate::fonts::test_context();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(250.0, 900.0));
+    let mut texts = Vec::new();
+    for _ in 0..4 {
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| crate::manufacture_print_rows::panel_content(&mut h.app, ui));
+        out.textures_delta.clear();
+        texts = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.galley.elided)),
+                _ => None,
+            })
+            .collect();
+    }
+    let sizes: Vec<_> = texts.iter().filter(|(text, _)| text.starts_with("76.2") || text.starts_with("19.05")).collect();
+    assert_eq!(sizes.len(), 2, "{texts:?}");
+    assert!(sizes.iter().all(|(_, elided)| !elided), "{sizes:?}");
+    let _ = std::fs::remove_dir_all(folder);
+}
