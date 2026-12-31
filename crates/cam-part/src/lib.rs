@@ -100,6 +100,8 @@ struct Member {
     bounds: Vec<FaceBound>,
     /// Its edges, walked ([`whole::Seams`]); `None` when the kernel cannot walk them.
     seams: Option<whole::Seams>,
+    /// Without `seams`, its corners looser than the body ([`loose_corners`]); else `None`.
+    corners: Option<whole::Seams>,
     lo: Vec3,
     hi: Vec3,
     /// Set where a face of it could not be made into facets: the kernel's word on a point's side
@@ -201,6 +203,14 @@ fn open_corners(body: &Body, lines: &[Vec<Vec3>], tolerance: f64) -> Option<Vec<
         }
     }
     loose.into_iter().filter(|(v, _)| open.contains(v)).map(|(v, t)| Some((body.vertex_point(v)?, t))).collect()
+}
+
+/// Every corner of `body` looser than `tolerance` (its own), where its edges could not be measured to
+/// tell which of them leave a gap. `None` when the kernel cannot place one.
+fn loose_corners(body: &Body, tolerance: f64) -> Option<whole::Seams> {
+    let loose = (0..body.vertex_count()).filter_map(|v| Some((v, body.vertex_tolerance(v).filter(|t| *t > tolerance)?)));
+    let corners: Option<Vec<_>> = loose.map(|(v, t)| Some((body.vertex_point(v)?, t))).collect();
+    whole::Seams::new(Vec::new(), &[])?.with_corners(&corners?)
 }
 
 /// For each face on a cylinder or cone, the heights along its axis it lies between: those of its
@@ -413,7 +423,8 @@ impl PartSolid {
                 return Err(ObstacleError::Failed(format!("the body's tolerance {tolerance} is not a length")));
             }
             let seams = seams_of(&body, &mut bounds, tolerance);
-            members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi, doubtful: None, loose: OnceLock::new(), said: Mutex::default() });
+            let corners = if seams.is_none() { loose_corners(&body, tolerance) } else { None };
+            members.push(Member { body, tolerance, faces, bounds, seams, corners, lo: blo, hi: bhi, doubtful: None, loose: OnceLock::new(), said: Mutex::default() });
         }
         let copies_kept = copies_for(members.iter().map(|m| m.faces.len()).sum(), cores());
         Ok(PartSolid {
@@ -1057,7 +1068,8 @@ impl Obstacle for PartSolid {
                 }
                 let mut least = f64::INFINITY;
                 for m in &self.members {
-                    least = least.min(m.seams.as_ref().map_or(f64::INFINITY, |s| s.ray_clear_of_corners(p, dir, level + margin)));
+                    let corners = m.seams.as_ref().or(m.corners.as_ref());
+                    least = least.min(corners.map_or(0.0, |s| s.ray_clear_of_corners(p, dir, level + margin)));
                     let grow = level + margin + m.tolerance;
                     let by = Vec3::new(grow, grow, grow);
                     if bound::ray_to_box(p, dir, m.lo - by, m.hi + by) >= least {

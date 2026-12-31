@@ -992,15 +992,7 @@ impl Facets {
         if mesh.tri_face.len() != mesh.triangles.len() {
             return Err("the mesher did not say which face each facet is on".into());
         }
-        // One whose distance off can't be measured is taken to stand off by its longest side: its
-        // corners are on the surface, which between them would have to turn a right angle away to
-        // go further.
-        let at = |n: u32| points.get(n as usize).copied().unwrap_or_default();
-        let far: Vec<(Vec3, f64)> = strays
-            .iter()
-            .filter_map(|(t, far)| Some((mesh.triangles.get(*t)?.map(at), far.filter(|d| d.is_finite()))))
-            .flat_map(|(t, far)| t.map(|p| (p, 2.0 * (far.unwrap_or_else(|| longest_side(t)) - kept))))
-            .collect();
+        let far = corners_off(&points, &mesh.triangles, &strays, kept);
         let mut f = Facets::of_faces(m, &points, &mesh.triangles, &mesh.tri_face, &far, slack, left_out)?;
         f.took.mesh = meshed;
         f.took.mark = mesh_mark(&points, &mesh.triangles);
@@ -2251,6 +2243,19 @@ const NEARER: f64 = 4.0;
 /// How many times the chord is doubled for one the mesher keeps.
 const COARSER: usize = 5;
 
+/// The corners of the triangles `strays` names, each with twice what its triangle stands off its
+/// face over `kept`, as [`Facets::stray`] takes them. One whose distance off can't be measured is
+/// taken to stand off by its longest side: its corners are on the surface, which between them would
+/// have to turn a right angle away to go further.
+fn corners_off(points: &[Vec3], triangles: &[[u32; 3]], strays: &[(usize, Option<f64>)], kept: f64) -> Vec<(Vec3, f64)> {
+    let at = |n: u32| points.get(n as usize).copied().unwrap_or_default();
+    strays
+        .iter()
+        .filter_map(|(t, far)| Some((triangles.get(*t)?.map(at), far.filter(|d| d.is_finite()))))
+        .flat_map(|(t, far)| t.map(|p| (p, 2.0 * (far.unwrap_or_else(|| longest_side(t)) - kept))))
+        .collect()
+}
+
 /// The furthest any of `strays` stands off its face; its longest side where that can't be measured.
 fn worst_off(mesh: &Mesh, strays: &[(usize, Option<f64>)]) -> f64 {
     let at = |n: u32| mesh.positions.get(n as usize).map_or(Vec3::default(), |p| Vec3::new(p.x, p.y, p.z));
@@ -3107,6 +3112,30 @@ mod facet_tests {
         let (pts, mut tris) = on_the_edge(&[4.0]);
         tris.pop();
         assert!(Facets::closed(&pts, &tris, 0.0).is_err());
+    }
+
+    #[test]
+    fn a_facet_that_cant_be_measured_is_allowed_its_longest_side() {
+        let (pts, tris) = cube(Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 4.0, 10.0));
+        // Both facets of the bottom, 3 by 4: one not measured, one half a millimetre off.
+        for (far, extra) in [(None, 2.0 * 4.9), (Some(0.5), 0.8), (Some(f64::NAN), 2.0 * 4.9)] {
+            let off = corners_off(&pts, &tris, &[(0, far)], 0.1);
+            assert!(off.len() == 3 && off.iter().all(|(_, e)| *e == extra), "{far:?}: {off:?}");
+            let mut f = Facets::closed(&pts, &tris, 0.0).unwrap();
+            f.stray(&off);
+            f.tell_the_tree();
+            let at = f.nearest(Vec3::new(1.5, 2.0, -20.0));
+            assert!(at.least <= 20.0 - extra + 1e-9 && at.far == 20.0 && at.most >= 20.0, "{far:?}: {at:?}");
+        }
+    }
+
+    #[test]
+    fn a_tiny_facet_has_its_normal_and_one_on_a_line_has_none() {
+        let at = Vec3::new(30.0, -20.0, 10.0);
+        let n = facet_normal(at, at + Vec3::new(1e-5, 0.0, 0.0), at + Vec3::new(0.0, 1e-7, 0.0)).unwrap();
+        assert!(n.dist(Vec3::Z) < 1e-6, "{n:?}");
+        assert_eq!(facet_normal(at, at + Vec3::new(1e-4, 0.0, 0.0), at + Vec3::new(3e-4, 0.0, 0.0)), None);
+        assert_eq!(facet_normal(at, at + Vec3::new(1.0, 1.0, 1.0), at + Vec3::new(3.0, 3.0, 3.0)), None);
     }
 
     #[test]

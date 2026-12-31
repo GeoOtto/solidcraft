@@ -2563,6 +2563,15 @@ fn a_ray_past_a_loose_corner_stops_short_of_it() {
     let l = along(&loose, beside);
     assert!((9.0..=9.5).contains(&l), "{l}");
     assert_eq!(along(&loose, Vec3::new(20.9, 14.9, 30.0)), f64::INFINITY);
+    // The same from a body whose edges could not be measured; nothing is clear when its corners cannot
+    // be placed either.
+    let mut unwalked = loose;
+    let m = &mut unwalked.members[0];
+    m.seams = None;
+    m.corners = crate::loose_corners(&m.body, m.tolerance);
+    assert_eq!(along(&unwalked, beside), l);
+    unwalked.members[0].corners = None;
+    assert_eq!(along(&unwalked, beside), 0.0);
 }
 
 /// A point on a facet allowed to stand further off than the rest is not surely off the part, though
@@ -3950,4 +3959,15 @@ fn a_chamfer_checked_against_the_part_less_it_reads_the_same_with_the_part_measu
         assert_eq!(quick, whole, "{into}");
         assert_eq!(!quick.events.is_empty(), into > base.tolerance, "{into}: {:?}", quick.events);
     }
+}
+
+#[test]
+fn a_stop_ends_the_reading_of_a_parts_edges() {
+    let block = box_solid(Vec3::ZERO, Vec3::new(20.0, 20.0, 20.0)).unwrap();
+    let read = || PartSolid::new(vec![block.clone()]).map(|p| p.members[0].seams.is_some());
+    let stop = solidcraft_kernel::Stop::new();
+    assert_eq!(stop.within(read), Ok(true));
+    stop.stop();
+    assert!(stop.within(read).is_err());
+    assert_eq!(read(), Ok(true));
 }
