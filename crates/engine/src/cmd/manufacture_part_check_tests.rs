@@ -1244,6 +1244,39 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     assert!(gouges(&deeper) > 0, "half a millimetre deeper than the chamfer asked for: {deeper:?}");
 }
 
+/// A drill a millimetre deeper than its hole is drawn is what a tapped hole asks for. Another tool run
+/// down the hole as far cuts its floor too deep.
+#[test]
+fn only_a_drill_or_a_tap_goes_deeper_than_its_hole_and_is_not_a_gouge() {
+    let (mut s, setup) = plate();
+    let kinds = ["drill", "flat_end_mill", "reamer", "counter_bore"];
+    let tools: Vec<_> = kinds
+        .iter()
+        .enumerate()
+        .map(|(k, kind)| {
+            let mut tool = end_mill(kind);
+            (tool["kind"], tool["number"]) = (json!(kind), json!(20 + k));
+            (tool["diameter"], tool["shaft_diameter"]) = (json!(6.0), json!(6.0));
+            tool
+        })
+        .collect();
+    run(&mut s, "cam.tools.add", json!({"tools": tools}));
+    for tool in kinds {
+        for (by, clean) in [(0.0, true), (1.0, tool == "drill")] {
+            let kind = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole_face(&s)], "cycle": {"cycle": "drill", "dwell_s": 0.0}, "break_through": by});
+            let made = run(
+                &mut s,
+                "cam.operation.create",
+                json!({"setup": setup, "tool": tool, "spindle_rpm": 800.0, "cutting_feed": 80.0, "plunge_feed": 80.0, "kind": kind}),
+            );
+            let op = made["operation"].as_str().unwrap().to_string();
+            let (found, _) = as_made_and_shifted(&mut s, &setup, &op, [0.0; 3]);
+            run(&mut s, "cam.operation.delete", json!({"operation": op}));
+            assert_eq!(found.hits.iter().all(|h| h.kind != EventKind::Gouge), clean, "{tool}, {by} deeper: {found:?}");
+        }
+    }
+}
+
 /// A 6.2 drill going deeper than the 6 hole is drawn, over a 4 mm hole crossing 2 mm under its floor:
 /// red once too little metal is left between them. With the hole's thread drawn in the design, the
 /// drill's size is what belongs there and isn't told.

@@ -1307,4 +1307,12 @@ fn a_shank_that_rubs_stock_is_yellow_and_the_holder_red() {
     let posted = posted("s1", &json!({"program": "OP10.nc", "alerts": [hit], "rubs": [rub]}));
     let again = Found::new(&posted, Some(&o)).counts();
     assert_eq!((again.red, again.other), (0, 0));
+
+    // One driven in is marked red at every move it stands for, unless it only may touch.
+    let mut driven = issue("shank_hits_stock", "F1, move 5: the shank is driven into material on a feed move, 0.0500 in deep", 4);
+    driven["also_at"] = json!([6]);
+    let marks = marks_of(&json!({"issues": [driven.clone()]}));
+    assert!(marks.len() == 2 && marks.iter().all(|m| m.red), "{marks:?}");
+    driven["may_touch"] = json!(true);
+    assert!(marks_of(&json!({"issues": [driven]})).iter().all(|m| !m.red));
 }

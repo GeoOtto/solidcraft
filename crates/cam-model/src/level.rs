@@ -77,10 +77,6 @@ pub const QUIET_NOTES: &[QuietNote] = &[
     quiet("1 hole not drilled yet was passed over ({} wide)"),
     quiet("* holes not drilled yet were passed over (the widest {})"),
     quiet("Rode over * opening(s) up to {} wide instead of dropping in"),
-    // Where a drill or a bore starts: higher than the hole, so nothing it may meet is hit.
-    quiet("Drilling starts {} above the hole's top, in case what is over it (a counterbore or a face) isn't cut yet"),
-    quiet("Drilling starts up to {} above the tops of * holes, in case what is over them (a counterbore or a face) isn't cut yet"),
-    quiet("Cutting starts {} above the hole's top, in case what is over it (a counterbore or a face) isn't cut yet"),
     // 3D passes and how the part was read.
     quiet("Each picked face gets passes of its own: where faces meet, their passes may not line up"),
     small("Two of the faces picked for Blend don't quite meet here (a gap of {}): the passes follow it as an edge", 0.0254),

@@ -368,7 +368,7 @@ mod tests {
         let PostedCheck::Full { check, not_checked } = &r.check else { panic!("{:?}", r.check) };
         assert!(not_checked.is_empty());
         assert_eq!(check.findings, vec![MachineFinding::OutOfTravel { axis: 'X', value: -800.0, line: 2 }]);
-        assert!(r.notes.iter().any(|n| n.contains("tool list")));
+        assert!(r.rests_on.iter().any(|n| n.contains("tool list")));
         // Not placed: the window, with the Z reach 10 + 95 = 105.
         let r = check_posted(&p, &vertical(), &tools, &None, None, &|| false).unwrap();
         let PostedCheck::Windows(f) = &r.check else { panic!("{:?}", r.check) };
@@ -546,10 +546,10 @@ mod tests {
         )];
         m.models[0].source = "Nominal: a guess.".into();
         let r = check_posted(&p, &m, &[], &placed, None, &|| false).unwrap();
-        assert!(r.notes.iter().any(|n| n == ROUGH_SHAPES), "{:?}", r.notes);
+        assert!(r.rests_on.iter().any(|n| n == ROUGH_SHAPES), "{:?}", r.rests_on);
         m.models[0].source = "Measured off the shop's model.".into();
         let r = check_posted(&p, &m, &[], &placed, None, &|| false).unwrap();
-        assert!(!r.notes.iter().any(|n| n == ROUGH_SHAPES), "{:?}", r.notes);
+        assert!(!r.rests_on.iter().any(|n| n == ROUGH_SHAPES), "{:?}", r.rests_on);
         // No tool known on lines 1-2, with the head down at Z −490: named.
         let PostedCheck::Full { check, .. } = &r.check else { panic!("{:?}", r.check) };
         assert!(

@@ -10239,11 +10239,12 @@ fn tap_drilled(
 const SOLID_UNDER: f64 = 0.254;
 
 /// Adds to `cuts` what `strategy`'s break through takes under the floor of the blind hole `h`, where
-/// that is solid metal all the way and [`SOLID_UNDER`] past it: a hole is often drawn shallower than it is drilled, above all one
-/// to be tapped, and the toolpath says by how much
+/// that is solid metal all the way and [`SOLID_UNDER`] past it: a hole is often drawn shallower than it
+/// is drilled, above all one to be tapped, and the toolpath says by how much
 /// ([`through_findings`](solidcraft_cam_toolpath::drill::through_findings)). Out through another face, or into
 /// another hole or pocket, nothing is added, so it still reads as cutting into the part. Why it could
-/// not be added, where it could not.
+/// not be added, where it could not. Only a drill or a tap: a mill, a reamer or a counterbore cuts the
+/// floor it is drawn to, so one that goes through it cuts into the part.
 fn deeper_in_solid(
     cuts: &mut solidcraft_cam_sim::HoleCuts,
     h: &Hole,
@@ -10251,7 +10252,11 @@ fn deeper_in_solid(
     tool: &Tool,
     part: &dyn solidcraft_cam_sim::Obstacle,
 ) -> Option<String> {
+    use solidcraft_doc::manufacture::model::ToolKind;
     let Strategy::Drill { cycle, chamfer: None, tip_through, break_through, .. } = strategy else { return None };
+    if !matches!(tool.kind, ToolKind::Drill | ToolKind::Tap) {
+        return None;
+    }
     let extra = solidcraft_cam_toolpath::drill::extra_depth(*cycle, *tip_through, *break_through, tool).ok()?;
     let (radius, floor) = (tool.diameter / 2.0, h.top - h.depth);
     let own = h.diameter.map_or(radius, |d| d / 2.0);

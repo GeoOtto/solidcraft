@@ -615,10 +615,11 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         // clear there it is clear, and else how low it comes isn't known.
         let tool = made.last().and_then(|(_, ops)| ops.iter().find(|(_, _, o)| o == op)).map(|(_, tool, _)| *tool);
         let bare = tool.is_some_and(no_holder);
-        // The words and the kind of one: a shank driven into stock is a hit, else it only rubs.
-        let said = |e: &cam_sim::SimEvent| {
+        // The words and the kind of one: a shank driven into stock is a hit, else it only rubs. `sure`:
+        // it is deeper in than the check can tell.
+        let said = |e: &cam_sim::SimEvent, sure: bool| {
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
-            if issue.kind == super::manufacture_output::SHANK_RUBS && tool.is_none_or(|t| shank_driven_in(toolpath, t, e)) {
+            if issue.kind == super::manufacture_output::SHANK_RUBS && tool.is_none_or(|t| shank_driven_in(toolpath, t, e, sure)) {
                 issue.kind = super::manufacture_output::SHANK_HITS.into();
                 issue.message = issue.message.replace("the shank rubs material", "the shank is driven into material");
             }
@@ -648,7 +649,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 && doubtful.get(op).is_some_and(|m| m.contains(&e.move_index))
                 && in_doubt(e, edge)
             {
-                out.issues.push(said(hit));
+                out.issues.push(said(hit, true));
                 continue;
             }
             // So is a rapid over the skin whose own look found stock in its way: what it is in by there
@@ -668,7 +669,8 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 && !at_rapids.hits.iter().any(|(o, hits)| o == op && hits.iter().any(|h| h.move_index == e.move_index));
             let by_the_side = not_there || !e.within_erosion && e.depth > edge && in_by_the_skin(e, edge);
             let e = &cam_sim::SimEvent { aside: e.aside.filter(|_| by_the_side || !in_doubt(e, edge)), ..*e };
-            let mut issue = said(e);
+            let unsure = by_the_side && (not_there || in_doubt(e, edge)) || e.depth.is_finite() && e.depth <= edge;
+            let mut issue = said(e, !unsure);
             if holds(&issue.kind) && e.within_erosion && (e.in_cut_skin || (earlier_known && e.in_earlier_cut_skin)) {
                 thin.push((e.move_index, issue.rapid));
             } else if holds(&issue.kind) && e.within_erosion {
@@ -683,7 +685,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 );
                 issue.may_touch = true;
                 may_touch.push((issue, true));
-            } else if holds(&issue.kind) && (by_the_side && (not_there || in_doubt(e, edge)) || e.depth.is_finite() && e.depth <= edge) {
+            } else if holds(&issue.kind) && unsure {
                 issue.message = format!("{} (may touch: within the stock check's {} margin)", issue.message, length_words(edge, units));
                 issue.may_touch = true;
                 may_touch.push((issue, false));
@@ -758,9 +760,9 @@ const SHANK_RUBS_TO: f64 = 0.508;
 
 /// Whether `tool`'s shank is driven into stock by the feed move of `e`, not only rubbing it: more
 /// than [`SHANK_RUBS_TO`] into it, or a shank or neck wider than the flutes coming down onto it.
-/// One no deeper than the check can tell is not known to be that deep.
-fn shank_driven_in(toolpath: &Toolpath, tool: &Tool, e: &cam_sim::SimEvent) -> bool {
-    if !e.within_erosion && e.how_deep() > SHANK_RUBS_TO {
+/// One no deeper than the check can tell, not `sure`, is not known to be that deep.
+fn shank_driven_in(toolpath: &Toolpath, tool: &Tool, e: &cam_sim::SimEvent, sure: bool) -> bool {
+    if sure && !e.within_erosion && e.how_deep() > SHANK_RUBS_TO {
         return true;
     }
     let narrows = tool.kind == ToolKind::DovetailMill;

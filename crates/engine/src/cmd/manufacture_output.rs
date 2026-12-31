@@ -1285,9 +1285,9 @@ pub const NOT_CHECKED_AT_POST: &str = "the part and the stock were not checked: 
 const MAX_FOUND_LINES: usize = 200;
 const MAX_FOUND_CHARS: usize = 1000;
 
-/// The lines of a caller's `found` that Post keeps: all of them, or past [`MAX_FOUND_LINES`] the
-/// ones of a hit on a rapid first, with a last line that says how many are not listed.
-fn found_kept(mut found: Vec<String>) -> Vec<String> {
+/// The lines of a caller's `found` or `rubs` that Post keeps: all of them, or past [`MAX_FOUND_LINES`] the
+/// ones of a hit on a rapid first, with a last line that says how many `what` are not listed.
+fn found_kept(mut found: Vec<String>, what: &str) -> Vec<String> {
     let more = found.len().saturating_sub(MAX_FOUND_LINES);
     if more > 0 {
         found.sort_by_key(|l| !l.starts_with(RAPID));
@@ -1295,7 +1295,7 @@ fn found_kept(mut found: Vec<String>) -> Vec<String> {
     }
     let mut kept: Vec<String> = found.into_iter().map(|l| l.chars().take(MAX_FOUND_CHARS).collect()).collect();
     if more > 0 {
-        kept.push(format!("{more} more red lines of the check are not listed here: see them in Simulate"));
+        kept.push(format!("{more} more {what} of the check are not listed here: see them in Simulate"));
     }
     kept
 }
@@ -1958,7 +1958,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         };
         let mut found = r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]);
         found.extend(r.found.as_ref().and_then(|_| checked_on_another(s, &setup)));
-        let found = found_kept(found);
+        let found = found_kept(found, "red lines");
         found_first.clone_from(&found);
         (Vec::new(), Vec::new(), found, glance.into_iter().collect(), Vec::new())
     } else {
@@ -2003,7 +2003,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
     // responsibility for what gets sent out"): what once held it is said in red at the top.
     let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
-    let rubs = if r.skip_checks { r.rubs.clone() } else { rubs_of(&stock_hits) };
+    let rubs = if r.skip_checks { found_kept(r.rubs.clone(), "lines of a shank that rubs") } else { rubs_of(&stock_hits) };
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
     // is written, since the person asked it to stop. Said first, then asked ([`OutputStep::Writing`]).
     (w.progress)(OutputStep::Writing);

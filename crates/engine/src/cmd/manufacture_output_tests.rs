@@ -1671,7 +1671,8 @@ fn a_shank_beside_a_wall_that_leans_in_by_a_hair_is_not_said_to_rub_by_a_cell() 
     // How many moves are said to run beside a wall, in the one "may touch" line and in the note.
     let beside = |found: &crate::cmd::manufacture_stock_check::StockCheck| {
         let held = holding(found);
-        assert!(held.len() <= 1 && held.iter().all(|i| i.may_touch), "{:?}", held.iter().map(|i| &i.message).collect::<Vec<_>>());
+        let rubs = held.iter().all(|i| i.may_touch && i.kind == "shank_rubs_stock");
+        assert!(held.len() <= 1 && rubs, "{:?}", held.iter().map(|i| (&i.kind, &i.message)).collect::<Vec<_>>());
         let notes: Vec<&String> = found.details.iter().filter(|n| n.contains("runs along a wall or floor already cut")).collect();
         let in_note = notes.iter().filter_map(|n| n.split(": on ").nth(1)?.split(' ').next()?.parse::<usize>().ok()).sum::<usize>();
         (held.iter().map(|i| 1 + i.also_at.len()).sum::<usize>(), in_note)
@@ -1833,6 +1834,39 @@ fn a_shank_that_only_rubs_stock_is_yellow_and_one_driven_in_is_red() {
     }
     // Only 8 mm deep, within the flutes: nothing holds.
     assert!(kinds(plunge("em6", MoveKind::Linear, 12.0)).is_empty());
+}
+
+/// A stock so big that its cells can't tell .040 in: a closer look tells a shank that far in from one
+/// that only rubs.
+#[test]
+fn a_shank_driven_into_a_big_stock_is_told_from_one_that_rubs() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut su = boxed(&mut s, &setup);
+    su.stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [900.0, 140.0, 0.0], tenon: None };
+    put_setup(&mut s, &su);
+    let mut thin = end_mill();
+    for (key, value) in [("id", json!("em6")), ("number", json!(2)), ("diameter", json!(6.0)), ("shaft_diameter", json!(6.0)), ("flute_length", json!(12.0))] {
+        thin[key] = value;
+    }
+    thin["shoulder_length"] = json!(14.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [thin]}));
+    // Along the stock's end 30 down, the shank `deep` into it above the flutes.
+    let held = |deep: f64| -> Vec<(String, bool)> {
+        let x = 903.0 - deep;
+        let moves = vec![
+            mv(MoveKind::Rapid, [930.0, -10.0, 5.0], 0.0),
+            mv(MoveKind::Linear, [930.0, -10.0, -30.0], 300.0),
+            mv(MoveKind::Linear, [x, -10.0, -30.0], 300.0),
+            mv(MoveKind::Linear, [x, 150.0, -30.0], 300.0),
+        ];
+        holding(&stock_of(&s, &su, vec![path_of(&op, "em6", moves)])).iter().map(|i| (i.kind.clone(), i.may_touch)).collect()
+    };
+    let rubs = held(0.381);
+    assert!(!rubs.is_empty() && rubs.iter().all(|(kind, _)| kind == "shank_rubs_stock"), "{rubs:?}");
+    for deep in [0.9, 2.0] {
+        let hits = held(deep);
+        assert!(hits.contains(&("shank_hits_stock".to_string(), false)), "{deep}: {hits:?}");
+    }
 }
 
 /// George asked for the shortest safe stick-out of each tool. A tool 18 mm down in a box stock: its
@@ -2738,11 +2772,14 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
 #[test]
 fn a_checks_red_lines_handed_to_post_keep_the_rapids_when_the_list_is_cut() {
     let mut found: Vec<String> = (0..250).map(|k| format!("Op {k}, move 1: the shank rubs")).collect();
-    assert_eq!(super::found_kept(found[..200].to_vec()), found[..200], "nothing cut, nothing moved");
+    assert_eq!(super::found_kept(found[..200].to_vec(), "red lines"), found[..200], "nothing cut, nothing moved");
     found.push("RAPID through stock: Op 250, move 2".into());
-    let kept = super::found_kept(found);
+    let kept = super::found_kept(found, "red lines");
     assert_eq!((kept.len(), kept[0].as_str()), (201, "RAPID through stock: Op 250, move 2"));
     assert!(kept[200].starts_with("51 more red lines"), "{}", kept[200]);
+    // The yellow ones are held to the same.
+    let rubs = super::found_kept(vec!["x".repeat(5000); 201], "lines of a shank that rubs");
+    assert!(rubs.len() == 201 && rubs[0].len() == 1000 && rubs[200].starts_with("1 more lines of a shank that rubs"), "{}", rubs[200]);
 }
 
 #[test]
