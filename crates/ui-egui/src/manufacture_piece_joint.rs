@@ -86,6 +86,11 @@ pub(crate) enum Asked {
     TakeOff,
 }
 
+/// Whether where piece `u` is placed is a pick of its own on its card.
+pub(crate) fn picked_in_row(u: &UseFields) -> bool {
+    u.holds() && u.def.seat.is_some()
+}
+
 /// The rows of piece `u` on its card: where it is joined, and the button that joins it. `on` is the
 /// name of what it stands on. With `drawn` false it is not on the screen to click a point of.
 pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, called: &str, on: Option<&str>, build: &mut Build, drawn: bool) -> Asked {
@@ -107,6 +112,8 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, called: &str, on: 
         return Asked::Nothing;
     }
     let mut asked = Asked::Nothing;
+    // The pick says what it is joined to, unless it says the part or stock.
+    let said = picked_in_row(u) && u.joined.is_none();
     let label = if u.joint.is_some() {
         tr!("ui.cam.fix_join_again")
     } else if holds {
@@ -120,7 +127,9 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, called: &str, on: 
             Some(_) => tr!("ui.cam.fix_place_joined_stock").to_string(),
             None => tr!("ui.cam.fix_place_joined", name = on.unwrap_or_default()).to_string(),
         };
-        ui_kit::value_row(ui, tr!("ui.cam.fix_pj_joint"), &to);
+        if !said {
+            ui_kit::value_row(ui, tr!("ui.cam.fix_pj_joint"), &to);
+        }
         ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_pj_slide_tip"), |ui| {
             page::pair(
                 ui,
@@ -151,6 +160,10 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, called: &str, on: 
         if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_pj_off"), "undo", true, false).clicked() {
             asked = Asked::TakeOff;
         }
+    }
+    // The vise holding the stock is joined from its pick, `manufacture_stock_joint::place_row`.
+    if picked_in_row(u) && u.joint.is_none() {
+        return asked;
     }
     let button = ui_kit::icon_label_button(ui, label, "joint", drawn, false);
     crate::scenario::publish_target(&format!("cam:fix-joint:{}", u.use_id()), button.rect);

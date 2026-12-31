@@ -60,6 +60,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.origin_z", "axis_normal_to_face"),
     ("ui.cam.fix_opening", "offset_two_sides"),
     ("ui.cam.fix_grip", "offset_face"),
+    ("ui.cam.fix_above_bed", "measure"),
     ("ui.cam.fix_on", "cam_fixture"),
     ("ui.cam.fix_offset", "cam_work_offset"),
     ("ui.cam.origin", "origin"),

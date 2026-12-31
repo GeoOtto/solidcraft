@@ -352,6 +352,11 @@ pub fn with_one_label_column<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui
     ui.scope_builder(egui::UiBuilder::new().id_salt(key).ui_stack_info(info), add).inner
 }
 
+/// Whether a row here has its label over its control ([`with_labels_above`]).
+fn label_above(ui: &Ui) -> bool {
+    ui.stack().iter().any(|node| node.tags().contains(LABEL_ABOVE))
+}
+
 /// Whether a row here is a box of a [`boxes_row`], which has the label.
 fn label_elsewhere(ui: &Ui) -> bool {
     ui.stack().iter().any(|node| node.tags().contains(LABEL_ELSEWHERE))
@@ -702,7 +707,7 @@ pub fn value_row(ui: &mut Ui, text: &str, value: &str) -> Response {
     let t = Tokens::get();
     let font = egui::FontId::proportional(t.font_label);
     let width = dimension(ui.available_width());
-    let label_width = if label_elsewhere(ui) { 0.0 } else { label_column(ui, text, width) };
+    let label_width = if label_elsewhere(ui) || label_above(ui) { 0.0 } else { label_column(ui, text, width) };
     let gutter = if label_width > 0.0 { label_gap(ui, width) } else { 0.0 };
     let value_width = (width - label_width - gutter).max(0.0);
     let lines = ui.painter().layout(value.to_owned(), font, t.form_ink, value_width).size().y;
@@ -1083,7 +1088,7 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     let t = Tokens::get();
     let width = dimension(ui.available_width());
     let elsewhere = label_elsewhere(ui);
-    let above = !elsewhere && !text.trim().is_empty() && ui.stack().iter().any(|node| node.tags().contains(LABEL_ABOVE));
+    let above = !elsewhere && !text.trim().is_empty() && label_above(ui);
     let label_height = if above { t.space_16 + t.space_4 } else { height };
     let row_size = vec2(width, if above { label_height + height } else { height });
     let (rect, _) = ui.allocate_exact_size(row_size, egui::Sense::hover());

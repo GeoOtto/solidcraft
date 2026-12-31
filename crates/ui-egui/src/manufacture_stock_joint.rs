@@ -12,7 +12,7 @@ use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::length_input;
-use crate::manufacture_fixture_build::{beside, settle_bottoms};
+use crate::manufacture_fixture_build::{Build, beside, settle_bottoms};
 use crate::manufacture_window::{Form, shop_error, tenths};
 use crate::manufacture_workholding::{UseFields, WorkholdingFields, give_offsets, holder_of};
 use crate::ui_kit;
@@ -71,18 +71,58 @@ pub struct Joining {
     pub wrong: Option<String>,
 }
 
-/// The rows of one vise: where it is placed on the part, and the button that joins it. True when
-/// it is to be placed by itself again. With `drawn` false the vise is not on the screen to click a
-/// point of, so joining is not offered.
-pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, joining: &mut Option<Joining>, drawn: bool) -> bool {
-    let placed = match u.joined.as_ref().map(|j| &j.to) {
-        None => tr!("ui.cam.fix_place_auto").to_string(),
+/// Where the vise holding the stock is placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// In the middle of the stock.
+    Automatic,
+    /// By a point on the part or stock.
+    Part,
+    /// Against another fixture.
+    Fixture,
+}
+
+/// The pick of where the vise holding the stock is placed; what a person picked. It says what is
+/// being joined, else what is, and the buttons that join it wait behind it (George, 2026-12-30).
+/// With `drawn` false there is nothing on the screen to click a point of, so it only says.
+pub(crate) fn place_row(ui: &mut egui::Ui, u: &UseFields, build: &Build, on: Option<&str>, drawn: bool) -> Option<Place> {
+    let to_part = match u.joined.as_ref().map(|j| &j.to) {
+        None => tr!("ui.cam.fix_place_to_part").to_string(),
         Some(ZeroPick::Part { body, .. }) => tr!("ui.cam.fix_place_joined", name = body.as_str()).to_string(),
         Some(_) => tr!("ui.cam.fix_place_joined_stock").to_string(),
     };
-    if u.holds() {
-        ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_place_tip"), |ui| ui_kit::value_row(ui, tr!("ui.cam.fix_place"), &placed));
-    }
+    let to_fixture = match (&u.joint, on) {
+        (Some(_), Some(on)) => tr!("ui.cam.fix_place_joined", name = on).to_string(),
+        _ => tr!("ui.cam.fix_pj_fixture").to_string(),
+    };
+    let was = if build.joining.as_ref().is_some_and(|j| j.id == u.use_id()) {
+        Place::Part
+    } else if build.piece.as_ref().is_some_and(|p| p.id == u.use_id()) {
+        Place::Fixture
+    } else if u.joined.is_some() {
+        Place::Part
+    } else if u.joint.is_some() {
+        Place::Fixture
+    } else {
+        Place::Automatic
+    };
+    let places = [Place::Automatic, Place::Part, Place::Fixture];
+    let names = [tr!("ui.cam.fix_place_auto"), to_part.as_str(), to_fixture.as_str()];
+    let mut at = places.iter().position(|p| *p == was).unwrap_or(0);
+    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_place_tip"), |ui| {
+        if drawn {
+            ui_kit::choice_row(ui, tr!("ui.cam.fix_place"), "cam_fix_place", &mut at, &names);
+        } else {
+            ui_kit::value_row(ui, tr!("ui.cam.fix_place"), names.get(at).copied().unwrap_or_default());
+        }
+    });
+    places.get(at).copied().filter(|now| *now != was)
+}
+
+/// The rows of one vise joined to the part or stock, and the button that joins it. True when it is
+/// to be placed by itself again. With `drawn` false the vise is not on the screen to click a point
+/// of, so joining is not offered.
+pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, joining: &mut Option<Joining>, drawn: bool) -> bool {
     if !drawn && joining.as_ref().is_some_and(|j| j.id == u.use_id()) {
         *joining = None;
     }
@@ -122,7 +162,13 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, joining: &mut Opti
         }
         back = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_join_back"), "undo", true, false).clicked();
     }
-    if drawn && ui_kit::icon_label_button(ui, label, "joint", true, false).on_hover_text(tr!("ui.cam.fix_join_tip")).clicked() {
+    // The vise holding the stock is joined from its pick ([`place_row`]).
+    let offered = drawn && (u.joined.is_some() || !u.holds());
+    let button = offered.then(|| ui_kit::icon_label_button(ui, label, "joint", true, false));
+    if let Some(button) = &button {
+        crate::scenario::publish_target(&format!("cam:fix-join:{}", u.use_id()), button.rect);
+    }
+    if button.is_some_and(|b| b.on_hover_text(tr!("ui.cam.fix_join_tip")).clicked()) {
         *joining = Some(Joining { id: u.use_id().to_string(), point: None, wrong: None });
     }
     back

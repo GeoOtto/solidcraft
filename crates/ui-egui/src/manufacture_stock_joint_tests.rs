@@ -28,6 +28,39 @@ fn state(doc: &Document, f: &WorkholdingFields) -> Vec<(bool, bool, bool)> {
     f.uses.iter().zip(sent).filter(|(u, _)| u.def.seat.is_some()).map(|(u, s)| (u.holds(), s.joined.is_some(), s.offset.is_some())).collect()
 }
 
+/// George, 2026-12-30: "When this is set to stock should it not hide the options for joining to the
+/// part or fixture". What is joined keeps its rows, and a vise holding nothing its buttons.
+#[test]
+fn the_vise_holding_the_stock_shows_a_join_only_once_it_is_picked() {
+    use crate::manufacture_piece_joint::Placing;
+    let shown = |change: &dyn Fn(&mut WorkholdingFields, String)| {
+        crate::scenario::clear_handles();
+        let mut h = setup_open(false);
+        typed(&mut h, |doc, f| {
+            add(doc, &mut f.workholding, &vise());
+            let id = f.workholding.uses[0].use_id().to_string();
+            change(&mut f.workholding, id);
+        });
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let screen = egui::Rect::from_min_size(Pos2::ZERO, vec2(340.0, 2400.0));
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| crate::manufacture_window::form_content_in_unit(&mut h.app, ui));
+            out.textures_delta.clear();
+        }
+        let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { panic!("the setup form") };
+        let id = f.workholding.uses[0].use_id();
+        ["cam:fix-join:", "cam:fix-joint:"].map(|name| crate::scenario::handle_at(&format!("{name}{id}")).is_some())
+    };
+    assert_eq!(shown(&|_, _| ()), [false, false], "automatic");
+    assert_eq!(shown(&|f, _| f.uses[0].idle = true), [true, true], "holds nothing");
+    assert_eq!(shown(&|f, id| f.build.joining = Some(Joining { id, point: None, wrong: None })), [false, false], "being joined: Cancel");
+    assert_eq!(shown(&|f, id| f.build.piece = Some(Placing::start(&id))), [false, false]);
+    let doc = inches();
+    let to_corner = |f: &mut WorkholdingFields, id: String| join(&doc, f, &id, JawPoint::default(), corner("-x+y+z"));
+    assert_eq!(shown(&to_corner), [true, false], "joined to the stock: its points can be picked again");
+}
+
 /// Two vises on one long part, on the table and on a riser: the first keeps the setup's offset,
 /// the second runs in it, and taken off the part again has its own back.
 #[test]

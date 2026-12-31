@@ -96,6 +96,33 @@ fn a_pick_goes_on_both_jaws_or_on_the_one_clicked() {
     assert_eq!(u.def.jaw_sets.len(), 3, "the pick before is gone");
 }
 
+/// George, 2026-12-30: "The grip and above vise bottom should be next to eachother".
+#[test]
+fn the_grip_and_the_height_above_the_bed_stay_side_by_side() {
+    let mut h = setup_open(false);
+    let ctx = egui::Context::default();
+    let mut at = |grip: Option<f64>| {
+        typed(&mut h, |doc, f| {
+            if f.workholding.uses.is_empty() {
+                add(doc, &mut f.workholding, &with_jaws());
+            }
+            if let Some(grip) = grip {
+                f.workholding.uses[0].grip = crate::length_input::shown(doc, grip);
+            }
+        });
+        for _ in 0..3 {
+            draw(&ctx, &mut h, Vec::new());
+        }
+        ["cam:fix-grip", "cam:fix-above-bed"].map(|name| crate::scenario::handle_at(name).unwrap_or_else(|| panic!("{name} is not on the form")))
+    };
+    let [grip, bed] = at(Some(1.0));
+    assert!(bed.x - grip.x > 100.0 && (bed.y - grip.y).abs() < 20.0, "{grip:?} {bed:?}");
+    // On the bed the height reads 0 and the grip's box keeps its place under the cursor.
+    let full = vise().seat.unwrap().jaw_height;
+    let [on_bed, zero] = at(Some(full));
+    assert_eq!((on_bed, zero.y), (grip, bed.y));
+}
+
 #[test]
 fn the_vises_own_jaws_stay_where_the_stock_would_pick_others() {
     let h = setup_open(false);

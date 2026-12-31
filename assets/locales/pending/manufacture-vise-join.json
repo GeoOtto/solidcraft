@@ -33,7 +33,8 @@
     "ui.cam.fix_place_auto": "Automatic",
     "ui.cam.fix_place_joined": "Joined to {name}",
     "ui.cam.fix_place_joined_stock": "Joined to the stock",
-    "ui.cam.fix_place_tip": "Automatic centers the stock along the jaws. Joined, the vise stays at the point you picked on the part or stock, also when they change. The jaws still close on the sides of the stock."
+    "ui.cam.fix_place_tip": "Automatic centers the stock along the jaws. Join to part or stock keeps the vise at a point you pick there, also when they change. Join to a fixture puts the vise face to face with another fixture. The jaws still close on the sides of the stock.",
+    "ui.cam.fix_place_to_part": "Join to part or stock"
   },
   "ar": {
     "ui.cam.fix_jaw_bed_end": "قاعدة الملزمة عند الطرف",
@@ -69,7 +70,8 @@
     "ui.cam.fix_place_auto": "تلقائي",
     "ui.cam.fix_place_joined": "مربوطة بـ {name}",
     "ui.cam.fix_place_joined_stock": "مربوطة بالخامة",
-    "ui.cam.fix_place_tip": "يوسّط الوضع التلقائي الخامة على طول الفكين. عند الربط تبقى الملزمة عند النقطة التي اخترتها على القطعة أو الخامة حتى عند تغيّرهما. ويظل الفكان يُغلقان على جانبي الخامة."
+    "ui.cam.fix_place_tip": "يوسّط الوضع التلقائي الخامة على طول الفكين. الربط بالقطعة أو الخامة يُبقي الملزمة عند نقطة تختارها هناك حتى عند تغيّرهما. الربط بمثبّت يضع الملزمة وجهًا لوجه مع مثبّت آخر. ويظل الفكان يُغلقان على جانبي الخامة.",
+    "ui.cam.fix_place_to_part": "اربط بالقطعة أو الخامة"
   },
   "de": {
     "ui.cam.fix_jaw_bed_end": "Schraubstockbett, am Ende",
@@ -105,7 +107,8 @@
     "ui.cam.fix_place_auto": "Automatisch",
     "ui.cam.fix_place_joined": "Verbunden mit {name}",
     "ui.cam.fix_place_joined_stock": "Verbunden mit dem Rohteil",
-    "ui.cam.fix_place_tip": "Automatisch zentriert das Rohteil entlang der Backen. Verbunden bleibt der Schraubstock an dem Punkt, den Sie am Teil oder Rohteil gewählt haben, auch wenn sich diese ändern. Die Backen schließen weiterhin an den Seiten des Rohteils."
+    "ui.cam.fix_place_tip": "Automatisch zentriert das Rohteil entlang der Backen. Mit Teil oder Rohteil verbunden bleibt der Schraubstock an einem dort gewählten Punkt, auch wenn sich diese ändern. Mit einer Vorrichtung verbunden liegt er Fläche an Fläche an ihr. Die Backen schließen weiterhin an den Seiten des Rohteils.",
+    "ui.cam.fix_place_to_part": "Mit Teil oder Rohteil verbinden"
   },
   "he": {
     "ui.cam.fix_jaw_bed_end": "מצע המלחציים, בקצה",
@@ -141,7 +144,8 @@
     "ui.cam.fix_place_auto": "אוטומטי",
     "ui.cam.fix_place_joined": "מחובר אל {name}",
     "ui.cam.fix_place_joined_stock": "מחובר לחומר הגלם",
-    "ui.cam.fix_place_tip": "במצב אוטומטי חומר הגלם ממורכז לאורך הלסתות. כשהמלחציים מחוברים, הם נשארים בנקודה שבחרתם על החלק או על חומר הגלם, גם כשהם משתנים. הלסתות עדיין נסגרות על צדי חומר הגלם."
+    "ui.cam.fix_place_tip": "במצב אוטומטי חומר הגלם ממורכז לאורך הלסתות. חיבור לחלק או לחומר הגלם משאיר את המלחציים בנקודה שתבחרו שם, גם כשהם משתנים. חיבור למתקן מצמיד את המלחציים פאה אל פאה למתקן אחר. הלסתות עדיין נסגרות על צדי חומר הגלם.",
+    "ui.cam.fix_place_to_part": "חבר לחלק או לחומר הגלם"
   },
   "ja": {
     "ui.cam.fix_jaw_bed_end": "バイスの底面、端",
@@ -177,7 +181,8 @@
     "ui.cam.fix_place_auto": "自動",
     "ui.cam.fix_place_joined": "{name} に結合",
     "ui.cam.fix_place_joined_stock": "素材に結合",
-    "ui.cam.fix_place_tip": "自動では素材が口金の長さ方向の中央に来ます。結合すると、部品や素材が変わっても、バイスは選んだ点にとどまります。口金は変わらず素材の側面を掴みます。"
+    "ui.cam.fix_place_tip": "自動では素材が口金の長さ方向の中央に来ます。部品または素材に結合すると、それらが変わっても、バイスは選んだ点にとどまります。治具に結合すると、バイスは別の治具と面どうしで合わさります。口金は変わらず素材の側面を掴みます。",
+    "ui.cam.fix_place_to_part": "部品または素材に結合"
   },
   "ko": {
     "ui.cam.fix_jaw_bed_end": "바이스 바닥, 끝",
@@ -213,7 +218,8 @@
     "ui.cam.fix_place_auto": "자동",
     "ui.cam.fix_place_joined": "{name}에 결합됨",
     "ui.cam.fix_place_joined_stock": "소재에 결합됨",
-    "ui.cam.fix_place_tip": "자동은 소재를 조 길이 방향의 가운데에 둡니다. 결합하면 부품이나 소재가 바뀌어도 바이스가 선택한 점에 그대로 있습니다. 조는 여전히 소재의 옆면을 잡습니다."
+    "ui.cam.fix_place_tip": "자동은 소재를 조 길이 방향의 가운데에 둡니다. 부품이나 소재에 결합하면 이들이 바뀌어도 바이스가 선택한 점에 그대로 있습니다. 고정구에 결합하면 바이스가 다른 고정구와 면끼리 맞닿습니다. 조는 여전히 소재의 옆면을 잡습니다.",
+    "ui.cam.fix_place_to_part": "부품이나 소재에 결합"
   },
   "vi": {
     "ui.cam.fix_jaw_bed_end": "Mặt đáy ê tô, ở đầu",
@@ -249,7 +255,8 @@
     "ui.cam.fix_place_auto": "Tự động",
     "ui.cam.fix_place_joined": "Đã ghép với {name}",
     "ui.cam.fix_place_joined_stock": "Đã ghép với phôi",
-    "ui.cam.fix_place_tip": "Tự động đặt phôi vào giữa theo chiều dài má kẹp. Khi đã ghép, ê tô giữ ở điểm bạn chọn trên chi tiết hoặc phôi, kể cả khi chúng thay đổi. Má kẹp vẫn kẹp vào hai bên phôi."
+    "ui.cam.fix_place_tip": "Tự động đặt phôi vào giữa theo chiều dài má kẹp. Ghép với chi tiết hoặc phôi giữ ê tô ở điểm bạn chọn trên đó, kể cả khi chúng thay đổi. Ghép với đồ gá đặt ê tô áp mặt vào một đồ gá khác. Má kẹp vẫn kẹp vào hai bên phôi.",
+    "ui.cam.fix_place_to_part": "Ghép với chi tiết hoặc phôi"
   },
   "zh": {
     "ui.cam.fix_jaw_bed_end": "虎钳底面，端部",
@@ -285,6 +292,7 @@
     "ui.cam.fix_place_auto": "自动",
     "ui.cam.fix_place_joined": "已连接到 {name}",
     "ui.cam.fix_place_joined_stock": "已连接到毛坯",
-    "ui.cam.fix_place_tip": "自动时，毛坯沿钳口方向居中。连接后，即使零件或毛坯改变，虎钳也保持在您选择的点上。钳口仍夹紧毛坯两侧。"
+    "ui.cam.fix_place_tip": "自动时，毛坯沿钳口方向居中。连接到零件或毛坯后，即使它们改变，虎钳也保持在您选择的点上。连接到夹具时，虎钳与另一夹具面对面贴合。钳口仍夹紧毛坯两侧。",
+    "ui.cam.fix_place_to_part": "连接到零件或毛坯"
   }
 }

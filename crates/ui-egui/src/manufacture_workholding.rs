@@ -36,7 +36,7 @@ use crate::manufacture_my_defaults::{self as my_defaults, Field as Own};
 use crate::manufacture_page as page;
 use crate::manufacture_piece_joint::{self as piece_joint, Asked, Jointed};
 use crate::manufacture_setup_art as art;
-use crate::manufacture_stock_joint::{self as joint, Joined};
+use crate::manufacture_stock_joint::{self as joint, Joined, Joining, Place};
 use crate::ui_kit::{self, BackingTooltipExt as _};
 
 pub(crate) const TURNS: [QuarterTurn; 4] = [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270];
@@ -950,8 +950,16 @@ fn set_of(u: &UseFields) -> Option<&JawSet> {
 fn seat_of(u: &UseFields) -> Option<Seat> {
     let set = set_of(u);
     let seat = set.and_then(|j| j.seat).or(u.def.seat)?;
-    Some(Seat { jaw_height: seat.jaw_height - rise_of(u), ..seat })
+    let rise = rise_of(u);
+    if rise == 0.0 {
+        return Some(seat);
+    }
+    // The jaws' height is typed and the rise is read off the model: to the shop's tenth, like both.
+    Some(Seat { jaw_height: ((seat.jaw_height - rise) / TENTH).round() * TENTH, ..seat })
 }
+
+/// The shop's tenth, 0.0001 in, in mm.
+const TENTH: f64 = 0.00254;
 
 /// How much higher the stock sits in `u`'s jaws as they are turned.
 fn rise_of(u: &UseFields) -> f64 {
@@ -1189,6 +1197,35 @@ fn grip_row(ui: &mut egui::Ui, u: &mut UseFields, label: &str) {
     ui_kit::marked_expr_row(ui, label, &mut u.grip, tr!("ui.cam.fix_grip_hint"), mark);
 }
 
+/// The grip with how far that leaves the stock above the vise's bed beside it (George, 2026-12-30).
+/// On the bed it says 0 instead of going away, or the grip's box would change its width while it is
+/// typed in.
+fn grip_and_bed(doc: &Document, ui: &mut egui::Ui, u: &mut UseFields) {
+    if !u.holds() || seat_of(u).is_none() {
+        return grip_row(ui, u, tr!("ui.cam.fix_grip"));
+    }
+    page::pair(
+        ui,
+        u,
+        |ui, u| {
+            let at = ui.scope(|ui| grip_row(ui, u, tr!("ui.cam.fix_grip"))).response.rect;
+            crate::scenario::publish_target("cam:fix-grip", at);
+        },
+        |ui, u| {
+            let reads = length_input::eval(doc, &u.grip, Kind::Length).is_ok();
+            let above = above_bed(doc, u).unwrap_or(0.0);
+            let up = if reads { crate::manufacture_window::tenths(doc, above) } else { "-".to_string() };
+            // As deep as jaws turned round go, the stock sits on what is under them.
+            let on_step = rise_of(u) > 0.0 && (above - rise_of(u)).abs() < TENTH;
+            let tip = if on_step { tr!("ui.cam.fix_on_step_tip") } else { tr!("ui.cam.fix_above_bed_tip") };
+            ui_kit::with_row_label_tooltip(ui, tip, |ui| {
+                let at = ui_kit::value_row(ui, tr!("ui.cam.fix_above_bed"), &up).rect;
+                crate::scenario::publish_target("cam:fix-above-bed", at);
+            });
+        },
+    );
+}
+
 /// How far the jaws are open: closed on the stock, typed, or on the part.
 fn opening_rows(ui: &mut egui::Ui, u: &mut UseFields, last_stock: bool) {
     if u.def.slide.is_none() {
@@ -1242,12 +1279,7 @@ fn jaw_rows(
         let mark = follows.then(|| page::follows(tr!("ui.cam.fix_follows_jaws")));
         ui_kit::marked_expr_row(ui, tr!("ui.cam.fix_parallel_length"), &mut u.parallel_length, tr!("ui.cam.fix_parallel_length_hint"), mark);
     } else if !u.cut && !u.height_joined() {
-        grip_row(ui, u, tr!("ui.cam.fix_grip"));
-        if let Some(up) = above_bed(doc, u) {
-            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_above_bed_tip"), |ui| {
-                ui_kit::value_row(ui, tr!("ui.cam.fix_above_bed"), &crate::manufacture_window::tenths(doc, up));
-            });
-        }
+        grip_and_bed(doc, ui, u);
         if let Some(by) = on_sides {
             let by = crate::manufacture_window::tenths(doc, by);
             ui_kit::text(ui, &tr!("ui.cam.fix_jaws_on_sides", by = &by), ui_kit::Text::Note("cam_fix_on_sides"));
@@ -1306,7 +1338,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let (stock_height, bar) = (f.stock_height, f.bar_under);
     let main = holder_of(f).map(|(id, _)| id);
     let was_joined = joint::holds(f);
-    let (mut back, mut role) = (false, false);
+    let (mut back, mut role, mut picked) = (false, false, None);
     let taken = f.uses.get(i).map(|u| offsets_taken(f, u.use_id())).unwrap_or_default();
     // With one vise the opening follows the stock and the offset is the setup's: both go under
     // More until there is another vise to tell it from (George, 2026-12-29).
@@ -1501,7 +1533,14 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         }
         if u.def.seat.is_some() {
             let was = f.build.joining.as_ref().is_some_and(|j| j.id == u.use_id());
-            back = joint::show_rows(ui, u, &mut f.build.joining, f.build.not_drawn.is_none());
+            if piece_joint::picked_in_row(u) {
+                picked = joint::place_row(ui, u, &f.build, on_name.as_deref(), drawn);
+            }
+            if picked.is_some() {
+                f.build.joining = (picked == Some(Place::Part)).then(|| Joining { id: u.use_id().to_string(), point: None, wrong: None });
+                f.build.piece = None;
+            }
+            back = joint::show_rows(ui, u, &mut f.build.joining, drawn) || (picked == Some(Place::Automatic) && u.joined.is_some());
             // The points to click are on its jaws: it has to be seen.
             let joins = f.build.joining.as_ref().is_some_and(|j| j.id == u.use_id());
             hidden &= was || !joins;
@@ -1513,7 +1552,13 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             ui_kit::text(ui, &tr!("ui.cam.fix_hold_failed", why = why), ui_kit::Text::Error("cam_fix_hold_failed"));
         }
     }
-    let asked = piece_joint::show_rows(ui, u, &called, on_name.as_deref(), &mut f.build, drawn);
+    let mut asked = piece_joint::show_rows(ui, u, &called, on_name.as_deref(), &mut f.build, drawn);
+    match picked {
+        Some(Place::Fixture) => asked = Asked::Join,
+        // One joined both ways comes off the part first.
+        Some(Place::Automatic) if u.joined.is_none() && u.joint.is_some() => asked = Asked::TakeOff,
+        _ => {}
+    }
     // The points to click are on it: it has to be seen.
     hidden &= asked != Asked::Join;
     if u.on.is_none() && u.joint.is_none() {
