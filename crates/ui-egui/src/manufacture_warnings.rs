@@ -441,12 +441,16 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
             let m = &app.session.doc.manufacture;
             let name = &crate::manufacture_versions::named(m, &m.setups[at]);
             let mut lines = crate::manufacture_window::setup_warnings(app, ctx).get(at).cloned().unwrap_or_default();
+            let mut own: Vec<(String, Line)> = Vec::new();
             for op in app.session.doc.manufacture.setups[at].operations.iter().filter(|o| !o.suppressed) {
                 let too_long = solidcraft_engine::doc::manufacture::model::TOO_LONG;
-                let own = crate::manufacture_toolpath_view::warning_lines(app, &op.id).into_iter().filter(|l| l.red || l.text.starts_with(too_long));
-                lines.extend(own.map(|l| Line { red: l.red, ..Line::of_toolpath(format!("{}: {}", op.name, l.text), l.size, l.at) }));
+                let its = crate::manufacture_toolpath_view::warning_lines(app, &op.id).into_iter().filter(|l| l.red || l.text.starts_with(too_long));
+                own.extend(its.map(|l| (op.name.clone(), l)));
             }
-            lines.extend(crate::manufacture_actions::found_lines(app, id).into_iter().filter(|l| l.red));
+            lines.extend(once_for_all(own));
+            // What a toolpath says itself the check says again: it stands here once.
+            let again = crate::manufacture_actions::said_themselves(app, id);
+            lines.extend(crate::manufacture_actions::found_lines(app, id).into_iter().filter(|l| l.red && !again.contains(&l.text)));
             Some((tr!("ui.cam.warnings.title", name = name).to_string(), lines))
         }
         Of::Fixtures => {
@@ -461,6 +465,25 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
             Some((tr!("ui.cam.warnings.title", name = &draft.name).to_string(), draft.lines.to_vec()))
         }
     }
+}
+
+/// The toolpaths' own lines for their setup's list, each with its toolpath's name: what several say
+/// in the same words, like a fixture that can't be read, is one line that names them all.
+fn once_for_all(own: Vec<(String, Line)>) -> Vec<Line> {
+    let mut said: Vec<(Vec<String>, Line)> = Vec::new();
+    for (name, line) in own {
+        match said.iter_mut().find(|(_, l)| l.text == line.text && l.red == line.red) {
+            Some((names, l)) => {
+                if !names.contains(&name) {
+                    names.push(name);
+                    // Of several, no one place stands for it.
+                    l.at = None;
+                }
+            }
+            None => said.push((vec![name], line)),
+        }
+    }
+    said.into_iter().map(|(names, l)| Line { red: l.red, ..Line::of_toolpath(format!("{}: {}", names.join(", "), l.text), l.size, l.at) }).collect()
 }
 
 /// Where the list of a form in `form` opens: beside it, on the side with more room, so it never

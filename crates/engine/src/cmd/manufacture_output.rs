@@ -1551,6 +1551,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let made = made_hits(&setup, &shared, &hits, units);
     // Only from checks that ran to their end: a part of the answer would read too short.
     let stick_outs = if whole { Vec::new() } else { shortest_stick_outs(s, &setup, &stock.stick_outs, &stick_outs) };
+    let own: BTreeSet<String> = holds.iter().map(|(_, line)| line.clone()).collect();
     let mut whole = whole || !setup_own.is_empty() || !stock.unchecked.is_empty();
     for (op, line) in holds {
         if !unchecked.contains(&line) {
@@ -1572,7 +1573,8 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let sheet = build_sheet(s, &setup, &toolpaths, None, units);
     clock.lap("setup sheet");
     let mut out = report(&setup, &sheet, &toolpaths, stock);
-    out.unchecked_operations = operations.into_iter().map(|(operation, why)| UncheckedOperation { operation, why }).collect();
+    out.unchecked_operations =
+        operations.into_iter().map(|(operation, why)| UncheckedOperation { own: own.contains(&why), operation, why }).collect();
     out.unchecked_whole = whole;
     out.stick_outs = stick_outs;
     out.unchecked.splice(0..0, unchecked);

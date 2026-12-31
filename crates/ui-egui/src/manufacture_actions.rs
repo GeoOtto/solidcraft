@@ -314,6 +314,8 @@ pub(crate) struct LeftUnchecked {
     /// Why no operation is clear, when what was left is no one operation's (the check failed or
     /// was stopped, the stock, the setup's own findings).
     pub(crate) all: Option<String>,
+    /// Those of `operations`' reasons the toolpaths say themselves.
+    pub(crate) own: Vec<String>,
 }
 
 impl LeftUnchecked {
@@ -333,7 +335,7 @@ impl LeftUnchecked {
 pub(crate) fn left_unchecked(answer: &Result<Value, String>) -> LeftUnchecked {
     let v = match answer {
         Ok(v) => v,
-        Err(e) => return LeftUnchecked { operations: Vec::new(), all: Some(e.clone()) },
+        Err(e) => return LeftUnchecked { all: Some(e.clone()), ..LeftUnchecked::default() },
     };
     let operations = v
         .get("unchecked_operations")
@@ -343,10 +345,18 @@ pub(crate) fn left_unchecked(answer: &Result<Value, String>) -> LeftUnchecked {
         .map(|u| (text(u, "operation"), text(u, "why")))
         .filter(|(op, _)| !op.is_empty())
         .collect();
+    let own = v
+        .get("unchecked_operations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|u| u.get("own").and_then(Value::as_bool) == Some(true))
+        .map(|u| text(u, "why"))
+        .collect();
     let all = (v.get("unchecked_whole").and_then(Value::as_bool) != Some(false))
         .then(|| strings(v, "unchecked").join("; "))
         .map(|w| if w.is_empty() { tr!("ui.cam.check_not_yet").to_string() } else { w });
-    LeftUnchecked { operations, all }
+    LeftUnchecked { operations, all, own }
 }
 
 /// A Simulate or Post running beside the window. Dropped (the window closed), it stops.
@@ -1202,7 +1212,7 @@ fn checked_so_far(app: &mut SolveApp, ctx: &egui::Context) {
         return;
     }
     checked(app, ctx, &setup, at, (&start, every, beside), Ok(found));
-    let left = LeftUnchecked { operations: Vec::new(), all: Some(tr!("ui.cam.check_running").to_string()) };
+    let left = LeftUnchecked { all: Some(tr!("ui.cam.check_running").to_string()), ..LeftUnchecked::default() };
     left_so_far(app, ctx, &setup, left, true);
 }
 
@@ -1413,7 +1423,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
     let outcome = Outcome { tone: Tone::Warning, ..failed(&setup, text.to_string()) };
     let toolpaths = c.now.clone();
     let marked_on = fingerprint(&toolpaths);
-    let left = LeftUnchecked { operations: Vec::new(), all: Some(outcome.text.clone()) };
+    let left = LeftUnchecked { all: Some(outcome.text.clone()), ..LeftUnchecked::default() };
     if let Some(d) = c.done.as_mut().filter(|d| d.so_far && still_holds(d, &setup, at, &toolpaths, every)) {
         d.outcome.text = outcome.text;
         left_so_far(app, ctx, &setup, left, false);
@@ -2165,6 +2175,15 @@ fn found<'a>(app: &'a SolveApp, setup: &str) -> [Found<'a>; 2] {
 pub(crate) fn found_lines(app: &SolveApp, setup: &str) -> Vec<crate::manufacture_warnings::Line> {
     let unit = crate::length_input::unit(&app.session.doc);
     found(app, setup).iter().flat_map(|f| f.lines(unit)).collect()
+}
+
+/// What the check now holding for `setup` says of its toolpaths that they say themselves.
+pub(crate) fn said_themselves<'a>(app: &'a SolveApp, setup: &str) -> &'a [String] {
+    let c = &app.manufacture_actions.check;
+    if checked_now(app, setup).is_none() {
+        return &[];
+    }
+    c.last_of(setup).map_or(&[], |d| d.left.own.as_slice())
 }
 
 /// How many lines [`found_lines`] gives.

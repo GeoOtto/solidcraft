@@ -149,6 +149,9 @@ pub struct ShortestStickOut {
 pub struct UncheckedOperation {
     pub operation: String,
     pub why: String,
+    /// The toolpath says it itself, in its own findings: not something this check found.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
 }
 
 /// What a post is for (the shop's program-name standard, rev F; George, 2026-12-23).

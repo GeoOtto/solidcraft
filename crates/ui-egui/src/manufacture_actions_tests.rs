@@ -681,10 +681,15 @@ fn what_simulate_left_unchecked_is_read_per_operation() {
     crate::i18n::install();
     let left = left_unchecked(&Ok(json!({
         "unchecked": ["F1 was made without fixture Vise (not modelled), so it is not checked against it"],
-        "unchecked_operations": [{"operation": "op1", "why": "F1 was made without fixture Vise (not modelled), so it is not checked against it"}],
+        "unchecked_operations": [
+            {"operation": "op1", "why": "F1 was made without fixture Vise (not modelled), so it is not checked against it", "own": true},
+            {"operation": "op1", "why": "F1 is not checked against the part: its model is missing"}
+        ],
         "unchecked_whole": false
     })));
-    assert_eq!(left.operations.len(), 1);
+    assert_eq!(left.operations.len(), 2);
+    // The one the toolpath says itself is known, so its setup's list has it once.
+    assert_eq!(left.own, [left.operations[0].1.clone()]);
     assert!(left.all.is_none());
     // Stopped, failed, or an answer that does not say: nothing is clear.
     let stopped =

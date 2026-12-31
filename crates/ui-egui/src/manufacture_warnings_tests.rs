@@ -245,3 +245,19 @@ fn a_clicked_mark_opens_the_list_at_its_own_line() {
     let whole = finding_lines(&[ShownFinding { at: Vec3::new(1.0, 2.0, 3.0), kind: FindingKind::Other }], "in");
     assert_eq!((whole[0].at, whole[0].mark), (None, Some([1.0, 2.0, 3.0])));
 }
+
+#[test]
+fn what_several_toolpaths_say_in_the_same_words_is_one_line_naming_them() {
+    let at = |text: &str, at| Line { at, ..Line::words(text, true) };
+    let said = vec![
+        ("Pocket 1".to_string(), at("The vise was not read", Some([1.0; 3]))),
+        ("Pocket 1".to_string(), at("The first pass is 0.2 deep", Some([2.0; 3]))),
+        ("Pocket 2".to_string(), at("The vise was not read", Some([3.0; 3]))),
+        ("Pocket 2".to_string(), at("The first pass is 0.3 deep", Some([4.0; 3]))),
+    ];
+    let lines = once_for_all(said);
+    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, ["Pocket 1, Pocket 2: The vise was not read", "Pocket 1: The first pass is 0.2 deep", "Pocket 2: The first pass is 0.3 deep"]);
+    assert_eq!((lines[0].at, lines[1].at), (None, Some([2.0; 3])));
+    assert!(lines.iter().all(|l| l.red));
+}
