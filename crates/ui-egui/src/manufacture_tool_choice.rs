@@ -132,7 +132,7 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
     let (suited, others) = tools_for(p, &form.setup, strategy);
     let current = suited.iter().chain(&others).find(|t| t.id == form.tool);
     let shown = current.map_or_else(|| crate::manufacture_operation_layout::no_tool_word(strategy).to_string(), |t| tool_label(doc, t));
-    let machine = p.setup(&form.setup).and_then(|s| s.machine.as_ref()).and_then(|id| p.machines.iter().find(|m| m.id == *id));
+    let machine = crate::manufacture_start_tool::machine_of(p, &form.setup);
     let (tools, reading) = (form.library.tools.clone(), form.library.reading());
     let mut state = std::mem::take(&mut form.tool_row);
     let was_open = std::mem::take(&mut state.open);

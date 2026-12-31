@@ -735,6 +735,11 @@ pub(crate) struct Mine {
 }
 
 impl Mine {
+    /// Whether the person changed any box.
+    pub(crate) fn any_typed(&self) -> bool {
+        !self.typed.is_empty()
+    }
+
     /// Whether the box holds a default of the person's: it is then no slip from the shop's.
     pub(crate) fn holds(&self, field: Field) -> bool {
         self.filled.contains_key(&field)

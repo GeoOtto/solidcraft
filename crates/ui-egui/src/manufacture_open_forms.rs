@@ -77,6 +77,11 @@ fn waits(form: &Form) -> bool {
 }
 
 impl OpenForms {
+    /// The ones that wait.
+    pub(crate) fn forms(&self) -> impl Iterator<Item = &Form> {
+        self.waiting.iter().map(|o| &o.form)
+    }
+
     pub(crate) fn any(&self) -> bool {
         !self.waiting.is_empty()
     }

@@ -131,6 +131,8 @@ pub struct ManufactureWindow {
     pub form: Option<Form>,
     /// The other forms open, waiting with what is typed in them.
     pub(crate) open_forms: crate::manufacture_open_forms::OpenForms,
+    /// The tools put in the job for a new toolpath to start on, until one is saved with them.
+    pub(crate) lent: Vec<solidcraft_engine::doc::manufacture::model::Tool>,
     pub error: Option<String>,
     /// Something the last command did that is worth knowing; nothing failed.
     pub(crate) note: Option<String>,
@@ -248,6 +250,7 @@ pub fn open(app: &mut SolveApp) {
         to_design: None,
         form: None,
         open_forms: Default::default(),
+        lent: Vec::new(),
         error: None,
         note: None,
         feed_colours: false,
@@ -1155,6 +1158,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     if let Some(refused) = crate::manufacture_making::tick(app, ctx) {
         w.error = Some(refused);
     }
+    crate::manufacture_start_tool::give_back(app, &mut w);
     for params in std::mem::take(&mut w.asked) {
         apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)), AskedBy::List);
 

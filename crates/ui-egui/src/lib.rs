@@ -291,6 +291,7 @@ mod manufacture_setup_order;
 mod manufacture_shop_feeds;
 mod manufacture_shop_file;
 mod manufacture_shop_folder;
+mod manufacture_start_tool;
 mod manufacture_stick_out;
 pub mod manufacture_stock;
 mod manufacture_stock_joint;

@@ -205,34 +205,39 @@ impl StrategyChoice {
         self.is_probe() == (tool.kind == ToolKind::Probe)
     }
 
-    /// Whether `tool` is the kind of tool this strategy is usually run with (George, 2026-12-07:
-    /// those come first in the tool list; any tool can still be picked).
-    pub(crate) fn suits(self, tool: &Tool) -> bool {
+    /// The kinds of tool this strategy is usually run with, the best first; those in one group are
+    /// as good. A new toolpath starts on the first there is one of.
+    pub(crate) fn kinds(self) -> &'static [&'static [ToolKind]] {
         use ToolKind as K;
-        let kinds: &[ToolKind] = match self {
-            StrategyChoice::Probe | StrategyChoice::ProbeGeometry => &[K::Probe],
-            StrategyChoice::Face => &[K::FaceMill, K::FlatEndMill, K::BullNoseEndMill],
-            StrategyChoice::Contour | StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => {
-                &[K::FlatEndMill, K::BullNoseEndMill]
+        const END: &[ToolKind] = &[K::FlatEndMill, K::BullNoseEndMill];
+        match self {
+            StrategyChoice::Probe | StrategyChoice::ProbeGeometry => &[&[K::Probe]],
+            StrategyChoice::Face => &[&[K::FaceMill], END],
+            StrategyChoice::Contour | StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Adaptive3d | StrategyChoice::Bore => &[END],
+            StrategyChoice::Slot => &[&[K::SlotMill], END],
+            StrategyChoice::Chamfer => &[&[K::ChamferMill], &[K::CounterSink], &[K::SpotDrill]],
+            StrategyChoice::Drill => {
+                &[&[K::Drill], &[K::SpotDrill], &[K::CenterDrill], &[K::Tap], &[K::Reamer], &[K::CounterBore], &[K::CounterSink], &[K::BoringBar]]
             }
-            StrategyChoice::Slot => &[K::SlotMill, K::FlatEndMill, K::BullNoseEndMill],
-            StrategyChoice::Chamfer => &[K::ChamferMill, K::CounterSink, K::SpotDrill],
-            StrategyChoice::Drill => &[K::Drill, K::SpotDrill, K::CenterDrill, K::Tap, K::Reamer, K::CounterBore, K::CounterSink, K::BoringBar],
-            StrategyChoice::ThreadMill => &[K::ThreadMill],
-            StrategyChoice::Bore => &[K::FlatEndMill, K::BullNoseEndMill],
-            StrategyChoice::Trace => &[K::FlatEndMill, K::BallEndMill, K::BullNoseEndMill, K::ChamferMill, K::SpotDrill],
-            StrategyChoice::Engrave => &[K::SpotDrill, K::ChamferMill, K::BallEndMill],
+            StrategyChoice::ThreadMill => &[&[K::ThreadMill]],
+            StrategyChoice::Trace => &[END, &[K::BallEndMill], &[K::ChamferMill], &[K::SpotDrill]],
+            StrategyChoice::Engrave => &[&[K::SpotDrill], &[K::ChamferMill], &[K::BallEndMill]],
             StrategyChoice::Parallel | StrategyChoice::Flow | StrategyChoice::Blend | StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
-                &[K::BallEndMill, K::BullNoseEndMill]
+                &[&[K::BallEndMill], &[K::BullNoseEndMill]]
             }
-        };
-        kinds.contains(&tool.kind)
+        }
+    }
+
+    /// Whether `tool` is one of [`StrategyChoice::kinds`]: those come first in the tool list; any
+    /// tool can still be picked.
+    pub(crate) fn suits(self, tool: &Tool) -> bool {
+        self.kinds().iter().any(|kinds| kinds.contains(&tool.kind))
     }
 
     /// Whether a new toolpath may start on `tool` with nothing better in the job. Holes and chamfers
     /// start only on a tool made for them: a drill cycle under a face mill goes through the part.
     /// No other type starts on a tool that only goes down.
-    fn starts_on(self, tool: &Tool) -> bool {
+    pub(crate) fn starts_on(self, tool: &Tool) -> bool {
         use ToolKind as K;
         let holes = [K::Drill, K::SpotDrill, K::CenterDrill, K::Tap, K::Reamer, K::CounterBore, K::CounterSink, K::BoringBar, K::ThreadMill];
         self.suits(tool) || self.geometry() != Geometry::Holes && self != StrategyChoice::Chamfer && !holes.contains(&tool.kind)
@@ -624,6 +629,10 @@ pub struct OperationForm {
     pub name: String,
     /// The tool's id in the program's tool list ("" for none chosen).
     pub tool: String,
+    /// Whether it is still to start on the best tool in its machine ([`crate::manufacture_start_tool`]).
+    pub(crate) tool_to_start: bool,
+    /// The machine's tool that was put in the job for it to start on.
+    pub(crate) tool_lent: Option<Tool>,
     pub spindle_rpm: String,
     pub cutting_feed: String,
     pub plunge_feed: String,
@@ -1330,6 +1339,8 @@ impl OperationForm {
             strategy,
             name: String::new(),
             tool: String::new(),
+            tool_to_start: true,
+            tool_lent: None,
             spindle_rpm: String::new(),
             cutting_feed: String::new(),
             plunge_feed: String::new(),
@@ -2225,7 +2236,12 @@ impl OperationForm {
     pub(crate) fn tool_for_type(&mut self, doc: &Document, program: &Value, first: bool) {
         let p = program_of(program);
         let stays = |t: &Tool| !first && self.strategy.starts_on(t);
-        if self.editing.is_some() || p.tool(&self.tool).is_none_or(stays) {
+        let tool = p.tool(&self.tool);
+        if self.editing.is_some() || tool.is_some_and(stays) {
+            return;
+        }
+        self.tool_to_start = true;
+        if tool.is_none() {
             return;
         }
         let (suited, others) = tools_for(&p, &self.setup, self.strategy);
@@ -5104,7 +5120,7 @@ pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut 
 /// the rest, each in the program's order. A tool from another machine's library is not suited: it is
 /// in that machine, at that machine's length.
 pub(crate) fn tools_for<'a>(p: &'a Manufacture, setup: &str, strategy: StrategyChoice) -> (Vec<&'a Tool>, Vec<&'a Tool>) {
-    let machine = p.setup(setup).and_then(|s| s.machine.as_ref()).and_then(|id| p.machines.iter().find(|m| m.id == *id));
+    let machine = crate::manufacture_start_tool::machine_of(p, setup);
     let here = |t: &Tool| t.source.as_ref().is_none_or(|from| !crate::manufacture_tool_shelf::elsewhere(&from.library, machine));
     p.tools.iter().filter(|t| strategy.takes_tool(t)).partition(|t| strategy.suits(t) && here(t))
 }
@@ -5262,6 +5278,7 @@ pub(crate) fn show(
     read_shop_feeds(app, Some(ui.ctx()), form);
     read_clear(app, Some(ui.ctx()), form);
     form.library.refresh(app, ui.ctx());
+    crate::manufacture_start_tool::settle(app, program, form);
     crate::frame_watch::step(app, "toolpath form: feeds, heights, tool library");
     holes_for_tool(app, form);
     chamfer_holes::refresh(app, form);
@@ -5407,6 +5424,7 @@ pub(crate) fn show(
         }
         Press::PickInto(into) => form.pick_into = into,
         Press::Tool(id) => {
+            form.tool_to_start = false;
             if let Some(tool) = program_of(program).tool(&id) {
                 form.take_tool(&app.session.doc, tool);
             }
@@ -5418,7 +5436,10 @@ pub(crate) fn show(
                 *error = Some(crate::manufacture_window::shop_error(&e).to_owned());
             }
         }
-        Press::LibraryTool(tool) => take_library_tool(app, program, form, tool),
+        Press::LibraryTool(tool) => {
+            form.tool_to_start = false;
+            take_library_tool(app, program, form, tool);
+        }
         Press::SetupAxis => to_setup_axis(app, form),
         Press::Plane(change) => pick_plane(app, form, change),
         Press::Colour(colour) => pick_colour(app, form, colour),
