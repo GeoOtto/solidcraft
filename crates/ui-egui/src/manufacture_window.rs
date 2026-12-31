@@ -4417,7 +4417,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     closed
 }
 
-/// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].
+/// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`], and what that strip is known by.
 fn footer_id() -> egui::Id {
     egui::Id::unique("cam_form_footer")
 }
@@ -4425,9 +4425,13 @@ fn footer_id() -> egui::Id {
 /// Buttons in the strip at the bottom of a form drawn by [`with_pinned_buttons`], or where `ui` is
 /// when it has none.
 pub(crate) fn in_the_strip<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let Some(rect) = ui.ctx().data(|d| d.get_temp::<egui::Rect>(footer_id())) else { return ui.horizontal(add).inner };
+    let Some((rect, id)) = ui.ctx().data(|d| d.get_temp::<(egui::Rect, egui::Id)>(footer_id())) else { return ui.horizontal(add).inner };
     let inner = rect.shrink2(egui::vec2(0.0, ui_kit::row_height() * 0.3));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    // Known by the strip and not by how many widgets are over it: a line that came or went there
+    // between press and release, like what a check found, lost the click. Each form's own, since
+    // the tool form may be in view beside another.
+    let known = egui::UiBuilder::new().scope_id(id);
+    let mut child = ui.new_child(known.max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
     child.set_clip_rect(rect);
     child.horizontal(add).inner
 }
@@ -4508,7 +4512,7 @@ pub(crate) fn with_pinned_checks(
     let checks_top = footer.top() - line;
     let line_top = checks_top - if cut_time.is_some() { ui_kit::row_height() } else { 0.0 };
     let strip = egui::Rect::from_min_max(egui::pos2(full.left(), line_top - reason), full.max);
-    ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
+    ui.ctx().data_mut(|d| d.insert_temp(footer_id(), (footer, footer_id().with(salt))));
     // The scroll bar runs down the panel's own edge, in the side room right of the fields, so it
     // never lies over a box (George, 2026-12-10: "just move the scroll bar"). The fields stay
     // where they were: the area reaches into the side room and its content stops short of it.
@@ -4531,7 +4535,7 @@ pub(crate) fn with_pinned_checks(
         }
     });
     ui.allocate_rect(fields, egui::Sense::hover());
-    ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
+    ui.ctx().data_mut(|d| d.remove::<(egui::Rect, egui::Id)>(footer_id()));
     ui.painter().hline(strip.x_range(), strip.top(), egui::Stroke::new(1.0, t.border));
     if let Some(e) = error {
         let at = egui::Rect::from_min_max(strip.min, egui::pos2(strip.right(), line_top)).shrink2(egui::vec2(0.0, t.space_4));

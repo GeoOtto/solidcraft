@@ -62,7 +62,9 @@ fn the_machines_folder_is_picked_once_and_its_files_are_never_written_over_by_th
     click(&mut h, "cam:post");
     let why = wait_blocked(&mut h);
     assert_eq!(why, Why::There { name: "TEST-1_OP50".into(), next: None });
-    assert_eq!((programs(&h)[0].last_post.clone(), h.app.manufacture_actions.last.is_none()), (Some(last.clone()), true));
+    // (The check of the first post may end meanwhile, and what it says is kept with that post.)
+    let still = programs(&h)[0].last_post.clone().unwrap();
+    assert_eq!((still.at, still.files, h.app.manufacture_actions.last.is_none()), (last.at.clone(), last.files.clone(), true));
     assert_eq!(std::fs::read(folder(&h).join("TEST-1_OP50.nc")).unwrap(), before);
     assert!(!drawn(&mut h, "cam:nc-next"));
     // The line over it that says the stock is worked out goes away by itself: the button stays put.

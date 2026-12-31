@@ -2382,6 +2382,86 @@ fn a_stock_body_gone_from_the_design_can_be_unticked() {
     assert_eq!(saved["program"]["setups"][0]["stock"], json!({"kind": "body", "body": "Blank"}));
 }
 
+/// A line that comes or goes over a form's buttons between the press and the release, like what a
+/// check found, doesn't lose the click.
+#[test]
+fn a_press_on_a_forms_buttons_holds_while_a_line_comes_over_them() {
+    crate::i18n::install();
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
+    let mut time = 0.0;
+    // Whether Post was pressed in a frame with `lines` lines over the buttons.
+    let mut frame = |lines: usize, events: Vec<egui::Event>| {
+        time += 0.05;
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+        let mut pressed = false;
+        let mut out = ctx.run_ui(input, |ui| {
+            with_pinned_checks(ui, "test_press", false, None, None, |ui| {
+                for _ in 0..lines {
+                    ui.label("a line");
+                }
+                let post = (tr!("manufacture.output.post"), "cam_post", true);
+                pressed = form_buttons_first(ui, post, || Err("never saved".into()), &mut None, &mut None).1;
+            });
+        });
+        out.textures_delta.clear();
+        pressed
+    };
+    let button = |pos, pressed| {
+        let modifiers = egui::Modifiers::NONE;
+        vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers }]
+    };
+    frame(1, vec![]);
+    let at = crate::scenario::handle_at("cam:form-first").expect("Post is drawn");
+    for (before, after) in [(1, 1), (1, 2), (2, 1)] {
+        frame(before, vec![]);
+        assert!(!frame(before, button(at, true)));
+        assert!(frame(after, button(at, false)), "{before} lines, then {after}");
+    }
+}
+
+/// Two forms in view at once, like the tool form beside a toolpath's: a press on one's button
+/// counts in that one alone.
+#[test]
+fn a_press_in_one_form_is_not_a_press_in_the_other() {
+    crate::i18n::install();
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+    let mut time = 0.0;
+    // Where each form's Post is, and whether it was pressed.
+    let mut frame = |events: Vec<egui::Event>| {
+        time += 0.05;
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+        let mut forms = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            forms.clear();
+            let (left, right) = ui.max_rect().split_left_right_at_fraction(0.5);
+            for (salt, half) in [("test_left", left), ("test_right", right)] {
+                let mut half = ui.new_child(egui::UiBuilder::new().max_rect(half));
+                with_pinned_checks(&mut half, salt, false, None, None, |ui| {
+                    let post = (tr!("manufacture.output.post"), "cam_post", true);
+                    let pressed = form_buttons_first(ui, post, || Err("never saved".into()), &mut None, &mut None).1;
+                    forms.push((crate::scenario::handle_at("cam:form-first").expect("Post is drawn"), pressed));
+                });
+            }
+        });
+        out.textures_delta.clear();
+        forms
+    };
+    let button = |pos, pressed| {
+        let modifiers = egui::Modifiers::NONE;
+        vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers }]
+    };
+    frame(vec![]);
+    let at: Vec<egui::Pos2> = frame(vec![]).iter().map(|form| form.0).collect();
+    assert!(at[0].x < 300.0 && at[1].x > 300.0, "side by side: {at:?}");
+    for (pressed, pos) in at.iter().enumerate() {
+        frame(button(*pos, true));
+        let counted: Vec<bool> = frame(button(*pos, false)).iter().map(|form| form.1).collect();
+        assert_eq!(counted, [pressed == 0, pressed == 1]);
+    }
+}
+
 /// Why Save was refused shows right over Save and Cancel, in view however long the form is and
 /// wherever it is scrolled to (a hands-on try, 2026-12-22: it was only at the form's top).
 #[test]

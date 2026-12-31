@@ -312,7 +312,7 @@ fn post_with_new_toolpaths_asks_and_never_writes_the_posted_file_again() {
     let (f, said) = first_asked(&h.app, &setup, Some(&first), None, None).expect("outside a folder its form asks");
     assert_eq!((f.editing.as_deref(), f.left.as_slice()), (Some(first.as_str()), [new.clone()].as_slice()));
     assert!(said.is_some_and(|said| said.contains(&left[0])));
-    assert!(h.app.manufacture_actions.running.is_none() && programs(&h)[0].last_post.as_ref() == Some(&last));
+    assert!(h.app.manufacture_actions.running.is_none() && programs(&h)[0].last_post.as_ref().map(|p| &p.at) == Some(&last.at));
     // Picked by itself, or from its menu, it is posted as asked.
     assert!(first_asked(&h.app, &setup, Some(&first), Some(&first), None).is_none());
     // With the rest in a program of its own, that is what Post writes, then the changed one.
