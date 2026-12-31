@@ -187,17 +187,19 @@ pub struct ManufactureWindow {
     pub folded: Vec<String>,
     /// The setups whose tab is on, of the ops programmed for more than one machine.
     pub(crate) tabs: Vec<String>,
-    /// While a new toolpath's form is open: what was picked in the list before it.
+    /// While a new toolpath's or setup's form is open: what was picked in the list before it.
     aside: Option<Aside>,
 }
 
-/// What was picked in the list when a new toolpath's form opened. The new one is the one picked
-/// while its form is open, in the row it will have, and nothing else is highlighted or drawn.
+/// What was picked in the list when a new toolpath's or setup's form opened. The new one is the one
+/// picked while its form is open, in the row it will have, and nothing else is highlighted or drawn.
 struct Aside {
     /// The form it was put aside for, as the open forms count them.
     form: u64,
     pick: Option<Pick>,
     also: Vec<String>,
+    /// What the list has picked for the new one: a toolpath's setup, nothing for a setup.
+    new: Option<Pick>,
     /// The setup's own row was clicked since: its toolpaths show.
     looked: bool,
 }
@@ -410,7 +412,7 @@ pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_fo
 /// the last setup's.
 pub(crate) fn setup_machine(app: &SolveApp) -> Option<solidcraft_engine::doc::manufacture::model::Machine> {
     let m = &app.session.doc.manufacture;
-    let setup = match app.manufacture.as_ref().and_then(|w| w.pick.as_ref()) {
+    let setup = match app.manufacture.as_ref().and_then(worked_on) {
         Some(Pick::Setup(id)) => m.setups.iter().find(|s| s.id == *id),
         Some(Pick::Operation(id)) => m.setups.iter().find(|s| s.operations.iter().any(|o| o.id == *id)),
         None => None,
@@ -427,7 +429,7 @@ pub(crate) fn new_operation_form(
     program: &Value,
     strategy: Option<crate::manufacture_operation_form::StrategyChoice>,
 ) -> Result<crate::manufacture_operation_form::OperationForm, String> {
-    let pick = app.manufacture.as_ref().and_then(|w| w.pick.clone());
+    let pick = app.manufacture.as_ref().and_then(|w| worked_on(w).cloned());
     let target = match &pick {
         Some(Pick::Setup(id)) => Some(id.clone()),
         Some(Pick::Operation(id)) => operations(program).find(|(_, o)| o["id"] == id.as_str()).map(|(s, _)| text(&s["id"]).to_string()),
@@ -1334,7 +1336,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
 /// picked operation; with one setup and nothing picked, that one; else none. `setups` is the
 /// program's `setups` list.
 pub(crate) fn target_setup(w: &ManufactureWindow, setups: &[Value]) -> Option<String> {
-    match &w.pick {
+    match worked_on(w) {
         Some(Pick::Setup(id)) => Some(id.clone()),
         Some(Pick::Operation(op)) => setups
             .iter()
@@ -2714,36 +2716,55 @@ fn new_toolpath(w: &ManufactureWindow) -> Option<&crate::manufacture_operation_f
     }
 }
 
-/// Puts what is picked in the list aside while a new toolpath's form is open, and back once it
-/// closes with nothing saved or picked.
+/// The open form of a new setup.
+fn new_setup(w: &ManufactureWindow) -> Option<&SetupForm> {
+    match &w.form {
+        Some(Form::Setup(f)) if f.editing.is_none() => Some(f),
+        _ => None,
+    }
+}
+
+/// Puts what is picked in the list aside while a new toolpath's or setup's form is open, and back
+/// once it closes with nothing saved or picked.
 fn put_aside(w: &mut ManufactureWindow) {
-    let Some(setup) = new_toolpath(w).map(|f| f.setup.clone()) else {
-        if let Some(aside) = w.aside.take()
-            && !aside.looked
-            && matches!(w.pick, Some(Pick::Setup(_)))
-            && w.also.is_empty()
-        {
-            (w.pick, w.also) = (aside.pick, aside.also);
+    let new = match new_toolpath(w) {
+        Some(f) => Some(Pick::Setup(f.setup.clone())),
+        None if new_setup(w).is_some() => None,
+        None => {
+            if new_picked(w)
+                && w.also.is_empty()
+                && let Some(aside) = w.aside.take()
+            {
+                (w.pick, w.also) = (aside.pick, aside.also);
+            }
+            w.aside = None;
+            return;
         }
-        return;
     };
     let form = w.open_forms.opened();
     if w.aside.as_ref().is_some_and(|a| a.form == form) {
         return;
     }
     // Another new one over the first: what was picked before them both comes back.
+    let over = new_picked(w);
     let (pick, also) = match w.aside.take() {
-        Some(aside) if matches!(w.pick, Some(Pick::Setup(_))) => (aside.pick, aside.also),
+        Some(aside) if over => (aside.pick, aside.also),
         _ => (w.pick.take(), std::mem::take(&mut w.also)),
     };
-    w.pick = Some(Pick::Setup(setup));
+    w.pick = new.clone();
     w.also.clear();
-    w.aside = Some(Aside { form, pick, also, looked: false });
+    w.aside = Some(Aside { form, pick, also, new, looked: false });
 }
 
-/// Whether the new toolpath whose form is open is what is picked in the list.
+/// Whether the new toolpath or setup whose form is open is what is picked in the list.
 fn new_picked(w: &ManufactureWindow) -> bool {
-    w.aside.as_ref().is_some_and(|a| !a.looked) && matches!(w.pick, Some(Pick::Setup(_)))
+    w.aside.as_ref().is_some_and(|a| !a.looked && a.new == w.pick)
+}
+
+/// What Simulate, Post and a new toolpath go by: what is picked, and beside a new setup, which has
+/// nothing in it yet, what was picked before it.
+fn worked_on(w: &ManufactureWindow) -> Option<&Pick> {
+    w.pick.as_ref().or_else(|| w.aside.as_ref().filter(|_| new_picked(w)).and_then(|a| a.pick.as_ref()))
 }
 
 /// A setup's own row was clicked: its toolpaths show, with a new toolpath's form open too.
@@ -2790,6 +2811,23 @@ fn new_row(app: &SolveApp, ui: &mut egui::Ui, setup: &str, w: &mut ManufactureWi
     {
         aside.looked = false;
         w.pick = Some(Pick::Setup(setup.to_string()));
+        w.also.clear();
+    }
+}
+
+/// The row of the setup being made, where it will be once saved: under the last one.
+fn new_setup_row(app: &mut SolveApp, ui: &mut egui::Ui, w: &mut ManufactureWindow) {
+    let Some(f) = new_setup(w) else { return };
+    let title = setup_name(app, f);
+    let detail = parse_offset(&f.offset).map(|o| offset_text(&o)).unwrap_or_default();
+    let band = rows::Band { key: "new-setup", title: &title, detail: &detail, picked: new_picked(w), ..Default::default() };
+    let row = rows::band_with(ui, &band, Some("cam_setup")).row.backing_on_hover_text(tr!("ui.cam.new_toolpath_row"));
+    crate::scenario::publish_target("cam:new-setup-row", row.rect);
+    if row.clicked()
+        && let Some(aside) = &mut w.aside
+    {
+        aside.looked = false;
+        w.pick = None;
         w.also.clear();
     }
 }
@@ -2865,6 +2903,7 @@ fn program_view(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut 
         }
         setup_end(app, ui, &tree, si, w, &mut out);
     }
+    new_setup_row(app, ui, w);
     if crate::manufacture_tree_row::add(ui, "cam:create-setup", Adds::Setup, tr!("ui.cam.create_setup")).clicked() {
         out.asked = Some(RowAction::NewSetup);
     }
@@ -2895,7 +2934,7 @@ fn program_view(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut 
     };
     let starts_from = |s: &Value| s["id"].as_str().filter(|_| s["stock"]["kind"] != "body").map(str::to_string);
     let stock_of = |s: &Value| last_live(s).or_else(|| starts_from(s));
-    let stock_after = match &w.pick {
+    let stock_after = match worked_on(w) {
         Some(Pick::Operation(id)) => Some(id.clone()),
         Some(Pick::Setup(id)) => setups.iter().find(|s| s["id"].as_str() == Some(id.as_str())).and_then(stock_of),
         None => setups.last().and_then(stock_of),

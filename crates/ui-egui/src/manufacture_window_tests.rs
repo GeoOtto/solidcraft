@@ -3773,6 +3773,25 @@ fn a_new_toolpath_is_the_one_picked_in_the_list_while_its_form_is_open() {
     assert_eq!(drawn(&h), (Some(last.clone()), vec![last.clone()]), "closed: what was picked is back");
     assert!(crate::scenario::rect_of("cam:new-toolpath-row").is_none());
 
+    // A new setup has its own row too, under all of the first one, and it is the one picked.
+    h.app.start("cam.setup.create");
+    h.frames(3);
+    let new = crate::scenario::rect_of("cam:new-setup-row").expect("its row");
+    let before = solidcraft_ui_registry::handle_at(&format!("cam:{last}")).unwrap();
+    assert!(new.top() > before.y, "under the setup before it: {new:?} {before:?}");
+    assert_eq!((drawn(&h), picked(&h)), ((None, Vec::new()), None), "nothing old is drawn or picked");
+    assert!(new_picked(h.app.manufacture.as_ref().unwrap()));
+    let setups = program(&mut h.app)["setups"].as_array().unwrap().clone();
+    assert_eq!(target_setup(h.app.manufacture.as_ref().unwrap(), &setups), Some(setup.clone()), "Simulate and Post go by the one before");
+    click(&mut h, &format!("cam:{setup}"));
+    assert_eq!(drawn(&h), (None, vec![first.clone(), last.clone()]));
+    click(&mut h, "cam:new-setup-row");
+    assert_eq!(drawn(&h), (None, Vec::new()));
+    h.app.manufacture.as_mut().unwrap().form = None;
+    h.frames(2);
+    assert_eq!(drawn(&h), (Some(last.clone()), vec![last.clone()]), "canceled: what was picked is back");
+    assert!(crate::scenario::rect_of("cam:new-setup-row").is_none());
+
     // Saved, the new one is the one picked, and the next new one puts it aside in its turn.
     h.app.start("cam.operation.pocket");
     h.frames(2);
