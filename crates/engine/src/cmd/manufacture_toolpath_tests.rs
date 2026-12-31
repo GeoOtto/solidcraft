@@ -2506,6 +2506,34 @@ fn a_3d_strategy_is_made_by_the_3d_entry_and_rest_roughing_starts_from_the_stock
     assert!(rest_chain(&s.doc.manufacture, si, fi).is_none());
 }
 
+/// With only probing, a stop and an operation that is off before it, rest roughing is the first to
+/// cut: made as if it came first, in from outside the stock.
+#[test]
+fn rest_roughing_after_ones_that_cut_nothing_is_made_as_if_it_came_first() {
+    let alone = {
+        let (mut s, setup) = boss();
+        let rest = add_op(&mut s, &setup, boss_rough(true));
+        run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+        moves_of(&mut s, &rest)
+    };
+    let (mut s, setup) = boss();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 16.0).abs() < 1e-9));
+    add_op_with(&mut s, &setup, "P", json!({"kind": "three_axis", "strategy": "probe", "probe": "surface_z", "target": [top]}));
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop"});
+    run(&mut s, "cam.operation.create", json!({"setup": setup, "tool": "", "kind": stop, "spindle_rpm": 0.0, "cutting_feed": 0.0, "plunge_feed": 0.0}));
+    let off = add_op(&mut s, &setup, boss_rough(false));
+    run(&mut s, "cam.operation.update", json!({"operation": off, "suppressed": true}));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    assert!(moves_of(&mut s, &rest) == alone, "other moves than with nothing before it");
+    // On again, it cuts first: the rest is made again, from what it leaves.
+    run(&mut s, "cam.operation.update", json!({"operation": off, "suppressed": false}));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    let (left, full) = (cut_length(&moves_of(&mut s, &rest)), cut_length(&alone));
+    assert!(left < 0.05 * full, "rest {left} vs full {full}");
+}
+
 /// A 60 x 60 x 20 block with a 30 mm bore through its middle, roughed from a 64 x 64 x 21
 /// block of the design (body "Blank") after the commands `blank`, or with none from box stock of
 /// that size.
@@ -2901,6 +2929,10 @@ fn an_operation_before_a_rest_that_cannot_be_made_counts_as_cutting_nothing() {
 fn a_probe_before_a_rest_that_cannot_be_made_is_not_named_since_it_cuts_nothing() {
     let (mut s, setup) = boss();
     run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    // One that cuts part of the way down before it, so there is something to rest from.
+    let mut shallow = boss_rough(false);
+    shallow["passes"] = passes(17.0, 14.0);
+    add_op(&mut s, &setup, shallow);
     let probe = json!({"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": ["Part::no such face"]});
     let probe = add_op_with(&mut s, &setup, "P", probe);
     let rest = add_op(&mut s, &setup, boss_rough(true));

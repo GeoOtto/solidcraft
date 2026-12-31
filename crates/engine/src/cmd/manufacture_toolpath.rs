@@ -6916,16 +6916,23 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     if !rest && !finish {
         return None;
     }
-    // The first operation of a setup cut from its own stock has nothing before it to rest from:
+    // The first operation to cut in a setup cut from its own stock has nothing before it to rest from:
     // it roughs plainly, so it can come in from outside the stock (George, 2026-12-09: "we want
     // to avoid these little circles when it is open"; the form turns rest on for every new 3D
     // Adaptive). Any other reads the setup's own stock, and so does one whose stock is a body: a
     // predrilled block or a cored casting has holes in it already (one that is a plain box is
     // roughed as a box, see [`box_body`]).
-    if rest && oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. } | Stock::Body { .. })) {
+    if rest && nothing_cut_before(mfg, si, oi) && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. } | Stock::Body { .. })) {
         return None;
     }
     Some(stock_chain(mfg, si))
+}
+
+/// Whether nothing before operation `oi` of setup `si` cuts there: it comes first, or only after
+/// ones that are off, that probe, or that hold typed lines, a stop or a tool check.
+fn nothing_cut_before(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> bool {
+    let before = mfg.setups.get(si).and_then(|su| su.operations.get(..oi)).unwrap_or_default();
+    before.iter().all(|o| o.suppressed || is_probe_op(mfg, o) || matches!(strategy_of(o), Some(Strategy::ManualNc(_))))
 }
 
 /// Whether the setup's stock is one body that is a plain box square to the setup's axes: every
@@ -8478,7 +8485,7 @@ fn strategy_toolpath(
     // The first one in a setup whose stock is a body reads that body's own shape; a body that is
     // a plain box is roughed as any box stock is.
     let roughs = matches!(strategy, Strategy::Adaptive3d { .. });
-    let first_from_body = roughs && oi == 0 && matches!(setup.stock, Stock::Body { .. });
+    let first_from_body = roughs && nothing_cut_before(mfg, si, oi) && matches!(setup.stock, Stock::Body { .. });
     let chain = rest_chain(mfg, si, oi).filter(|_| !(first_from_body && box_body(st, setup)));
     let stock_clock = std::time::Instant::now();
     let finishing = matches!(strategy, Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. });
