@@ -6533,6 +6533,9 @@ struct Entry {
     session: u64,
     /// Which toolpath this is: a number no other entry made in this process has.
     made: u64,
+    /// The `made` of the first toolpath of this operation that cuts the same: a new feed, or an
+    /// edit above that changes nothing here, leaves the stock drawn after it as it is.
+    cut: u64,
     operation: String,
     setup: String,
     /// Hash of the operation (its hand edits left out), its tool and its setup (operations left
@@ -7099,8 +7102,19 @@ fn trim_stocks(kept: &mut Vec<KeptStock>, session: u64, most: usize, [design, al
 static STOCKS: Mutex<Vec<KeptStock>> = Mutex::new(Vec::new());
 
 fn stocks() -> std::sync::MutexGuard<'static, Vec<KeptStock>> {
-    STOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    held(&STOCKS)
 }
+
+fn held(stocks: &Mutex<Vec<KeptStock>>) -> std::sync::MutexGuard<'_, Vec<KeptStock>> {
+    stocks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The stocks last cut for the view ([`shown_stocks`]), newest last: the closest picture of the
+/// stock, so another copy than [`STOCKS`].
+static SHOWN_STOCKS: Mutex<Vec<KeptStock>> = Mutex::new(Vec::new());
+
+/// The most memory [`SHOWN_STOCKS`] hold, as [`MOST_KEPT_BYTES`].
+const MOST_SHOWN_BYTES: [usize; 2] = if cfg!(target_arch = "wasm32") { [48 << 20, 64 << 20] } else { [192 << 20, 256 << 20] };
 
 /// Whether two toolpaths cut the same: the very same one, or equal but for what no simulation
 /// reads (feeds, speeds, notes).
@@ -7329,7 +7343,7 @@ pub(crate) fn stock_left_top(
 }
 
 /// A toolpath to simulate, its tool and its operation's id.
-type CurrentRun<'a> = (Arc<Toolpath>, &'a solidcraft_doc::manufacture::model::Tool, &'a str);
+pub(crate) type CurrentRun<'a> = (Arc<Toolpath>, &'a solidcraft_doc::manufacture::model::Tool, &'a str);
 
 /// The operations of `chain`'s setups to simulate, as their toolpaths are now (of setup `si` those
 /// before operation `oi`), and those left out with why. `None` while one has no current toolpath.
@@ -7385,17 +7399,95 @@ pub(crate) fn kept_process(
     cell: Option<f64>,
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<Arc<ProcessEnds>, String> {
-    let mfg = &s.doc.manufacture;
     let setups: Vec<usize> = made.iter().map(|(k, _)| *k).collect();
-    let spindles = super::manufacture_stock_check::spindles(mfg, &setups);
+    let spindles = super::manufacture_stock_check::spindles(&s.doc.manufacture, &setups);
     // Every toolpath's shortest stick-out comes with it, at about the price of one holder check.
     let sim = solidcraft_cam_sim::SimOptions { shortest: Some(super::manufacture_stick_out::CLEARANCE), ..Default::default() };
     let options = ProcessOptions { cell, model: StockModel::Conservative, spindles, sim, ..ProcessOptions::default() };
+    kept_run((&STOCKS, MOST_KEPT_BYTES), s, asked, made, skipped, shapes, bodies, options, cancel).map(|(ends, _)| ends)
+}
+
+/// The stock `made` leaves for the view to draw, and the one before the last toolpath of its last
+/// setup, when that has any and it is at hand. Of what was cut for it before only the toolpaths that are new or changed
+/// and those after them are cut again: how many comes with it. Each step on the way is kept for the next
+/// edit. `finer` is for a picture on a finer grid, `cell` or near it: one stock on such a grid is
+/// kept, the one before the last toolpath.
+#[allow(clippy::type_complexity)]
+pub(crate) fn shown_stocks(
+    s: &Session,
+    asked: &str,
+    made: &[(usize, Vec<CurrentRun<'_>>)],
+    shapes: &[(String, Body)],
+    bodies: &[(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))],
+    (cell, finer): (Option<f64>, bool),
+    cancel: &dyn Fn() -> bool,
+) -> std::result::Result<(Option<Arc<ProcessEnds>>, Arc<ProcessEnds>, usize), String> {
+    let total = made.last().map_or(0, |(_, runs)| runs.len());
+    let up_to = |n: usize| {
+        let mut part = made.to_vec();
+        if let Some((_, runs)) = part.last_mut() {
+            runs.truncate(n);
+        }
+        part
+    };
+    let from = simulated_from(&s.doc.manufacture, made);
+    let mut options = ProcessOptions { cell, ..ProcessOptions::default() };
+    // How many of the last setup's toolpaths each stock at hand is cut with.
+    let mut at_hand = Vec::new();
+    if let Some((setups, runs)) = &from {
+        let kept = held(&SHOWN_STOCKS);
+        let mine = |e: &&KeptStock| e.session == s.uid && e.starts(setups, shapes, runs);
+        // The grid of the finer one there is, when it is about the one asked for.
+        if let Some(near) = cell.filter(|_| finer) {
+            let close = |c: &f64| (0.95 * near..=1.25 * near).contains(c);
+            options.cell = kept.iter().rev().filter(mine).find_map(|e| e.options.cell.filter(close)).or(cell);
+        }
+        at_hand = kept.iter().filter(mine).filter(|e| e.options == options && e.runs.len() == runs.len()).filter_map(|e| Some(e.runs.last()?.len())).collect();
+    }
+    let mut cut = 0;
+    let mut run = |n: usize, keep: bool| {
+        let bytes = if keep { MOST_SHOWN_BYTES } else { [0, 0] };
+        let (ends, new) = kept_run((&SHOWN_STOCKS, bytes), s, asked, &up_to(n), &[], shapes, bodies, options.clone(), cancel)?;
+        cut += new;
+        Ok::<_, String>(ends)
+    };
+    let mut before = None;
+    // It is cut from the nearest of them on. On a finer grid only the last two are asked.
+    let nearest = at_hand.iter().copied().max().unwrap_or(0);
+    let one_less = total.saturating_sub(1);
+    for n in if finer || (nearest == total && at_hand.contains(&one_less)) { one_less } else { nearest }..total {
+        before = Some(run(n, true)?);
+    }
+    let last = run(total, !finer)?;
+    if !cfg!(test) && super::manufacture_memory::low() {
+        let mut kept = held(&SHOWN_STOCKS);
+        let newest = kept.pop();
+        kept.clear();
+        kept.extend(newest.filter(|e| e.options.cell.is_none()));
+    }
+    Ok((before, last, cut))
+}
+
+/// [`kept_process`] with `options`, kept in `stocks` with at most so many bytes (none of them: this one
+/// isn't kept), and how many of its operations were simulated now.
+#[allow(clippy::too_many_arguments)]
+fn kept_run(
+    (stocks, most_bytes): (&Mutex<Vec<KeptStock>>, [usize; 2]),
+    s: &Session,
+    asked: &str,
+    made: &[(usize, Vec<CurrentRun<'_>>)],
+    skipped: &[(String, String)],
+    shapes: &[(String, Body)],
+    bodies: &[(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))],
+    options: ProcessOptions,
+    cancel: &dyn Fn() -> bool,
+) -> std::result::Result<(Arc<ProcessEnds>, usize), String> {
+    let mfg = &s.doc.manufacture;
     // What this stock is made from, whole, for keeping it. A part of it that cannot be written
     // out keeps nothing.
     let from = simulated_from(mfg, made);
     if let Some((setups, runs)) = &from {
-        let mut kept = stocks();
+        let mut kept = held(stocks);
         let found = kept.iter().position(|e| {
             e.session == s.uid
                 && e.setup == asked
@@ -7415,13 +7507,13 @@ pub(crate) fn kept_process(
             let ends = e.ends.clone();
             kept.push(e);
             solidcraft_cam_surface::stage_times::print("in-process stock: kept, nothing simulated", 0.0);
-            return Ok(ends);
+            return Ok((ends, 0));
         }
     }
     let began = web_time::Instant::now();
     // The kept stock that is the longest exact start of this job, to go on from.
     let prior = from.as_ref().and_then(|(setups, runs)| {
-        let mut kept = stocks();
+        let mut kept = held(stocks);
         let (i, _) = kept
             .iter()
             .enumerate()
@@ -7462,9 +7554,10 @@ pub(crate) fn kept_process(
     log::info!("{said}: {seconds:.2} s");
     let stock = Arc::new(stock.map_err(|e| e.to_string())?);
     if stock.complete
+        && most_bytes != [0, 0]
         && let Some((setups, runs)) = from
     {
-        let mut kept = stocks();
+        let mut kept = held(stocks);
         // A finer one is far bigger than the usual ones: one at a time.
         if options.cell.is_some() {
             kept.retain(|e| e.options.cell.is_none());
@@ -7480,9 +7573,9 @@ pub(crate) fn kept_process(
             ends: stock.clone(),
             bytes,
         });
-        trim_stocks(&mut kept, s.uid, MAX_KEPT_STOCKS, MOST_KEPT_BYTES);
+        trim_stocks(&mut kept, s.uid, MAX_KEPT_STOCKS, most_bytes);
     }
-    Ok(stock)
+    Ok((stock, all.saturating_sub(from_kept)))
 }
 
 /// What a stock of `made` is made from, as a [`KeptStock`] holds it: each setup whole but for its
@@ -7884,6 +7977,14 @@ pub(crate) fn current_made(s: &Session, st: Option<&ModelState>, op_id: &str) ->
     let files = Files::held(s);
     let mut kept = store();
     kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id).find_map(|e| current(s, st, e, &files).then_some(e.made))
+}
+
+/// As [`current_made`], the same number while the toolpaths made one after another cut the same
+/// ([`Entry::cut`]).
+pub(crate) fn current_cut(s: &Session, st: Option<&ModelState>, op_id: &str) -> Option<u64> {
+    let files = Files::held(s);
+    let mut kept = store();
+    kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id).find_map(|e| current(s, st, e, &files).then_some(e.cut))
 }
 
 /// Whether the design has any operation: the view asks for its toolpaths in every frame, and one
@@ -8372,6 +8473,8 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
         let (setups, operations) = read_for(mfg, si, oi);
         let picks = Picks::named(st, &setups, &operations, bodies.iter().map(|(name, _)| name.as_str()));
         let mut kept = store();
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let cut = kept.iter().find(|e| e.session == s.uid && e.operation == op_id && same_cut(&e.toolpath, &toolpath)).map_or(made, |e| e.cut);
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
         let raw = raw.clone();
         let draft = is_draft(s);
@@ -8389,7 +8492,8 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
         let StockUse { stock, from, unfed } = stock;
         kept.push(Entry {
             session: s.uid,
-            made: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            made,
+            cut,
             operation: op_id.to_string(),
             setup: setup_id,
             key,
@@ -10512,6 +10616,7 @@ pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
     e.raw = raw;
     e.operation = op_id.to_string();
     e.made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    e.cut = e.made;
     e.checked = None;
     e.draft = false;
     kept.retain(|o| !(o.session == s.uid && o.operation == op_id && o.key == key && o.edits == edits));
@@ -10534,6 +10639,7 @@ pub(crate) fn let_go_of_kept(only: Option<u64>, all: bool) {
         let mut at = newest.into_iter();
         kept.retain(|e| (at.next().unwrap_or(false) && !all) || theirs(e.session));
     }
+    held(&SHOWN_STOCKS).retain(|e| theirs(e.session));
     let mut kept = store();
     let newest: Vec<bool> =
         kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session && o.operation == e.operation)).collect();
@@ -10557,6 +10663,7 @@ pub fn design_closed(uid: u64) {
     STORE_CHANGES.fetch_add(1, Ordering::Release);
     drop(kept);
     KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|k| k.session != uid);
+    held(&SHOWN_STOCKS).retain(|e| e.session != uid);
     status::design_closed(uid);
     super::manufacture_fixture_keepout::let_go();
     let_go_sections();

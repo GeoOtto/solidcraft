@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Stroke};
-use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock, StockToolpaths, begin_stock_view, stock_toolpaths};
+use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock, StockToolpaths, WorkedOut, begin_stock_view, stock_toolpaths};
 use solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made;
 use solidcraft_kernel::api::Vec3;
 use solidcraft_theme::Tokens;
@@ -40,6 +40,7 @@ type Asked = (u64, u64, String, u64);
 
 /// What has been asked and what has come back.
 #[derive(Default)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct State {
     /// The run in progress.
     running: Option<Running>,
@@ -52,7 +53,42 @@ struct State {
     /// Whether the last answer, made for another operation than the one picked now, is still that
     /// operation's stock: asked again only when something changed.
     earlier: Option<(Asked, bool)>,
+    /// The stocks worked out before, newest last ([`State::keep`]): an edit takes only the ones cut
+    /// with the edited toolpath, and the one before it is drawn meanwhile (George, 2026-12-31:
+    /// "Shouldn't the in-process stock be saved for every operation?").
+    kept: Vec<Kept>,
+    /// What the picked setup's stock after its last toolpath is made from, asked again only when
+    /// something changed ([`ahead`]).
+    setup: Option<(Asked, StockToolpaths)>,
+    /// The key of [`State::setup`] that nothing more is worked out ahead for: it failed, or there is no
+    /// more room.
+    far_enough: Option<u64>,
 }
+
+/// A stock worked out before.
+struct Kept {
+    /// The session and its design's revision.
+    at: (u64, u64),
+    /// What it was made from.
+    from: StockToolpaths,
+    /// Whether it is all of what was asked: one that isn't has a note naming what comes after it.
+    whole: bool,
+    stock: Arc<ShownStock>,
+}
+
+impl Kept {
+    /// Whether it is the stock with every toolpath of `now` for the design as it is (`at`). An edit of
+    /// something it isn't made from leaves it so, whatever its notes call things.
+    fn is(&self, at: (u64, u64), now: &StockToolpaths) -> bool {
+        self.whole
+            && !now.missing
+            && now.held_up_to(&self.from) == Some(now.count())
+            && (self.at == at || (self.at.0 == at.0 && now.tells_all() && self.stock.notes.is_empty()))
+    }
+}
+
+/// About the most triangles the kept stocks have together, some 100 MB.
+const MOST_KEPT_TRIANGLES: usize = 1_500_000;
 
 /// The faces of the stock last drawn, sorted back to front for one view direction, and the
 /// mesh last painted for one exact view, so a still view costs nothing and a turning one
@@ -82,22 +118,40 @@ struct Done {
     seen: Option<f64>,
     /// Whether the finer one was tried and didn't come: this one stays.
     as_fine_as_it_gets: bool,
+    /// As [`Kept::whole`].
+    whole: bool,
 }
 
 impl Done {
     fn new(key: Key, from: StockToolpaths, answer: Result<Arc<ShownStock>, String>) -> Done {
-        Done { key, from, answer, seen: None, as_fine_as_it_gets: false }
+        Done { key, from, answer, seen: None, as_fine_as_it_gets: false, whole: false }
     }
 }
 
+impl Done {
+    /// As [`Kept::is`], for the one on screen.
+    fn stands(&self, at: (u64, u64), now: &StockToolpaths) -> bool {
+        self.answer
+            .as_ref()
+            .is_ok_and(|stock| Kept { at: (self.key.0, self.key.1), from: self.from.clone(), whole: self.whole, stock: stock.clone() }.is(at, now))
+    }
+}
+
+fn short_of_memory() -> bool {
+    !cfg!(test) && solidcraft_engine::cmd::manufacture_memory::low()
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct Running {
     key: Key,
     from: StockToolpaths,
     /// The stock on screen, on a finer grid: nobody waits for it, so nothing says it is coming.
     finer: bool,
+    /// For a toolpath below the picked one ([`ahead`]).
+    ahead: bool,
     stop: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
-    worker: crate::starting::Worker<Result<ShownStock, String>>,
+    worker: crate::starting::Worker<Result<WorkedOut, String>>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -174,17 +228,34 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
         }
     }
     let key: Key = (uid, revision, op, toolpaths.key);
+    // A feed, a note or a name changed: the stock on screen is still the whole one.
+    if let Some(d) = st.done.as_mut().filter(|d| d.key != key && d.key.2 == key.2 && d.stands((uid, revision), &toolpaths)) {
+        d.key = key.clone();
+    }
     if st.done.as_ref().is_some_and(|d| d.key == key) {
         st.settling = None;
         #[cfg(not(target_arch = "wasm32"))]
-        sharpen(app, ctx, &mut st, generating);
+        if !ahead(app, ctx, &mut st, generating) {
+            sharpen(app, ctx, &mut st, generating);
+        }
+        return;
+    }
+    // Worked out before, and nothing it is made from has changed: it is there at once.
+    if let Some((from, stock)) = st.kept.iter().find(|k| k.is((uid, revision), &toolpaths)).map(|k| (k.from.clone(), k.stock.clone())) {
+        st.running.take().iter().for_each(stop);
+        st.settling = None;
+        let stock = if stock.operation == key.2 { stock } else { Arc::new(ShownStock { operation: key.2.clone(), ..(*stock).clone() }) };
+        st.done = Some(Done { whole: true, ..Done::new(key, from, Ok(stock)) });
+        ctx.request_repaint();
         return;
     }
     // While the missing toolpaths are being made, a stock that still holds is enough: the whole
     // one is asked for when they are there.
     let waits = generating && toolpaths.missing;
     let enough = |k: &Key, from: &StockToolpaths| *k == key || (waits && k.2 == key.2 && toolpaths.still_holds(from));
-    if st.running.as_ref().is_some_and(|r| enough(&r.key, &r.from)) {
+    if let Some(r) = st.running.as_mut().filter(|r| enough(&r.key, &r.from)) {
+        // Picked while it was being worked out ahead.
+        r.ahead = false;
         st.settling = None;
         poll(&mut st);
         return;
@@ -192,7 +263,9 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
     if let Some(r) = st.running.take() {
         stop(&r);
     }
-    if st.done.as_ref().is_some_and(|d| d.answer.is_ok() && enough(&d.key, &d.from)) {
+    if st.done.as_ref().is_some_and(|d| d.answer.is_ok() && enough(&d.key, &d.from))
+        || (waits && st.kept.iter().any(|k| toolpaths.held_up_to(&k.from).is_some_and(|n| n == toolpaths.count())))
+    {
         st.settling = None;
         return;
     }
@@ -219,20 +292,65 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
         }
     };
     let flag = Arc::new(AtomicBool::new(false));
+    let before = toolpaths.before_last().is_some_and(|b| !st.kept.iter().any(|k| b.held_up_to(&k.from) == Some(b.count())));
     #[cfg(not(target_arch = "wasm32"))]
     {
         let f = flag.clone();
-        match crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run(&f)) {
-            Ok(worker) => st.running = Some(Running { key, from: toolpaths, finer: false, stop: flag, worker }),
+        match crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run_with(before, &f)) {
+            Ok(worker) => st.running = Some(Running { key, from: toolpaths, finer: false, ahead: false, stop: flag, worker }),
             Err(e) => st.done = Some(Done::new(key, toolpaths, Err(e.to_string()))),
         }
     }
     // The browser has no threads: the stock is worked out in place.
     #[cfg(target_arch = "wasm32")]
     {
-        let answer = job.run(&flag).map(Arc::new);
-        st.done = Some(Done::new(key, toolpaths, answer));
+        let answer = job.run_with(before, &flag);
+        st.answered(key, toolpaths, (false, false), answer);
     }
+}
+
+/// Works out the stocks after the toolpaths below the picked one, one after another to the setup's last, once
+/// the picked one's is on screen: after an edit they are all there without each being picked first
+/// (George, 2026-12-31). Quietly, and not while a Generate, Simulate or anything the person waits
+/// for runs. Whether it is at it.
+#[cfg(not(target_arch = "wasm32"))]
+fn ahead(app: &SolveApp, ctx: &egui::Context, st: &mut State, generating: bool) -> bool {
+    let busy = generating || crate::manufacture_playback_view::active(ctx) || crate::manufacture_actions::person_waits(app);
+    let Some((uid, revision, op)) = st.done.as_ref().filter(|d| d.answer.is_ok()).map(|d| (d.key.0, d.key.1, d.key.2.clone())) else {
+        return false;
+    };
+    let Some(setup) = app.session.doc.manufacture.find_operation(&op).and_then(|(k, _)| app.session.doc.manufacture.setups.get(k)) else {
+        return false;
+    };
+    let asked = (uid, revision, setup.id.clone(), toolpaths_made());
+    if st.setup.as_ref().is_none_or(|(a, _)| *a != asked) {
+        st.setup = Some((asked, stock_toolpaths(&app.session, &setup.id)));
+    }
+    if st.running.as_ref().is_some_and(|r| r.ahead) {
+        let still = |r: &Running| !busy && st.setup.as_ref().is_some_and(|(_, all)| r.key.1 == revision && all.still_holds(&r.from));
+        if st.running.as_ref().is_some_and(still) {
+            poll(st);
+            return true;
+        }
+        st.running.take().iter().for_each(stop);
+    }
+    let Some((_, all)) = st.setup.as_ref().filter(|(_, all)| !busy && st.running.is_none() && st.far_enough != Some(all.key)) else {
+        return false;
+    };
+    let below = setup.operations.iter().skip_while(|o| o.id != op).skip(1).filter(|o| all.cut_by().any(|id| id == o.id));
+    let next = below.filter_map(|o| Some((o.id.clone(), all.after(&o.id)?))).find(|(_, from)| !st.kept.iter().any(|k| k.is((uid, revision), from)));
+    let Some((next, from)) = next else { return false };
+    // The ones there are would be let go of for it.
+    if !st.has_room() {
+        st.far_enough = Some(all.key);
+        return false;
+    }
+    let Ok(job) = begin_stock_view(&app.session, &next) else { return false };
+    let flag = Arc::new(AtomicBool::new(false));
+    let f = flag.clone();
+    let Ok(worker) = crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run_quietly(&f)) else { return false };
+    st.running = Some(Running { key: (uid, revision, next, from.key), from, finer: false, ahead: true, stop: flag, worker });
+    true
 }
 
 /// Works the stock on screen out again on the finer grid it asks for ([`ShownStock::finer`]), once it
@@ -268,7 +386,7 @@ fn sharpen(app: &SolveApp, ctx: &egui::Context, st: &mut State, generating: bool
     let flag = Arc::new(AtomicBool::new(false));
     let f = flag.clone();
     if let Ok(worker) = crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run_finer(finer.cell, &f)) {
-        st.running = Some(Running { key: d.key.clone(), from: d.from.clone(), finer: true, stop: flag, worker });
+        st.running = Some(Running { key: d.key.clone(), from: d.from.clone(), finer: true, ahead: false, stop: flag, worker });
     }
 }
 
@@ -278,13 +396,15 @@ fn poll(st: &mut State) {
     let Some(r) = st.running.as_ref() else { return };
     let answer = match r.worker.poll() {
         Poll::Running => return,
-        Poll::Done(a) => a.map(Arc::new),
+        Poll::Done(a) => a,
         Poll::Failed => Err(tr!("ui.cam.stock_crashed").to_string()),
     };
     if let Some(r) = st.running.take() {
         // A stopped run's answer is for a pick that is gone.
-        if !matches!(&answer, Err(e) if e == STOPPED || r.finer) {
-            st.done = Some(Done::new(r.key, r.from, answer));
+        if r.ahead && answer.is_err() {
+            st.far_enough = st.setup.as_ref().map(|(_, all)| all.key);
+        } else if !matches!(&answer, Err(e) if e == STOPPED || r.finer) {
+            st.answered(r.key, r.from, (r.finer, r.ahead), answer);
         }
     }
 }
@@ -312,6 +432,67 @@ pub(crate) fn status(ctx: &egui::Context) -> Option<String> {
 }
 
 impl State {
+    /// Takes in the answer to a run for `key`, `asked` with those toolpaths.
+    fn answered(&mut self, key: Key, asked: StockToolpaths, (finer, ahead): (bool, bool), answer: Result<WorkedOut, String>) {
+        let worked = match answer {
+            Ok(worked) => worked,
+            Err(e) => {
+                self.done = Some(Done::new(key, asked, Err(e)));
+                return;
+            }
+        };
+        let made_from = worked.made_from(&asked);
+        let stock = Arc::new(worked.stock);
+        // One cut with a toolpath made meanwhile is only drawn until the next is there.
+        let Some((from, before)) = made_from else {
+            if !ahead {
+                self.done = Some(Done::new(key, asked, Ok(stock)));
+            }
+            return;
+        };
+        let whole = !asked.missing && from.count() == asked.count();
+        // A finer one is far bigger, and is worked out again for the pick it is of.
+        if !finer {
+            let at = (key.0, key.1);
+            if let Some((from, stock)) = before.zip(worked.before) {
+                self.keep(Kept { at, from, whole, stock: Arc::new(stock) });
+            }
+            self.keep(Kept { at, from: from.clone(), whole, stock: stock.clone() });
+        }
+        if !ahead {
+            self.done = Some(Done { whole, ..Done::new(key, from, Ok(stock)) });
+        }
+    }
+
+    /// Keeps a stock, and lets go of the oldest past [`MOST_KEPT_TRIANGLES`]; of all but the newest
+    /// and the one before it when the computer is short of memory.
+    fn keep(&mut self, one: Kept) {
+        self.kept.retain(|k| k.from.key != one.from.key);
+        self.kept.push(one);
+        let low = short_of_memory();
+        while self.kept.len() > 2 && (low || self.triangles() > MOST_KEPT_TRIANGLES) {
+            self.kept.remove(0);
+        }
+    }
+
+    fn triangles(&self) -> usize {
+        self.kept.iter().map(|k| k.stock.triangles.len()).sum()
+    }
+
+    /// Whether another as big as the biggest can be kept without letting go of one.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_room(&self) -> bool {
+        let biggest = self.kept.iter().map(|k| k.stock.triangles.len()).max().unwrap_or(0);
+        !short_of_memory() && self.triangles() + biggest <= MOST_KEPT_TRIANGLES
+    }
+
+    /// Of the kept stocks that still hold for `operation`, the one cut with the most toolpaths.
+    fn kept_up_to(&self, operation: &str) -> Option<&Arc<ShownStock>> {
+        let (_, now) = self.toolpaths.as_ref().filter(|(asked, _)| asked.2 == operation)?;
+        let held = self.kept.iter().filter_map(|k| now.held_up_to(&k.from).map(|n| (n, &k.stock)));
+        held.max_by_key(|(n, _)| *n).map(|(_, stock)| stock)
+    }
+
     /// The last answer for `operation`, unless the design has changed under it: a stock that
     /// starts from an edited blank or holds the cut of an edited toolpath is never shown.
     fn holding(&self, operation: &str) -> Option<&Result<Arc<ShownStock>, String>> {
@@ -337,7 +518,8 @@ impl State {
 }
 
 /// The stock to draw: the last one worked out for the picked operation, while it still holds, and
-/// until there is one the stock drawn before ([`State::until_ready`]).
+/// until there is one the stock drawn before ([`State::until_ready`]) or, after an edit, the one up to
+/// the edited toolpath ([`State::kept_up_to`]).
 fn current(ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     if !shown(ctx) {
         return None;
@@ -347,7 +529,7 @@ fn current(ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     let st = shared.lock().ok()?;
     match st.holding(&picked) {
         Some(answer) => answer.as_ref().ok().cloned(),
-        None => st.until_ready(&picked).cloned(),
+        None => st.until_ready(&picked).or_else(|| st.kept_up_to(&picked)).cloned(),
     }
 }
 

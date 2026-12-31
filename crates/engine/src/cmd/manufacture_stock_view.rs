@@ -19,8 +19,8 @@ use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock,
 use solidcraft_kernel::Body;
 
 use super::manufacture_same_part::same_part;
-use super::manufacture_stock_check::{ReadStock, read_notes, stock_solid};
-use super::manufacture_toolpath::{Frame, current_made, current_toolpath_in, is_probing, toolpath_until};
+use super::manufacture_stock_check::{ReadStock, read_notes, stock_shapes, stock_solid};
+use super::manufacture_toolpath::{CurrentRun, Frame, current_cut, current_made, current_toolpath_in, is_probing, shown_stocks, toolpath_until};
 use crate::Session;
 
 /// The most triangles drawn for a stock; a finer stock is worked out again on a coarser grid.
@@ -139,6 +139,29 @@ fn place(mfg: &Manufacture, id: &str) -> Option<(usize, usize)> {
     })
 }
 
+/// The stock asked for and, when that was asked for too, the one its last toolpath was cut from.
+#[derive(Clone, Debug)]
+pub struct WorkedOut {
+    pub stock: ShownStock,
+    /// The stock before the last toolpath in `stock`: what is left to show when that one is edited.
+    pub before: Option<ShownStock>,
+    /// How many toolpaths were cut to get it: the others' cuts were at hand.
+    pub cut: usize,
+    /// The last operation cut from `stock`, if any.
+    last: Option<String>,
+}
+
+impl WorkedOut {
+    /// What `stock` and `before` were made from, asked with `from`: only up to the last operation
+    /// that is cut from it, since one nothing could be made for leaves the stock as it was. `None`
+    /// when that one's toolpath was made after `from` was asked.
+    #[must_use]
+    pub fn made_from(&self, from: &StockToolpaths) -> Option<(StockToolpaths, Option<StockToolpaths>)> {
+        let last = self.last.as_deref();
+        Some((from.at(last, false)?, last.and_then(|id| from.at(Some(id), true))))
+    }
+}
+
 /// Starts the stock after `operation`, or for a setup by its id ([`place`]): refused at once when
 /// there is neither.
 ///
@@ -164,8 +187,12 @@ pub struct StockToolpaths {
     /// The key as it stands at the start and after each toolpath in turn, up to the first
     /// operation that has none.
     steps: Vec<u64>,
+    /// The operation each step but the first is after.
+    operations: Vec<String>,
     /// The bodies the setups' stocks are, with the shapes they have.
     bodies: Vec<Body>,
+    /// Drawn in several vises, which the steps don't say the places of.
+    several: bool,
 }
 
 impl StockToolpaths {
@@ -174,13 +201,65 @@ impl StockToolpaths {
     /// after those; it never shows one that is out of date.
     #[must_use]
     pub fn still_holds(&self, earlier: &StockToolpaths) -> bool {
-        self.steps.contains(&earlier.key) && self.same_bodies(earlier)
+        self.held_up_to(earlier).is_some()
     }
 
     /// Whether a toolpath cuts it, or is to: without one it is there in a moment.
     #[must_use]
     pub fn is_cut(&self) -> bool {
         self.missing || self.steps.len() > 1
+    }
+
+    /// How many toolpaths a stock made from `earlier` is cut with, when it still stands
+    /// ([`StockToolpaths::still_holds`]): the more, the nearer it is to this one.
+    #[must_use]
+    pub fn held_up_to(&self, earlier: &StockToolpaths) -> Option<usize> {
+        self.steps.iter().position(|k| *k == earlier.key).filter(|_| self.same_bodies(earlier))
+    }
+
+    /// How many toolpaths there are to cut it with.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.operations.len()
+    }
+
+    /// What the stock before the last toolpath there is was made from; `None` with no toolpath.
+    #[must_use]
+    pub fn before_last(&self) -> Option<StockToolpaths> {
+        self.operations.len().checked_sub(1).and_then(|n| self.cut_with(n))
+    }
+
+    /// Whether the picture of a stock with exactly these toolpaths is the same after an edit of
+    /// something else: it is, but where the places of several vises are read too.
+    #[must_use]
+    pub fn tells_all(&self) -> bool {
+        !self.several
+    }
+
+    /// The operations with a toolpath, in the order they run.
+    pub fn cut_by(&self) -> impl Iterator<Item = &str> {
+        self.operations.iter().map(String::as_str)
+    }
+
+    /// What the stock after `operation` was made from, `None` when it has no toolpath here.
+    #[must_use]
+    pub fn after(&self, operation: &str) -> Option<StockToolpaths> {
+        self.at(Some(operation), false)
+    }
+
+    /// What the stock after `operation` was made from, `before` it when that is asked for; before any
+    /// when there is no operation.
+    fn at(&self, operation: Option<&str>, before: bool) -> Option<StockToolpaths> {
+        let Some(id) = operation else { return self.cut_with(0) };
+        let i = self.operations.iter().position(|o| o == id)?;
+        self.cut_with(if before { i } else { i + 1 })
+    }
+
+    /// The same with its first `toolpaths` toolpaths only.
+    fn cut_with(&self, toolpaths: usize) -> Option<StockToolpaths> {
+        let steps = self.steps.get(..=toolpaths)?.to_vec();
+        let operations = self.operations.get(..toolpaths)?.to_vec();
+        Some(StockToolpaths { key: *steps.last()?, missing: false, steps, operations, bodies: self.bodies.clone(), several: self.several })
     }
 
     fn same_bodies(&self, other: &StockToolpaths) -> bool {
@@ -211,17 +290,20 @@ pub fn stock_toolpaths(s: &Session, operation: &str) -> StockToolpaths {
         // Every setup's own stock first: a change to one is a change to all that is cut from it.
         for su in chain.iter().filter_map(|k| mfg.setups.get(*k)) {
             (&su.id, serde_json::to_string(&(&su.stock, &su.wcs)).ok()).hash(&mut h);
+            out.several |= su.runs().len() > 1;
             out.bodies.extend(su.stock.bodies().iter().filter_map(|b| st.as_deref()?.body(b).map(|m| m.body.clone())));
         }
         out.steps.push(h.finish());
         for o in chain.iter().flat_map(|k| live(*k)).filter(|o| !cuts_nothing(o)) {
-            let made = current_made(s, st.as_deref(), &o.id);
-            if made.is_none() {
+            let Some(cut) = current_cut(s, st.as_deref(), &o.id) else {
                 out.missing = true;
                 break;
-            }
-            (&o.id, made).hash(&mut h);
+            };
+            // The tool it is cut with, but for its link to a library.
+            let tool = mfg.tool(&o.tool).map(|t| Tool { source: None, ..t.clone() });
+            (&o.id, cut, serde_json::to_string(&tool).ok()).hash(&mut h);
             out.steps.push(h.finish());
+            out.operations.push(o.id.clone());
         }
     }
     out.key = out.steps.last().copied().unwrap_or_default();
@@ -270,7 +352,23 @@ impl StockViewJob {
     /// # Errors
     /// Stopped ([`STOPPED`]), a stock that cannot be made, or one with no material left.
     pub fn run(self, stop: &AtomicBool) -> Result<ShownStock, String> {
-        self.on(None, stop)
+        self.on(None, false, stop).map(|w| w.stock)
+    }
+
+    /// The same, and with `before` the stock its last toolpath was cut from.
+    ///
+    /// # Errors
+    /// As [`StockViewJob::run`].
+    pub fn run_with(self, before: bool, stop: &AtomicBool) -> Result<WorkedOut, String> {
+        self.on(None, before, stop)
+    }
+
+    /// As [`StockViewJob::run_with`], for a stock nobody waits for yet.
+    ///
+    /// # Errors
+    /// As [`StockViewJob::run`].
+    pub fn run_quietly(self, stop: &AtomicBool) -> Result<WorkedOut, String> {
+        in_the_background(|| self.on(None, false, stop))
     }
 
     /// The same stock on the finer grid its first picture asks for ([`ShownStock::finer`]).
@@ -278,12 +376,12 @@ impl StockViewJob {
     /// # Errors
     /// As [`StockViewJob::run`], and a stock with too much detail to draw that fine: the first
     /// picture stays.
-    pub fn run_finer(self, cell: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
-        in_the_background(|| self.on(Some(cell), stop))
+    pub fn run_finer(self, cell: f64, stop: &AtomicBool) -> Result<WorkedOut, String> {
+        in_the_background(|| self.on(Some(cell), false, stop))
     }
 
     /// The stock on cam-sim's own grid, coarser if that has too much detail to draw, or on `finer`.
-    fn on(&self, finer: Option<f64>, stop: &AtomicBool) -> Result<ShownStock, String> {
+    fn on(&self, finer: Option<f64>, with_before: bool, stop: &AtomicBool) -> Result<WorkedOut, String> {
         let cancel = || stop.load(Ordering::Relaxed);
         let s = &self.session;
         let st = s.world_state().map_err(|e| e.to_string())?;
@@ -299,14 +397,32 @@ impl StockViewJob {
         if (at, upto) != (si, oi) {
             notes.push("The toolpaths after it are not cut from the in-process stock until it has one".into());
         }
-        let (runs, bodies) = (gathered.runs(), gathered.bodies());
+        let (runs, bodies, made) = (gathered.runs(), gathered.bodies(), gathered.made(mfg));
+        let shapes: Vec<(String, Body)> = runs.iter().flat_map(|r| stock_shapes(&st, &r.setup.stock)).collect();
+        let last_of = |runs: &[SetupRun<'_>]| runs.iter().flat_map(|r| &r.operations).next_back().map(|o| o.toolpath.operation.clone());
+        let last = last_of(&runs);
+        // All but the last toolpath of the setup asked for, when it has one.
+        let mut fewer = gathered.runs();
+        let fewer = (with_before && fewer.last_mut().is_some_and(|r| r.operations.pop().is_some())).then_some(fewer);
         let setup = mfg.setups.get(at).ok_or("the setup is not in the program")?;
         let mut cell = finer;
         // A stock too fine to draw is worked out again on a grid twice as coarse, twice at most.
         for _ in 0..if finer.is_some() { 1 } else { 3 } {
-            let options = ProcessOptions { cell, ..ProcessOptions::default() };
+            // Drawn with the dovetail's undercut; the stock the run worked with is untouched.
+            let picture = |runs: &[SetupRun<'_>], stock: &InProcessStock| {
+                let round = round_walls(runs, &stock.frame, ProcessOptions::default().sim.chord_tol);
+                drawn(gathered.tenon(), stock).dexels.round_picture(MAX_SHOWN_TRIANGLES, &round).map(|p| p.moved(&stock.frame))
+            };
             // The run ends with the operation asked for, so its stock is the last setup's end.
-            let done = process::run_ends(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())?;
+            let (begun, done, cut) = shown_stocks(s, &setup.id, &made, &shapes, &bodies, (cell, finer.is_some()), &cancel)?;
+            let before = begun.as_ref().zip(fewer.as_ref()).and_then(|(e, f)| {
+                let stock = e.after_setup(&setup.id)?;
+                let mut these = notes.clone();
+                these.extend(run_notes(mfg, e));
+                let left = last_of(f).unwrap_or_else(|| setup.id.clone());
+                let shown = in_every_vise(s, at, shown(&left, picture(f, stock).ok()?, stock.dexels.cell(), these));
+                Some(ShownStock { finer: Finer::of(&stock.dexels, shown.triangles.len(), kept_grids(e)), ..shown })
+            });
             if !done.complete || cancel() {
                 return Err(STOPPED.into());
             }
@@ -323,15 +439,11 @@ impl StockViewJob {
                 }
             })?;
             let used = stock.dexels.cell();
-            // Drawn with the dovetail's undercut; the stock the run worked with is untouched.
-            let round = round_walls(&runs, &stock.frame, options.sim.chord_tol);
-            match drawn(gathered.tenon(), stock).dexels.round_picture(MAX_SHOWN_TRIANGLES, &round) {
+            match picture(&runs, stock) {
                 Ok(picture) => {
-                    let picture = picture.moved(&stock.frame);
                     let shown = in_every_vise(s, at, shown(&self.operation, picture, used, these));
-                    let kept = done.setups.iter().map(|e| (e.end.dexels.cell(), e.end.dexels.bytes()));
-                    let finer = if finer.is_none() { Finer::of(&stock.dexels, shown.triangles.len(), kept) } else { None };
-                    return Ok(ShownStock { finer, ..shown });
+                    let finer = if finer.is_none() { Finer::of(&stock.dexels, shown.triangles.len(), kept_grids(&done)) } else { None };
+                    return Ok(WorkedOut { stock: ShownStock { finer, ..shown }, before, cut, last });
                 }
                 Err(SimError::TooMuchWork(_)) => cell = Some(used * 2.0),
                 Err(e) => return Err(e.to_string()),
@@ -339,6 +451,11 @@ impl StockViewJob {
         }
         Err("the in-process stock has too much detail to draw".into())
     }
+}
+
+/// The grid and the bytes of each setup's stock a run keeps ([`Finer::of`]).
+fn kept_grids(done: &process::ProcessEnds) -> impl Iterator<Item = (f64, usize)> + '_ {
+    done.setups.iter().map(|e| (e.end.dexels.cell(), e.end.dexels.bytes()))
 }
 
 /// Two shown stocks as one.
@@ -471,6 +588,13 @@ impl Gathered<'_> {
             Stock::Box { min, max, tenon: Some(tenon) } => Some(DrawnTenon { min: *min, max: *max, tenon: *tenon }),
             _ => None,
         }
+    }
+
+    /// The same as [`shown_stocks`] asks them, each setup by its place in `mfg`.
+    fn made<'b>(&'b self, mfg: &Manufacture) -> Vec<(usize, Vec<CurrentRun<'b>>)> {
+        let of = |setup: &Setup| mfg.setups.iter().position(|su| su.id == setup.id);
+        let run = |(t, tool): &'b (Arc<Toolpath>, &Tool)| (t.clone(), *tool, t.operation.as_str());
+        self.made.iter().filter_map(|(setup, ops)| Some((of(setup)?, ops.iter().map(run).collect()))).collect()
     }
 
     /// The setups in the order they run, the last one the setup asked for.

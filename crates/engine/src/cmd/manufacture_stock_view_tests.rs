@@ -398,6 +398,91 @@ fn an_edit_above_puts_the_old_stock_away_and_shows_the_one_before_it() {
     assert!((volume(&blank) - full).abs() < 1e-6, "{} vs {full}", volume(&blank));
 }
 
+/// The stock a toolpath was cut from comes with the stock left after it, the same as it is worked out
+/// on its own, and still holds once that toolpath, or the tool only it uses, is edited.
+#[test]
+fn the_stock_before_the_last_toolpath_comes_with_it_and_holds_when_that_is_edited() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let first = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.5)}));
+    let pocket = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    // Its tool only it uses.
+    let mill = |flute: f64| {
+        let mut t = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+        (t["number"], t["flute_length"]) = (json!(2), json!(flute));
+        json!({"tools": [t]})
+    };
+    run(&mut s, "cam.tools.add", mill(22.0));
+    run(&mut s, "cam.operation.update", json!({"operation": pocket, "tool": "T2"}));
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let none = AtomicBool::new(false);
+    let with = |s: &crate::Session, op: &str| begin_stock_view(s, op).unwrap().run_with(true, &none).unwrap();
+    // With nothing at hand from before.
+    let alone = |s: &crate::Session, op: &str| {
+        crate::cmd::manufacture_toolpath::let_go_of_kept(Some(s.uid), true);
+        begin_stock_view(s, op).unwrap().run_with(false, &none).unwrap()
+    };
+    let from = stock_toolpaths(&s, &pocket);
+    let both = with(&s, &pocket);
+    let before = both.before.as_ref().unwrap();
+    assert_eq!((both.cut, with(&s, &pocket).cut, with(&s, &first).cut), (2, 0, 0), "cut once");
+    for (a, b) in [(&both.stock, alone(&s, &pocket).stock), (before, alone(&s, &first).stock)] {
+        assert_eq!((&a.operation, &a.positions, &a.triangles, &a.edges), (&b.operation, &b.positions, &b.triangles, &b.edges));
+        assert_eq!((&a.notes, a.finer), (&b.notes, b.finer));
+    }
+    let (after, left) = both.made_from(&from).unwrap();
+    let left = left.unwrap();
+    assert!(after == from && left == stock_toolpaths(&s, &first) && from.held_up_to(&left) == Some(1));
+    // Before the first one it is the blank, which holds for every toolpath of the setup.
+    let blank = with(&s, &first);
+    let uncut = blank.made_from(&stock_toolpaths(&s, &first)).unwrap().1.unwrap();
+    assert_eq!((from.held_up_to(&uncut), blank.before.unwrap().operation), (Some(0), setup.clone()));
+
+    run(&mut s, "cam.tools.add", mill(20.0));
+    let now = stock_toolpaths(&s, &pocket);
+    assert!(now.missing && !now.still_holds(&after) && now.held_up_to(&left) == Some(now.count()));
+    // Out of date it is not in the stock, so the one before it is what the first toolpath was cut from.
+    let edited = with(&s, &pocket);
+    assert_eq!(edited.cut, 0, "the toolpaths above it are not cut again");
+    assert_eq!((&edited.stock.positions, edited.made_from(&now).unwrap().0.key), (&before.positions, left.key));
+
+    // Made again, only its own cut is. A new feed, name or note cuts nothing again, and what a stock is
+    // made from stays the same: not even the picture is worked out again.
+    let generate = |s: &mut crate::Session| run(s, "cam.operation.generate", json!({"setup": setup}));
+    generate(&mut s);
+    let made = stock_toolpaths(&s, &pocket);
+    assert!(made.held_up_to(&left) == Some(1) && !made.still_holds(&after) && with(&s, &pocket).cut == 1);
+    for change in [json!({"cutting_feed": 700.0}), json!({"spindle_rpm": 6000.0}), json!({"name": "Top"}), json!({"note": "Check the jaws"})] {
+        for op in [&first, &pocket] {
+            let mut params = change.clone();
+            params["operation"] = json!(op);
+            run(&mut s, "cam.operation.update", params);
+            generate(&mut s);
+            assert!(stock_toolpaths(&s, &pocket) == made, "{change} on {op}");
+            assert_eq!(with(&s, &pocket).cut, 0, "{change} on {op}");
+        }
+    }
+    // The first one's depth: both.
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": {"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.2)}}));
+    generate(&mut s);
+    assert_eq!((with(&s, &pocket).cut, stock_toolpaths(&s, &pocket).held_up_to(&uncut)), (2, Some(0)));
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": {"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.5)}}));
+    generate(&mut s);
+    let left = stock_toolpaths(&s, &first);
+
+    // One nothing can be made for leaves the stock as it was, and is no part of what it is made from.
+    run(
+        &mut s,
+        "cam.operation.update",
+        json!({"operation": pocket, "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": ["Part::nope"], "passes": passes(20.0, 15.0)}}),
+    );
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let now = stock_toolpaths(&s, &pocket);
+    let unmade = with(&s, &pocket);
+    assert_eq!(now.count(), 2);
+    assert_eq!((&unmade.stock.positions, unmade.made_from(&now).unwrap().0.key), (&before.positions, left.key));
+}
+
 /// A setup cut from another's leftover stock: an edit in the first puts the second's stock away
 /// too, and what is shown is the first's stock before the edited toolpath.
 #[test]
@@ -482,7 +567,7 @@ fn a_big_plates_stock_is_drawn_again_much_finer() {
     let finer = first.finer.expect("a big plate is worth it");
     let cell = finer.cell;
     assert!(cell < first.cell / 3.0, "{cell} {}", first.cell);
-    let sharp = begin_stock_view(&s, &op).unwrap().run_finer(cell, &go).unwrap();
+    let sharp = begin_stock_view(&s, &op).unwrap().run_finer(cell, &go).unwrap().stock;
     assert!(sharp.finer.is_none() && sharp.cell == cell && sharp.notes == first.notes);
     let ((coarse, few), (off, many)) = (rim(&first), rim(&sharp));
     assert!(coarse < 1e-6 && off < 1e-6 && few > 32 && many > 2 * few, "{coarse} {few}, {off} {many}");

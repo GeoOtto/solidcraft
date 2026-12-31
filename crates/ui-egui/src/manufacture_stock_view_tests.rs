@@ -222,6 +222,125 @@ fn a_stock_is_drawn_in_every_frame_of_a_pick_and_of_simulates_start() {
     assert!(playback::draws_stock(&h.ctx) && of(&h).is_none());
 }
 
+/// George, 2026-12-31: "When I edited this toolpath, all of the in-process stock went away." The stock
+/// left by the toolpaths above it is there in every frame until its own is cut again, never the old
+/// one, though only the edited toolpath was ever picked; a toolpath picked again has its stock at once.
+#[test]
+fn an_edited_toolpath_shows_the_stock_before_it_until_its_own_is_there() {
+    use crate::manufacture_window::{Pick, tests::wait_for};
+    let mut h = crate::manufacture_window::tests::two_faces();
+    let ids: Vec<String> = h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect();
+    let of = |h: &Harness| still(&h.app, &h.ctx).map(|s| s.operation.clone());
+    let top = |h: &Harness| still(&h.app, &h.ctx).unwrap().positions.iter().map(|p| p[2]).fold(f64::MIN, f64::max);
+    let pick = |h: &mut Harness, id: &str| h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Operation(id.to_string()));
+    pick(&mut h, &ids[1]);
+    let made = |h: &Harness| {
+        solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
+            && !crate::manufacture_making::busy(&h.app)
+    };
+    wait_for(&mut h, "the toolpaths", &made);
+    wait_for(&mut h, "the second toolpath's stock", &|h| of(h).as_ref() == Some(&ids[1]) && (top(h) - 20.0).abs() < 1e-6);
+
+    // Half a millimeter deeper.
+    let deeper = serde_json::json!({"top": 21.0, "bottom": 19.5, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    let kind = serde_json::json!({"kind": "three_axis", "strategy": "face", "passes": deeper});
+    h.app.run("cam.operation.update", serde_json::json!({"operation": ids[1], "kind": kind})).unwrap();
+    let mut before = 0;
+    let mut frames = 0;
+    while before == 0 || of(&h).as_ref() != Some(&ids[1]) {
+        h.frames(1);
+        let at = of(&h).expect("no stock is drawn");
+        if at == ids[0] {
+            before += 1;
+            assert!((top(&h) - 20.5).abs() < 1e-6, "the stock the first toolpath left");
+        } else {
+            assert!((top(&h) - 19.5).abs() < 1e-6, "the old stock is drawn: {}", top(&h));
+        }
+        frames += 1;
+        assert!(frames < 6000, "its own stock never came");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    wait_for(&mut h, "the new toolpath", &made);
+
+    // From one to the other and back with nothing changed: there at the first frame.
+    pick(&mut h, &ids[0]);
+    wait_for(&mut h, "the first toolpath's stock", &|h| of(h).as_ref() == Some(&ids[0]));
+    for id in [&ids[1], &ids[0], &ids[1]] {
+        pick(&mut h, id);
+        h.frames(1);
+        assert_eq!(of(&h).as_ref(), Some(id), "waited for");
+    }
+
+    // A name and a note leave it on screen as it is, with nothing worked out.
+    let shown = still(&h.app, &h.ctx).unwrap();
+    for change in [serde_json::json!({"name": "Top"}), serde_json::json!({"note": "Check the jaws"})] {
+        let mut params = change.clone();
+        params["operation"] = ids[1].clone().into();
+        h.app.run("cam.operation.update", params).unwrap();
+        for _ in 0..3 {
+            h.frames(1);
+            assert!(Arc::ptr_eq(&shown.triangles, &still(&h.app, &h.ctx).unwrap().triangles), "{change}");
+            assert_eq!(status(&h.ctx), None, "{change}");
+        }
+    }
+
+    let from = |key: u64| {
+        let mut from = StockToolpaths::default();
+        from.key = key;
+        from
+    };
+    let many = |k: u64, n: usize| Kept { at: (1, 1), from: from(k), whole: true, stock: Arc::new(ShownStock { triangles: vec![[0; 3]; n].into(), ..cube() }) };
+    let mut st = State::default();
+    for k in 0..6 {
+        st.keep(many(k, MOST_KEPT_TRIANGLES / 3));
+    }
+    assert_eq!(st.kept.iter().map(|k| k.from.key).collect::<Vec<_>>(), [3, 4, 5], "the oldest go first");
+    st.keep(many(6, MOST_KEPT_TRIANGLES * 2));
+    assert_eq!(st.kept.len(), 2, "the newest and the one before it always stay");
+}
+
+/// George, 2026-12-31: "it didn't generate the last one until I selected it, when it could have just
+/// generated everything at once". With the first toolpath picked the stocks below it are worked out too.
+#[test]
+fn an_edit_above_works_out_the_stocks_below_the_picked_toolpath_too() {
+    use crate::manufacture_window::{Pick, tests::wait_for};
+    let mut h = crate::manufacture_window::tests::two_faces();
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    crate::manufacture_window::tests::add_face(&mut h, &setup, 19.5);
+    let ids: Vec<String> = h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect();
+    let of = |h: &Harness| still(&h.app, &h.ctx).map(|s| s.operation.clone());
+    let pick = |h: &mut Harness, id: &str| h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Operation(id.to_string()));
+    let all_there = |h: &Harness| {
+        let (at, shared) = ((h.app.session.uid, h.app.session.work_revision()), state(&h.ctx));
+        let all = stock_toolpaths(&h.app.session, &setup);
+        let st = shared.lock().unwrap();
+        !all.missing && ids.iter().all(|id| all.after(id).is_some_and(|from| st.kept.iter().any(|k| k.is(at, &from))))
+    };
+    pick(&mut h, &ids[0]);
+    wait_for(&mut h, "every toolpath's stock", &all_there);
+    let passes = serde_json::json!({"top": 21.0, "bottom": 20.2, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    let kind = serde_json::json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+    h.app.run("cam.operation.update", serde_json::json!({"operation": ids[0], "kind": kind})).unwrap();
+    h.frames(1);
+    assert!(!all_there(&h));
+    wait_for(&mut h, "every toolpath's stock after the edit", &all_there);
+    assert_eq!(of(&h).as_ref(), Some(&ids[0]), "the picked one's stays on screen");
+    for id in [&ids[2], &ids[1]] {
+        pick(&mut h, id);
+        h.frames(1);
+        assert_eq!(of(&h).as_ref(), Some(id), "waited for");
+    }
+    // With no more room it stops where it is.
+    let shared = state(&h.ctx);
+    let mut st = shared.lock().unwrap();
+    assert!(st.has_room());
+    let at = (h.app.session.uid, 0);
+    st.keep(Kept { at, from: StockToolpaths::default(), whole: false, stock: Arc::new(ShownStock { triangles: vec![[0; 3]; MOST_KEPT_TRIANGLES * 2 / 3].into(), ..cube() }) });
+    assert!(!st.has_room());
+}
+
 /// Seen on the home PC, 2026-12-30: a stock drawn in the design stayed solid over the part after
 /// Save, so its edges couldn't be seen or picked. Once its setup is saved it is drawn like every
 /// other stock and takes no click; the body is back while its setup's form or the design is open.

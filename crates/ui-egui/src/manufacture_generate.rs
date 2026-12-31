@@ -540,7 +540,8 @@ pub(crate) mod tests {
 
     /// George, 2026-12-23: "when the setup stock is edited or a toolpath above it is edited it
     /// should not show the old in process stock": it is gone from the view in the next frame, and
-    /// back once the new one is worked out. An open setup form draws its own stock alone.
+    /// back once the new one is worked out. The stock an edited toolpath starts from is still right,
+    /// so that one may be drawn meanwhile. An open setup form draws its own stock alone.
     #[test]
     fn an_edited_blank_or_toolpath_takes_the_old_stock_out_of_the_view() {
         use crate::manufacture_stock_view as stock;
@@ -572,12 +573,14 @@ pub(crate) mod tests {
         h.frame();
         assert_eq!(drawn(&h), 0, "the old stock stayed");
         assert!(settled(&mut h, false), "the new blank: {:?}", stock::status(&h.ctx));
+        let blank = drawn(&h);
         // The toolpath is made again: the blank stays until it is cut. Then the toolpath is edited.
         assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
         assert!(settled(&mut h, true), "cut again: {:?}", stock::status(&h.ctx));
+        assert_ne!(drawn(&h), blank);
         h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
         h.frame();
-        assert_eq!(drawn(&h), 0, "the edited toolpath's cut stayed");
+        assert!([0, blank].contains(&drawn(&h)), "the edited toolpath's cut stayed");
         // An edit that changes neither leaves the stock where it is.
         assert!(settled(&mut h, false));
         let before = drawn(&h);
