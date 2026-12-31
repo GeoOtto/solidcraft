@@ -1765,14 +1765,17 @@ impl<'a, K: Regions> Level<'a, K> {
             let link: Vec<Vec2> = std::iter::once(at).chain(way.iter().skip(1).map(|k| self.sq.at(*k))).collect();
             return Ok(Some((self.pulled(&link)?, false)));
         }
-        let [i0, j0, i1, j1] = self.sq.window(p, p, near);
-        let clear = (j0..=j1).flat_map(|j| (i0..=i1).map(move |i| (i, j))).map(|(i, j)| j * self.sq.nx + i).filter(|k| self.clear(*k));
-        let Some(k) = clear.min_by(|a, b| self.sq.at(*a).dist(p).total_cmp(&self.sq.at(*b).dist(p)).then(a.cmp(b))) else { return Ok(None) };
-        if self.sq.at(k).dist(p) > near {
-            return Ok(None);
-        }
+        let Some(k) = self.clear_by(p, near) else { return Ok(None) };
         let Some(link) = self.landing(self.sq.at(k)) else { return Ok(None) };
         Ok(Some((self.pulled(&link)?, true)))
+    }
+
+    /// The clear square nearest `p`, no farther than `near`.
+    fn clear_by(&self, p: Vec2, near: f64) -> Option<usize> {
+        let [i0, j0, i1, j1] = self.sq.window(p, p, near);
+        let clear = (j0..=j1).flat_map(|j| (i0..=i1).map(move |i| (i, j))).map(|(i, j)| j * self.sq.nx + i).filter(|k| self.clear(*k));
+        let k = clear.min_by(|a, b| self.sq.at(*a).dist(p).total_cmp(&self.sq.at(*b).dist(p)).then(a.cmp(b)))?;
+        (self.sq.at(k).dist(p) <= near).then_some(k)
     }
 
     /// Whether the tool goes straight from `a` to `b` without touching stock or leaving the area.
@@ -2323,6 +2326,11 @@ fn along_walls<K: Regions>(
                 (0..n).map(move |k| (i, k as f64 / n as f64))
             }) {
                 from = round[i].point_at(t);
+                stop.check()?;
+                // With no clear floor there the way over is not looked for.
+                if level.clear_by(from, near).is_none() {
+                    continue;
+                }
                 way = level.over_to(*at, from, near)?;
                 if way.is_some() {
                     segs.extend((t > 0.0).then(|| round[i].part(t, 1.0)));
