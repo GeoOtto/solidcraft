@@ -1168,17 +1168,24 @@ pub fn show_origin(
         _ => [0, 0, 2],
     };
     let mut at = was;
-    let words = [tr!("ui.cam.origin_stock"), tr!("ui.cam.origin_model"), tr!("ui.cam.fix_heading"), tr!("ui.cam.zero_other")];
     let place = fixture_zero(fixtures);
-    let none = (fixtures.is_empty() && was != ON_FIXTURE).then(|| tr!("ui.cam.zero_no_fixture"));
-    let targets = ["cam:zero-on:stock", "cam:zero-on:part", "cam:zero-on:fixture", "cam:zero-on:other"];
-    let segments = ui_kit::Segments {
-        enabled: &[true, true, none.is_none(), true],
-        disabled_reasons: &[None, None, none, None],
-        targets: &targets,
-        ..Default::default()
-    };
-    if ui_kit::segmented(ui, &mut at, &words, segments) && at != was {
+    // With no fixture in the setup there is none to put zero on.
+    let on = [
+        (ON_STOCK, tr!("ui.cam.origin_stock"), "cam:zero-on:stock"),
+        (ON_PART, tr!("ui.cam.origin_model"), "cam:zero-on:part"),
+        (ON_FIXTURE, tr!("ui.cam.fix_heading"), "cam:zero-on:fixture"),
+        (OTHER, tr!("ui.cam.zero_other"), "cam:zero-on:other"),
+    ];
+    let on: Vec<_> = on.into_iter().filter(|(k, ..)| *k != ON_FIXTURE || !fixtures.is_empty() || was == ON_FIXTURE).collect();
+    let words: Vec<&str> = on.iter().map(|(_, word, _)| *word).collect();
+    let targets: Vec<&str> = on.iter().map(|(.., target)| *target).collect();
+    let mut shown = on.iter().position(|(k, ..)| *k == was).unwrap_or_default();
+    let segments = ui_kit::Segments { targets: &targets, ..Default::default() };
+    let pressed = ui_kit::segmented(ui, &mut shown, &words, segments);
+    if let Some((k, ..)) = on.get(shown) {
+        at = *k;
+    }
+    if pressed && at != was {
         match (at, place) {
             (ON_STOCK, _) => f.origin = Origin::Stock(sides),
             (ON_PART, _) => f.origin = Origin::Model(sides),

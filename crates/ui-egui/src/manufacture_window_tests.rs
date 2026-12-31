@@ -2978,6 +2978,7 @@ fn zero_on_the_vise_is_the_same_in_every_order_of_the_sections() {
     ];
     let mut made = Vec::new();
     for order in orders {
+        solidcraft_ui_registry::clear_handles();
         h.app.preferences.cam_setup_order = order.iter().map(|part| (*part).to_string()).collect();
         let (panel, mut f) = (Panel::new(340.0), form.clone());
         for _ in 0..3 {
@@ -2989,6 +2990,7 @@ fn zero_on_the_vise_is_the_same_in_every_order_of_the_sections() {
             assert!(stock < fixture && fixture < zero, "{stock} {fixture} {zero}");
         }
         assert!(crate::manufacture_window::zero_fixtures(&f.workholding).is_empty(), "nothing to put zero on yet");
+        assert!(crate::scenario::rect_of("cam:zero-on:fixture").is_none(), "so it is not a choice");
         panel.press(&mut h.app, &mut f, "cam:fix-add:0");
         panel.press(&mut h.app, &mut f, "cam:fix-piece:kurt6");
         assert_eq!(f.workholding.uses.len(), 1, "{order:?}");

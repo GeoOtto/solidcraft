@@ -730,6 +730,8 @@ pub(crate) struct Mine {
     above: [Option<f64>; 2],
     /// What right-clicks asked for while the form was drawn.
     asked: Vec<(Field, Ask)>,
+    /// What a new toolpath like the one opened again starts with, by box ([`chosen`]).
+    starts: BTreeMap<Field, Vec<Held>>,
 }
 
 impl Mine {
@@ -986,6 +988,29 @@ fn shop_held(doc: &Document, form: &OperationForm, field: Field) -> Held {
 fn plain(doc: &Document, strategy: StrategyChoice, shop: Option<ShopDefaults>) -> OperationForm {
     let none = serde_json::Value::Null;
     OperationForm::new(doc, &none, "", strategy).seeded(doc, &none, shop)
+}
+
+/// Whether somebody chose what the box holds: typed in a new toolpath or, in one opened again, other
+/// than a new one would start with. A row that does nothing now is hidden, but never with a value
+/// like that in it. What a new one starts with is read once, when the shop's table has answered.
+pub(crate) fn chosen(doc: &Document, form: &mut OperationForm, field: Field) -> bool {
+    if form.editing.is_none() {
+        return form.mine.typed.contains(&field);
+    }
+    let holds = field.get(form);
+    if let Some(starts) = form.mine.starts.get(&field) {
+        return !starts.contains(&holds);
+    }
+    if table_slot(field).is_some() && form.shop_feeds.answer().is_none() {
+        return false;
+    }
+    let mut starts = vec![shop_held(doc, form, field)];
+    if let Some(own) = form.mine.saved.get(&key(field, form.strategy)).cloned() {
+        starts.extend(held(doc, form, field, &own));
+    }
+    let chosen = !starts.contains(&holds);
+    form.mine.starts.insert(field, starts);
+    chosen
 }
 
 /// The box's value as a default, as it stands; `None` when it doesn't read.

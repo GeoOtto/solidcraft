@@ -333,6 +333,19 @@ fn switched(ui: &mut egui::Ui, at: Rect, switch: &Switch<'_>) -> bool {
     !off
 }
 
+/// Whether the row `key` is left out now. `idle`: what it holds can change nothing and nobody chose it.
+/// A row in sight goes only once no box has the cursor and no button is down, so nothing leaves while
+/// the "1" of a "12" is typed or a press is on its way.
+pub(crate) fn left_out(ui: &egui::Ui, key: &str, idle: bool) -> bool {
+    let (id, pass) = (egui::Id::unique("sc_cam_idle_row").with(key), ui.ctx().cumulative_pass_nr());
+    let seen: Option<(u64, bool)> = ui.data(|d| d.get_temp(id));
+    let in_sight = seen.is_some_and(|(at, shown)| shown && at.saturating_add(1) >= pass);
+    let busy = ui.memory(|m| m.focused().is_some()) || ui.input(|i| i.pointer.any_down());
+    let out = idle && !(in_sight && busy);
+    ui.data_mut(|d| d.insert_temp(id, (pass, !out)));
+    out
+}
+
 /// Opens the [`fold`] `key` and leaves it open, for the tests.
 #[cfg(test)]
 pub(crate) fn unfold(ctx: &egui::Context, key: &str) {

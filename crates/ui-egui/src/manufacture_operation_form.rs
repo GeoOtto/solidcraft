@@ -6451,9 +6451,14 @@ fn face_outline_row(ui: &mut egui::Ui, form: &mut OperationForm) {
 }
 
 /// How far a bored through hole is cut past its end; a boss has none. A bottom somebody set is where
-/// it stops: the box stays, so nothing moves while the bottom is typed, and says so.
+/// it stops: the box is there then only with a value of its own in it, and says so.
 fn bore_through_row(ui: &mut egui::Ui, form: &mut OperationForm) {
     let (past, label) = (form.bores_past_the_end(), tr!("ui.cam_op_break_through"));
+    // The tool's own amount is put back in a box left empty, so that one is nobody's choice either.
+    let chosen = !form.bore_through.trim().is_empty() && form.filled.bore_through.as_ref() != Some(&form.bore_through);
+    if crate::manufacture_rows::left_out(ui, "bore_through", !past && !chosen) {
+        return;
+    }
     gray_unless(ui, past, tr!("ui.cam_op_tip_bore_through"), |ui| {
         tip(ui, tr!("ui.cam_op_tip_bore_through"), |ui| {
             if past {
@@ -8381,6 +8386,12 @@ fn lead_radius_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) 
 /// How far the tool stays off everything it does not cut.
 fn clearance_line(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
     let heights = form.strategy.has_passes();
+    // With nothing on the table there is nothing to stay off.
+    let fixtures = doc.manufacture.setup(&form.setup).is_none_or(|s| !s.workholding.is_empty() || !s.fixture_bodies.is_empty())
+        || [Own::FixtureClearance, Own::FixtureFloor].into_iter().any(|own| my_defaults::chosen(doc, form, own));
+    if !fixtures && !heights && form.strategy != StrategyChoice::Engrave {
+        return Press::None;
+    }
     let summary = match form.strategy {
         // Not numbers to go by while the vise is read: they may still go up.
         _ if [Height::Clearance, Height::Retract].iter().any(|h| form.still_reading(*h)) => tr!("ui.cam_op_height_reading").to_string(),
@@ -8402,20 +8413,22 @@ fn clearance_line(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -
                 })
             });
         }
-        tip(ui, tr!("ui.cam_op_tip_fixture_wall_floor"), |ui| {
-            ui_kit::boxes_row(ui, tr!("ui.cam_op_row_fixtures"), &[tr!("ui.cam_op_unit_wall"), tr!("ui.cam_op_unit_floor")], |ui, i| {
-                let (own, help) = match i {
-                    0 => (Own::FixtureClearance, tr!("ui.cam_op_tip_fixture_wall")),
-                    _ => (Own::FixtureFloor, tr!("ui.cam_op_tip_fixture_floor")),
-                };
-                my_defaults::row(doc, ui, form, own, |ui, form| {
-                    tip(ui, help, |ui| match i {
-                        0 => ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_wall"), &mut form.fixture_clearance),
-                        _ => ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_floor"), &mut form.fixture_floor),
-                    })
+        if fixtures {
+            tip(ui, tr!("ui.cam_op_tip_fixture_wall_floor"), |ui| {
+                ui_kit::boxes_row(ui, tr!("ui.cam_op_row_fixtures"), &[tr!("ui.cam_op_unit_wall"), tr!("ui.cam_op_unit_floor")], |ui, i| {
+                    let (own, help) = match i {
+                        0 => (Own::FixtureClearance, tr!("ui.cam_op_tip_fixture_wall")),
+                        _ => (Own::FixtureFloor, tr!("ui.cam_op_tip_fixture_floor")),
+                    };
+                    my_defaults::row(doc, ui, form, own, |ui, form| {
+                        tip(ui, help, |ui| match i {
+                            0 => ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_wall"), &mut form.fixture_clearance),
+                            _ => ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_floor"), &mut form.fixture_floor),
+                        })
+                    });
                 });
             });
-        });
+        }
     } else if heights {
         // Folded away, a height that is too low is still said.
         for line in [false, true].into_iter().filter_map(|retract| too_low(doc, form, retract)) {
@@ -8604,11 +8617,10 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             if let Some(asked) = crate::manufacture_same_size::rows(ui, form) {
                 press = Press::SameDiameter(asked);
             }
-            // A bore or a thread is picked on its wall: a range of sizes is there, folded away.
-            let folds = matches!(form.strategy, StrategyChoice::Bore | StrategyChoice::ThreadMill);
+            // A range of sizes is there to add more by, folded away until it is wanted.
             let by_size = tr!("ui.cam_op_by_size");
             let icon = crate::manufacture_label_icons::for_label(by_size);
-            if !folds || crate::manufacture_rows::fold(ui, "cam_op_sizes", icon, by_size, "", false) {
+            if crate::manufacture_rows::fold(ui, "cam_op_sizes", icon, by_size, "", false) {
                 let none = layout::empty_word(&app.session.doc, form);
                 let size = if bosses { tr!("ui.cam_op_row_size_boss") } else { tr!("ui.cam_op_row_size") };
                 let boxes = tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| {
@@ -8863,6 +8875,9 @@ fn shallow_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
 
 /// The rows under the stepover: how far the passes carry on, and where steep begins.
 fn draw_pass_ends(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let follows = form.strategy == StrategyChoice::SteepShallow && form.shallow_passes != ShallowPasses::Straight;
+    let idle = follows && !my_defaults::chosen(doc, form, Own::BlendBand);
+    let blends = !crate::manufacture_rows::left_out(ui, "blend_band", idle);
     match form.strategy {
         StrategyChoice::Flow => draw_extension(doc, ui, form),
         // George, 2026-12-22: the extension stays in sight, not in the fold.
@@ -8878,6 +8893,12 @@ fn draw_pass_ends(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
         StrategyChoice::Contour3d => {
             slope_row(doc, ui, form);
             slopes_row(ui, form);
+        }
+        // Passes that follow the edge leave no band to blend.
+        StrategyChoice::SteepShallow if !blends => {
+            slope_row(doc, ui, form);
+            slopes_row(ui, form);
+            shallow_passes_row(ui, form);
         }
         StrategyChoice::SteepShallow => {
             let halves = [ui_kit::Half::typed(ui, tr!("ui.cam_op_slope"), 6, ""), ui_kit::Half::typed(ui, tr!("ui.cam_op_blend_band"), 3, "%")];
@@ -9175,6 +9196,17 @@ fn step_row(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Opera
     };
     // One pass steps over to no other.
     let steps_over = form.strategy != StrategyChoice::Contour || form.rough_passes.trim() != "1";
+    let idle = !steps_over && !my_defaults::chosen(doc, form, Own::Stepover);
+    if crate::manufacture_rows::left_out(ui, "stepover", idle) {
+        tip(ui, help, |ui| {
+            ui_kit::boxes_row(ui, tr!("ui.cam_op_row_step"), &[tr!("ui.cam_op_unit_down")], |ui, _| {
+                if stepdown_row(doc, ui, form, hot, help, hint) {
+                    form.wall_cusp_typed = false;
+                }
+            })
+        });
+        return;
+    }
     tip(ui, help, |ui| {
         ui_kit::two_mark_boxes_row(ui, tr!("ui.cam_op_row_step"), &[tr!("ui.cam_op_unit_down"), over], |ui, i| {
             if i == 0 {
@@ -9298,6 +9330,9 @@ fn contour_finish_step_row(doc: &Document, ui: &mut egui::Ui, form: &mut Operati
 fn contour_trim_row(ui: &mut egui::Ui, form: &mut OperationForm) {
     // The pass that makes the wall is never trimmed: a lone rough pass with no finish pass after it.
     let steps = form.rough_passes.trim() != "1" || form.finish_passes.trim() != "0";
+    if crate::manufacture_rows::left_out(ui, "contour_trim", !steps && !form.contour_full_passes) {
+        return;
+    }
     gray_unless(ui, steps, tr!("ui.cam_op_trim_one_pass"), |ui| {
         let mut on = !form.contour_full_passes;
         tip(ui, tr!("ui.cam_op_tip_trim_to_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_trim_to_stock"), &mut on));

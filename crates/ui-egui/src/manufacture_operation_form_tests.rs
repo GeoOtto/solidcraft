@@ -2880,12 +2880,12 @@ fn a_contours_passes_are_trimmed_to_the_stock_until_unticked() {
         }
     }
     let row = tr!("ui.cam_op_trim_to_stock");
-    // One pass: the box is there, gray and still ticked.
+    // One pass and nothing to finish: there is nothing to trim, so there is no box.
     // With a finish pass after it the one rough pass is trimmed, so the box is live.
     for (passes, finish, whole) in [("1", "0", false), ("3", "0", true), ("3", "0", false), ("1", "1", true), ("1", "1", false)] {
         (open(&mut h).rough_passes, open(&mut h).finish_passes) = (passes.into(), finish.into());
         h.settle();
-        assert!(h.widget(row).is_some(), "{passes} + {finish}: the box is on the page");
+        assert_eq!(h.widget(row).is_some(), (passes, finish) != ("1", "0"), "{passes} + {finish}: the box is on the page");
         let _ = h.step(&json!({"widget": row}));
         h.settle();
         assert_eq!(open(&mut h).contour_full_passes, whole, "{passes} + {finish} passes");
@@ -3246,6 +3246,8 @@ fn every_spacing_a_toolpath_cuts_by_has_its_box() {
                 wanted.push(floors);
             }
             let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
+            // A contour's one pass is stepped over to by no other.
+            form.rough_passes = "3".into();
             let tool = Tool { id: format!("{kind:?}"), kind, ..end.clone() };
             let tools = &mut std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).tools;
             tools.retain(|t| t.id != tool.id);
@@ -3302,6 +3304,114 @@ fn cutter_comp_is_a_button_on_the_tool_section() {
 /// Whether the last frame drew the row `row` with its box. A closed line starts with the same words.
 fn drawn(row: &str) -> bool {
     solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).is_some_and(|r| r.is_positive())
+}
+
+/// Settings that can't change anything now are not drawn: each comes back with what turns it on, and one
+/// with a value somebody chose stays. What a hidden box holds never changes the cut.
+#[test]
+fn a_row_that_can_change_nothing_is_hidden_until_it_can() {
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 2400}));
+    crate::manufacture_window::open(&mut h.app);
+    super::open_lines(&h.ctx);
+    let show = |h: &mut crate::scenario::Harness, form: &OperationForm| {
+        h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form.clone())));
+        h.settle();
+    };
+    let p = program(&mut h.app);
+    let new = |h: &crate::scenario::Harness, strategy| OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
+
+    // Contour: one pass steps over to no other, and has nothing to trim.
+    let (over, down, trim) = (tr!("ui.cam_op_stepover"), tr!("ui.cam_op_stepdown"), tr!("ui.cam_op_trim_to_stock"));
+    let mut contour = new(&h, StrategyChoice::Contour);
+    let edge = level_edges(&h.app, &setup).remove(0);
+    let st = h.app.session.world_state().unwrap();
+    contour.geometry = refs_from_selection(&wcs(&h.app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    for (rough, finish, over_shown, trim_shown) in [("1", "0", false, false), ("3", "0", true, true), ("1", "1", false, true)] {
+        (contour.rough_passes, contour.finish_passes) = (rough.into(), finish.into());
+        show(&mut h, &contour);
+        assert!(drawn(down), "{rough} + {finish}: the stepdown is always there");
+        assert_eq!((drawn(over), h.widget(trim).is_some()), (over_shown, trim_shown), "{rough} + {finish} passes");
+    }
+    // While a box has the cursor nothing goes: the "1" may be the start of a "12".
+    contour.rough_passes = "3".into();
+    show(&mut h, &contour);
+    let typing = egui::Id::unique("a box being typed in");
+    h.ctx.memory_mut(|m| m.request_focus(typing));
+    assert!(drawn(over));
+    match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        Some(crate::manufacture_window::Form::Operation(f)) => f.rough_passes = "1".into(),
+        _ => panic!("the form is open"),
+    }
+    h.frames(1);
+    assert!(drawn(over));
+    h.ctx.memory_mut(|m| m.surrender_focus(typing));
+    h.settle();
+    assert!(!drawn(over));
+    // Trimming turned off is somebody's choice: it stays to be seen.
+    (contour.rough_passes, contour.finish_passes) = ("1".into(), "0".into());
+    contour.contour_full_passes = true;
+    show(&mut h, &contour);
+    assert!(h.widget(trim).is_some());
+    contour.contour_full_passes = false;
+    // The hidden stepover makes the same cut whatever it is, and a chosen one is there again when the
+    // toolpath is opened.
+    show(&mut h, &contour);
+    let starts = match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+        Some(crate::manufacture_window::Form::Operation(f)) => f.stepover.clone(),
+        _ => panic!("the form is open"),
+    };
+    let mut cuts = Vec::new();
+    for stepover in [starts, "1.25 mm".to_string()] {
+        contour.stepover = stepover;
+        let (id, params) = contour.command(&h.app.session.doc).unwrap();
+        let op = run(&mut h.app, id, params)["operation"].as_str().unwrap().to_string();
+        run(&mut h.app, "cam.operation.generate", json!({"operation": op}));
+        let mut cut = run(&mut h.app, "cam.toolpath", json!({"operation": op}));
+        let moves = cut["toolpath"]["moves"].take();
+        assert!(moves.as_array().is_some_and(|m| !m.is_empty()), "{cut}");
+        cuts.push(moves);
+        let p = program(&mut h.app);
+        let again = OperationForm::edit(&h.app.session.doc, &p, &op).unwrap();
+        show(&mut h, &again);
+        assert_eq!(drawn(over), cuts.len() == 2, "{}", again.stepover);
+    }
+    assert_eq!(cuts[0], cuts[1]);
+
+    // Steep and Shallow: only straight passes leave a band to blend.
+    let band = tr!("ui.cam_op_blend_band");
+    let mut steep = new(&h, StrategyChoice::SteepShallow);
+    for (passes, there) in [(ShallowPasses::Straight, true), (ShallowPasses::FollowEdge, false)] {
+        steep.shallow_passes = passes;
+        show(&mut h, &steep);
+        assert_eq!(drawn(band), there);
+    }
+
+    // Drill: with no fixture in the setup there is no wall or floor to stay off.
+    let (wall, drill) = (tr!("ui.cam_op_fixture_wall"), new(&h, StrategyChoice::Drill));
+    show(&mut h, &drill);
+    assert!(!drawn(wall));
+    let doc = std::sync::Arc::make_mut(&mut h.app.session.doc);
+    let with = std::sync::Arc::make_mut(&mut doc.manufacture).setups.iter_mut().find(|s| s.id == setup).unwrap();
+    with.fixture_bodies.push("Jaw".into());
+    show(&mut h, &drill);
+    assert!(drawn(wall));
+
+    // Bore: a bottom somebody set is where it stops, so nothing is cut past it.
+    let past = tr!("ui.cam_op_break_through");
+    let mut bore = new(&h, StrategyChoice::Bore);
+    bore.internal = true;
+    bore.bottom = "-3 mm".into();
+    bore.filled.bottom = Some(bore.bottom.clone());
+    show(&mut h, &bore);
+    assert!(drawn(past));
+    bore.filled.bottom = None;
+    bore.bore_through = String::new();
+    show(&mut h, &bore);
+    assert!(!drawn(past));
 }
 
 /// Probe Geometry on one page: what to measure, what to do after and the size up front; the feed,
@@ -3395,6 +3505,7 @@ fn enter_outside_the_form_leaves_it_open_and_enter_in_a_hole_size_box_picks_hole
     assert!(run.is_some(), "Enter over the form saves it");
 
     // A drill: Enter in the hole size boxes picks the holes in the range instead of saving.
+    super::open_lines(&ctx);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
     frame(&mut app, &mut form, Vec::new());
     frame(&mut app, &mut form, Vec::new());
