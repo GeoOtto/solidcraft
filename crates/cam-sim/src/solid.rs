@@ -299,7 +299,51 @@ const HEIGHT_STEPS: f64 = 4.0;
 /// what the one before added, and a real stock is done in a few.
 const MAX_JOIN_ROUNDS: usize = 64;
 
+/// Material no thicker than this is a last digit's difference between two heights, mm.
+const NO_MATERIAL: f64 = 1e-6;
+
 impl DexelStock {
+    /// A copy without the pieces of columns that have none of `real`'s material within `reach` mm,
+    /// in any direction. For a stock whose cuts were made with the flutes shrunk all round: two
+    /// levels a flute length apart leave a flat skin between them that way, far from any stock.
+    /// Where `real` holds all the real material, whatever is that near to it stays.
+    #[must_use]
+    pub fn without_what_is_far_from(&self, real: &DexelStock, reach: f64) -> DexelStock {
+        let mut out = self.clone();
+        let (nx, ny) = real.dims();
+        let (x0, y0) = real.center(0, 0);
+        let cell = real.cell();
+        // The first and last of `real`'s columns within reach of `at`, along a side of `n`.
+        let near = |at: f64, first: f64, n: usize| {
+            let index = |v: f64| ((v - first) / cell).clamp(0.0, n.saturating_sub(1) as f64) as usize;
+            (index(at - reach), index(at + reach + cell))
+        };
+        let meets = |i: usize, j: usize, (lo, hi): (f64, f64)| {
+            real.column(i, j).iter().any(|&(a, b)| b - a > NO_MATERIAL && a <= hi + reach && b >= lo - reach)
+        };
+        for j in 0..self.dims().1 {
+            for i in 0..self.dims().0 {
+                let (x, y) = self.center(i, j);
+                let nearest = |at: f64, first: f64, n: usize| ((at - first) / cell).round().clamp(0.0, n.saturating_sub(1) as f64) as usize;
+                let own = (nearest(x, x0, nx), nearest(y, y0, ny));
+                let within = |p: usize, q: usize| {
+                    let (a, b) = real.center(p, q);
+                    (a - x).hypot(b - y) <= reach
+                };
+                let stays = |span: (f64, f64)| {
+                    // Nearly every column has its own real stock right beside it.
+                    if within(own.0, own.1) && meets(own.0, own.1, span) {
+                        return true;
+                    }
+                    let ((p0, p1), (q0, q1)) = (near(x, x0, nx), near(y, y0, ny));
+                    (q0..=q1).any(|q| (p0..=p1).any(|p| within(p, q) && meets(p, q, span)))
+                };
+                out.keep_spans(i, j, stays);
+            }
+        }
+        out
+    }
+
     /// A copy with a little material added wherever the stock only touches itself along an edge,
     /// so that its mesh ([`Self::solid_mesh`]) has two triangles at every edge, as a solid body
     /// needs. A sloping or rounded surface has such places all over it: two columns that meet

@@ -143,6 +143,27 @@ fn a_probe_before_the_cuts_is_no_reason_to_refuse() {
     }
 }
 
+/// Two levels one flute length apart left a skin across the pocket, far from any stock.
+#[test]
+fn levels_a_flute_apart_leave_no_skin_in_the_body() {
+    let (mut s, setup, _) = pocketed();
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    m.tools[0].flute_length = 3.0;
+    m.setups[0].operations.clear();
+    let floor = floor_face(&s);
+    let mut levels = passes(21.0, 15.0);
+    levels["stepdown"] = json!(3.0);
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": levels}));
+    let r = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "cell": CELL}));
+    let (solid, ..) = body(&s, r["body"].as_str().unwrap());
+    for z in [18.0, 21.0] {
+        assert!(!inside(&solid, [20.0, 20.0, z]), "a skin at {z}: {r}");
+    }
+    let missed: Vec<_> = on_the_real_stock().into_iter().filter(|p| !inside(&solid, *p)).collect();
+    assert!(missed.is_empty(), "{missed:?}");
+    assert!(r["oversize"].as_f64().unwrap() < 2.0, "{r}");
+}
+
 #[test]
 fn the_body_comes_back_from_step_at_its_size_in_an_inch_design() {
     let (mut s, setup, _) = pocketed();
@@ -268,10 +289,11 @@ fn a_tight_fit_that_cannot_be_made_gives_way_to_the_wider_one() {
     let (mut s, setup, op) = pocketed();
     let p = super::plan(&mut s, &setup, Some(&op)).unwrap();
     let real = super::real_stock(&p, CELL, &|| false).unwrap();
+    let held = super::simulate_as(&p, super::StockModel::Conservative, CELL, 0.0, true, &|| false).unwrap();
     let tried = std::cell::RefCell::new(Vec::new());
     // The first room's mesh has a hole in it, so no solid comes of it.
     let make = |room: f64| {
-        let (mut mesh, grow, fit) = super::stock_mesh(&p, CELL, room, &|| false)?;
+        let (mut mesh, grow, fit) = super::stock_mesh(&p, &held, CELL, room, &|| false)?;
         if tried.borrow().is_empty() {
             mesh.triangles.pop();
         }

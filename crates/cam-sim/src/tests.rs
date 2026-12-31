@@ -3153,6 +3153,38 @@ fn a_grown_stock_holds_the_real_material_with_room_for_the_fit() {
     assert!(held(0.0) < near_real.len());
 }
 
+/// Two levels one flute length apart: the flutes shrunk all round leave a flat skin at the top of
+/// each level, in the open, far from any stock. It goes, and nothing near the real stock does.
+#[test]
+fn a_grown_stock_keeps_no_skin_between_levels_a_flute_apart() {
+    let (cell, fit) = (0.25, 0.1);
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [60.0, 40.0, 20.0], tenon: None });
+    let tool = tool(ToolKind::FlatEndMill, 10.0, 0.0, 5.0, 30.0, 10.0);
+    let cuts = [slot("top", 20.0, 15.0), slot("low", 20.0, 10.0)];
+    let runs = [SetupRun { setup: &block, operations: cuts.iter().map(|toolpath| OperationRun { toolpath, tool: &tool }).collect() }];
+    let made = |grow: f64, model: StockModel| {
+        let opts = ProcessOptions { cell: Some(cell), grow, model, ..ProcessOptions::default() };
+        process::run(&runs, &[], &opts, &|| false).unwrap().after_setup("op1").unwrap().clone()
+    };
+    let grow = snapshot_growth(cell, fit);
+    let grown = made(grow, StockModel::Centre);
+    let clean = grown.clone().without_skins(&made(0.0, StockModel::Conservative), grow);
+    let has = |s: &InProcessStock, z: f64| s.dexels.contains(Vec3::new(30.0, 20.0, z));
+    assert!(has(&grown, 15.0) && has(&grown, 20.0) && !has(&clean, 15.0) && !has(&clean, 20.0));
+    // The real stock grown by the fit is all still there: under the floor, beside both walls.
+    let real = |y: f64, z: f64| (0.0..=40.0).contains(&y) && (0.0..=20.0).contains(&z) && ((y - 20.0).abs() >= 5.0 || z <= 10.0);
+    let near = |y: f64, z: f64| (0..16).map(|k| (f64::from(k) * std::f64::consts::PI / 8.0).sin_cos()).any(|(a, b)| real(y + a * fit, z + b * fit));
+    for y in (0..=420).map(|k| f64::from(k) * 0.1 - 1.0) {
+        for z in (0..=220).map(|k| f64::from(k) * 0.1 - 1.0) {
+            let p = Vec3::new(30.0, y, z);
+            assert!(!near(y, z) || clean.dexels.contains(p), "gone at {p:?}");
+        }
+    }
+    // Nothing is left further off than the reach and what the growth adds to it.
+    let far = (0..=200).map(|k| f64::from(k) * 0.05 + 10.0 + 2.0 * (grow + cell));
+    assert!(far.into_iter().all(|z| !has(&clean, z)));
+}
+
 #[test]
 fn a_stock_mesh_lands_in_design_coordinates_through_tilted_setups_and_saw_cuts() {
     // A setup whose WCS has X along design Y and Z along design X (so its Y is design Z), its

@@ -134,6 +134,21 @@ impl InProcessStock {
         self.dexels.against(solid, &self.frame, cancel)
     }
 
+    /// This stock without the skins that only shrinking the flutes left in it
+    /// ([`DexelStock::without_what_is_far_from`]): it was grown by `grow` ([`ProcessOptions::grow`]),
+    /// and `held` is the same stock as a [`StockModel::Conservative`] copy, which holds all of the
+    /// real material and has floors and flute tops where they are for an end mill standing along Z.
+    /// Stays as it is when the two were made in different frames.
+    #[must_use]
+    pub fn without_skins(mut self, held: &InProcessStock, grow: f64) -> InProcessStock {
+        if self.frame == held.frame {
+            // A column of either stands for its whole square: half a square's diagonal for each,
+            // of which the growth has one.
+            self.dexels = self.dexels.without_what_is_far_from(&held.dexels, grow + held.dexels.cell());
+        }
+        self
+    }
+
     /// The closed mesh to make a solid body of: the material joined wherever it only touched itself
     /// ([`DexelStock::joined_where_it_touches`]), in the design's coordinates.
     ///

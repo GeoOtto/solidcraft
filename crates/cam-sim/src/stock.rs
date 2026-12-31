@@ -333,6 +333,15 @@ impl DexelStock {
         }
     }
 
+    /// Leaves only the pieces of column (`i`, `j`) that `stays` answers for.
+    pub(crate) fn keep_spans(&mut self, i: usize, j: usize, stays: impl Fn((f64, f64)) -> bool) {
+        let Some(column) = self.columns.get_mut(j * self.nx + i) else { return };
+        if !column.iter().all(|&span| stays(span)) {
+            let kept: Vec<(f64, f64)> = column.iter().copied().filter(|&span| stays(span)).collect();
+            *column = kept.into();
+        }
+    }
+
     /// Puts material into column (i, j) over `span`, joined with what it meets there or comes
     /// within a cell of: a thinner gap would be a hollow or a slit the material never had.
     pub(crate) fn fill(&mut self, i: usize, j: usize, span: (f64, f64)) {

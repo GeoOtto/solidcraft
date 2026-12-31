@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun, snapshot_growth};
+use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun, StockModel, snapshot_growth};
 use solidcraft_cam_sim::{Against, ClosedMesh, Obstacle};
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 use solidcraft_doc::{Document, FeatureKind, MeshConvertMethod, MeshData};
@@ -130,6 +130,18 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
 
 /// The stock asked for, simulated at `cell` and grown by `grow`.
 fn simulate(p: &Planned, cell: f64, grow: f64, with_operations: bool, cancel: &dyn Fn() -> bool) -> Result<process::InProcessStock> {
+    simulate_as(p, StockModel::Centre, cell, grow, with_operations, cancel)
+}
+
+/// [`simulate`], as the copy `model`.
+fn simulate_as(
+    p: &Planned,
+    model: StockModel,
+    cell: f64,
+    grow: f64,
+    with_operations: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<process::InProcessStock> {
     let runs: Vec<SetupRun<'_>> = p
         .setups
         .iter()
@@ -139,7 +151,7 @@ fn simulate(p: &Planned, cell: f64, grow: f64, with_operations: bool, cancel: &d
         })
         .collect();
     let bodies: Vec<(&str, &(dyn Obstacle + Sync))> = p.bodies.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn Obstacle + Sync))).collect();
-    let options = ProcessOptions { cell: Some(cell), grow, ..ProcessOptions::default() };
+    let options = ProcessOptions { cell: Some(cell), grow, model, ..ProcessOptions::default() };
     let done = process::run(&runs, &bodies, &options, cancel).map_err(|e| bad(CMD, e.to_string()))?;
     if !done.complete {
         return Err(bad(CMD, "cancelled"));
@@ -203,8 +215,9 @@ fn oversize(measured: f64, cell: f64) -> f64 {
 /// The stock as the closed mesh to convert, the growth it was made with and the fit bound it
 /// allows for. The growth depends on the mesh's size (through the fit bound), so it is sized
 /// from the stock before any cut (which holds every later stock), then checked on the mesh.
-/// `room` is the tolerance the fit's bound is for ([`ROOMS`]), mm.
-fn stock_mesh(p: &Planned, cell: f64, room: f64, cancel: &dyn Fn() -> bool) -> Result<(ClosedMesh, f64, f64)> {
+/// `room` is the tolerance the fit's bound is for ([`ROOMS`]), mm. `held` is the stock's
+/// [`StockModel::Conservative`] copy, to tell its skins by.
+fn stock_mesh(p: &Planned, held: &process::InProcessStock, cell: f64, room: f64, cancel: &dyn Fn() -> bool) -> Result<(ClosedMesh, f64, f64)> {
     let start = simulate(p, cell, 0.0, false, cancel)?;
     let (lo, hi) = start.bounds().ok_or_else(|| bad(CMD, "the stock has no material"))?;
     let d0 = diagonal([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
@@ -215,7 +228,9 @@ fn stock_mesh(p: &Planned, cell: f64, room: f64, cancel: &dyn Fn() -> bool) -> R
         fit = fit_bound(room, d0 + 2.0 * 3f64.sqrt() * (snapshot_growth(cell, fit) + cell / 4.0));
     }
     let grow = snapshot_growth(cell, fit);
-    let stock = simulate(p, cell, grow, true, cancel)?;
+    // Two levels a flute length apart leave a skin between them that isn't there: the flutes are
+    // shrunk to grow the stock.
+    let stock = simulate(p, cell, grow, true, cancel)?.without_skins(held, grow);
     // A sloping or rounded surface touches itself at corners of the grid, which no solid can.
     let mesh = stock.body_mesh(MAX_TRIANGLES).map_err(|e| bad(CMD, e.to_string()))?;
     let (lo, hi) = mesh_box(&mesh);
@@ -408,7 +423,9 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let real = real_stock(&planned, cell, &cancel)?;
     lap("stock to measure by");
-    let make = |room: f64| stock_mesh(&planned, cell, room, &cancel);
+    let held = simulate_as(&planned, StockModel::Conservative, cell, 0.0, true, &cancel)?;
+    lap("stock to tell its skins by");
+    let make = |room: f64| stock_mesh(&planned, &held, cell, room, &cancel);
     let Fitted { frozen, faces, volume, triangles, grow, fit, off } = fitted(cell, &real, &make, &cancel, &mut lap)?;
     let state = s.model.state();
     let wanted = r.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| format!("In-process stock after {}", planned.label), str::to_owned);
