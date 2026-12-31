@@ -825,13 +825,13 @@ impl<'a> KeepOut<'a> {
         self.column.bands.iter().find_map(met).unwrap_or(name)
     }
 
-    /// The first fixture that comes within the distance kept off of what of the tool is over
+    /// The first fixture that comes within `off` (as much as is kept off, or less) of what of the tool is over
     /// `over`, with its tip at `z` or on the way down to it within `reach` of `at`. Under `over` the
     /// tool is in its own hole, and how near a jaw stands outside the wall doesn't matter.
     ///
     /// # Errors
     /// As [`KeepOut::at`].
-    pub fn near_over<K: Regions>(&self, kernel: &K, at: Vec2, reach: f64, z: f64, over: f64) -> Result<Option<String>, ToolpathError> {
+    pub fn near_over<K: Regions>(&self, kernel: &K, at: Vec2, reach: f64, (z, over): (f64, f64), off: f64) -> Result<Option<String>, ToolpathError> {
         let area = [Region2 { outer: Loop2::circle(at, reach), holes: Vec::new() }];
         for band in &self.column.bands {
             let (low, high) = ((z + band.low).max(over), self.retract.max(z) + band.high);
@@ -839,10 +839,10 @@ impl<'a> KeepOut<'a> {
                 continue;
             }
             for (name, region) in self.fixtures.section(low, high, FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
-                let grown = offset_regions(kernel, &[region], band.radius + self.margin)?;
+                let grown = offset_regions(kernel, &[region], band.radius + off)?;
                 let taken = combine(kernel, &area, &grown, BoolOp::Intersect)?;
                 if !taken.is_empty() {
-                    let piece = self.fixtures.piece(&name, at, reach + band.radius + self.margin, low, high);
+                    let piece = self.fixtures.piece(&name, at, reach + band.radius + off, low, high);
                     return Ok(Some(piece.unwrap_or(name)));
                 }
             }

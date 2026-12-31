@@ -2502,7 +2502,13 @@ fn holes_cut_among<K: Regions, H: Clone>(
     stop: Stop,
 ) -> Result<Vec<H>, ToolpathError> {
     let touching = keep.touching();
-    let mut close: Vec<(String, [f64; 3])> = Vec::new();
+    // The fixture nearer than what is kept off it, and whether it is nearer than half of that.
+    let nearness = |w: &HoleWay| -> Result<Option<(String, bool)>, ToolpathError> {
+        let near = |off: f64| keep.near_over(kernel, w.at, w.reach, (w.bottom, w.top), off);
+        let Some(name) = near(keep.kept_off())? else { return Ok(None) };
+        Ok(Some(near(0.5 * keep.kept_off())?.map_or((name, false), |name| (name, true))))
+    };
+    let mut close: Vec<(String, [f64; 3], bool)> = Vec::new();
     let mut kept = Vec::with_capacity(holes.len());
     for h in holes {
         stop.check()?;
@@ -2517,8 +2523,8 @@ fn holes_cut_among<K: Regions, H: Clone>(
         let at = |z: f64| [w.at.x, w.at.y, z];
         let Some(mut hit) = touching.blocking(kernel, &disc, bottom)? else {
             kept.push(h.clone());
-            if let Some(near) = keep.near_over(kernel, w.at, w.reach, bottom, w.top)? {
-                close.push((near, at(w.top)));
+            if let Some((near, half)) = nearness(&w)? {
+                close.push((near, at(w.top), half));
             }
             continue;
         };
@@ -2550,15 +2556,21 @@ fn holes_cut_among<K: Regions, H: Clone>(
                 FindingKind::DrillsIntoFixture { fixture: touching.piece(hit, w.at, w.reach, into), depth }
             };
             findings.push(Finding { at: at(into), kind });
-        } else if let Some(near) = keep.near_over(kernel, w.at, w.reach, bottom, w.top)? {
-            close.push((near, at(w.top)));
+        } else if let Some((near, half)) = nearness(&w)? {
+            close.push((near, at(w.top), half));
         }
     }
-    if let Some((name, at)) = close.first() {
+    for half in [true, false] {
+        let mut those = close.iter().filter(|(_, _, h)| *h == half);
+        let Some((name, at, _)) = those.next() else { continue };
         let name = name.replace(['{', '}'], "");
-        let text = match close.len() {
-            1 => format!("The tool comes closer to {name} than the {{}} kept off fixtures, and does not touch it"),
-            n => format!("At {n} holes the tool comes closer to {name} than the {{}} kept off fixtures, without touching it"),
+        let text = match (half, 1 + those.count()) {
+            (true, 1) => format!("The tool passes {name} with less than half of the {{}} kept off fixtures. It does not touch it as set up: check that it stands there"),
+            (true, n) => {
+                format!("At {n} holes the tool passes {name} with less than half of the {{}} kept off fixtures. It does not touch it as set up: check that it stands there")
+            }
+            (false, 1) => format!("The tool passes {name} with over half of the {{}} kept off fixtures, and does not touch it"),
+            (false, n) => format!("At {n} holes the tool passes {name} with over half of the {{}} kept off fixtures, without touching it"),
         };
         findings.push(Finding { at: *at, kind: FindingKind::note(text, &[keep.kept_off()]) });
     }

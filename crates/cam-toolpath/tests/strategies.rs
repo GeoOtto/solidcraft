@@ -9021,6 +9021,45 @@ fn a_through_hole_over_a_parallel_is_drilled_and_says_how_far_into_it() {
     assert_eq!((cycles(&clear).len(), into(&clear).len(), close(&clear)), (1, 0, 0), "{:?}", clear.findings);
 }
 
+/// A drill beside a clamp that stands over the hole's top: nearer than half of what is kept off
+/// fixtures a person has to look at the clamp, past that it is only worth knowing, and past all of it
+/// nothing is said.
+#[test]
+fn a_hole_beside_a_clamp_warns_only_nearer_than_half_of_what_is_kept_off() {
+    let mut t = tool();
+    t.kind = ToolKind::Drill;
+    t.tip_angle = Some(118.0_f64.to_radians());
+    (t.diameter, t.shaft_diameter, t.flute_length, t.body_length) = (6.0, 6.0, 40.0, 60.0);
+    let level = |gap: f64| {
+        let fx = Boxes(vec![("clamp", [23.0 + gap, 0.0, -5.0], [60.0, 40.0, 5.0])], vec![]);
+        let s = Strategy::Drill {
+            holes: vec![],
+            cycle: DrillCycle::Drill { dwell_s: 0.0 },
+            chamfer: None,
+            tip_through: false,
+            break_through: 0.0,
+            through_only: false,
+            to_stock_bottom: false,
+            bottom_face: None,
+            feed_height: None,
+            top: None,
+        };
+        let hole = Hole { at: v(20.0, 20.0), top: 0.0, depth: 10.0, diameter: Some(6.0), open_depth: drill::OPEN_ALL, standing: None };
+        let geo = Geometry { holes: vec![hole], ..Default::default() };
+        let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
+        assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { .. })), "{:?}", tp.findings);
+        let mut near = tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("kept off fixtures")));
+        let level = near.next().map(|f| f.kind.level());
+        assert!(near.next().is_none(), "{:?}", tp.findings);
+        level
+    };
+    let kept = solidcraft_cam_model::FixtureAvoid::DEFAULT.radial;
+    // A fixture is read up to .05 larger than it is, so it may only be said as nearer, never as farther.
+    assert_eq!(level(0.5 * kept - 0.05), Some(solidcraft_cam_model::Level::Yellow));
+    assert_eq!(level(0.5 * kept + 0.1), Some(solidcraft_cam_model::Level::Quiet));
+    assert_eq!(level(kept + 0.1), None);
+}
+
 /// Holes .150 in from the sides (made-up sizes), a .220 drill, jaws tight on both sides and
 /// parallels .100 thick with their tops at the bottom. The drill runs .040 from a jaw
 /// inside the part all the way down: every hole is drilled and nothing is said.
@@ -11886,8 +11925,19 @@ mod open_chains {
     }
 
     fn run_passes(oc: &[OpenChain], lead: f64, part: &[&Obstacle], stepovers: u32) -> (Vec<Move>, Vec<solidcraft_cam_model::Finding>) {
+        run_leaving(oc, lead, part, stepovers, 0.0)
+    }
+
+    fn run_leaving(
+        oc: &[OpenChain],
+        lead: f64,
+        part: &[&Obstacle],
+        stepovers: u32,
+        leave: f64,
+    ) -> (Vec<Move>, Vec<solidcraft_cam_model::Finding>) {
         let mut p = passes(0.0, -10.0, 10.0, 1.0);
         p.lead_radius = lead;
+        p.radial_stock_to_leave = leave;
         let run = RunOut { stock: stock_box(), part, whole_part: true, floor: -10.0 };
         open_chain_passes(
             &K,
@@ -12401,7 +12451,16 @@ mod open_chains {
         // No lead in at the stopped start: the pass starts on the chain end; the far end keeps its arc.
         assert!(!c[0].2 && near(c[0].0, [100.0, -5.0]), "{c:?}");
         assert!(c[c.len() - 1].2, "{c:?}");
-        assert!(note_texts(&findings).iter().any(|t| t.contains("Lead arc left out")), "{findings:?}");
+        let level = |findings: &[solidcraft_cam_model::Finding]| {
+            findings
+                .iter()
+                .find(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("lead arc")))
+                .map(|f| f.kind.level())
+        };
+        // On the finished wall it can leave a mark; with stock left on the wall nobody has to look.
+        assert_eq!(level(&findings), Some(solidcraft_cam_model::Level::Yellow), "{findings:?}");
+        let (_, findings) = run_leaving(&[front(true, false)], 2.0, &[&wall], 1, 0.25);
+        assert_eq!(level(&findings), Some(solidcraft_cam_model::Level::Quiet), "{findings:?}");
     }
 
     #[test]

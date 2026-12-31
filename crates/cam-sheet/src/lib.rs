@@ -757,7 +757,7 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::PieceBodyGone { fixture, .. }
         | SetupFinding::PieceBodyStays { fixture, .. }
         | SetupFinding::PieceElsewhere { fixture }
-        | SetupFinding::LibraryDiffers { fixture }
+        | SetupFinding::LibraryDiffers { fixture, .. }
         | SetupFinding::LinkedChangeNotUsed { fixture }
         | SetupFinding::PieceNotCopied { fixture, .. }
         | SetupFinding::TenonCut { fixture }
@@ -987,7 +987,14 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::TenonCut { fixture } => {
             ("tenon_cut", format!("{fixture}: it holds the dovetail, but a toolpath before this setup cuts into the dovetail: check how the part is held"))
         }
-        SetupFinding::LibraryDiffers { fixture } => (
+        SetupFinding::LibraryDiffers { fixture, by: Some(by) } if !f.is_red() => (
+            "library_differs",
+            format!(
+                "{fixture}: the fixture library's sizes were corrected by up to {} since this setup was made. The setup still has the old ones; to take the new ones, open the setup and press \"Use the library's copy\" on it",
+                length(*by, units, true)
+            ),
+        ),
+        SetupFinding::LibraryDiffers { fixture, .. } => (
             "library_differs",
             format!("{fixture}: the fixture library was changed since this setup was made, and the setup still has the old numbers. Open the setup and press \"Use the library's copy\" on it"),
         ),

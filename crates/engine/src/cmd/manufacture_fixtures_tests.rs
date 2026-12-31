@@ -145,6 +145,23 @@ fn a_vise_corrected_in_the_library_is_said_until_the_setup_takes_it() {
     add(&def);
     let found = said(&s, &setup);
     assert!(found.len() == 1 && found[0].is_red(), "{found:?}");
+    // A few thousandths are a plain warning, .010 in and more is red, and so is a seat that leans.
+    let z = |z: f64, tilt: f64| {
+        let mut def = vise_json();
+        let was = def["seat"]["frame"]["origin"][2].as_f64().unwrap();
+        def["seat"]["frame"]["origin"][2] = json!(was + z);
+        if tilt > 0.0 {
+            let (sin, cos) = tilt.to_radians().sin_cos();
+            def["seat"]["frame"]["x_axis"] = json!([cos, 0, -sin]);
+            def["seat"]["frame"]["z_axis"] = json!([sin, 0, cos]);
+        }
+        add(&def);
+        let found = said(&s, &setup);
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0].is_red()
+    };
+    assert!(!z(0.25, 0.0) && z(0.26, 0.0) && z(0.0, 0.5) && z(0.25, 0.5));
+    add(&def);
     // The library's copy taken, or the folder away: nothing to say.
     let mut uses = serde_json::to_value(&s.doc.manufacture.setup(&setup).unwrap().workholding).unwrap();
     let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));

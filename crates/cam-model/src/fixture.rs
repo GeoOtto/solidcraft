@@ -1106,8 +1106,13 @@ pub enum SetupFinding {
     /// setup's place is the one used.
     PieceElsewhere { fixture: String },
     /// The fixture library has other numbers for `fixture` now (its seat, jaws or model) than the
-    /// setup took from it: the setup goes on with its own.
-    LibraryDiffers { fixture: String },
+    /// setup took from it: the setup goes on with its own. `by` is the most any of its sizes and
+    /// places differ, mm; `None` when more than numbers changed, or it can't be told.
+    LibraryDiffers {
+        fixture: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<f64>,
+    },
     /// `fixture` is shown in the design by a component the setup placed ([`crate::FixtureLink`]),
     /// and that component was changed there: the change is not used, only the library's fixture.
     LinkedChangeNotUsed { fixture: String },
@@ -1240,6 +1245,10 @@ pub const LEAST_GRIP: f64 = 1.0;
 /// guess. Any other was typed or is the maker's.
 const GUESSED_GRIP: f64 = 3.0;
 
+/// How far a fixture may differ from the library's (.010 in) before it is another fixture to the
+/// one at the machine, mm.
+const LIBRARY_CLOSE: f64 = 0.254;
+
 impl SetupFinding {
     /// Whether the person at the machine must act on it before cutting: said in red on Post and
     /// Simulate. Only a jaw set picked for the stock, which worked, is a plain line (the sheet
@@ -1259,12 +1268,16 @@ impl SetupFinding {
             | SetupFinding::PieceBodyStays { .. }
             | SetupFinding::PieceElsewhere { .. }
             | SetupFinding::PreOpMissing { .. }
+            // Its toolpaths say themselves that nothing checks against the second.
+            | SetupFinding::FixtureTwiceInTemplate { .. }
             | SetupFinding::PreOpDiffers { .. }
             | SetupFinding::ZeroFollowed { .. }
             | SetupFinding::StockCaughtUp { .. }
             | SetupFinding::ZeroWentWithStock { .. }
             | SetupFinding::OffsetPlaceDropped { .. }
             | SetupFinding::ModelFromDesign { .. } => false,
+            // The check ran against the setup's vise, not the one in the library.
+            SetupFinding::LibraryDiffers { by, .. } => !by.is_some_and(|by| by <= LIBRARY_CLOSE),
             SetupFinding::JawsMixed { what, .. } => !matches!(what, JawMix::LipOnOneSide | JawMix::Floors { .. }),
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(
@@ -1284,7 +1297,6 @@ impl SetupFinding {
             | SetupFinding::FixtureMissing { .. }
             | SetupFinding::StockHeldTwice { .. }
             | SetupFinding::PlaceGuessed { .. }
-            | SetupFinding::FixtureTwiceInTemplate { .. }
             | SetupFinding::JawSetMissing { .. }
             | SetupFinding::OpeningNotOnStock { .. }
             | SetupFinding::OperationsNotFollowed { .. }
@@ -1293,7 +1305,6 @@ impl SetupFinding {
             | SetupFinding::PieceFaceGone { .. }
             | SetupFinding::PieceGripMoved { .. }
             | SetupFinding::PieceDatumMoved { .. }
-            | SetupFinding::LibraryDiffers { .. }
             | SetupFinding::LinkedChangeNotUsed { .. }
             | SetupFinding::PieceNotCopied { .. }
             | SetupFinding::TenonCut { .. }

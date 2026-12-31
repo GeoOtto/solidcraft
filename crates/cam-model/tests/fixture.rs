@@ -468,6 +468,7 @@ fn a_fixture_named_twice_in_a_template_stays_said_until_a_second_is_there_or_it_
     let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None };
     let mut s = setup(stock, vec![one.clone()]);
     let twice = SetupFinding::FixtureTwiceInTemplate { fixture: def.id.clone() };
+    assert!(!twice.is_red());
     s.findings = vec![twice.clone()];
     let out = serde_json::to_string(&s).unwrap();
     assert!(out.contains(&format!(r#"{{"kind":"fixture_twice_in_template","fixture":"{}"}}"#, def.id)), "{out}");

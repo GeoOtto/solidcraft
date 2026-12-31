@@ -1204,11 +1204,14 @@ pub(crate) fn setup_lines(setup: &Setup, stock_box: Option<StockBox>, units: imp
     out
 }
 
-/// Jaws that aren't closed on what the last setup leaves now, in the sheet's words: a plain warning
-/// on Post, since the one who posts is the one who can open the setup and save it.
+/// Jaws that aren't closed on what the last setup leaves now, and a fixture the library has a little
+/// different, in the sheet's words: a plain warning on Post, since the one who posts is the one who
+/// can open the setup and save it.
 pub(crate) fn jaw_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
+    use solidcraft_doc::manufacture::model::SetupFinding;
     let units = units.into();
-    let said = setup.findings.iter().filter(|f| matches!(f, solidcraft_doc::manufacture::model::SetupFinding::JawsNotOnStockLeft { .. }));
+    let plain = |f: &&SetupFinding| matches!(f, SetupFinding::JawsNotOnStockLeft { .. } | SetupFinding::LibraryDiffers { .. } | SetupFinding::FixtureTwiceInTemplate { .. }) && !f.is_red();
+    let said = setup.findings.iter().filter(plain);
     said.map(|f| sheet::setup_finding(&sheet::by_name(f, &setup.workholding), units).text).collect()
 }
 

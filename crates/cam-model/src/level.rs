@@ -51,6 +51,10 @@ pub const QUIET_NOTES: &[QuietNote] = &[
     quiet("The tool's cutting edge feeds at {} a minute: the {} a minute asked for is at its center"),
     quiet("Retract raised to {}, over the stock left"),
     quiet("Retract raised to {}, over the raw stock's top"),
+    quiet("No lead arc on a roughing pass here: it would meet the part"),
+    // Holes near a fixture, with more than half of what is kept off it.
+    quiet("The tool passes * with over half of the {} kept off fixtures, and does not touch it"),
+    quiet("At * holes the tool passes * with over half of the {} kept off fixtures, without touching it"),
     // Stock a roughing leaves for a later tool. Only roughing writes these.
     quiet("This area is very big, so its walls may keep up to {} more stock than asked, and slots less than {} wider than the tool are left"),
     small("Walls and floors an earlier tool already cut are not gone over again: up to {} may be left beside them", 0.508),
@@ -108,6 +112,9 @@ fn quiet_note(text: &str, lengths: &[f64]) -> bool {
         || QUIET_NOTES.iter().any(|q| q.up_to.is_none_or(|(at, most)| lengths.get(at).is_some_and(|l| *l <= most + 1e-9)) && fits(q.text, text))
 }
 
+/// The widest grid (mm, .020 in) a rebuilt toolpath's comparison is still a comparison on.
+const COARSE_GRID: f64 = 0.508;
+
 impl FindingKind {
     /// How loud this finding is shown. The numbers decide, never the words made from them.
     ///
@@ -126,7 +133,6 @@ impl FindingKind {
             | Self::ImportOriginalActive { .. }
             | Self::ImportCutsDeeper { .. }
             | Self::ImportLeavesMore { .. }
-            | Self::ImportCompareCoarse { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::ProbeEmptyFixture
             | Self::ProbeTurnedJaw { .. }
@@ -172,6 +178,9 @@ impl FindingKind {
             // `load` the feed is not slowed at all.
             Self::EngagementOverLimit { angle, limit, mean: Some(_), load: Some(_), .. } if *limit > 0.0 && limit / angle >= LEAST_FEED => {
                 Level::Quiet
+            }
+            Self::ImportCompareCoarse { cell } => {
+                if *cell <= COARSE_GRID { Level::Yellow } else { Level::Red }
             }
             Self::CornerEngagement { angle, limit: Some(limit), .. } if *limit > 0.0 && limit / angle >= LEAST_FEED => Level::Quiet,
             Self::EngagementOverLimit { .. } | Self::CornerEngagement { .. } => Level::Yellow,

@@ -416,6 +416,55 @@ pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
     joints && jaws && slide && held(library) == held(copy)
 }
 
+/// The most any size or place of `u` differs from what `library` has of it now, mm. `None` when
+/// anything else differs, such as its model, its bodies, which way something faces or a joint
+/// point taken out, and when it can't be told.
+pub(super) fn differs_by(library: &solidcraft_doc::manufacture::model::FixtureLibrary, u: &FixtureUse) -> Option<f64> {
+    let copy = super::manufacture_fixture_piece::as_in_library(u)?;
+    let now = library.fixtures.iter().find(|f| f.id == u.def.id)?;
+    let was = solidcraft_cam_fixture::pair::without_picks(&copy).into_owned();
+    let jaw_sets = was.jaw_sets.iter().map(|w| now.jaw_sets.iter().find(|n| n.name == w.name).cloned()).collect::<Option<Vec<_>>>()?;
+    let stations = now.stations.get(..was.stations.len())?.to_vec();
+    // A longer opening is no news ([`same_fixture`]).
+    let mut slide = now.slide;
+    if let (Some(now), Some(was)) = (&mut slide, &was.slide) {
+        now.open_max = now.open_max.min(was.open_max);
+    }
+    // Words about it, and what only other setups go by.
+    let now = FixtureDef {
+        name: was.name.clone(),
+        source: was.source.clone(),
+        configs: was.configs.clone(),
+        proshop: was.proshop.clone(),
+        nickname: was.nickname.clone(),
+        jaw_sets,
+        slide,
+        stations,
+        ..now.clone()
+    };
+    let by = most_apart(&serde_json::to_value(&now).ok()?, &serde_json::to_value(&was).ok()?, "")?;
+    by.is_finite().then_some(by)
+}
+
+/// The most two saved fixtures' lengths differ; `None` when anything but a length does. `key` is
+/// what the value is saved under: a direction and an angle are no length.
+fn most_apart(a: &serde_json::Value, b: &serde_json::Value, key: &str) -> Option<f64> {
+    use serde_json::Value;
+    if a == b {
+        return Some(0.0);
+    }
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) if !matches!(key, "x_axis" | "z_axis" | "axis" | "angle") => Some((a.as_f64()? - b.as_f64()?).abs()),
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+            a.iter().zip(b).try_fold(0.0, |most: f64, (a, b)| Some(most.max(most_apart(a, b, key)?)))
+        }
+        (Value::Object(a), Value::Object(b)) if a.len() == b.len() => {
+            a.iter().try_fold(0.0, |most: f64, (k, a)| Some(most.max(most_apart(a, b.get(k)?, k)?)))
+        }
+        _ => None,
+    }
+}
+
 /// [`same_fixture`] with no jaws added to the library's and no longer opening either: `copy` can take
 /// its place there without taking any of that back.
 pub(crate) fn can_replace(library: &FixtureDef, copy: &FixtureDef) -> bool {

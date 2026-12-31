@@ -44,6 +44,9 @@ pub const OPEN_RUN_OUT: f64 = 1.0;
 /// The least lead radius worth an arc (mm).
 const MIN_LEAD: f64 = 0.05;
 
+/// Said where a pass that leaves the finished wall goes on or off it without its arc.
+const NO_ARC_ON_THE_WALL: &str = "No room for a lead arc here without touching the part, so the tool goes straight on or off the wall: it can leave a mark there";
+
 /// One open chain of a 2D contour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenChain {
@@ -840,7 +843,9 @@ pub fn open_chain_passes<K: Regions>(
     // Where a pass comes straight down into stock beside the part (its start was stopped), and
     // lead arcs left out because they would meet the part: each named once.
     let mut plunged: Vec<(Vec2, f64)> = Vec::new();
-    let mut leads_dropped: Vec<Vec2> = Vec::new();
+    let mut leads_dropped: Vec<(Vec2, bool)> = Vec::new();
+    // Whether the pass being cut leaves the wall as it is to be.
+    let on_the_wall = std::cell::Cell::new(finish_paths.is_empty() && passes.radial_stock_to_leave <= TOL);
     let mut under_wall: Option<(Vec2, f64)> = None;
     // One pass, and what of it was cut: every stretch, or those over `stock`.
     let mut cut = |path: &mut Path,
@@ -890,8 +895,9 @@ pub fn open_chain_passes<K: Regions>(
                             return Some(arc);
                         }
                         let p = arc.start();
-                        if !leads_dropped.iter().any(|q| q.dist(p) < 1e-6) {
-                            leads_dropped.push(p);
+                        match leads_dropped.iter_mut().find(|(q, _)| q.dist(p) < 1e-6) {
+                            Some((_, wall)) => *wall |= on_the_wall.get(),
+                            None => leads_dropped.push((p, on_the_wall.get())),
                         }
                         None
                     };
@@ -1000,6 +1006,7 @@ pub fn open_chain_passes<K: Regions>(
     }
     if !finish_paths.is_empty() {
         path.section("finish", true);
+        on_the_wall.set(true);
         for cp in &finish_paths {
             for (i, (&z, fence)) in finish_levels.iter().zip(&finish_fences).enumerate() {
                 cut(&mut path, cp, z, fence.as_ref(), None, i + 1 == finish_levels.len(), false)?;
@@ -1030,8 +1037,9 @@ pub fn open_chain_passes<K: Regions>(
             kind: FindingKind::PartNotKept { body: run.part.first().map_or_else(String::new, |o| o.name.clone()), why: UNDER_WALL.to_string() },
         });
     }
-    for p in leads_dropped {
-        findings.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::note("Lead arc left out here: it would meet the part", &[]) });
+    for (p, wall) in leads_dropped {
+        let text = if wall { NO_ARC_ON_THE_WALL } else { "No lead arc on a roughing pass here: it would meet the part" };
+        findings.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::note(text, &[]) });
     }
     Ok((path.finish(passes.clearance_height), findings))
 }

@@ -381,8 +381,8 @@ pub enum FindingKind {
         at_least: bool,
     },
     /// A rebuilt operation matches its original within the tolerance, but only on a grid of
-    /// `cell` mm, coarser than the tolerance: a smaller difference across may not show. Shown red;
-    /// it still posts.
+    /// `cell` mm, coarser than the tolerance: a smaller difference across may not show. Red on
+    /// a very coarse grid; it still posts.
     ImportCompareCoarse { cell: f64 },
     /// Stock no operation before has cut (`over` mm of it) stands over this one's top, so its first
     /// pass takes that and its own depth in one bite, `depth` mm. Shown red; it still posts.

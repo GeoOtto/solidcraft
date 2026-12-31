@@ -122,7 +122,7 @@ fn a_grid_coarser_than_the_tolerance_says_so_even_when_it_matches() {
     };
     let f = findings(&c);
     assert!(matches!(f[..], [ref only] if matches!(only.kind, FindingKind::ImportCompareCoarse { cell } if cell == 0.2)), "{f:?}");
-    assert!(f[0].kind.holds_post());
+    assert_eq!(f[0].kind.level(), solidcraft_doc::manufacture::model::Level::Yellow);
 }
 
 /// Three straight cuts 5 mm deep far enough apart to need strips: along X at Y 0 and Y 100, and

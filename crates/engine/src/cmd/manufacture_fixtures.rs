@@ -296,8 +296,10 @@ pub(super) fn with_library_changes(s: &Session, mut setup: Setup) -> Setup {
     let Some(folder) = &s.cam_fixture_folder else { return setup };
     let Ok(read) = read_library("cam.setup.placement", folder, true) else { return setup };
     // The same answer the toolpaths' keys and Simulate go by.
-    let newer = newer_in(&read.imported.library, &setup.workholding);
-    let found: Vec<_> = newer.into_iter().map(|u| SetupFinding::LibraryDiffers { fixture: u.use_id().to_string() }).collect();
+    let library = &read.imported.library;
+    let newer = newer_in(library, &setup.workholding);
+    let by = |u| super::manufacture_fixture_solids::differs_by(library, u);
+    let found: Vec<_> = newer.into_iter().map(|u| SetupFinding::LibraryDiffers { fixture: u.use_id().to_string(), by: by(u) }).collect();
     setup.findings.extend(found);
     setup
 }
