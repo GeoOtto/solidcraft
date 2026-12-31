@@ -1,0 +1,34 @@
+{
+  "en": {
+    "cmd.print_count_in": "Count Print Text as Dimension",
+    "cmd.print_move_words": "Move Print Callout Words"
+  },
+  "ar": {
+    "cmd.print_count_in": "احتساب نص الرسم بُعدًا",
+    "cmd.print_move_words": "نقل كلمات ملاحظة الرسم"
+  },
+  "de": {
+    "cmd.print_count_in": "Zeichnungstext als Maß zählen",
+    "cmd.print_move_words": "Worte einer Zeichnungsangabe verschieben"
+  },
+  "he": {
+    "cmd.print_count_in": "ספירת טקסט מהשרטוט כמידה",
+    "cmd.print_move_words": "הזזת מילות הערת השרטוט"
+  },
+  "ja": {
+    "cmd.print_count_in": "図面の文字を寸法として数える",
+    "cmd.print_move_words": "図面の寸法の文字を移動"
+  },
+  "ko": {
+    "cmd.print_count_in": "도면 글자를 치수로 세기",
+    "cmd.print_move_words": "도면 치수의 글자 이동"
+  },
+  "vi": {
+    "cmd.print_count_in": "Tính chữ trên bản vẽ là kích thước",
+    "cmd.print_move_words": "Di chuyển chữ của chú thích bản vẽ"
+  },
+  "zh": {
+    "cmd.print_count_in": "将图纸文字计为尺寸",
+    "cmd.print_move_words": "移动图纸标注的文字"
+  }
+}
