@@ -57,7 +57,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<PostResult>)
         .noundo()
         .read_only()
-        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); program?: a saved NC program of the setup, by id (its toolpaths, name, number, machine and folder); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one) → folder, program, sheet, lines, warnings, posted, toolpaths (both for cam.program.posted)"),
+        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); program?: a saved NC program of the setup, by id (its toolpaths, name, number, machine and folder); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one); keep_earlier?: with path, a different program there goes to the archive first; skip_checks?: write at once with no part and stock check; found?: [red lines] a check found on these toolpaths (cam.simulate's alerts) → folder, program, sheet, lines, warnings, posted, toolpaths (both for cam.program.posted)"),
     CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
         .icon("cam_program")
         .contract(&JOB)
@@ -1501,8 +1501,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // inside it (George, 2026-12-22).
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
-    let above = saved.as_ref().map(|p| super::manufacture_nc_program::left_out_above(s, p)).unwrap_or_default();
-    let part_file = (!above.is_empty()).then_some(cam_post::PartFile { run_first: &[], left_out: &above });
+    let above = super::manufacture_nc_program::left_out_above(s, &setup.id, saved.as_ref(), &toolpaths);
+    let part_file = above.as_ref().map(|left_out| cam_post::PartFile { run_first: &[], left_out });
     let (mut programs, refused) =
         post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &full, &toolpaths, part_file).map_err(|e| bad(CMD, e))?;
     let cuts_nothing = nothing_posted(&toolpaths, &programs, &refused);
@@ -1515,8 +1515,11 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
-    let (post_left_out, mut post_notes) = post_warning_lines(&setup, &programs);
+    // One of them may be about a toolpath the program goes without, so by the whole setup's names.
+    let whole = s.doc.manufacture.setup(&setup.id).unwrap_or(&setup);
+    let (post_left_out, mut post_notes) = post_warning_lines(whole, &programs);
     left_out.extend(post_left_out);
+    post_notes.extend(super::manufacture_nc_program::turns_missing(whole, above.as_deref().unwrap_or_default(), &programs));
     // The programs read back and run on the machine: a rotary past its travel or a program wider
     // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
     let mut on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, units, w.cancel);

@@ -245,6 +245,60 @@ fn what_is_typed_for_a_program_is_what_it_posts_with() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// A program without the setup's angle probe never cuts unturned without a word: it stops for the angle,
+/// whether the probe's toolpath is made, was changed since, or can't be made, ticked or not. One that
+/// only checks the angle says nothing.
+#[test]
+fn a_program_without_the_setups_angle_probe_stops_for_the_angle_made_or_not() {
+    use super::super::manufacture_toolpath::tests::{face_named, probe_tool};
+    let (mut s, setup, below) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-angle");
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let side = face_named(&s, |f| matches!(f, solidcraft_kernel::FaceSurface::Plane { normal, .. } if normal.x > 0.99));
+    let end = face_named(&s, |f| matches!(f, solidcraft_kernel::FaceSurface::Plane { normal, .. } if normal.y > 0.99));
+    let kind =
+        |target: &str, what: &str| json!({"kind": "three_axis", "strategy": "probe", "probe": "angle_x", "target": [target], "angle": {"use": what}});
+    let p = json!({"setup": setup, "tool": "P", "name": "Square Up", "kind": kind(&side, "rotate"),
+        "spindle_rpm": 0.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    let probe = run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
+    run(&mut s, "cam.operation.move", json!({"operation": probe, "setup": setup, "before": below}));
+    let id = run(&mut s, "cam.program.create", json!({"setup": setup, "operations": [below]}))["program"].as_str().unwrap().to_string();
+    let is_made = |s: &Session| super::super::manufacture_toolpath::statuses(s).made().iter().any(|(of, _)| *of == probe);
+    // Whether the program stops where no angle was measured, and the red lines that name the probe.
+    let posted = |s: &mut Session, program: Option<&str>| {
+        let r = post(s, &setup, program);
+        let text = std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap();
+        let red = r["alerts"].as_array().unwrap().iter().filter(|a| a.as_str().unwrap().starts_with("Square Up: measures the part's angle")).count();
+        (text.contains("#3000=1(PROBE THE ANGLE FIRST)"), red)
+    };
+    run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    assert!(is_made(&s));
+    assert_eq!(posted(&mut s, Some(&id)), (true, 1), "made");
+    run(&mut s, "cam.operation.update", json!({"operation": probe, "cutting_feed": 900.0}));
+    assert!(!is_made(&s));
+    assert_eq!(posted(&mut s, Some(&id)), (true, 1), "out of date");
+    // The wall of the other axis: this probe can't measure it.
+    run(&mut s, "cam.operation.update", json!({"operation": probe, "kind": kind(&end, "rotate")}));
+    assert_eq!(posted(&mut s, Some(&id)), (true, 1), "can't be made");
+    run(&mut s, "cam.program.update", json!({"program": id, "operations": [probe, below]}));
+    assert_eq!(posted(&mut s, Some(&id)), (true, 1), "ticked, and can't be made");
+    run(&mut s, "cam.program.update", json!({"program": id, "operations": [below]}));
+    for target in [&side, &end] {
+        run(&mut s, "cam.operation.update", json!({"operation": probe, "kind": kind(target, "check_only")}));
+        assert_eq!(posted(&mut s, Some(&id)), (false, 0), "only checks the angle");
+    }
+    // Where no program can say it stops, a red line names the probe.
+    run(&mut s, "cam.operation.update", json!({"operation": probe, "kind": kind(&side, "rotate")}));
+    let whole = s.doc.manufacture.setup(&setup).unwrap();
+    let statuses = super::super::manufacture_toolpath::statuses(&s);
+    let cut: Vec<Toolpath> = statuses.made().iter().filter(|(of, _)| *of == below).map(|(_, t)| Toolpath::clone(t)).collect();
+    let gone = left_out_above(&s, &setup, None, &cut);
+    let red = turns_missing(whole, &gone.unwrap(), &[]);
+    assert!(red.len() == 1 && red[0].starts_with("Square Up measures the part's angle"), "{red:?}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
 /// Posted again to a file, as after opening a design by itself, the program there goes to the
 /// archive; what was posted as a try says so, with the design it came from.
 #[test]
