@@ -546,6 +546,24 @@ fn sheet(p: &Pen<'_>, x: f32, y: f32, name: &str) {
     p.word(x + 36.0, y + 20.0, name, p.c.on_light);
 }
 
+/// A toolpath on its stock, and what Post writes of it: the program and the setup sheet.
+fn posts(p: &Pen<'_>) {
+    p.stock(10.0, 58.0, 92.0, 48.0);
+    p.line(&[(20.0, 24.0), (20.0, 70.0), (92.0, 70.0), (92.0, 92.0), (40.0, 92.0)], 2.8, p.c.tool_dark);
+    p.disc(40.0, 92.0, 5.0, p.c.path, None);
+    p.arrow((112.0, 69.0), (146.0, 69.0), p.c.mark);
+    p.rect(156.0, 14.0, 112.0, 62.0, p.c.path);
+    for (k, line) in ["G54", "G01 X2.5 F60."].into_iter().enumerate() {
+        p.word(212.0, 32.0 + k as f32 * 24.0, line, p.c.on_light);
+    }
+    p.rect(156.0, 86.0, 112.0, 42.0, p.c.path);
+    p.vise(166.0, 108.0, 36.0, 14.0);
+    p.part(174.0, 96.0, 20.0, 14.0);
+    for y in [98.0, 107.0, 116.0] {
+        p.line(&[(212.0, y), (258.0, y)], 2.4, p.c.holder);
+    }
+}
+
 fn to_folder(p: &Pen<'_>, at_machine: bool) {
     sheet(p, 14.0, 52.0, "OP50");
     p.arrow((96.0, 69.0), (134.0, 69.0), p.c.mark);
@@ -743,6 +761,7 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
     ("help.cam.stock_extra", Picture::Two([("-", |p| stock_one_side(p, false)), ("+", |p| stock_one_side(p, true))])),
     ("help.cam.stock_off_center", Picture::Two([("0", |p| stock_off(p, 0.0)), ("ui.cam_pic.moved", |p| stock_off(p, 14.0))])),
     ("manufacture.output.check_background_hover", Picture::One(|p| watch(p, true, 0.62))),
+    ("manufacture.output.post_hover", Picture::One(posts)),
     ("manufacture.output.simulate_hover", Picture::One(|p| watch(p, true, 0.62))),
     (
         "manufacture.post_as.tip",

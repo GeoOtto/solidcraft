@@ -9,6 +9,7 @@ use solidcraft_engine::cmd::manufacture_nc_program::{ProgramRow, ProgramState, S
 use solidcraft_engine::cmd::manufacture_posted_from::{LookDone, begin, take};
 use solidcraft_theme::Tokens;
 
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::{SolveApp, tr, ui_kit};
 
 /// The look at the posted programs going on.
@@ -101,7 +102,7 @@ pub(crate) fn on_post(app: &SolveApp, ui: &egui::Ui, post: egui::Response) -> eg
     let setups = app.session.doc.manufacture.setups.iter().filter(|s| !of_setup(app, &rows, &s.id).is_empty());
     let names: Vec<&str> = setups.map(|s| s.name.as_str()).collect();
     if names.is_empty() {
-        return post;
+        return post.backing_on_hover_text(tr!("manufacture.output.post_hover"));
     }
     let ink = Tokens::get().warning;
     let side = ui_kit::row_height();
