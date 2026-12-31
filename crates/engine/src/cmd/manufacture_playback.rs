@@ -498,7 +498,7 @@ impl Player {
             let playback = self.playback();
             let Some(end) = playback.prepare(&cancel) else { return Err(STOPPED.into()) };
             let used = end.dexels.cell();
-            match drawn(self.tenon, &end).solid_mesh(MAX_PLAYED_TRIANGLES) {
+            match drawn(self.tenon, &end).dexels.mesh_to_show(MAX_PLAYED_TRIANGLES) {
                 Ok(_) => return Ok(()),
                 Err(SimError::TooMuchWork(_)) => {
                     // Straight to the finest grid the mesh fits, so the setup is cut at most once
@@ -507,7 +507,7 @@ impl Player {
                     // from a third of its columns each way: they go down with the square.
                     let whole = drawn(self.tenon, &end);
                     let fits = [3, 9, 27].into_iter().find_map(|by| {
-                        let mesh = whole.dexels.thinned(by).solid_mesh(MAX_PLAYED_TRIANGLES).ok()?;
+                        let mesh = whole.dexels.thinned(by).mesh_to_show(MAX_PLAYED_TRIANGLES).ok()?;
                         // Judged too fine once, it takes the grid just seen to fit.
                         if tried > 0 {
                             return Some(used * by as f64);

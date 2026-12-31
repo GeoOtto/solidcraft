@@ -137,10 +137,12 @@ impl DexelStock {
         for &(i, j) in corners.keys() {
             apart.extend([(i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)].map(|(x, y)| y * nx + x));
         }
-        let mesh = match self.solid_mesh_apart(max_triangles, &|i, j| apart.contains(&(i64::from(j) * nx + i64::from(i)))) {
+        // Refused before anything is built: a stock cut in 3D is often far over, and would be put
+        // together twice for nothing.
+        let mesh = match self.solid_mesh_apart(max_triangles, &|i, j| apart.contains(&(i64::from(j) * nx + i64::from(i))), true) {
             // Hundreds of holes: with their faces in one piece where they can be, the longer steps
             // of a round wall are drawn as one flat.
-            Err(SimError::TooMuchWork(_)) if !apart.is_empty() => self.solid_mesh(max_triangles)?,
+            Err(SimError::TooMuchWork(_)) if !apart.is_empty() => self.mesh_to_show(max_triangles)?,
             made => made?,
         };
         Ok(columns.picture(mesh))

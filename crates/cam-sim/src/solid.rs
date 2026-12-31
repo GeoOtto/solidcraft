@@ -361,12 +361,28 @@ impl DexelStock {
     /// [`SimError::TooMuchWork`] for a mesh past `max_triangles`, naming its size and a cell that
     /// fits ([`coarser_cell`]).
     pub fn solid_mesh(&self, max_triangles: usize) -> Result<ClosedMesh, SimError> {
-        self.solid_mesh_apart(max_triangles, &|_, _| false)
+        self.solid_mesh_apart(max_triangles, &|_, _| false, false)
+    }
+
+    /// [`DexelStock::solid_mesh`] for the view, which only asks whether it is too much: refused as soon
+    /// as that is known, without the size or the cell that fits.
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn mesh_to_show(&self, max_triangles: usize) -> Result<ClosedMesh, SimError> {
+        self.solid_mesh_apart(max_triangles, &|_, _| false, true)
     }
 
     /// [`DexelStock::solid_mesh`] with the faces of every column `apart` names (column, row) left
     /// one column wide, so each of their corners can be moved without bending a long rectangle.
-    pub(crate) fn solid_mesh_apart(&self, max_triangles: usize, apart: &dyn Fn(u32, u32) -> bool) -> Result<ClosedMesh, SimError> {
+    /// `at_once` refuses as soon as the faces found so far are too many, and says neither how many
+    /// there would be nor which cell fits.
+    pub(crate) fn solid_mesh_apart(&self, max_triangles: usize, apart: &dyn Fn(u32, u32) -> bool, at_once: bool) -> Result<ClosedMesh, SimError> {
+        // A face takes two triangles or more.
+        let refused = |faces: usize| {
+            (at_once && faces.saturating_mul(2) > max_triangles)
+                .then(|| SimError::TooMuchWork(format!("the stock as a solid would have more than {max_triangles} triangles")))
+        };
         let (nx, ny) = self.dims();
         let (Ok(nx32), Ok(ny32)) = (u32::try_from(nx), u32::try_from(ny)) else {
             return Err(SimError::Stock("the stock's grid is too large".into()));
@@ -386,6 +402,9 @@ impl DexelStock {
                 }
             }
         }
+        if let Some(e) = refused(flats.len()) {
+            return Err(e);
+        }
         for ((zb, up), cells) in flats {
             let z = f64::from_bits(zb);
             for (i0, i1, j0, j1) in rectangles_apart(cells, |j, i| apart(i, j)) {
@@ -401,6 +420,10 @@ impl DexelStock {
         let mut piece = Vec::new();
         let mut walls: HashMap<(bool, u32, bool, u64, u64), Vec<(u32, u32)>> = HashMap::default();
         for line in 0..=nx32 {
+            // Each of them is one face or more.
+            if let Some(e) = refused(faces.len() + walls.len()) {
+                return Err(e);
+            }
             for j in 0..ny32 {
                 let (left, right) = (col(i64::from(line) - 1, i64::from(j)), col(i64::from(line), i64::from(j)));
                 for (from, to, facing) in [(left, right, true), (right, left, false)] {
@@ -412,6 +435,9 @@ impl DexelStock {
             }
         }
         for line in 0..=ny32 {
+            if let Some(e) = refused(faces.len() + walls.len()) {
+                return Err(e);
+            }
             for i in 0..nx32 {
                 let (below, above) = (col(i64::from(i), i64::from(line) - 1), col(i64::from(i), i64::from(line)));
                 for (from, to, facing) in [(below, above, true), (above, below, false)] {
@@ -464,6 +490,9 @@ impl DexelStock {
         }
         if faces.is_empty() {
             return Err(SimError::Stock("the stock has no material".into()));
+        }
+        if let Some(e) = refused(faces.len()) {
+            return Err(e);
         }
         // Each face's outline: its corners and every other corner on its edges.
         let mut lines = Lines::default();

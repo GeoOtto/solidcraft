@@ -7037,6 +7037,28 @@ fn a_stock_too_small_or_too_fine_for_a_picture_is_no_crash() {
     assert!(gone.picture(1000).is_err());
 }
 
+#[test]
+fn a_stock_too_much_to_draw_is_refused_at_once_and_only_then() {
+    // A bumpy floor, a hole through it and the block's own flats.
+    let ball = Cutter::from_tool(&tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0)).unwrap();
+    let mut s = block();
+    for k in 0..300 {
+        let at = f64::from(k);
+        s.cut_pose(&ball, Vec3::new(5.0 + at * 0.3, 20.0 + 14.0 * (at * 0.7).sin(), 15.0 + 2.0 * (at * 0.4).cos()), Vec3::Z);
+    }
+    s.cut_pose(&Cutter::from_tool(&flat(6.0)).unwrap(), Vec3::new(60.0, 20.0, -1.0), Vec3::Z);
+    let most = s.solid_mesh(1_000_000).unwrap().triangles.len();
+    for max in [1, most / 10, most / 3, most / 2, most * 2 / 3, most * 9 / 10, most - 1, most, most + 1] {
+        let (whole, shown, drawn) = (s.solid_mesh(max), s.mesh_to_show(max), s.picture(max));
+        assert_eq!(whole.is_ok(), max >= most, "{max} of {most}");
+        match (whole, shown, drawn) {
+            (Ok(whole), Ok(shown), Ok(drawn)) => assert_eq!((&whole, whole.triangles.len()), (&shown, drawn.triangles.len())),
+            (Err(_), Err(SimError::TooMuchWork(_)), Err(SimError::TooMuchWork(_))) => {}
+            other => panic!("{max} of {most}: {:?}", (other.0.is_ok(), other.1.is_ok(), other.2.is_ok())),
+        }
+    }
+}
+
 /// Bill on small-52: a finely cut stock stopped following the tool in Simulate, being too much to
 /// draw. Drawn coarser it is the same stock, within one of the coarse columns.
 #[test]
