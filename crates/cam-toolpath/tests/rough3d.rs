@@ -143,6 +143,7 @@ fn settings() -> Rough3d {
         floors: Vec::new(),
         body_over: None,
         foot_cut: None,
+        flutes: f64::INFINITY,
         steered: TRIAL.get(),
         between: solidcraft_cam_model::BetweenPasses::StayDown,
         lane: true,
@@ -733,6 +734,7 @@ fn time_big_plate(stepped: bool, steered: bool) {
         floors: Vec::new(),
         body_over: None,
         foot_cut: None,
+        flutes: f64::INFINITY,
         steered,
         between: solidcraft_cam_model::BetweenPasses::StayDown,
         lane: true,
@@ -1411,6 +1413,68 @@ fn a_wall_skin_is_not_cut_again_and_a_real_layer_on_a_wall_still_is() {
     // And a spread with no skin of the stock's own is no skin.
     let bare = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.0, spread: 0.141 });
     assert_eq!(bare.moves, plain.moves);
+}
+
+/// What an earlier tool left round a boss 40 tall: a layer `thick` on its walls down to `deep`, and under
+/// that the whole block, 30 either side.
+struct HalfWayDown {
+    thick: f64,
+    deep: f64,
+}
+
+impl Remaining for HalfWayDown {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        Ok(match low {
+            z if z >= 40.0 => Vec::new(),
+            z if z >= self.deep => vec![square(10.0 + self.thick)],
+            _ => vec![square(30.0)],
+        })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(40.0)
+    }
+    fn wall_skin(&self) -> f64 {
+        0.5
+    }
+}
+
+/// An earlier tool went half way down a boss and left up to a wall skin on it, which is not gone over
+/// again. Cut to the wall itself under that, the tool above its flutes rubbed on the layer, .02 in deep,
+/// and so did every rapid up out of there: down there it stays as far off as the layer is thick.
+#[test]
+fn what_is_left_on_a_wall_over_the_flutes_keeps_the_tool_off_under_it() {
+    let nearest = |thick: f64, flutes: f64| {
+        let left = HalfWayDown { thick, deep: 24.0 };
+        let tool = Tool { flute_length: flutes, shoulder_length: flutes, ..flat_tool(10.0) };
+        let s = Rough3d { top: 40.0, bottom: 16.0, retract_height: 45.0, clearance_height: 50.0, tolerance: 0.05, flutes, ..settings() };
+        let outside = Outside { stock: &left, standing: None, fixtures: None, past_boundary: true };
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let part = boss_on_plate(40.0);
+        let make = |on: Option<Spread>| {
+            rough_outside(&K, &part, &stack, cutter, &[square(40.0)], &s, &feeds(), Some(&left), Stop::NEVER, on, None, Some(outside)).unwrap()
+        };
+        let got = make(None);
+        assert_eq!(got.moves, make(Some(&on_threads)).moves, "the same worked out at once");
+        // How near the tool's side comes to the boss, where the layer stands over its flutes and where not.
+        let mut near = [f64::INFINITY; 2];
+        for (p, q) in level_cuts(&got.moves) {
+            for at in [p, q] {
+                let off = (at[0].abs() - 10.0).max(0.0).hypot((at[1].abs() - 10.0).max(0.0)) - 5.0;
+                let under = usize::from(p[2] + flutes < 40.0);
+                near[under] = near[under].min(off);
+            }
+        }
+        near
+    };
+    // The levels are at 20 and under: flutes 12 long end below the boss's top at all of them.
+    let [_, under] = nearest(0.4, 12.0);
+    assert!(under > 0.39 && under < 0.6, "beside a layer .4 thick: {under}");
+    // As long as the boss is tall, they take the layer off as they go by.
+    let [clear, _] = nearest(0.4, 40.0);
+    assert!(clear < 0.2, "long flutes: {clear}");
+    // With nothing left over it, it goes in to the wall.
+    let [_, bare] = nearest(0.0, 12.0);
+    assert!(bare < 0.2, "a clean wall: {bare}");
 }
 
 /// The boss's stock read twice: the usual way, too coarse to tell a finished wall, and closer.
@@ -3055,6 +3119,14 @@ fn a_heavy_side_load_clears_every_level_like_a_light_one() {
             Ok(g) => g.moves,
             Err(e) => panic!("{load}: {e}"),
         };
+        // No lap of its own, down and up again, for a crumb hardly wider than nothing.
+        for lap in got.split(|m| matches!(m.kind, MoveKind::Rapid)).filter(|lap| lap.len() > 1) {
+            let wide = |i: usize| {
+                let along = lap.iter().map(|m| m.to[i]);
+                along.clone().fold(f64::NEG_INFINITY, f64::max) - along.fold(f64::INFINITY, f64::min)
+            };
+            assert!(wide(0).max(wide(1)) > 0.5, "load {load}: a lap {:.3} by {:.3} at {:?}", wide(0), wide(1), lap[0].to);
+        }
         // The cells of the square the tool covered whole or part, level by level.
         let n = (60.0 / CELL) as usize;
         let points = level_points(&got);

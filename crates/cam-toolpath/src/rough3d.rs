@@ -118,6 +118,9 @@ pub struct Rough3d {
     /// The deepest stepdown whose next level cuts that foot away ([`solidcraft_cam_model::Tool::stepdown_cutting_foot`]);
     /// `None`, a sharp corner leaves none.
     pub foot_cut: Option<f64>,
+    /// How far up from its tip the tool cuts: over that, what stands beside it is rubbed on, not cut.
+    /// Infinite, not known.
+    pub flutes: f64,
     /// The trial switch: every level is cut by [`crate::steer`], the tool steered by the stock left
     /// standing. What it can't do is cut the way it is with this off, and said ([`STEERED_OFF_NOTE`],
     /// [`STEERED_LEVELS_NOTE`]).
@@ -1117,6 +1120,7 @@ fn rough_with<K: Regions + Sync>(
     let sums = Sums::default();
     let rests = Rests::default();
     let standing = Standing::default();
+    let skins = Skins(zs.iter().map(|_| OfLevel::default()).collect());
     let ways = Ways { zs: zs.clone(), got: std::sync::Mutex::new(WaysGot::default()) };
     let job = Job {
         kernel,
@@ -1133,6 +1137,7 @@ fn rough_with<K: Regions + Sync>(
         outlines: &outlines,
         sums: &sums,
         rests: &rests,
+        skins: &skins,
         kept,
         standing: &standing,
         ways: &ways,
@@ -1736,6 +1741,28 @@ enum Went {
 #[derive(Default)]
 struct Rests(std::sync::Mutex<std::collections::HashMap<(u64, Option<u64>), RestAt>>);
 
+/// Where the skin the levels leave on walls an earlier tool cut keeps the tool's center off, for each
+/// level what it and the ones above it leave ([`Job::skins_off`]). `None`: not worked out, nothing is kept off.
+struct Skins(Vec<OfLevel>);
+
+#[derive(Default)]
+struct OfLevel {
+    /// What its passes sweep, by its area read off the stock alone; empty, nothing to cut.
+    swept: std::sync::OnceLock<Option<Vec<Region2>>>,
+    off: std::sync::OnceLock<Option<SkinOff>>,
+}
+
+/// What stands, and that grown by the cutter's radius.
+#[derive(Clone)]
+struct SkinOff {
+    stands: std::sync::Arc<Vec<Region2>>,
+    off: std::sync::Arc<Vec<Region2>>,
+}
+
+/// The least share of a piece of a level that must be left for the skins over it to take the rest: with
+/// less, the piece is cut whole, and the tool may rub on them.
+const SKIN_KEEPS: f64 = 0.5;
+
 /// A rest level's area ([`Job::rest_at`]).
 #[derive(Clone)]
 enum RestAt {
@@ -1754,7 +1781,10 @@ struct KeptOff {
     holder: Vec<Region2>,
     /// For lumps not reached ([`Job::lumps_off`]).
     lumps: Vec<Region2>,
-    both: Vec<Region2>,
+    /// For the skins left on walls over the flutes ([`Job::skins_over`]).
+    skins: Vec<Region2>,
+    /// All of them.
+    all: Vec<Region2>,
 }
 
 /// A space between two levels, with the step-up levels to cut in it ([`Job::gap`]).
@@ -1839,6 +1869,7 @@ struct Job<'a, K: Regions + Sync> {
     outlines: &'a Outlines,
     sums: &'a Sums,
     rests: &'a Rests,
+    skins: &'a Skins,
     kept: &'a Kept,
     standing: &'a Standing,
     ways: &'a Ways,
@@ -2042,6 +2073,100 @@ impl<K: Regions + Sync> Job<'_, K> {
             off = self.joined(off, lump)?;
         }
         Ok(off)
+    }
+
+    /// Where in `area` the tool's center may not be at `z` for the skin the levels above leave on a wall
+    /// ([`Remaining::wall_skin`]) over the tool's flutes: cut to the wall itself under one, the shank rubbed
+    /// on it and every lift went through it at a rapid.
+    fn skins_over(&self, z: f64, area: &[Region2], stop: solidcraft_cam_surface::Stop<'_>) -> Result<Vec<Region2>, ToolpathError> {
+        let flutes = self.s.flutes;
+        let (Some(r), low) = (self.remaining, z + flutes) else { return Ok(Vec::new()) };
+        let zs = &self.ways.zs;
+        if area.is_empty() || low >= r.top().unwrap_or(f64::NEG_INFINITY) || self.wall_skin(r) <= 0.0 {
+            return Ok(Vec::new());
+        }
+        let over = |j: usize| j.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(f64::INFINITY) > low + TOL_LINK;
+        let Some(last) = (0..zs.len()).rev().find(|&j| zs[j] > z + TOL_LINK && over(j)) else { return Ok(Vec::new()) };
+        let Some(SkinOff { off, .. }) = self.skins_off(r, last, flutes, stop) else { return Ok(Vec::new()) };
+        let mut off = off.to_vec();
+        for piece in area {
+            let one = std::slice::from_ref(piece);
+            if area_of(&crate::remaining::combine(self.kernel, one, &off, BoolOp::Cut)?) < SKIN_KEEPS * area_of(one) {
+                off = crate::remaining::combine(self.kernel, &off, one, BoolOp::Cut)?;
+            }
+        }
+        Ok(off)
+    }
+
+    /// The wall skin a rest level leaves, of the stock its area is read from.
+    fn wall_skin(&self, r: &dyn Remaining) -> f64 {
+        let by = r.closer().unwrap_or(r);
+        wall_skin_allowed(by.wall_skin(), by.section_spread(self.s.tolerance))
+    }
+
+    /// What the `i`th level's passes sweep, a tolerance more: what two levels' outlines of one wall differ
+    /// by is no skin.
+    fn swept(&self, r: &dyn Remaining, i: usize, stop: solidcraft_cam_surface::Stop<'_>) -> Option<&Vec<Region2>> {
+        let work = || -> Option<Vec<Region2>> {
+            let zs = &self.ways.zs;
+            let (&z, band) = (zs.get(i)?, i.checked_sub(1).and_then(|i| zs.get(i)).copied());
+            let RestAt::Rest { rest, .. } = self.rest_at(r, z, band, &mut None).ok()? else { return Some(Vec::new()) };
+            // As the level itself reads it, so the outline is worked out once.
+            let at = self.looked_at(&rest);
+            let slack = self.s.tolerance;
+            let cell = waterline::cell_for(at.0, at.1, slack.max(waterline::MIN_SEGMENT));
+            let here = regions_of(&self.outline(z, slack, at, stop).ok()?.loops, slack, STEPS * cell);
+            let went = crate::remaining::meet(self.kernel, &here, &rest).ok()?;
+            if went.is_empty() {
+                return Some(went);
+            }
+            crate::offset::grown_about(self.kernel, &went, self.cutter.radius + self.s.tolerance).ok()
+        };
+        self.skins.0.get(i)?.swept.get_or_init(work).as_ref()
+    }
+
+    /// What the levels down to the `j`th leave of the stock on walls, their area read off the stock alone:
+    /// it is the same whichever level is worked out first. The levels whose flutes, `flutes` long, reach all the way up a band
+    /// take what stands in it too.
+    fn skins_off(&self, r: &dyn Remaining, j: usize, flutes: f64, stop: solidcraft_cam_surface::Stop<'_>) -> Option<SkinOff> {
+        let zs = &self.ways.zs;
+        let above = match j.checked_sub(1) {
+            Some(i) => Some(self.skins_off(r, i, flutes, stop)?),
+            None => None,
+        };
+        let work = || -> Option<SkinOff> {
+            let (&z, band) = (zs.get(j)?, j.checked_sub(1).and_then(|i| zs.get(i)).copied());
+            let by = r.closer().unwrap_or(r);
+            let high = band.unwrap_or(self.s.top.max(by.top()?)).max(z);
+            let mut stands = match self.rest_at(r, z, band, &mut None).ok()? {
+                RestAt::Rest { section, closer, .. } => closer.unwrap_or(section),
+                RestAt::Nothing { .. } => {
+                    let skin = skin_allowed(by.floor_skin().max(0.0)).min(0.25 * self.s.stepdown);
+                    section_of(by, (z + skin).min(high), high, self.s.tolerance).ok()?
+                }
+            };
+            for i in (j..zs.len()).take_while(|&i| i == j || zs[i] + flutes >= high) {
+                if stands.is_empty() {
+                    break;
+                }
+                let swept = self.swept(r, i, stop)?;
+                if !swept.is_empty() {
+                    stands = crate::remaining::combine(self.kernel, &stands, swept, BoolOp::Cut).ok()?;
+                }
+            }
+            if stands.is_empty()
+                && let Some(above) = &above
+            {
+                return Some(above.clone());
+            }
+            let stands = self.joined(above.map(|a| a.stands.to_vec()).unwrap_or_default(), stands).ok()?;
+            let off = match stands.is_empty() {
+                true => Vec::new(),
+                false => crate::offset::grown_about(self.kernel, &stands, self.cutter.radius).ok()?,
+            };
+            Some(SkinOff { stands: stands.into(), off: smoothed(off, self.s.tolerance).into() })
+        };
+        self.skins.0.get(j)?.off.get_or_init(work).clone()
     }
 
     /// [`Job::hold_off`] for the `i`th wide part alone.
@@ -2554,8 +2679,17 @@ impl<K: Regions + Sync> Job<'_, K> {
                     }
                 };
                 // Refused, the level is left.
-                let both = match self.lumps_off(z).and_then(|l| Ok((self.joined(hold_off.clone(), l.clone())?, l))) {
-                    Ok((both, lumps)) => KeptOff { holder: hold_off, lumps, both },
+                let kept = self.lumps_off(z).and_then(|lumps| {
+                    let skins = match self.skins_over(z, &area, surface_stop) {
+                        Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+                        // Not worked out: cut to the wall, as without them.
+                        got => got.unwrap_or_default(),
+                    };
+                    let all = self.joined(self.joined(hold_off.clone(), lumps.clone())?, skins.clone())?;
+                    Ok(KeptOff { holder: hold_off, lumps, skins, all })
+                });
+                let kept = match kept {
+                    Ok(kept) => kept,
                     Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
                     Err(_) => {
                         let at = [at_lo[0], at_lo[1], z];
@@ -2563,15 +2697,21 @@ impl<K: Regions + Sync> Job<'_, K> {
                         return Ok(out);
                     }
                 };
-                kept_off = Some(both);
+                kept_off = Some(kept);
                 sums.lap(&mut t, "holder against the stock standing");
             }
             let none = KeptOff::default();
-            let KeptOff { holder: hold_off, lumps: lumps_off, both: beside_off } = kept_off.as_ref().unwrap_or(&none);
+            let KeptOff { holder: hold_off, lumps: lumps_off, skins, all: beside_off } = kept_off.as_ref().unwrap_or(&none);
             let area = if lumps_off.is_empty() || area.is_empty() {
                 area
             } else {
                 let Ok(kept) = crate::remaining::combine(kernel, &area, lumps_off, BoolOp::Cut) else { continue };
+                kept
+            };
+            let area = if skins.is_empty() || area.is_empty() {
+                area
+            } else {
+                let Ok(kept) = crate::remaining::combine(kernel, &area, skins, BoolOp::Cut) else { continue };
                 kept
             };
             let before = skinned.is_some().then(|| area.clone());
@@ -4276,6 +4416,7 @@ mod tests {
             floors: Vec::new(),
             body_over: None,
             foot_cut: None,
+            flutes: f64::INFINITY,
             steered: false,
             between: BetweenPasses::StayDown,
             lane: true,

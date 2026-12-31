@@ -761,6 +761,7 @@ fn make_3d(
                 floors,
                 body_over: tool.stepdown_over_foot(),
                 foot_cut: tool.stepdown_cutting_foot(),
+                flutes: Some(tool.flute_length).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(f64::INFINITY),
                 steered: *new_passes,
                 between: *between_passes,
                 lane: picked.is_none(),
