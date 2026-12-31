@@ -43,6 +43,17 @@ fn boss() -> (Session, String) {
     (s, setup)
 }
 
+/// The same part with the boss a body of its own, standing on the plate.
+fn boss_on_its_own() -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [15, 15, 10], "operation": "new", "body_name": "Boss"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part", "Boss"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    (s, setup)
+}
+
 /// The boss's top and four sides.
 fn boss_faces(s: &Session) -> Vec<String> {
     let st = s.world_state().unwrap();
@@ -389,15 +400,24 @@ fn adaptive_roughing_round_a_boss_clears_every_level_and_stays_a_radius_off() {
 }
 
 /// A radius to leave where the boss stands on the plate and is drawn sharp: no cut goes into it, and it
-/// is stepped up from the floor with nothing more than a small ridge left on it.
+/// is stepped up from the floor with nothing more than a small ridge left on it. The radius is what
+/// stands in the stock left on wall and floor, and a boss drawn as a body of its own has it too.
 #[test]
 fn adaptive_leaves_the_radius_asked_for_at_the_foot_of_a_sharp_wall() {
+    for (two, left) in [(false, 0.0), (true, 0.0), (false, 0.5)] {
+        the_radius_is_left(two, left);
+    }
+}
+
+fn the_radius_is_left(two: bool, left: f64) {
     let radius = 3.0;
-    let (mut s, setup) = boss();
+    let (mut s, setup) = if two { boss_on_its_own() } else { boss() };
     let with = |r: Option<f64>| {
         let mut op = adaptive(json!([]));
         op["passes"]["bottom"] = json!(10.0);
         op["corner_to_leave"] = json!(r);
+        op["passes"]["radial_stock_to_leave"] = json!(left);
+        op["passes"]["axial_stock_to_leave"] = json!(left);
         op
     };
     // How far the wall stands out `h` over the floor.
@@ -408,19 +428,19 @@ fn adaptive_leaves_the_radius_asked_for_at_the_foot_of_a_sharp_wall() {
     let op = add_op(&mut s, &setup, with(None));
     let (plain, _) = made(&s, &op).unwrap().expect("a 3D strategy");
     let nearest = |c: &[[f64; 3]], z: f64| c.iter().filter(|p| (p[2] - z).abs() < 0.2).map(|p| off_boss(*p)).fold(f64::INFINITY, f64::min);
-    assert!(nearest(&cuts(&plain), 10.0) < 5.3, "without one the floor is cut up to the wall");
+    assert!(nearest(&cuts(&plain), 10.0 + left) < 5.3 + left, "without one the floor is cut up to the wall");
     let op = add_op(&mut s, &setup, with(Some(radius)));
     let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
     let c = cuts(&t);
     for p in &c {
-        let need = 5.0 + foot((p[2] - 10.0).max(0.0));
+        let need = 5.0 + left + foot((p[2] - 10.0 - left).max(0.0));
         assert!(off_boss(*p) >= need - 0.05, "{p:?} is {} off the boss, inside {need}", off_boss(*p));
     }
     // At each height it was cut, up to the radius's own size, no further off than the next step up.
-    let mut heights: Vec<f64> = c.iter().map(|p| p[2] - 10.0).filter(|h| *h < radius).collect();
+    let mut heights: Vec<f64> = c.iter().map(|p| p[2] - 10.0 - left).filter(|h| *h < radius).collect();
     heights.sort_by(f64::total_cmp);
     heights.dedup_by(|a, b| (*a - *b).abs() < 0.02);
-    heights.retain(|h| nearest(&c, 10.0 + h) < 5.0 + foot(*h) + 0.3);
+    heights.retain(|h| nearest(&c, 10.0 + left + h) < 5.0 + left + foot(*h) + 0.3);
     println!("stepped up at {heights:?}");
     assert!(heights.len() >= 4, "{heights:?}");
     assert!(heights.windows(2).all(|w| foot(w[0]) - foot(w[1]) < 1.6), "{heights:?}");

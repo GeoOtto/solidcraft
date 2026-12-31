@@ -61,6 +61,7 @@ const FIXES: &[(&str, &[&str])] = &[
             "crumb_after_its_floor",
             "middle_of_a_near_ring",
             "skin_off_where_the_shank_goes",
+            "radius_by_another_body",
         ],
     ),
     // A slot of the floor that runs out to the wall was left standing.

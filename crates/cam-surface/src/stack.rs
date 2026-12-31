@@ -234,7 +234,10 @@ impl Stack {
         let r = finite_pos("tool diameter", tool.diameter)? / 2.0;
         let corner = match tool.kind {
             ToolKind::BallEndMill => r,
-            ToolKind::FlatEndMill | ToolKind::FaceMill => 0.0,
+            ToolKind::FlatEndMill => 0.0,
+            // The stock is cut with a face mill's own corner too.
+            ToolKind::FaceMill if tool.corner_radius.is_finite() => tool.corner_radius.clamp(0.0, r),
+            ToolKind::FaceMill => 0.0,
             _ => tool.corner_radius,
         };
         if !(corner.is_finite() && corner >= 0.0 && corner <= r * (1.0 + 1e-9)) {

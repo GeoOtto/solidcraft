@@ -106,23 +106,45 @@ fn just_what_the_ball_leaves(part: &[T], got: &Filled, radius: f64, places: impl
     assert!(most <= 3.0 * BOUND, "the ball stands {most} higher on the filled part");
 }
 
+/// A block by itself, `half` each way of the middle from `low` up to `high`, its bottom too.
+fn block(half: f64, low: f64, high: f64) -> Vec<T> {
+    let at = [[-half, -half], [half, -half], [half, half], [-half, half]];
+    let mut out: Vec<T> = Vec::new();
+    for k in 0..4 {
+        let ([x0, y0], [x1, y1]) = (at[k], at[(k + 1) % 4]);
+        out.extend([[[x0, y0, low], [x1, y1, low], [x1, y1, high]], [[x0, y0, low], [x1, y1, high], [x0, y0, high]]]);
+    }
+    for (z, turned) in [(high, false), (low, true)] {
+        for [i, j, k] in [[0, 1, 2], [0, 2, 3]] {
+            let p = |n: usize| [at[n][0], at[n][1], z];
+            out.push(if turned { [p(k), p(j), p(i)] } else { [p(i), p(j), p(k)] });
+        }
+    }
+    out
+}
+
+/// Drawn in one piece, as a body of its own standing on the plate, and as one let into it: a floor
+/// has no edge where another body stands on it.
 #[test]
 fn a_ball_rolled_round_a_boss_leaves_its_radius_at_the_foot() {
     let (r, grid) = (3.0, [-20.0, -5.0, 5.0, 20.0]);
-    let part = stepped(&grid, &grid, |x, y| if x.abs() < 5.0 && y.abs() < 5.0 { 8.0 } else { 0.0 });
-    let got = fill(&part, r, 1e-4, BOUND).unwrap();
-    assert_eq!(got.floors, vec![0.0]);
-    just_what_the_ball_leaves(&part, &got, r, |_| true);
-    let filled = with(&part, &got.facets);
-    // Beside a wall, and off a corner of the boss, in every direction: the arc.
-    for d in [0.05, 0.4, 1.0, 2.0, 2.7] {
-        let want = r - (r * r - (r - d) * (r - d)).sqrt();
-        for at in [[5.0 + d, 1.3], [-2.0, -5.0 - d], [5.0 + d * 0.6, 5.0 + d * 0.8], [-5.0 - d * 0.28, 5.0 + d * 0.96]] {
-            let z = filled.top_at(at).unwrap();
-            assert!(z >= want - 1e-6 && z <= want + 6.0 * BOUND, "{at:?} is {z} high, not {want}");
+    let whole = stepped(&grid, &grid, |x, y| if x.abs() < 5.0 && y.abs() < 5.0 { 8.0 } else { 0.0 });
+    let on = |low: f64| stepped(&grid, &grid, |_, _| 0.0).into_iter().chain(block(5.0, low, 8.0)).collect::<Vec<T>>();
+    for part in [whole, on(0.0), on(-3.0)] {
+        let got = fill(&part, r, 1e-4, BOUND).unwrap();
+        assert_eq!(got.floors, vec![0.0]);
+        just_what_the_ball_leaves(&part, &got, r, |_| true);
+        let filled = with(&part, &got.facets);
+        // Beside a wall, and off a corner of the boss, in every direction: the arc.
+        for d in [0.05, 0.4, 1.0, 2.0, 2.7] {
+            let want = r - (r * r - (r - d) * (r - d)).sqrt();
+            for at in [[5.0 + d, 1.3], [-2.0, -5.0 - d], [5.0 + d * 0.6, 5.0 + d * 0.8], [-5.0 - d * 0.28, 5.0 + d * 0.96]] {
+                let z = filled.top_at(at).unwrap();
+                assert!(z >= want - 1e-6 && z <= want + 6.0 * BOUND, "{at:?} is {z} high, not {want}");
+            }
         }
+        assert_eq!(filled.top_at([9.0, 1.0]), Some(0.0));
     }
-    assert_eq!(filled.top_at([9.0, 1.0]), Some(0.0));
 }
 
 #[test]

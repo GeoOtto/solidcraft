@@ -66,6 +66,11 @@ pub fn fill(part: &[[P3; 3]], radius: f64, weld: f64, bound: f64) -> Result<Fill
             }
         }
     }
+    // The feet of walls that stand on a floor going on under them: another body's (a hub drawn by
+    // itself on a plate), which the floor has no edge for.
+    for (from, to) in standing(part, weld, &column)? {
+        sides.entry((key(&from), key(&to))).or_insert((from, to));
+    }
     let mut out = Filled::default();
     // The profile and the way in at each end of a side, for the outside corners.
     let mut starts: BTreeMap<[i64; 3], (P3, [f64; 2], Profile)> = BTreeMap::new();
@@ -129,6 +134,78 @@ pub fn fill(part: &[[P3; 3]], radius: f64, weld: f64, bound: f64) -> Result<Fill
     out.floors.sort_by(f64::total_cmp);
     out.floors.dedup_by(|a, b| (*a - *b).abs() <= weld);
     Ok(out)
+}
+
+/// The lines, the floor on their left, along which a wall of `part` stands on a flat floor or goes
+/// down through it, the floor going on under the wall. `column` is the whole of `part`.
+fn standing(part: &[[P3; 3]], weld: f64, column: &Facets) -> Result<Vec<(P3, P3)>, SurfaceError> {
+    let mut floors: Vec<(f64, Vec<([P3; 3], usize)>)> = Vec::new();
+    let mut level: Vec<[P3; 3]> = part
+        .iter()
+        .filter(|[a, b, c]| {
+            let turn = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            (a[2] - b[2]).abs() <= weld && (a[2] - c[2]).abs() <= weld && turn > weld * weld
+        })
+        .copied()
+        .collect();
+    level.sort_by(|a, b| a[0][2].total_cmp(&b[0][2]));
+    for t in level {
+        match floors.last_mut() {
+            Some((z, all)) if t[0][2] - *z <= weld => all.push((t, 0)),
+            _ => floors.push((t[0][2], vec![(t, 0)])),
+        }
+    }
+    let floors: Vec<(f64, Facets)> = floors.into_iter().map(|(z, all)| Ok((z, Facets::new(all, 0.0)?))).collect::<Result<_, SurfaceError>>()?;
+    let mut out = Vec::new();
+    for t in part {
+        let [a, b, c] = *t;
+        let (u, v) = ([0, 1, 2].map(|i| b[i] - a[i]), [0, 1, 2].map(|i| c[i] - a[i]));
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let flat = (n[0] * n[0] + n[1] * n[1]).sqrt();
+        // Upright enough to make a sharp corner, and not an undercut.
+        if !(flat > 0.0 && n[2].abs() * STEEP <= flat) {
+            continue;
+        }
+        let (low, high) = (a[2].min(b[2]).min(c[2]), a[2].max(b[2]).max(c[2]));
+        let first = floors.partition_point(|(z, _)| *z < low - weld);
+        for (z, floor) in floors.iter().skip(first).take_while(|(z, _)| *z < high - weld) {
+            let Some((p, q)) = cut_at(t, *z, weld) else { continue };
+            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+            let long = (dx * dx + dy * dy).sqrt();
+            if !(long > weld) {
+                continue;
+            }
+            // The wall faces the floor's side: that side on the left.
+            let (p, q) = if n[1] * dx - n[0] * dy >= 0.0 { (p, q) } else { (q, p) };
+            let out_by = |off: f64| [0.5 * (p[0] + q[0]) + n[0] / flat * off, 0.5 * (p[1] + q[1]) + n[1] / flat * off];
+            let under = floor.top_at(out_by(-BEHIND)).is_some();
+            let open = column.top_at(out_by(BEHIND)).is_some_and(|top| (top - z).abs() <= 4.0 * weld);
+            if under && open {
+                out.push((p, q));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Where the facet `t` meets the height `z` with some of it over that height: a line, or its own
+/// lowest side.
+fn cut_at(t: &[P3; 3], z: f64, weld: f64) -> Option<(P3, P3)> {
+    let on = |p: &P3| (p[2] - z).abs() <= weld;
+    let mut met: Vec<P3> = t.iter().filter(|p| on(p)).map(|p| [p[0], p[1], z]).collect();
+    for (p, q) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+        if on(&p) || on(&q) || (p[2] > z) == (q[2] > z) {
+            continue;
+        }
+        // From the lower end, so the facet across this side gives the very same point.
+        let (low, high) = if p[2] < q[2] { (p, q) } else { (q, p) };
+        let f = (z - low[2]) / (high[2] - low[2]);
+        met.push([low[0] + (high[0] - low[0]) * f, low[1] + (high[1] - low[1]) * f, z]);
+    }
+    match met[..] {
+        [p, q] => Some((p, q)),
+        _ => None,
+    }
 }
 
 /// The two facets of a flat-sided piece, one with no area left out.
