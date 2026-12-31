@@ -101,18 +101,32 @@ impl Design {
     fn same_whole(&self, s: &Session) -> bool {
         let d = &s.doc;
         Weak::ptr_eq(&self.model, &Arc::downgrade(&s.model.state()))
-            && self.occurrences == d.occurrences
+            && self.occurrences.len() == d.occurrences.len()
+            && self.occurrences.iter().zip(&d.occurrences).all(|(a, b)| self.same_occurrence(a, b))
             && self.components.len() == d.components.len()
             && self.components.iter().zip(&d.components).all(|(a, b)| self.same_component(a, b))
             && self.body_components == d.body_components
             && self.body_offsets == d.body_offsets
     }
 
-    /// Whether two components are the same. A setup's stock is called after its setup, and no check
-    /// reads what that is called ([`same_but_named`]).
+    /// Whether two components are the same. A setup's fixtures and stock are called after its op, and
+    /// no check reads what those are called ([`same_but_named`]).
     fn same_component(&self, a: &Component, b: &Component) -> bool {
-        let stock = || self.manufacture.setups.iter().filter_map(|x| x.stock_piece.as_ref()).any(|p| p.component == a.id);
-        a == b || a.name != b.name && a.id == b.id && stock() && *a == Component { name: a.name.clone(), ..b.clone() }
+        a == b || a.name != b.name && a.id == b.id && self.of_a_setup(a.id) && *a == Component { name: a.name.clone(), ..b.clone() }
+    }
+
+    /// [`Self::same_component`] of where one stands, which is called after it.
+    fn same_occurrence(&self, a: &Occurrence, b: &Occurrence) -> bool {
+        a == b
+            || a.name != b.name
+                && a.component == b.component
+                && self.of_a_setup(a.component)
+                && *a == Occurrence { name: a.name.clone(), ..b.clone() }
+    }
+
+    /// Whether component `id` is a fixture, jaws or the stock of a setup.
+    fn of_a_setup(&self, id: u64) -> bool {
+        self.manufacture.workholding_used().contains(&id)
     }
 
     /// The same but for what the design has for setups a check of `setup` doesn't read: saving one
@@ -157,7 +171,14 @@ impl Design {
                 .filter(|c| !was.contains(&c.id))
                 .zip(d.components.iter().filter(|c| !now.contains(&c.id)))
                 .all(|(a, b)| self.same_component(a, b))
-            && self.occurrences.iter().filter(|o| !was.contains(&o.component)).eq(d.occurrences.iter().filter(|o| !now.contains(&o.component)))
+            && self.occurrences.iter().filter(|o| !was.contains(&o.component)).count()
+                == d.occurrences.iter().filter(|o| !now.contains(&o.component)).count()
+            && self
+                .occurrences
+                .iter()
+                .filter(|o| !was.contains(&o.component))
+                .zip(d.occurrences.iter().filter(|o| !now.contains(&o.component)))
+                .all(|(a, b)| self.same_occurrence(a, b))
             && self.body_components.iter().filter(|(_, c)| !was.contains(c)).eq(d.body_components.iter().filter(|(_, c)| !now.contains(c)))
             && self.body_offsets.iter().filter(|(b, _)| !was_bodies.contains(*b)).eq(d.body_offsets.iter().filter(|(b, _)| !now_bodies.contains(*b)))
     }
