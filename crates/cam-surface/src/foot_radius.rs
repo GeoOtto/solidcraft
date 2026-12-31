@@ -68,7 +68,7 @@ pub fn fill(part: &[[P3; 3]], radius: f64, weld: f64, bound: f64) -> Result<Fill
     }
     // The feet of walls that stand on a floor going on under them: another body's (a hub drawn by
     // itself on a plate), which the floor has no edge for.
-    for (from, to) in standing(part, weld, &column)? {
+    for (from, to) in standing(part, radius, weld, &column)? {
         sides.entry((key(&from), key(&to))).or_insert((from, to));
     }
     let mut out = Filled::default();
@@ -138,7 +138,7 @@ pub fn fill(part: &[[P3; 3]], radius: f64, weld: f64, bound: f64) -> Result<Fill
 
 /// The lines, the floor on their left, along which a wall of `part` stands on a flat floor or goes
 /// down through it, the floor going on under the wall. `column` is the whole of `part`.
-fn standing(part: &[[P3; 3]], weld: f64, column: &Facets) -> Result<Vec<(P3, P3)>, SurfaceError> {
+fn standing(part: &[[P3; 3]], radius: f64, weld: f64, column: &Facets) -> Result<Vec<(P3, P3)>, SurfaceError> {
     let mut floors: Vec<(f64, Vec<([P3; 3], usize)>)> = Vec::new();
     let mut level: Vec<[P3; 3]> = part
         .iter()
@@ -177,10 +177,13 @@ fn standing(part: &[[P3; 3]], weld: f64, column: &Facets) -> Result<Vec<(P3, P3)
             }
             // The wall faces the floor's side: that side on the left.
             let (p, q) = if n[1] * dx - n[0] * dy >= 0.0 { (p, q) } else { (q, p) };
-            let out_by = |off: f64| [0.5 * (p[0] + q[0]) + n[0] / flat * off, 0.5 * (p[1] + q[1]) + n[1] / flat * off];
-            let under = floor.top_at(out_by(-BEHIND)).is_some();
-            let open = column.top_at(out_by(BEHIND)).is_some_and(|top| (top - z).abs() <= 4.0 * weld);
-            if under && open {
+            // Anywhere along it: another body may cover its middle, or the floor end before it does.
+            let stands = |f: f64| {
+                let out_by = |off: f64| [p[0] + (q[0] - p[0]) * f + n[0] / flat * off, p[1] + (q[1] - p[1]) * f + n[1] / flat * off];
+                floor.top_at(out_by(-BEHIND)).is_some() && column.top_at(out_by(BEHIND)).is_some_and(|top| (top - z).abs() <= 4.0 * weld)
+            };
+            let places = ((long / (2.0 * radius)).ceil() as usize).clamp(1, MOST_PIECES);
+            if (0..places).any(|k| stands((k as f64 + 0.5) / places as f64)) {
                 out.push((p, q));
             }
         }

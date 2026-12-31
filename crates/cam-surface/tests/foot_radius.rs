@@ -241,3 +241,77 @@ fn the_heights_go_up_the_radius_with_no_tall_ridge_left() {
     assert!(most <= 1.05 * ridge, "{most} left between {sharp:?}");
     assert!(steps(0.762, 0.762, ridge).is_empty() && steps(0.5, 3.0, ridge).is_empty(), "the tool leaves that much by itself");
 }
+
+/// A box from `lo` to `hi`, closed.
+fn boxed(lo: [f64; 3], hi: [f64; 3]) -> Vec<T> {
+    let c = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+    let (sx, sy) = (0.5 * (hi[0] - lo[0]), 0.5 * (hi[1] - lo[1]));
+    block(1.0, lo[2], hi[2]).into_iter().map(|t| t.map(|p| [c[0] + p[0] * sx, c[1] + p[1] * sy, p[2]])).collect()
+}
+
+/// A round hub drawn as a body of its own on a plate, standing on it, let in, and through it.
+#[test]
+fn a_round_hub_of_its_own_has_the_radius_all_round() {
+    let (r, grid) = (3.0, [-20.0, 0.3, 20.0]);
+    for low in [0.0, -3.0, -10.0] {
+        let n = 96;
+        let at = |k: usize| {
+            let (s, c) = (std::f64::consts::TAU * (k % n) as f64 / n as f64).det_sin_cos();
+            [6.0 * c, 6.0 * s]
+        };
+        let mut part = stepped(&grid, &grid, |_, _| 0.0);
+        for k in 0..n {
+            let (p, q) = (at(k), at(k + 1));
+            part.push([[p[0], p[1], low], [q[0], q[1], low], [q[0], q[1], 8.0]]);
+            part.push([[p[0], p[1], low], [q[0], q[1], 8.0], [p[0], p[1], 8.0]]);
+            part.push([[0.0, 0.0, 8.0], [p[0], p[1], 8.0], [q[0], q[1], 8.0]]);
+            part.push([[0.0, 0.0, low], [q[0], q[1], low], [p[0], p[1], low]]);
+        }
+        let got = fill(&part, r, 1e-4, BOUND).unwrap();
+        // Not where the ball only just touches the hub: a hair off to the side is much in height there.
+        just_what_the_ball_leaves(&part, &got, r, |p| (p[0].hypot(p[1]) - 9.0).abs() > 0.02);
+        let filled = with(&part, &got.facets);
+        for d in [0.1, 0.4, 1.0, 2.0] {
+            let want = r - (r * r - (r - d) * (r - d)).sqrt();
+            for a in 0..200 {
+                let (s, c) = (f64::from(a) * 0.0314).det_sin_cos();
+                let z = filled.top_at([(6.0 + d) * c, (6.0 + d) * s]).unwrap();
+                assert!(z >= want - 0.05 && z <= want + 0.08, "low {low}, {d} off at {a}: {z}, not {want}");
+            }
+        }
+    }
+}
+
+/// A rib run through a hub, and one hanging past the plate: bodies of their own.
+#[test]
+fn a_rib_through_a_hub_and_one_past_the_plate_have_the_radius() {
+    let (r, grid) = (3.0, [-20.0, 0.3, 20.0]);
+    let plate = || stepped(&grid, &grid, |_, _| 0.0);
+    let want = r - (r * r - 2.0 * 2.0f64).sqrt();
+    let cross: Vec<T> = plate().into_iter().chain(block(5.0, 0.0, 8.0)).chain(boxed([-15.0, -1.5, 0.0], [15.0, 1.5, 6.0])).collect();
+    let past: Vec<T> = plate().into_iter().chain(boxed([10.0, -1.5, 0.0], [60.0, 1.5, 6.0])).collect();
+    for (name, part, at) in [("through a hub", cross, [10.0, 2.5]), ("past the plate", past, [14.0, 2.5])] {
+        let got = fill(&part, r, 1e-4, BOUND).unwrap();
+        let z = with(&part, &got.facets).top_at(at).unwrap();
+        println!("{name}: {z}, wanted {want}");
+        assert!((z - want).abs() < 0.1, "{name}: {z}, not {want}");
+    }
+}
+
+/// A face mill goes as near a rounded foot as an end mill with the same corner, no nearer and no
+/// farther: the stock is cut with that corner too.
+#[test]
+fn a_face_mill_stands_on_its_own_corner() {
+    let grid = [-20.0, -5.0, 5.0, 20.0];
+    let part = stepped(&grid, &grid, |x, y| if x.abs() < 5.0 && y.abs() < 5.0 { 8.0 } else { 0.0 });
+    let foot = fill(&part, 3.0, 1e-4, BOUND).unwrap();
+    let part = with(&part, &foot.facets);
+    let of = |kind: ToolKind, corner: f64| Stack::of(&tool(kind, 20.0, corner), 0.0).unwrap();
+    let (face, bull, sharp) = (of(ToolKind::FaceMill, 2.0), of(ToolKind::BullNoseEndMill, 2.0), of(ToolKind::FaceMill, 0.0));
+    let low = |s: &Stack, x: f64| part.drop(s, x, 0.3, 0.001, Stop::NEVER).unwrap().z.unwrap();
+    for x in [15.1, 15.5, 16.0, 17.0, 19.0] {
+        assert_eq!(low(&face, x), low(&bull, x), "{x}");
+        assert!(low(&sharp, x) >= low(&face, x), "{x}");
+    }
+    assert!(low(&sharp, 16.0) > low(&face, 16.0) + 0.1);
+}
