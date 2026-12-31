@@ -1,5 +1,6 @@
 {
   "en": {
+    "ui.cam.check_rubs": "Checked: the shank rubs stock on a feed move. Click to see where.",
     "ui.cam.warnings.details": "Details: {count}",
     "ui.cam.warnings.details_row": "Details: {count}. Click to see them.",
     "ui.cam.warnings.details_tip": "Normal for this toolpath: click to read them",
@@ -7,6 +8,7 @@
     "ui.cam.warnings.fold": "Fold",
     "ui.cam.warnings.list_all": "List",
     "ui.cam.warnings.list_tip": "Click to list each one",
+    "ui.cam.warnings.listed": "{count} like this:",
     "ui.cam.warnings.none": "No warnings now.",
     "ui.cam.warnings.open_tip": "Click to see the list",
     "ui.cam.warnings.output_title": "Check and Post: {name}",

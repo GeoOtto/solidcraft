@@ -240,6 +240,12 @@ pub(crate) fn head_text(group: &Group) -> String {
     }
 }
 
+/// The words beside a group's button: its one line, or only how many when they are listed right under
+/// it, where the first is that same line.
+fn title(group: &Group, is_open: bool) -> String {
+    if is_open { tr!("ui.cam.warnings.listed", count = &group.lines.len().to_string()).to_string() } else { head_text(group) }
+}
+
 /// How bad a finding is, against others of its kind.
 fn size_of(kind: &FindingKind) -> Option<f64> {
     match kind {
@@ -363,8 +369,7 @@ impl Line {
 
 /// A line of words that can be clicked: `tip` says what the click does.
 fn clicked(ui: &mut egui::Ui, text: &str, tone: ui_kit::StatusTone, tip: &str) -> (bool, egui::Rect) {
-    let r =
-        ui_kit::status_line(ui, text, tone).interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    let r = ui_kit::status_line(ui, text, tone).interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
     (r.clicked(), r.rect)
 }
 
@@ -571,7 +576,7 @@ fn group_rows(ui: &mut egui::Ui, i: usize, group: &Group, open: &mut BTreeSet<St
         let words = if is_open { tr!("ui.cam.warnings.fold") } else { tr!("ui.cam.warnings.list_all") };
         let button = ui_kit::button(ui, words, ui_kit::Button::Small);
         crate::scenario::publish_target(&format!("cam:warnings-fold:{i}"), button.rect);
-        toggle = button.clicked() | clicked(ui, &head_text(group), first.tone(), tr!("ui.cam.warnings.list_tip")).0;
+        toggle = button.clicked() | clicked(ui, &title(group, is_open), first.tone(), tr!("ui.cam.warnings.list_tip")).0;
     });
     if toggle && !open.remove(&group.key) {
         open.insert(group.key.clone());

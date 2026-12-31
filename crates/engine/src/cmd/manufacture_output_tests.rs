@@ -1684,7 +1684,7 @@ fn a_shank_beside_a_wall_that_leans_in_by_a_hair_is_not_said_to_rub_by_a_cell() 
     }
     // Leaning in by .010 in, the shank is that much past the skin: it rubs.
     let found = stock_of(&s, &su, vec![walls(0.254)]);
-    let rubs: Vec<_> = holding(&found).into_iter().filter(|i| i.kind == "holder_hits_stock" && !i.may_touch).collect();
+    let rubs: Vec<_> = holding(&found).into_iter().filter(|i| i.kind == "shank_rubs_stock" && !i.may_touch).collect();
     assert!(rubs.len() > 100, "{} {:?}", rubs.len(), rubs.first());
 }
 
@@ -1774,7 +1774,7 @@ fn a_holder_a_little_into_the_uncut_side_of_a_long_block_is_red() {
 }
 
 #[test]
-fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
+fn a_shank_that_only_rubs_stock_is_yellow_and_one_driven_in_is_red() {
     let (mut s, setup, op) = session_with_setup("OP20");
     let mut thin = end_mill();
     thin["id"] = json!("em6");
@@ -1782,20 +1782,57 @@ fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
     thin["diameter"] = json!(6.0);
     thin["flute_length"] = json!(12.0);
     thin["shoulder_length"] = json!(14.0);
-    run(&mut s, "cam.tools.add", json!({"tools": [thin]}));
-    let su = boxed(&mut s, &setup);
-    // A 6 mm hole plunged 18 mm deep: past the flutes, the 10 mm shank rubs the hole's wall.
-    let plunge = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 2.0], 300.0)]);
-    let found = stock_of(&s, &su, vec![plunge]);
-    assert!(holding(&found).iter().any(|i| i.kind == "holder_hits_stock"), "{found:?}");
-    // The window is told at once, in red, before the part is checked, and never as the whole check.
+    let mut straight = thin.clone();
+    straight["id"] = json!("em6s");
+    straight["number"] = json!(3);
+    straight["shaft_diameter"] = json!(6.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [thin, straight]}));
+    let mut su = boxed(&mut s, &setup);
+    su.stock = Stock::Box { min: [0.0, 0.0, 0.0], max: [40.0, 30.0, 20.0], tenon: None };
+    put_setup(&mut s, &su);
+    // Along the block's side at the bottom, the shank `deep` into it above the flutes.
+    let beside = |tool: &str, half: f64, deep: f64| {
+        let x = 40.0 + half - deep;
+        let moves = vec![
+            mv(MoveKind::Rapid, [60.0, -10.0, 25.0], 0.0),
+            mv(MoveKind::Linear, [60.0, -10.0, 1.0], 300.0),
+            mv(MoveKind::Linear, [x, -10.0, 1.0], 300.0),
+            mv(MoveKind::Linear, [x, 40.0, 1.0], 300.0),
+        ];
+        path_of(&op, tool, moves)
+    };
+    let kinds = |path: Toolpath| -> Vec<String> { holding(&stock_of(&s, &su, vec![path])).iter().map(|i| i.kind.clone()).collect() };
+    // .015 in into it rubs, .025 in is a hit, with a shank wider than the flutes and with one that isn't.
+    for (tool, half) in [("em6", 5.0), ("em6s", 3.0)] {
+        assert_eq!(kinds(beside(tool, half, 0.381)), ["shank_rubs_stock"], "{tool}");
+        assert_eq!(kinds(beside(tool, half, 0.635)), ["shank_hits_stock"], "{tool}");
+    }
+    // The window is told of a rub at once, in yellow, before the part is checked, and never as the
+    // whole check.
+    let found = stock_of(&s, &su, vec![beside("em6", 5.0, 0.381)]);
     let hits = worst_first(holding(&found).into_iter().cloned().collect());
     let said = stock_found("cam.simulate", &su, &found, &hits, &[], DisplayUnits::Millimetres.into()).unwrap();
-    assert_eq!((&said["issues"][0]["kind"], &said["unchecked_whole"], &said["checked"]), (&json!("holder_hits_stock"), &json!(true), &json!(false)), "{said}");
-    assert!(said["alerts"][0].as_str().unwrap().contains("in deep") || said["alerts"][0].as_str().unwrap().contains("mm deep"), "{said}");
+    assert_eq!(
+        (&said["issues"][0]["kind"], &said["unchecked_whole"], &said["checked"]),
+        (&json!("shank_rubs_stock"), &json!(true), &json!(false)),
+        "{said}"
+    );
+    assert!(said["rubs"][0].as_str().unwrap().contains("mm deep") && said["alerts"] == json!([]), "{said}");
+    // A 6 mm hole plunged 18 mm deep: past the flutes the 10 mm shank comes down onto the stock. Red,
+    // as it is at a rapid; the 6 mm shank follows its flutes down.
+    let plunge = |tool: &str, kind: MoveKind, z: f64| {
+        let feed = if kind == MoveKind::Rapid { 0.0 } else { 300.0 };
+        path_of(&op, tool, vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(kind, [20.0, 15.0, z], feed)])
+    };
+    assert_eq!(kinds(plunge("em6", MoveKind::Linear, 2.0)), ["shank_hits_stock"]);
+    assert!(kinds(plunge("em6s", MoveKind::Linear, 2.0)).is_empty());
+    for kind in [MoveKind::Linear, MoveKind::Rapid] {
+        let found = stock_of(&s, &su, vec![plunge("em6", kind, 2.0)]);
+        let hits: Vec<_> = holding(&found).into_iter().cloned().collect();
+        assert!(super::rubs_of(&hits).is_empty() && !super::alerts_of(&[], &hits, &[], &[], &[]).is_empty(), "{found:?}");
+    }
     // Only 8 mm deep, within the flutes: nothing holds.
-    let shallow = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 12.0], 300.0)]);
-    assert!(holding(&stock_of(&s, &su, vec![shallow])).is_empty());
+    assert!(kinds(plunge("em6", MoveKind::Linear, 12.0)).is_empty());
 }
 
 /// George asked for the shortest safe stick-out of each tool. A tool 18 mm down in a box stock: its
@@ -2649,9 +2686,11 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         let e = SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false, aside: None };
         issue_of(op, op, &e, DisplayUnits::Inches)
     };
-    let rub = |op: &str, m| hit(op, m, EventKind::StockCollision { part: ToolPart::Shank }, 5.64642);
+    let rub = |op: &str, m| hit(op, m, EventKind::StockCollision { part: ToolPart::Holder }, 5.64642);
+    let shank = |op: &str, m| hit(op, m, EventKind::StockCollision { part: ToolPart::Shank }, 5.64642);
     let rapid = |op: &str, m, d| hit(op, m, EventKind::RapidIntoStock { part: ToolPart::Flutes }, d);
-    let mut stock: Vec<_> = (100..204).map(|m| rub("Thread1", m)).collect();
+    let mut stock: Vec<_> = (110..214).map(|m| rub("Thread1", m)).collect();
+    stock.extend((100..102).map(|m| shank("Thread1", m)));
     stock.extend([rapid("Thread1", 80, 2.37998), rapid("Thread1", 90, 1.0)]);
     let part = [hit("Thread1", 7, EventKind::FixtureCollision { part: ToolPart::Holder }, 1.27), hit("Thread1", 8, EventKind::Gouge, 0.254)];
     let lines = super::alerts_of(&part, &stock, &[], &[], &[]);
@@ -2659,11 +2698,14 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         lines,
         [
             "RAPID through stock: Thread1, move 81, the flutes, 0.0937 in deep (the deepest of at least 2 rapids like it in this toolpath)",
-            "Thread1, move 101: the shank rubs material on a feed move, 0.2223 in deep (the worst of at least 104 rubs in this toolpath)",
+            "Thread1, move 111: the holder rubs material on a feed move, 0.2223 in deep (the worst of at least 104 rubs in this toolpath)",
             "Thread1, move 8: the holder hits a fixture, at least 0.0500 in deep",
             "Thread1, move 9: the tool cuts into the part, at least 0.0100 in deep",
         ]
     );
+    // The shank rubbing at feed stands apart, in yellow.
+    let yellow = super::rubs_of(&stock);
+    assert_eq!(yellow, ["Thread1, move 101: the shank rubs material on a feed move, 0.2223 in deep (the worst of at least 2 rubs in this toolpath)"]);
     // Sixty operations that rub and the rapid in the last: still the first line, and all said.
     let mut stock: Vec<_> = (0..60).map(|k| rub(&format!("Op {k}"), 3)).collect();
     stock.push(rapid("Op 59", 1, 0.0254));
@@ -2744,7 +2786,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     // Its figure is a length along the move, in the words: no depth for a panel to call deep.
     assert_eq!(one.depth, None);
     assert!(one.message.contains(&super::length_words(0.01 + 1199.0 * 1e-5, DisplayUnits::Inches)), "{}", one.message);
-    assert_eq!(one.kind, "holder_hits_stock");
+    assert_eq!(one.kind, "shank_rubs_stock");
     // A lone one stays as it was.
     let e = SimEvent { move_index: 3, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.02, at: [0.0; 3], within_erosion: true, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false, aside: None };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);

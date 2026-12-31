@@ -457,6 +457,8 @@ pub(crate) struct Outcome {
     pub(crate) held: bool,
     /// The answer's red lines (hits, what was not checked, operations left out), shown above it.
     pub(crate) alerts: Vec<String>,
+    /// Its yellow lines of a shank rubbing stock on a feed move.
+    pub(crate) rubs: Vec<String>,
     /// The answer's other warnings, listed under it.
     pub(crate) notes: Vec<String>,
     /// What is as it always is or taken care of already: gray, under Details, in no count.
@@ -541,10 +543,15 @@ pub(crate) struct Hit {
     pub(crate) may_touch: bool,
     /// It is on a rapid: listed before every hit at feed.
     pub(crate) rapid: bool,
+    /// The shank rubbing stock on a feed move: yellow, where every other hit is red.
+    pub(crate) rub: bool,
     /// Which toolpath and kind of hit, as the check's red lines count them: a red line stands for
     /// every hit of its own. Blank when the answer names no toolpath.
     pub(crate) sort: String,
 }
+
+/// What `cam.simulate` calls the shank rubbing stock on a feed move.
+const SHANK_RUBS: &str = "shank_rubs_stock";
 
 /// Half the size of the box the view frames around a hit, mm.
 const HIT_VIEW_HALF: f64 = 15.0;
@@ -577,6 +584,8 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
                         | "drills_into_fixture"
                         | "rapid_into_stock"
                         | "holder_hits_stock"
+                        | SHANK_RUBS
+                        | "shank_hits_stock"
                         | "spindle_hits_stock"
                         | "plunges_into_stock"
                 )
@@ -592,7 +601,9 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
             };
             let rapid = i.get("rapid").and_then(Value::as_bool).unwrap_or(false);
             let operation = text(i, "operation");
+            let rub = i.get("kind").and_then(Value::as_str) == Some(SHANK_RUBS);
             Hit {
+                rub,
                 what,
                 depth,
                 at_least: i.get("at_least").and_then(Value::as_bool).unwrap_or(false),
@@ -639,7 +650,9 @@ fn first_warning(v: &Value) -> Option<String> {
 
 /// The words for `cam.simulate`'s answer.
 pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
-    let issues = v.get("issues").and_then(Value::as_array).map_or(0, Vec::len);
+    let of_kind = |rub: bool| move |i: &&Value| (i.get("kind").and_then(Value::as_str) == Some(SHANK_RUBS)) == rub;
+    let count = |rub: bool| v.get("issues").and_then(Value::as_array).map_or(0, |all| all.iter().filter(of_kind(rub)).count());
+    let (issues, rubs) = (count(false), count(true));
     let time = match v.get("cycle_time").and_then(Value::as_f64) {
         Some(t) => cut_clock(t),
         None => format!("{} {}", cut_clock(v.get("feed_time").and_then(Value::as_f64).unwrap_or(0.0)), tr!("manufacture.output.at_feed")),
@@ -652,7 +665,7 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     let alerts = strings(v, "alerts");
     let tone = if issues > 0 || !alerts.is_empty() {
         Tone::Error
-    } else if checked && unchecked.is_empty() {
+    } else if checked && unchecked.is_empty() && rubs == 0 {
         Tone::Done
     } else {
         Tone::Warning
@@ -662,7 +675,18 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     }
     // The red lines say what was not checked; the notes keep only what they don't.
     let notes = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
-    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes, details: Vec::new(), time: None }
+    Outcome {
+        setup: setup.into(),
+        text: words,
+        tone,
+        hits: hits_of(v.get("issues")),
+        held: false,
+        alerts,
+        rubs: strings(v, "rubs"),
+        notes,
+        details: Vec::new(),
+        time: None,
+    }
 }
 
 fn strings(v: &Value, key: &str) -> Vec<String> {
@@ -676,21 +700,21 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
     hits.extend(hits_of(v.get("stock_hits")));
     // Only the first few are shown: the worst of both, and what may touch after every plain hit.
     let depth = |h: &Hit| h.depth.unwrap_or(f64::INFINITY);
-    hits.sort_by(|a, b| a.may_touch.cmp(&b.may_touch).then(b.rapid.cmp(&a.rapid)).then(depth(b).total_cmp(&depth(a))));
-    let warnings = strings(v, "warnings");
+    hits.sort_by(|a, b| a.rub.cmp(&b.rub).then(a.may_touch.cmp(&b.may_touch)).then(b.rapid.cmp(&a.rapid)).then(depth(b).total_cmp(&depth(a))));
+    let (rubs, warnings) = (strings(v, "rubs"), strings(v, "warnings"));
     let details = strings(v, "details");
     let alerts = strings(v, "alerts");
     if v.get("held").and_then(Value::as_bool).unwrap_or(false) {
         // Stopped: nothing written.
         let text = tr!("manufacture.output.post_stopped").to_string();
-        return Outcome { setup: setup.into(), text, tone: Tone::Error, held: true, hits, alerts, notes: warnings, details, time: None };
+        return Outcome { setup: setup.into(), text, tone: Tone::Error, held: true, hits, alerts, rubs, notes: warnings, details, time: None };
     }
     let (text, tone) = match v.get("program").and_then(Value::as_str) {
         Some(program) => (
             tr!("manufacture.output.posted", program = program, sheet = &sheet),
-            if !hits.is_empty() || !alerts.is_empty() {
+            if hits.iter().any(|h| !h.rub) || !alerts.is_empty() {
                 Tone::Error
-            } else if warnings.is_empty() {
+            } else if warnings.is_empty() && rubs.is_empty() {
                 Tone::Done
             } else {
                 Tone::Warning
@@ -698,12 +722,23 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
         ),
         None => (tr!("manufacture.output.sheet_only", sheet = &sheet), Tone::Warning),
     };
-    Outcome { setup: setup.into(), text, tone, hits, held: false, alerts, notes: warnings, details, time: posted_time(v) }
+    Outcome { setup: setup.into(), text, tone, hits, held: false, alerts, rubs, notes: warnings, details, time: posted_time(v) }
 }
 
 fn failed(setup: &str, error: String) -> Outcome {
     let text = crate::manufacture_window::shop_error(&error).to_string();
-    Outcome { setup: setup.into(), text, tone: Tone::Error, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new(), details: Vec::new(), time: None }
+    Outcome {
+        setup: setup.into(),
+        text,
+        tone: Tone::Error,
+        hits: Vec::new(),
+        held: false,
+        alerts: Vec::new(),
+        rubs: Vec::new(),
+        notes: Vec::new(),
+        details: Vec::new(),
+        time: None,
+    }
 }
 
 /// The ending a program for `setup`'s machine is saved with: the shop standard (ProShop issue
@@ -970,6 +1005,10 @@ pub(crate) fn problems_of(v: &Value) -> Vec<(String, usize)> {
         let op = text(i, "operation");
         // What the toolpath's own making found is in its row's count already.
         if op.is_empty() || i.get("kind").and_then(Value::as_str) == Some("drills_into_fixture") {
+            continue;
+        }
+        // Yellow, and no problem: its row says it apart ([`OpCheck::Rubs`]).
+        if i.get("kind").and_then(Value::as_str) == Some(SHANK_RUBS) {
             continue;
         }
         match out.iter_mut().find(|(o, _)| *o == op) {
@@ -1418,6 +1457,8 @@ pub(crate) enum OpCheck {
     Checking,
     /// Checked as it is now: nothing found.
     Clear,
+    /// Checked as it is now: nothing found but the shank rubbing stock on a feed move.
+    Rubs,
     /// Checked as it is now: this many problems.
     Problems(usize),
 }
@@ -1445,7 +1486,8 @@ pub(crate) fn operation_check(app: &SolveApp, operation: &str) -> OpCheck {
         if !why.is_empty() {
             return OpCheck::Unchecked(why.join("; "));
         }
-        return OpCheck::Clear;
+        let own = format!("{operation} {SHANK_RUBS} ");
+        return if d.outcome.hits.iter().any(|h| h.rub && h.sort.starts_with(&own)) { OpCheck::Rubs } else { OpCheck::Clear };
     }
     if check_covers(app, operation) { OpCheck::Checking } else { OpCheck::NotChecked }
 }
@@ -1612,8 +1654,8 @@ fn post_to(
         "setup": program.setup, "program": program.id,
         "check_every_operation": app.preferences.cam_check_every_operation, "skip_checks": true,
     });
-    if let Some(found) = found_for_post(app, &program.setup) {
-        params["found"] = json!(found);
+    if let Some([found, rubs]) = found_for_post(app, &program.setup) {
+        (params["found"], params["rubs"]) = (json!(found), json!(rubs));
     }
     if let Some((path, keep_earlier)) = &path {
         (params["path"], params["keep_earlier"]) = (json!(path), json!(keep_earlier));
@@ -1657,13 +1699,15 @@ fn keep_posted(app: &mut SolveApp) {
     }
 }
 
-/// The red lines the background check found on `setup` as it is now, or `None` when no check that
-/// ran to its end holds for its current design and toolpaths (one stopped or failed says nothing).
-pub(crate) fn found_for_post(app: &SolveApp, setup: &str) -> Option<Vec<String>> {
+/// The red lines the background check found on `setup` as it is now, and its yellow ones of the shank,
+/// or `None` when no check that ran to its end holds for its current design and toolpaths (one stopped or failed says nothing).
+pub(crate) fn found_for_post(app: &SolveApp, setup: &str) -> Option<[Vec<String>; 2]> {
     let at = revision(app, setup);
     let c = &app.manufacture_actions.check;
     let every = app.preferences.cam_check_every_operation;
-    c.last_of(setup).filter(|d| d.finished && is_current(d, setup, at, c.now_of(setup), every)).map(|d| d.outcome.alerts.clone())
+    c.last_of(setup)
+        .filter(|d| d.finished && is_current(d, setup, at, c.now_of(setup), every))
+        .map(|d| [d.outcome.alerts.clone(), d.outcome.rubs.clone()])
 }
 
 /// The line under a running Simulate or Post, seen from `setup`'s buttons: what it does and the
@@ -1987,7 +2031,7 @@ fn answer_line(ui: &mut egui::Ui, answer: &Outcome) {
 
 /// The color of an answer's line: dim when it went well or the list under it says what is wrong.
 fn answer_tone(answer: &Outcome) -> ui_kit::StatusTone {
-    let red = !answer.alerts.is_empty() || !answer.hits.is_empty();
+    let red = !answer.alerts.is_empty() || !answer.hits.is_empty() || !answer.rubs.is_empty();
     match answer.tone {
         Tone::Error if !red => ui_kit::StatusTone::Error,
         Tone::Warning if !red && answer.notes.is_empty() => ui_kit::StatusTone::Warning,
@@ -2001,6 +2045,8 @@ struct Found<'a> {
     /// Each red line with the hit it stands in for: an operation's red line is its worst hit
     /// with the count of the others.
     alerts: Vec<(&'a str, Option<&'a Hit>)>,
+    /// The yellow lines of a shank rubbing stock, each with its worst rub.
+    rubs: Vec<(&'a str, Option<&'a Hit>)>,
     /// The other hits.
     hits: Vec<&'a Hit>,
     notes: &'a [String],
@@ -2011,30 +2057,35 @@ impl<'a> Found<'a> {
     /// What `o` found, less the red lines and hits `shown` already says.
     fn new(o: &'a Outcome, shown: Option<&Outcome>) -> Self {
         let mut hits: Vec<&Hit> = o.hits.iter().filter(|h| shown.is_none_or(|s| !s.hits.contains(h))).collect();
-        let alerts = o
-            .alerts
-            .iter()
-            .filter(|a| shown.is_none_or(|s| !s.alerts.contains(a)))
-            .map(|alert| {
-                let worst = hits.iter().position(|h| !h.what.is_empty() && alert.starts_with(h.what.as_str())).map(|i| hits.remove(i));
-                (alert.as_str(), worst)
+        let mut with_worst = |lines: &'a [String], said: &[String]| -> Vec<(&'a str, Option<&'a Hit>)> {
+            let new = lines.iter().filter(|l| !said.contains(l));
+            new.map(|line| {
+                let worst = hits.iter().position(|h| !h.what.is_empty() && line.starts_with(h.what.as_str())).map(|i| hits.remove(i));
+                (line.as_str(), worst)
             })
-            .collect();
-        Self { alerts, hits, notes: &o.notes, details: &o.details }
+            .collect()
+        };
+        let alerts = with_worst(&o.alerts, shown.map_or(&[], |s| &s.alerts));
+        let rubs = with_worst(&o.rubs, shown.map_or(&[], |s| &s.rubs));
+        Self { alerts, rubs, hits, notes: &o.notes, details: &o.details }
     }
 
     fn counts(&self) -> crate::manufacture_warnings::Counts {
-        crate::manufacture_warnings::Counts { red: self.alerts.len() + self.hits.len(), other: self.notes.len(), quiet: self.details.len() }
+        let rubs = self.rubs.len() + self.hits.iter().filter(|h| h.rub).count();
+        let red = self.alerts.len() + self.hits.iter().filter(|h| !h.rub).count();
+        crate::manufacture_warnings::Counts { red, other: rubs + self.notes.len(), quiet: self.details.len() }
     }
 
     fn lines(&self, unit: &str) -> Vec<crate::manufacture_warnings::Line> {
         use crate::manufacture_warnings::Line;
         // The other hits a red line counts go under it, not on a second line that says the same.
         let sort = |h: &Hit| h.sort.clone();
-        let alerts = self.alerts.iter().map(|(a, h)| {
-            Line::of_toolpath((*a).to_string(), h.and_then(|h| h.depth), h.and_then(|h| h.design_at)).leading(h.map(sort).unwrap_or_default())
-        });
-        let hits = self.hits.iter().map(|h| Line::of_toolpath(hit_line(h, unit), h.depth, h.design_at).under(sort(h)));
+        let line = |(a, h): &(&str, Option<&Hit>), red: bool| {
+            let line = Line::of_toolpath((*a).to_string(), h.and_then(|h| h.depth), h.and_then(|h| h.design_at));
+            Line { red, ..line }.leading(h.map(sort).unwrap_or_default())
+        };
+        let alerts = self.alerts.iter().map(|a| line(a, true)).chain(self.rubs.iter().map(|r| line(r, false)));
+        let hits = self.hits.iter().map(|h| Line { red: !h.rub, ..Line::of_toolpath(hit_line(h, unit), h.depth, h.design_at) }.under(sort(h)));
         let details = self.details.iter().map(|n| Line { quiet: true, ..Line::words(n, false) });
         alerts.chain(hits).chain(self.notes.iter().map(|n| Line::words(n, false))).chain(details).collect()
     }

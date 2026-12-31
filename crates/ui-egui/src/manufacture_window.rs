@@ -2113,6 +2113,7 @@ impl Marks {
         let mut right = row.right();
         let state = self.check.as_ref().map(|check| match check {
             OpCheck::Clear => (t.form_success, true, tr!("ui.cam.check_clear").to_string()),
+            OpCheck::Rubs => (t.warning, true, tr!("ui.cam.check_rubs").to_string()),
             OpCheck::Problems(n) => (t.error, true, tr!("manufacture.output.operation_problems", count = &n.to_string()).to_string()),
             OpCheck::Checking => (t.accent, false, tr!("ui.cam.check_running").to_string()),
             OpCheck::Unchecked(why) => (t.warning, false, tr!("ui.cam.check_left", why = why).to_string()),
@@ -2148,13 +2149,14 @@ impl Marks {
             }
             let spot = egui::Rect::from_center_size(at, egui::Vec2::splat(4.0 * Self::DOT));
             // What is normal for the toolpath has no number on its row: the dot opens its list.
-            let sense = if self.own.quiet > 0 { egui::Sense::click() } else { egui::Sense::hover() };
+            let rubs = self.check == Some(OpCheck::Rubs);
+            let sense = if rubs || self.own.quiet > 0 { egui::Sense::click() } else { egui::Sense::hover() };
             let mut mark = ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), sense).on_hover_ui(|ui| with_why(ui, &words));
             if self.own.quiet > 0 {
                 mark = mark.on_hover_text(tr!("ui.cam.warnings.details_row", count = &self.own.quiet.to_string()));
             }
             if mark.clicked() {
-                asked = Some(RowList::Own);
+                asked = Some(if rubs { RowList::Found } else { RowList::Own });
             }
             Some(spot)
         } else {

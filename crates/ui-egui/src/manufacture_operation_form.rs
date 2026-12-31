@@ -8216,7 +8216,8 @@ pub(crate) fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl
     let none = form.geometry.len() == before;
     measure(app, form);
     // The ones that came in are listed: only a press that found none has something to say.
-    form.note = none.then(|| if on_bosses(form) { tr!("ui.cam_op_bosses_added", count = "0") } else { tr!("ui.cam_op_holes_added", count = "0") }.to_string());
+    form.note = none
+        .then(|| if on_bosses(form) { tr!("ui.cam_op_bosses_added", count = "0") } else { tr!("ui.cam_op_holes_added", count = "0") }.to_string());
 }
 
 /// Whether a toolpath of the job taps or thread mills the hole `pick`.
@@ -8251,7 +8252,8 @@ pub(crate) fn drill_too_big(doc: &Document, form: &OperationForm, row: &PickRow)
     let over = length_input::shown(doc, tool.diameter - hole);
     Some((
         tr!("ui.cam_op_row_drill_over", row = &row.label, over = &over).to_string(),
-        tr!("ui.cam_op_tip_drill_over", drill = &length_input::shown(doc, tool.diameter), hole = &length_input::shown(doc, hole), over = &over).to_string(),
+        tr!("ui.cam_op_tip_drill_over", drill = &length_input::shown(doc, tool.diameter), hole = &length_input::shown(doc, hole), over = &over)
+            .to_string(),
     ))
 }
 

@@ -172,6 +172,13 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units
 /// The kind of a hit of the machine's spindle on the stock.
 pub(crate) const SPINDLE_HITS: &str = "spindle_hits_stock";
 
+/// The kind of the tool's shank rubbing stock on a feed move: it seldom ruins a part, so it is said in
+/// yellow. On a rapid, or in the part or a fixture, the shank is red like the rest of the tool.
+pub(crate) const SHANK_RUBS: &str = "shank_rubs_stock";
+
+/// The kind of a shank driven into stock on a feed move, not only rubbing it.
+pub(crate) const SHANK_HITS: &str = "shank_hits_stock";
+
 /// The kind of a hit a toolpath's own making found: the tool feeds into a fixture under the hole
 /// ([`FindingKind::DrillsIntoFixture`]).
 pub(crate) const DRILLS_INTO: &str = "drills_into_fixture";
@@ -241,6 +248,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         K::RapidIntoStock { part: p @ ToolPart::Spindle } => (SPINDLE_HITS, part(p).to_string()),
         K::StockCollision { part: p @ ToolPart::Spindle } => (SPINDLE_HITS, format!("{} hits the stock", part(p))),
         K::RapidIntoStock { part: p } => ("rapid_into_stock", part(p).to_string()),
+        K::StockCollision { part: p @ ToolPart::Shank } => (SHANK_RUBS, format!("{} rubs material on a feed move", part(p))),
         K::StockCollision { part: p } => ("holder_hits_stock", format!("{} rubs material on a feed move", part(p))),
         K::Gouge => ("gouge", CUTS_IN.to_string()),
         K::PartCollision { part: p } if rapid => ("part_collision", part(p).to_string()),
@@ -364,7 +372,7 @@ fn on_screen(cmd: &str, out: impl serde::Serialize, units: SheetUnits) -> Result
             Value::Array(all) => all.iter_mut().for_each(|v| alone(v, units, said)),
             Value::Object(all) => {
                 for (key, v) in all.iter_mut() {
-                    alone(v, units, matches!(key.as_str(), "alerts" | "unchecked" | "warnings" | "details" | "message" | "why"));
+                    alone(v, units, matches!(key.as_str(), "alerts" | "rubs" | "unchecked" | "warnings" | "details" | "message" | "why"));
                 }
             }
             _ => {}
@@ -692,8 +700,7 @@ pub(crate) fn post_what_can_be(
 /// left out by the program itself with a warning.
 fn nothing_posted(toolpaths: &[Toolpath], programs: &[cam_post::Program], refused: &[(String, String)]) -> bool {
     let left_out = |id: &str| {
-        refused.iter().any(|(r, _)| r == id)
-            || programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id))
+        refused.iter().any(|(r, _)| r == id) || programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id))
     };
     toolpaths.iter().all(|t| left_out(&t.operation))
 }
@@ -1039,7 +1046,10 @@ fn finding_holds_of(
                         model::ProbeLeftOut::TooNarrow => "too narrow for the stylus",
                         model::ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
                     };
-                    format!("{op}: probe cycle not posted, {} at {feature} ({why}), so the work offset is not checked there", sheet::probe_name(*cycle))
+                    format!(
+                        "{op}: probe cycle not posted, {} at {feature} ({why}), so the work offset is not checked there",
+                        sheet::probe_name(*cycle)
+                    )
                 }
                 FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => format!("{op}: nothing scribed ({why})"),
                 FindingKind::ScribeLineLeftOut { line, why } => format!("{op}: scribe line {line} not marked ({why})"),
@@ -1061,7 +1071,10 @@ fn finding_holds_of(
                     format!("{op}: saved before Width meant the extra past a modeled chamfer, so it is cut as before: open it, check Width and save")
                 }
                 FindingKind::HoleNotOpen { stands } => {
-                    format!("{op}: a hole is not open, {} of material may still stand in it where the tool comes down: drill it first", length_in(*stands, units))
+                    format!(
+                        "{op}: a hole is not open, {} of material may still stand in it where the tool comes down: drill it first",
+                        length_in(*stands, units)
+                    )
                 }
                 FindingKind::RapidsIntoStock { into } => {
                     format!("{op}: rapids down into {} of stock still over a hole: raise its Top, or cut that stock away first", length_in(*into, units))
@@ -1072,13 +1085,15 @@ fn finding_holds_of(
                     length_in(*flutes, units)
                 ),
                 FindingKind::StockNotRoughed { depth, length } => {
-                    format!("{op}: cuts stock no roughing took, {} deep, over {} of cut: rough there first", length_in(*depth, units), length_in(*length, units))
+                    format!(
+                        "{op}: cuts stock no roughing took, {} deep, over {} of cut: rough there first",
+                        length_in(*depth, units),
+                        length_in(*length, units)
+                    )
                 }
                 FindingKind::StraightIntoStock { depth, no_ramp: true } => {
                     let depth = length_in(*depth, units);
-                    format!(
-                        "{op}: comes straight down into stock, {depth} deep, with no ramp set: drill there first or set a ramp angle"
-                    )
+                    format!("{op}: comes straight down into stock, {depth} deep, with no ramp set: drill there first or set a ramp angle")
                 }
                 FindingKind::StraightIntoStock { depth, no_ramp: false } => {
                     format!("{op}: comes straight down into stock, {} deep: drill there first, don't run it as it is", length_in(*depth, units))
@@ -1263,8 +1278,7 @@ pub(crate) fn made_toolpaths(s: &mut Session, setup: &Setup) -> Result<(Vec<(Str
 
 /// What Post says in red when it was asked to leave the part and stock checks out and no check
 /// had run on its toolpaths.
-pub const NOT_CHECKED_AT_POST: &str =
-    "the part and the stock were not checked: posted without waiting for the check (Simulate checks them)";
+pub const NOT_CHECKED_AT_POST: &str = "the part and the stock were not checked: posted without waiting for the check (Simulate checks them)";
 
 /// The most lines a caller's `found` may hand Post, and the longest line kept: the lines go on
 /// the setup sheet.
@@ -1346,7 +1360,7 @@ fn hit_lines(hits: Vec<SimulationIssue>, cut_short: bool) -> Vec<(bool, String)>
                     // is said to be the worst.
                     (_, "gouge" | "part_collision" | "fixture") => format!(" (one of {least}{firm} like it in this toolpath)"),
                     (true, _) => format!(" (the deepest of {least}{firm} rapids like it in this toolpath)"),
-                    (false, "holder_hits_stock") => format!(" (the worst of {least}{firm} rubs in this toolpath)"),
+                    (false, "holder_hits_stock" | SHANK_RUBS) => format!(" (the worst of {least}{firm} rubs in this toolpath)"),
                     (false, _) => format!(" (the worst of {least}{firm} like it in this toolpath)"),
                 });
             }
@@ -1374,13 +1388,20 @@ pub(crate) fn alerts_of(
     // One list, so that a rapid through stock comes before a gouge at feed; a hit on the part never
     // folds away behind one on the stock, as they are of other kinds.
     let cut_short = part_hits.len() >= MAX_PART_HITS || stock_hits.len() >= MAX_PART_HITS;
-    let (may, firm): (Vec<_>, Vec<_>) = hit_lines([part_hits, stock_hits].concat(), cut_short).into_iter().partition(|(may, _)| *may);
+    let red = part_hits.iter().chain(stock_hits).filter(|h| h.kind != SHANK_RUBS).cloned().collect();
+    let (may, firm): (Vec<_>, Vec<_>) = hit_lines(red, cut_short).into_iter().partition(|(may, _)| *may);
     let mut out: Vec<String> = firm.into_iter().map(|(_, line)| line).collect();
     out.extend(left_out.iter().cloned());
     out.extend(post_notes.iter().cloned());
     out.extend(unchecked.iter().cloned());
     out.extend(may.into_iter().map(|(_, line)| line));
     out
+}
+
+/// The yellow lines of the shank rubbing stock on a feed move, one for each toolpath with its worst.
+pub(crate) fn rubs_of(stock_hits: &[SimulationIssue]) -> Vec<String> {
+    let rubs = stock_hits.iter().filter(|h| h.kind == SHANK_RUBS).cloned().collect();
+    hit_lines(rubs, stock_hits.len() >= MAX_PART_HITS).into_iter().map(|(_, line)| line).collect()
 }
 
 /// The toolpaths of `setup` whose tool is tilted a way its machine can't reach, each with the line
@@ -1451,6 +1472,7 @@ fn stock_found(cmd: &str, setup: &Setup, stock: &StockCheck, hits: &[SimulationI
         setup: setup.id.clone(),
         issues: hits.iter().chain(stock.issues.iter().filter(|i| !super::manufacture_stock_check::holds(&i.kind))).cloned().collect(),
         alerts: alerts_of(&[], hits, &stock.unchecked, left_out, &[]),
+        rubs: rubs_of(hits),
         unchecked: stock.unchecked.clone(),
         unchecked_whole: true,
         ..SimulateResult::default()
@@ -1535,10 +1557,12 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.unchecked.splice(0..0, unchecked);
     // After the check's own hits and before what was not checked, each in the words Post has for it.
     let said = once_each(made.iter().map(|h| h.message.clone()).chain(left_out).collect(), units);
+    out.rubs = rubs_of(&stock_hits);
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &said, &[]);
     hits.extend(made);
     let listed: std::collections::BTreeSet<&str> =
-        ["gouge", "part_collision", "fixture", DRILLS_INTO, "rapid_into_stock", "holder_hits_stock", SPINDLE_HITS, PLUNGES].into();
+        ["gouge", "part_collision", "fixture", DRILLS_INTO, "rapid_into_stock", "holder_hits_stock", SHANK_RUBS, SHANK_HITS, SPINDLE_HITS, PLUNGES]
+            .into();
     let (hit, other): (Vec<_>, Vec<_>) = hits.into_iter().chain(std::mem::take(&mut out.issues)).partition(|i| listed.contains(i.kind.as_str()));
     out.issues = worst_first(hit);
     out.issues.extend(other);
@@ -1739,7 +1763,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let op = op_number(&setup, &s.cam_job);
     let units = sheet_units(s, r.dual_units);
     let lettered = naming::lettered_op(&s.cam_job, &setup.name, op).cloned();
-    let ops_folder = saved.as_ref().and_then(|p| p.folder.as_ref().map(PathBuf::from)).or_else(|| setup_folder(&s.doc.manufacture, &s.cam_job, op, &setup, Path::is_dir));
+    let ops_folder = saved
+        .as_ref()
+        .and_then(|p| p.folder.as_ref().map(PathBuf::from))
+        .or_else(|| setup_folder(&s.doc.manufacture, &s.cam_job, op, &setup, Path::is_dir));
     let mut warnings = Vec::new();
     // The shop's program name and O number (proshop-project #14), no number used twice in the job.
     let asked = r.program_number.or_else(|| saved.as_ref().and_then(|p| p.number));
@@ -1924,14 +1951,19 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let (part_hits, part_notes, mut unchecked, stock_hits, stock_notes) = if r.skip_checks {
         // Not checked here: what a check already found on these toolpaths, or that none did.
         // With none, the first toolpath's own moves still tell of a face mill coming straight down.
-        let glance = if r.found.is_none() { super::manufacture_stock_check::plunges_at_a_glance((&s.doc.manufacture, s.world_state().ok().as_deref()), &setup, &shared, units) } else { None };
+        let glance = if r.found.is_none() {
+            super::manufacture_stock_check::plunges_at_a_glance((&s.doc.manufacture, s.world_state().ok().as_deref()), &setup, &shared, units)
+        } else {
+            None
+        };
         let mut found = r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]);
         found.extend(r.found.as_ref().and_then(|_| checked_on_another(s, &setup)));
         let found = found_kept(found);
         found_first.clone_from(&found);
         (Vec::new(), Vec::new(), found, glance.into_iter().collect(), Vec::new())
     } else {
-        let PartIssues { hits, notes, details: rests_on, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation, units, None);
+        let PartIssues { hits, notes, details: rests_on, mut unchecked, .. } =
+            part_issues(s, &setup, &shared, w, r.check_every_operation, units, None);
         // The stock check too: a rapid through material, or the shank or holder in it, is said in
         // red like a gouge (Verify Vera, 2026-12-06).
         let stock = stock_issues(s, &setup, &shared, w, units);
@@ -1971,6 +2003,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
     // responsibility for what gets sent out"): what once held it is said in red at the top.
     let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
+    let rubs = if r.skip_checks { r.rubs.clone() } else { rubs_of(&stock_hits) };
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
     // is written, since the person asked it to stop. Said first, then asked ([`OutputStep::Writing`]).
     (w.progress)(OutputStep::Writing);
@@ -1985,6 +2018,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             stock_hits,
             alerts,
             unchecked,
+            rubs,
             warnings,
             details,
             ..PostResult::default()
@@ -2073,7 +2107,9 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     built.warnings.extend(pictures.warnings.iter().cloned());
     warnings.extend(pictures.warnings);
     // The machinist reading the sheet sees the same red lines first.
-    built.warnings.splice(0..0, try_mark.map(tries::try_line).into_iter().chain(alerts.iter().map(|a| format!("WARNING: {a}"))));
+    built
+        .warnings
+        .splice(0..0, try_mark.map(tries::try_line).into_iter().chain(alerts.iter().map(|a| format!("WARNING: {a}"))).chain(rubs.iter().cloned()));
     let sheet_path = sheet_folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
     let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
     write_file(&sheet_path, json.as_bytes()).map_err(posted_there)?;
@@ -2123,6 +2159,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         cycle_time_leaves_out: built.setups.first().map(|x| x.cycle_time_leaves_out.clone()).unwrap_or_default(),
         operation_times: built.setups.first().and_then(|x| x.program_time.as_ref()).map(operation_times).unwrap_or_default(),
         programs: written,
+        rubs,
         warnings,
         details,
         held: false,

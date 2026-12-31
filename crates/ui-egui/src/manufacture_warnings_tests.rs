@@ -44,6 +44,8 @@ fn georges_list_of_twenty_three_folds_to_a_few_lines_the_worst_first() {
     let worst = &groups[1].lines[0];
     assert!(worst.text.contains("113") && worst.at == Some([113.0, 0.0, 0.0]), "{worst:?}");
     assert!(head_text(&groups[1]).ends_with("(and 12 more like it)"), "{}", head_text(&groups[1]));
+    // Listed, its own words stand only on the first row under it.
+    assert_eq!((title(&groups[1], false), title(&groups[1], true).as_str()), (head_text(&groups[1]), "13 like this:"));
     // Shop words in inches: no internal name, no millimetres.
     let edit = &groups[2].lines[0].text;
     assert!(edit.contains("39.8717 in") && !edit.contains("edit-4") && !edit.contains("mm"), "{edit}");

@@ -22,7 +22,9 @@ use cad_geom::det::DetMath;
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{BodyShape, FindingKind, Holder, HolderSegment, Machine, Primitive, Setup, Stock, Tool, Toolpath};
+use solidcraft_doc::manufacture::model::{
+    BodyShape, FindingKind, Holder, HolderSegment, Machine, MoveKind, Primitive, Setup, Stock, Tool, ToolKind, Toolpath,
+};
 use solidcraft_geom::{Aabb3, Vec2Geom};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::{Vec2, Vec3};
@@ -63,9 +65,17 @@ impl StockCheck {
     }
 }
 
-/// The stock issue kinds a post holds for.
+/// The stock issue kinds that say the tool is in the stock where it must not be.
 pub(crate) fn holds(kind: &str) -> bool {
-    matches!(kind, "rapid_into_stock" | "holder_hits_stock" | super::manufacture_output::SPINDLE_HITS | super::manufacture_output::PLUNGES)
+    matches!(
+        kind,
+        "rapid_into_stock"
+            | "holder_hits_stock"
+            | super::manufacture_output::SHANK_RUBS
+            | super::manufacture_output::SHANK_HITS
+            | super::manufacture_output::SPINDLE_HITS
+            | super::manufacture_output::PLUNGES
+    )
 }
 
 /// What Post says, with no stock check to go by, of the first toolpath of `setup` that cuts: that it
@@ -603,7 +613,17 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         let sure = sure.iter().find(|(o, _)| o == op).map(|(_, events)| events.as_slice()).unwrap_or_default();
         // With no holder the spindle was taken to start at the tool's stick-out, lower than it can be:
         // clear there it is clear, and else how low it comes isn't known.
-        let bare = made.last().and_then(|(_, ops)| ops.iter().find(|(_, _, o)| o == op)).is_some_and(|(_, tool, _)| no_holder(tool));
+        let tool = made.last().and_then(|(_, ops)| ops.iter().find(|(_, _, o)| o == op)).map(|(_, tool, _)| *tool);
+        let bare = tool.is_some_and(no_holder);
+        // The words and the kind of one: a shank driven into stock is a hit, else it only rubs.
+        let said = |e: &cam_sim::SimEvent| {
+            let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
+            if issue.kind == super::manufacture_output::SHANK_RUBS && tool.is_none_or(|t| shank_driven_in(toolpath, t, e)) {
+                issue.kind = super::manufacture_output::SHANK_HITS.into();
+                issue.message = issue.message.replace("the shank rubs material", "the shank is driven into material");
+            }
+            issue
+        };
         if !bare {
             let holder = |e: &cam_sim::SimEvent| {
                 use cam_sim::{EventKind as K, ToolPart as P};
@@ -628,7 +648,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 && doubtful.get(op).is_some_and(|m| m.contains(&e.move_index))
                 && in_doubt(e, edge)
             {
-                out.issues.push(super::manufacture_output::issue_of(op, &name, hit, units));
+                out.issues.push(said(hit));
                 continue;
             }
             // So is a rapid over the skin whose own look found stock in its way: what it is in by there
@@ -648,7 +668,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 && !at_rapids.hits.iter().any(|(o, hits)| o == op && hits.iter().any(|h| h.move_index == e.move_index));
             let by_the_side = not_there || !e.within_erosion && e.depth > edge && in_by_the_skin(e, edge);
             let e = &cam_sim::SimEvent { aside: e.aside.filter(|_| by_the_side || !in_doubt(e, edge)), ..*e };
-            let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
+            let mut issue = said(e);
             if holds(&issue.kind) && e.within_erosion && (e.in_cut_skin || (earlier_known && e.in_earlier_cut_skin)) {
                 thin.push((e.move_index, issue.rapid));
             } else if holds(&issue.kind) && e.within_erosion {
@@ -686,8 +706,10 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         // A rapid's apart from those at feed, so one that may touch is never behind a rub that may
         // (Verify Vera, 2026-12-23).
         let (rapids, feeds): (Vec<_>, Vec<_>) = may_touch.into_iter().partition(|(i, _)| i.rapid);
-        let mut kinds = Vec::with_capacity(4);
-        for lines in [rapids, feeds] {
+        // And the shank's apart from the holder's, as they are of another color.
+        let (shank, feeds): (Vec<_>, Vec<_>) = feeds.into_iter().partition(|(i, _)| i.kind == super::manufacture_output::SHANK_RUBS);
+        let mut kinds = Vec::with_capacity(6);
+        for lines in [rapids, feeds, shank] {
             let (uncut, margin_only): (Vec<_>, Vec<_>) = lines.into_iter().partition(|(_, u)| *u);
             kinds.extend([uncut, margin_only]);
         }
@@ -729,6 +751,37 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     clock.lap("problems worded");
     clock.report();
     out
+}
+
+/// How far into stock from the side a shank only rubs, mm (.020 in): past that it is a hit.
+const SHANK_RUBS_TO: f64 = 0.508;
+
+/// Whether `tool`'s shank is driven into stock by the feed move of `e`, not only rubbing it: more
+/// than [`SHANK_RUBS_TO`] into it, or a shank or neck wider than the flutes coming down onto it.
+/// One no deeper than the check can tell is not known to be that deep.
+fn shank_driven_in(toolpath: &Toolpath, tool: &Tool, e: &cam_sim::SimEvent) -> bool {
+    if !e.within_erosion && e.how_deep() > SHANK_RUBS_TO {
+        return true;
+    }
+    let narrows = tool.kind == ToolKind::DovetailMill;
+    let taper = if narrows { 0.0 } else { tool.taper_angle.unwrap_or(0.0) };
+    let flutes = tool.diameter + 2.0 * tool.flute_length * taper.det_tan();
+    let shaft = tool.shaft.iter().flat_map(|s| [s.lower_diameter, s.upper_diameter]);
+    if !shaft.chain(tool.neck_diameter).chain([tool.shaft_diameter]).any(|d| d > flutes + 1e-3) {
+        return false;
+    }
+    let Some(at) = toolpath.moves.get(e.move_index) else { return true };
+    if matches!(at.kind, MoveKind::Cycle { .. }) {
+        return true;
+    }
+    let Some(from) = toolpath.moves[..e.move_index].iter().rev().find(|m| !m.kind.is_marker()) else { return true };
+    let d = [0, 1, 2].map(|k| at.to[k] - from.to[k]);
+    let down = -(d[0] * at.axis[0] + d[1] * at.axis[1] + d[2] * at.axis[2]);
+    let whole = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    // Steeper than halfway it comes down onto what is under it. On a slope or round a helix it does
+    // where the stock reaches under it no less than it stands up; else it runs along a wall.
+    let steep = matches!(at.kind, MoveKind::Linear) && 2.0 * down * down >= whole;
+    down > 1e-6 && (steep || e.aside.is_none())
 }
 
 /// Whether a tool has no holder to say how far over it the spindle starts.

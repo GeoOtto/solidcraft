@@ -519,6 +519,7 @@ fn quiet_outcome() -> Outcome {
         hits: Vec::new(),
         held: false,
         alerts: Vec::new(),
+        rubs: Vec::new(),
         notes: Vec::new(),
         details: Vec::new(),
         time: None,
@@ -1166,11 +1167,11 @@ fn a_post_takes_nothing_from_a_check_that_was_stopped_or_failed() {
     let tx = start(&mut h);
     tx.send(Ok(json!({"issues": [], "checked": true, "alerts": ["a line"]}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
-    assert_eq!(found_for_post(&h.app, "s"), Some(vec!["a line".to_string()]));
+    assert_eq!(found_for_post(&h.app, "s"), Some([vec!["a line".to_string()], Vec::new()]));
     let tx = start(&mut h);
     tx.send(Ok(json!({"issues": [], "checked": true, "alerts": []}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
-    assert_eq!(found_for_post(&h.app, "s"), Some(Vec::new()));
+    assert_eq!(found_for_post(&h.app, "s"), Some([Vec::new(), Vec::new()]));
     // The full check asked for since: the short one is not taken for it.
     h.app.preferences.cam_check_every_operation = true;
     assert_eq!(found_for_post(&h.app, "s"), None);
@@ -1281,4 +1282,29 @@ fn the_moves_marked_in_the_stock_are_those_that_surely_met_it_and_a_shank_driven
     assert_eq!(of.keys().collect::<Vec<_>>(), ["op1", "op2"]);
     assert_eq!((of["op1"].moves.as_slice(), of["op1"].driven.as_slice()), (&[2, 3, 4, 6, 7, 9][..], &[3, 7][..]));
     assert_eq!((of["op2"].moves.as_slice(), of["op2"].driven.len()), (&[1][..], 0));
+}
+
+/// George: a shank that rubs seldom ruins a part. Yellow in the list, and no number on the row.
+#[test]
+fn a_shank_that_rubs_stock_is_yellow_and_the_holder_red() {
+    let rub = "F1, move 3: the shank rubs material on a feed move, 0.0500 in deep";
+    let hit = "F1, move 9: the holder rubs material on a feed move, 0.5000 in deep";
+    let issue = |kind: &str, line: &str, at: usize| json!({"operation": "op1", "kind": kind, "message": line, "move_index": at, "depth": 1.27, "design_at": [1.0, 2.0, 3.0]});
+    let v = json!({"checked": true, "feed_time": 1.0, "issues": [issue("shank_rubs_stock", rub, 2)], "rubs": [rub]});
+    let o = simulated("s1", &v);
+    assert!(o.tone == Tone::Warning && o.hits[0].rub && problems_of(&v).is_empty() && !marks_of(&v)[0].red);
+    let counts = Found::new(&o, None).counts();
+    assert_eq!((counts.red, counts.other), (0, 1), "said once");
+    let lines = Found::new(&o, None).lines("in");
+    assert!(lines.len() == 1 && !lines[0].red && lines[0].at == Some([1.0, 2.0, 3.0]), "{lines:?}");
+
+    let v = json!({"checked": true, "feed_time": 1.0, "issues": [issue("holder_hits_stock", hit, 8), issue("shank_rubs_stock", rub, 2)], "alerts": [hit], "rubs": [rub]});
+    let o = simulated("s1", &v);
+    assert!(o.tone == Tone::Error && problems_of(&v) == vec![("op1".to_string(), 1)]);
+    let counts = Found::new(&o, None).counts();
+    assert_eq!((counts.red, counts.other), (1, 1));
+    // A post that was handed the same lines says them no second time.
+    let posted = posted("s1", &json!({"program": "OP10.nc", "alerts": [hit], "rubs": [rub]}));
+    let again = Found::new(&posted, Some(&o)).counts();
+    assert_eq!((again.red, again.other), (0, 0));
 }
