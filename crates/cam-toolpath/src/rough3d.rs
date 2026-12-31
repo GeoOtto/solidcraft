@@ -2612,7 +2612,19 @@ impl<K: Regions + Sync> Job<'_, K> {
             };
             let (area, air, material_here) = match (seed, outside) {
                 (Some((seed, low)), _) => match self.step_left(&area, seed, [low, z], material.as_deref(), surface_stop) {
-                    Ok(Some(step)) => {
+                    Ok(Some(mut step)) => {
+                        if let Some(o) = outside {
+                            let beside =
+                                beside.get_or_insert_with(|| self.beside(o, bounds, z, retract, self.beside_reach(), beside_off).ok().flatten());
+                            // Refused, the tool goes down into it as before.
+                            match beside
+                                .as_ref()
+                                .map(|b| self.step_from_outside(o, b, &mut step, &here, z, material.as_deref(), stop, &mut out.findings))
+                            {
+                                Some(Err(ToolpathError::Cancelled)) => return Err(ToolpathError::Cancelled.into()),
+                                Some(Err(_) | Ok(())) | None => {}
+                            }
+                        }
                         standing = step.standing;
                         (step.zone, Some(step.air), Some(step.left))
                     }
@@ -3057,6 +3069,43 @@ impl<K: Regions + Sync> Job<'_, K> {
         let zone = boolean(&kept, &air, BoolOp::Union)?;
         let air = if air.is_empty() { air } else { boolean(&air, &zone, BoolOp::Intersect)? };
         Ok(Some(StepLeft { zone, air, left, standing }))
+    }
+
+    /// Gives the pieces of `step` that the level below cleared nothing beside the way in from outside
+    /// that any level has ([`Job::air`]), where they are open to it: a shallow shelf at the stock's side
+    /// with nothing to cut under it.
+    #[allow(clippy::too_many_arguments)]
+    fn step_from_outside(
+        &self,
+        o: Outside<'_>,
+        beside: &Beside,
+        step: &mut StepLeft,
+        here: &[Region2],
+        z: f64,
+        material: Option<&[Region2]>,
+        stop: Stop<'_>,
+        findings: &mut Vec<Finding>,
+    ) -> Result<(), ToolpathError> {
+        let entered = |p: &Region2| step.air.iter().any(|a| piece_with(std::slice::from_ref(p), a).is_some());
+        let (open, closed): (Vec<Region2>, Vec<Region2>) = step.zone.iter().cloned().partition(entered);
+        if closed.is_empty() {
+            return Ok(());
+        }
+        let Some((joined, more)) = self.air(o, beside, &closed, here, z, stop, findings)? else { return Ok(()) };
+        let with = |a: &[Region2], b: &[Region2]| match (a.is_empty(), b.is_empty()) {
+            (true, _) => Ok(b.to_vec()),
+            (_, true) => Ok(a.to_vec()),
+            _ => crate::remaining::combine(self.kernel, a, b, BoolOp::Union),
+        };
+        // On the way in the tool meets the stock's edge past the step's own reach too.
+        let reach = crate::remaining::grown(self.kernel, &joined, self.cutter.radius)?;
+        let met = match material {
+            Some(m) => crate::remaining::meet(self.kernel, m, &reach)?,
+            None => reach,
+        };
+        let (zone, air, left) = (with(&open, &joined)?, with(&step.air, &more)?, with(&step.left, &met)?);
+        (step.zone, step.air, step.left) = (zone, air, left);
+        Ok(())
     }
 
     /// `o`, the level at `z` coming down from the level at `from`, or, where a way in lies over stock

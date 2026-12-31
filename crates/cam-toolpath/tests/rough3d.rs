@@ -5031,3 +5031,58 @@ fn wide_stock_beside_a_part_held_to_its_lower_edge_is_cut_or_told_of() {
         assert!(lines.iter().all(|z| *z < up_to && *z >= 0.0), "{lines:?}");
     }
 }
+
+/// A block whose stock stands hardly past its sides, with a shallow shelf open at one end. The deep level
+/// has only a closed pocket to cut, so the shelf's own level, between it and the top, finds nothing cleared
+/// under it to come down in: the tool comes in from outside the stock there, not down a ramp in the shelf.
+#[test]
+fn a_shelf_with_nothing_to_cut_under_it_is_come_into_from_outside() {
+    let block = |a: [f64; 3], b: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2])));
+    let less = |a, b| ok(solidcraft_kernel::ops::boolean(&a, &b, solidcraft_kernel::BoolOp::Cut)).expect("one body");
+    let tool = flat_tool(10.0);
+    // More is left on the walls than stock stands past them.
+    let (stack, cutter) = (Stack::of(&tool, 0.25).unwrap(), Cutter::of(&tool).unwrap());
+    // The shelf, and the pocket that is ramped into all the same.
+    let body = less(block([-28.0, -50.0, 0.0], [28.0, 50.0, 16.0]), block([-40.0, 25.0, 13.0], [40.0, 60.0, 20.0]));
+    let part = facets_of(&[&less(body, block([-15.0, -30.0, 2.0], [15.0, 5.0, 20.0]))], 0.01);
+    for rest in [true, false] {
+        let stock = Tight { skin: if rest { 0.2 } else { 0.0 } };
+        let s = Rough3d { bottom: 4.0, stepdown: 6.0, flats: vec![13.3], ramp_angle: Some(3f64.to_radians()), ..settings() };
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+        let area = [sides(33.1, 55.1)];
+        let left: Option<&dyn Remaining> = if rest { Some(&stock) } else { None };
+        let got = rough_outside(&K, &part, &stack, cutter, &area, &s, &feeds(), left, Stop::NEVER, None, None, Some(outside)).unwrap();
+        let on_shelf = |p: [f64; 3]| p[1] > 24.0;
+        let cut = level_cuts(&got.moves).into_iter().filter(|c| on_shelf(c.1)).count();
+        assert!(cut > 4, "rest {rest}: the shelf isn't cut: {:?}", got.findings);
+        assert!(!got.moves.iter().any(|m| m.role == MoveRole::Ramp && on_shelf(m.to)), "rest {rest}: it ramps down in the shelf");
+        assert!(got.moves.iter().any(|m| m.role == MoveRole::Ramp), "rest {rest}: the pocket is not ramped into");
+        // The first cut there starts off the stock, the whole tool clear of it.
+        let first = got.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).find(|m| m.to[2] < 16.0 && on_shelf(m.to)).unwrap().to;
+        let off = (first[0].abs() - 28.1).max(0.0).hypot((first[1].abs() - 50.1).max(0.0));
+        assert!(off >= 5.0 - 1e-6, "rest {rest}: down {off} from the stock at {first:?}");
+        // All of the shelf's stock is passed over by the tool.
+        let cuts = level_cuts(&got.moves);
+        for (x, y) in (-27..=27).step_by(3).flat_map(|x| (27..=49).step_by(3).map(move |y| (f64::from(x), f64::from(y)))) {
+            let near = cuts.iter().map(|(a, b)| off_line(Vec2::new(x, y), *a, *b)).fold(f64::INFINITY, f64::min);
+            assert!(near <= 5.0, "rest {rest}: at {x}, {y} the nearest pass is {near} away");
+        }
+    }
+}
+
+/// Stock .1 past a block 56 x 100 x 16, as a coarse reading shows it: `skin` wider.
+struct Tight {
+    skin: f64,
+}
+
+impl Remaining for Tight {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        Ok(if low < 16.0 - 1e-9 { vec![sides(28.1 + 0.5 * self.skin, 50.1 + 0.5 * self.skin)] } else { Vec::new() })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(16.0)
+    }
+    fn wall_skin(&self) -> f64 {
+        self.skin
+    }
+}
