@@ -1016,7 +1016,6 @@ pub fn rough_outside<K: Regions + Sync>(
     let corner = stack.pieces.iter().filter(flutes).map(|p| p.radius - p.flat).fold(0.0, f64::max);
     let known = remaining.or(outside.map(|o| o.standing.unwrap_or(o.stock)));
     let top = known.and_then(Remaining::top).unwrap_or(s.top);
-    let standing = |z: f64| known.and_then(|r| section_of(r, z.min(top), top, s.tolerance).ok());
     let wide = stack.pieces.iter().filter(|p| !flutes(p) && p.radius > cutter.radius + TOL_LINK).map(|p| (p.lift, p.radius)).collect();
     // Coming down at a rapid goes by the stock that is never less than there is.
     let most = remaining.or(outside.map(|o| o.stock));
@@ -1035,6 +1034,10 @@ pub fn rough_outside<K: Regions + Sync>(
     // With no ramp set too: the tool comes down in the air or in a hole where it finds one, and a
     // place where it found none is said.
     let skin = known.map_or(0.0, Remaining::floor_skin);
+    let standing = |low: f64, high: f64| {
+        let high = high.min(top);
+        known.and_then(|r| section_of(r, low.min(high), high, s.tolerance).ok())
+    };
     if let Some(hit) = crate::landing::into_stock(&got.moves, cutter.radius, top, skin, &standing, stop)? {
         got.findings.insert(0, Finding { at: hit.at, kind: FindingKind::StraightIntoStock { depth: hit.depth, no_ramp: s.ramp_angle.is_none() } });
     }

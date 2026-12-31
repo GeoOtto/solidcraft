@@ -8993,7 +8993,8 @@ fn straight_into_stock(
         Some(l) => {
             // A sliver already cut away may still show at a wall.
             let radius = (radius - 3.0 * l.wall_skin()).max(0.5 * radius);
-            solidcraft_cam_toolpath::down_on_stock(moves, radius, l.floor_skin(), &|q| l.top_near(q[0], q[1], 0.0).ok().flatten(), stop)
+            let between = |low, high| l.section(low, high, l.wall_skin().max(0.01)).ok();
+            solidcraft_cam_toolpath::down_on_stock(moves, radius, l.floor_skin(), &|q| l.top_near(q[0], q[1], 0.0).ok().flatten(), &between, stop)
         }
         None if setup.operations.iter().take(oi).any(super::manufacture_over_stock::opens) => return Ok(None),
         None => {
@@ -9013,7 +9014,7 @@ fn straight_into_stock(
                 };
                 inside.then_some(top)
             };
-            solidcraft_cam_toolpath::down_on_stock(moves, radius, 0.0, &stands, stop)
+            solidcraft_cam_toolpath::down_on_stock(moves, radius, 0.0, &stands, &|_, _| None, stop)
         }
     };
     let hit = hit.map_err(|e| if matches!(e, solidcraft_cam_toolpath::ToolpathError::Cancelled) { STOPPED.to_string() } else { e.to_string() })?;
