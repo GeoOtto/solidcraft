@@ -910,7 +910,7 @@ fn how_near_one_long_move_comes_is_found_without_searching_every_pose() {
     let mill = tool(ToolKind::FaceMill, 76.0, 0.8, 12.0, 60.0, 25.0);
     let whole = PartCheckOptions { clearance_limit: 5.0, ..PartCheckOptions::default() };
     let least = PartCheckOptions { least_alone: true, ..whole.clone() };
-    for (y, z, near, quicker) in [(45.0, 40.0, 0.0, 10), (45.0, 41.0, 1.0, 10), (-39.0, 30.0, 1.0, 5), (45.0, 39.5, -0.5, 1), (45.0, 47.0, 5.0, 1)] {
+    for (y, z, near, quicker) in [(45.0, 40.0, 0.0, 400), (45.0, 41.0, 1.0, 400), (-39.0, 30.0, 1.0, 20), (45.0, 39.5, -0.5, 40), (45.0, 47.0, 5.0, 1)] {
         let t = path(vec![rapid([-50.0, y, z]), line([350.0, y, z])]);
         let run = |options: &PartCheckOptions| check_part(&t, &mill, Some(&block), None, options).unwrap();
         let (all, quick) = (run(&whole), run(&least));

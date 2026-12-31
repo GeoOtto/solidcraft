@@ -1977,11 +1977,13 @@ pub fn check_part_cancellable(
     options: &PartCheckOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<PartReport, SimError> {
-    let plan = PartPlan::new(toolpath, tool, options)?;
+    let mut plan = PartPlan::new(toolpath, tool, options)?;
     // Cut where [`check_part_on_cores`] cuts them, so both give one report (what is known of a
     // move's depth starts afresh with each piece).
     let mut runs = Vec::new();
-    for piece in plan.pieces(POSES_PER_PIECE) {
+    let pieces = plan.pieces(POSES_PER_PIECE);
+    plan.look_first(pieces.len(), (part, None), fixtures, cancel);
+    for piece in pieces {
         let found = plan.check(&piece, (part, None), fixtures, cancel);
         let cancelled = found.cancelled;
         runs.push(found);
@@ -1989,6 +1991,7 @@ pub fn check_part_cancellable(
             break;
         }
     }
+    runs.insert(0, std::mem::take(&mut plan.looked));
     let mut report = plan.report(toolpath, runs);
     plan.measure_down(&mut report, toolpath, (part, fixtures), cancel);
     Ok(report)
@@ -2001,6 +2004,8 @@ pub fn check_part_cancellable(
 const POSES_PER_PIECE: usize = 256;
 /// A toolpath with poses enough is cut in at least this many pieces ([`PartPlan::pieces`]).
 const MIN_PIECES: usize = 64;
+/// Where along a long move [`PartPlan::look_first`] looks, in quarters of it and in this order.
+const LOOKED_FIRST: [usize; 3] = [2, 1, 3];
 /// No piece is cut smaller than this many poses to make [`MIN_PIECES`].
 const MIN_PIECE_POSES: usize = 16;
 
@@ -2066,6 +2071,8 @@ pub(crate) fn check_part_in_pieces(
     let mut plan = PartPlan::new(toolpath, tool, options)?;
     let pieces = plan.pieces(per_piece.max(1));
     plan.piece_work = (options.most_work / (pieces.len() as u64).max(FEWEST_SHARES)).max(PIECE_WORK).min(options.most_work);
+    let seen_first = (part.part.map(|p| p as &dyn Obstacle), part.to_flutes.map(|p| p as &dyn Obstacle));
+    plan.look_first(pieces.len(), seen_first, fixtures.map(|f| f as &dyn Obstacle), cancel);
     let stop = AtomicBool::new(cancel());
     let stopped = || stop.load(Ordering::Relaxed);
     // The calling thread only keeps watch: `cancel` can be asked on it alone, and a piece can run
@@ -2076,7 +2083,7 @@ pub(crate) fn check_part_in_pieces(
     // is: seen while they run, never waited for, and settled by the whole sums when all are done.
     let taken: Vec<AtomicU64> = lots.iter().map(|_| AtomicU64::new(0)).collect();
     let used_up = |lot: usize| {
-        let before = taken.iter().take(lot).fold(0u64, |sum, t| sum.saturating_add(t.load(Ordering::Relaxed)));
+        let before = taken.iter().take(lot).fold(plan.looked.work, |sum, t| sum.saturating_add(t.load(Ordering::Relaxed)));
         before >= options.most_work
     };
     let run = solidcraft_cam_par::try_map_polled(
@@ -2110,6 +2117,7 @@ pub(crate) fn check_part_in_pieces(
         found.truncate(first * PIECES_COUNTED);
         found.extend(lots.iter().skip(first).map(|lot| plan.not_checked(lot.iter().flatten())));
     }
+    found.insert(0, std::mem::take(&mut plan.looked));
     let mut report = plan.report(toolpath, found);
     let flutes = part.to_flutes.or(part.part);
     plan.measure_down(&mut report, toolpath, (flutes.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle)), cancel);
@@ -2243,6 +2251,8 @@ pub(crate) struct PartPlan {
     /// Each span with how many steps it is checked in (its poses are one more).
     pub(crate) spans: Vec<(Span, usize)>,
     left_out: Vec<MoveLeftOut>,
+    /// What a few poses along each long move told before the rest ([`PartPlan::look_first`]).
+    looked: Found,
 }
 
 /// What a run of poses found.
@@ -2349,7 +2359,28 @@ impl PartPlan {
             cuts_under,
             spans,
             left_out,
+            looked: Found::default(),
         })
+    }
+
+    /// Where a move's least clearance is all that is asked, a few poses along each long move before
+    /// any of the `pieces` are begun. The tool is on the part somewhere in the middle of a pass and
+    /// off it at the ends, so each piece then only has something nearer than that to look for:
+    /// begun afresh, every one of them measured its own first pose all over (a 3 in face mill
+    /// along a long part: 64 pieces, 25 s).
+    fn look_first(
+        &mut self,
+        pieces: usize,
+        seen: (Option<&dyn Obstacle>, Option<&dyn Obstacle>),
+        fixtures: Option<&dyn Obstacle>,
+        cancel: &dyn Fn() -> bool,
+    ) {
+        if !self.least_alone || pieces < 2 {
+            return;
+        }
+        let long = self.spans.iter().enumerate().filter(|(_, (_, n))| *n >= MIN_PIECE_POSES);
+        let poses: Vec<_> = long.flat_map(|(k, (_, n))| LOOKED_FIRST.map(|quarters| (k, n * quarters / 4, n * quarters / 4))).collect();
+        self.looked = self.check(&poses, seen, fixtures, cancel);
     }
 
     /// Whether the flutes at `frame`, grown by `radial` and `axial`, are shown to go no deeper
@@ -2769,7 +2800,7 @@ impl PartPlan {
     ) -> Found {
         let mut found = {
             let _clear = doubt::taken_as_clear(self.tol);
-            self.check_as_read(poses, seen, fixtures, cancel)
+            self.check_as_read(poses, seen, fixtures, cancel, Some(&self.looked))
         };
         if !found.cancelled && !found.doubted.is_empty() {
             let mut again: Vec<(usize, usize, usize)> = Vec::new();
@@ -2780,7 +2811,7 @@ impl PartPlan {
                 }
             }
             let _in = doubt::taken_as_in();
-            let more = self.check_as_read(&again, seen, fixtures, cancel);
+            let more = self.check_as_read(&again, seen, fixtures, cancel, None);
             found.cells = found.cells.saturating_add(more.cells);
             found.hunt.ended = found.hunt.ended.saturating_add(more.hunt.ended);
             found.cancelled = more.cancelled;
@@ -2800,13 +2831,15 @@ impl PartPlan {
         Found { unanswered: moves.map(|m| (m, TOO_LONG.to_string())).collect(), ..Found::default() }
     }
 
-    /// [`PartPlan::check`] with a place in doubt taken as the thread's reading has it.
+    /// [`PartPlan::check`] with a place in doubt taken as the thread's reading has it. What was
+    /// `looked` at of the same moves before counts as known of them.
     fn check_as_read(
         &self,
         poses: &[(usize, usize, usize)],
         (part, to_flutes): (Option<&dyn Obstacle>, Option<&dyn Obstacle>),
         fixtures: Option<&dyn Obstacle>,
         cancel: &dyn Fn() -> bool,
+        looked: Option<&Found>,
     ) -> Found {
         let (tol, resolution, limit, radial, axial) = (self.tol, self.resolution, self.limit, self.radial, self.axial);
         let grown = radial.abs().max(axial.abs());
@@ -2886,16 +2919,20 @@ impl PartPlan {
                         // pose, took 68 of the check's 69 s).
                         // Where a move's least clearance is all that is asked, only something nearer
                         // than it has been is still searched for, and at the part only a hit.
-                        let nearest = found.clearance.get(&pose.move_index).copied().filter(|_| self.least_alone);
+                        let before = looked.and_then(|l| l.clearance.get(&pose.move_index)).copied();
+                        let nearest = found.clearance.get(&pose.move_index).copied().into_iter().chain(before).reduce(f64::min);
+                        let nearest = nearest.filter(|_| self.least_alone);
                         let limit = if *part_kind == ToolPart::Flutes { nearest.map_or(limit, |c| limit.min(c.max(tol))) } else { limit.min(tol) };
                         let kind = if grow { EventKind::Gouge } else { EventKind::PartCollision { part: *part_kind } };
                         // Once its move has a hit of this kind, only a deeper one changes what is
                         // told (a floor cut 0.0109 mm too deep under 7000 in of path: each pose's
                         // depth measured afresh, the check had no answer in half an hour).
-                        let known = found.events.deepest(pose.move_index, &kind);
+                        let before = looked.and_then(|l| l.events.deepest(pose.move_index, &kind));
+                        let known = found.events.deepest(pose.move_index, &kind).into_iter().chain(before).reduce(f64::max);
                         // Nor does one no deeper than a pose of the move was shown to be at the most: what
                         // was found there is all there is to tell of it, to the resolution.
-                        let settled = found.settled.get(&(pose.move_index, kind.key())).copied();
+                        let at = (pose.move_index, kind.key());
+                        let settled = found.settled.get(&at).or_else(|| looked.and_then(|l| l.settled.get(&at))).copied();
                         let allowed = self.allowed_past(known, settled);
                         let shrunk = known.is_some() || limit <= tol;
                         let touch = known.map_or(tol, |d| d.max(tol));
