@@ -3358,6 +3358,60 @@ fn a_playback_takes_away_what_a_spindle_runs_into_and_tells_which_faces_it_left(
     }
 }
 
+/// George (2026-12-31): a holder through the stock leaves "a little red divot"; a shank that rubs
+/// shows too, "but I don't think it should be red". A slot 24 deep with a tool cutting 8 of it: its
+/// shank, as wide as it cuts, is wider than a step cut above, and its holder goes in 4 further up.
+#[test]
+fn a_bite_out_of_the_stock_tells_a_rubbing_shank_from_a_holder() {
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [60.0, 60.0, 30.0], tenon: None });
+    // 10 wide where it cuts, a 14 shank from 8 up to 20, then a 30 holder.
+    let bare = tool(ToolKind::FlatEndMill, 10.0, 0.0, 8.0, 20.0, 14.0);
+    let segments = vec![HolderSegment { height: 30.0, lower_diameter: 30.0, upper_diameter: 30.0 }];
+    let held = Tool { holder: Some(Holder { description: "h".into(), product_id: None, segments }), ..bare };
+    // The first slot has the shank in 6 deep, the second the holder too, 4 deep.
+    let slot = |y: f64, z: f64| vec![rapid([-30.0, y, 60.0]), rapid([-30.0, y, z]), line([90.0, y, z]), rapid([90.0, y, 60.0])];
+    let both = path([slot(15.0, 16.0), slot(42.0, 6.0)].concat());
+    let runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &both, tool: &held }] }];
+    let options = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+    let never = || false;
+    let done = run_ends(&runs, &[], &options, &never).unwrap();
+    let stock = done.after_setup("op1").unwrap();
+    let bite_of = |moves: &[usize], driven: &[usize]| {
+        bitten(stock, &[Bite { toolpath: &both, tool: &held, setup: &block, spindle: None, moves, driven }], &options, &never)
+    };
+    let bite = |moves: &[usize]| bite_of(moves, &[]);
+    // Moves that met nothing, or none, leave no bite.
+    assert!(bite(&[]).is_none() && bite(&[0, 3]).is_none());
+    // The shank alone: as wide as itself over the flutes, orange and nothing red.
+    let rub = bite(&[2]).unwrap();
+    let gone = |p: &PlayedStock| stock.dexels.volume() - p.stock.dexels.volume();
+    assert!(rub.rubbed.is_none() && near(gone(&rub), 60.0 * 14.0 * 6.0, 60.0 * 6.0), "{}", gone(&rub));
+    let kinds = |p: &PlayedStock| {
+        let picture = p.stock.dexels.picture(400_000).unwrap();
+        let of = picture.struck(&p.stock.dexels, p.untouched.as_ref().unwrap(), p.rubbed.as_ref());
+        let middle = |t: &[u32; 3]| -> [f64; 3] { std::array::from_fn(|k| t.iter().map(|c| picture.positions[*c as usize][k]).sum::<f64>() / 3.0) };
+        picture.triangles.iter().map(middle).zip(of).collect::<Vec<_>>()
+    };
+    let of = kinds(&rub);
+    assert!(of.iter().any(|(_, s)| *s == Struck::Rubbed) && of.iter().all(|(p, s)| *s == Struck::No || (*s == Struck::Rubbed && p[1] < 28.0)));
+    // Driven in, not only rubbing, it takes the same away and is red.
+    let deep = bite_of(&[2], &[2]).unwrap();
+    assert!(deep.stock.dexels == rub.stock.dexels && deep.untouched == rub.untouched);
+    let of = kinds(&deep);
+    assert!(of.iter().any(|(_, s)| *s == Struck::Hit) && of.iter().all(|(_, s)| *s != Struck::Rubbed));
+    // Both: the holder's floor at 26 is red, the shank's step at 14 in its slot orange.
+    let all = bite(&[2, 6]).unwrap();
+    let of = kinds(&all);
+    let at = |z: f64| of.iter().filter(move |(p, _)| p[1] > 30.0 && near(p[2], z, 1e-6)).map(|(_, s)| *s).collect::<Vec<_>>();
+    assert!(!at(26.0).is_empty() && at(26.0).iter().all(|s| *s == Struck::Hit), "{:?}", at(26.0));
+    assert!(!at(14.0).is_empty() && at(14.0).iter().all(|s| *s == Struck::Rubbed), "{:?}", at(14.0));
+    assert!(of.iter().all(|(p, s)| near(p[2], 30.0, 1e-6) <= (*s == Struck::No)), "the top is as it was");
+    // As the playback of the same toolpath leaves it.
+    let played = Playback::build(&runs, &[], &PlaybackOptions { process: options.clone(), ..PlaybackOptions::default() }, &never).unwrap().unwrap();
+    let end = played.played_stock(played.duration(), &never).unwrap();
+    assert!(end.stock.dexels == all.stock.dexels && end.untouched == all.untouched && end.rubbed == all.rubbed);
+}
+
 /// A slot in passes, its tool's shank, holder and the spindle all in the block: what is kept for the
 /// flutes alone is what they leave by themselves, wherever it is cut from, and takes little room.
 #[test]

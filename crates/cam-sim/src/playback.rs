@@ -17,10 +17,11 @@
 
 use std::sync::{Mutex, PoisonError, RwLock};
 
+use solidcraft_cam_model::{Setup, Tool, Toolpath};
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
-use crate::cutter::Cutter;
-use crate::head::Head;
+use crate::cutter::{Cutter, ToolPart};
+use crate::head::{Head, SpindleShape};
 use crate::motion::{Pose, Span, spans_through};
 use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run_ends, start_stock};
 use crate::round::{RoundWalls, round_walls};
@@ -72,8 +73,8 @@ pub struct PlayedOp {
     last: usize,
     /// The tool as it cuts and is drawn.
     cutter: Cutter,
-    /// What runs into the stock without cutting ([`Cutter::as_struck`]): on a feed, on a rapid.
-    struck: [Option<Cutter>; 2],
+    /// What runs into the stock without cutting ([`Cutter::as_struck`]).
+    struck: StruckBy,
     /// The machine's spindle and head over the tool.
     head: Option<Head>,
 }
@@ -85,6 +86,30 @@ pub struct PlayedStock {
     pub stock: InProcessStock,
     /// The same stock had only the flutes on feeds cut it; `None` while nothing else has.
     pub untouched: Option<DexelStock>,
+    /// The same stock had the flutes cut it and the shank rubbed it, and nothing worse: `None` while
+    /// a shank on a feed is all that ran into it.
+    pub rubbed: Option<DexelStock>,
+}
+
+/// What of a tool runs into the stock without cutting it, each as one thing that takes it away.
+#[derive(Clone, Debug, PartialEq)]
+struct StruckBy {
+    /// Its shank on a feed: it rubs.
+    shank: Option<Cutter>,
+    /// Its holder on a feed.
+    holder: Option<Cutter>,
+    /// All of it on a rapid.
+    rapid: Option<Cutter>,
+}
+
+impl StruckBy {
+    fn of(cutter: &Cutter) -> StruckBy {
+        StruckBy {
+            shank: cutter.as_struck(|p| p == ToolPart::Shank),
+            holder: cutter.as_struck(|p| !matches!(p, ToolPart::Flutes | ToolPart::Shank)),
+            rapid: cutter.as_struck(|_| true),
+        }
+    }
 }
 
 /// The stock while it is cut: as [`PlayedStock`], in the stock's own frame.
@@ -92,6 +117,47 @@ pub struct PlayedStock {
 struct Cut {
     stock: DexelStock,
     untouched: Option<DexelStock>,
+    rubbed: Option<DexelStock>,
+}
+
+/// Moves of a toolpath that something but its flutes met the stock on, as a check found.
+#[derive(Clone, Copy, Debug)]
+pub struct Bite<'a> {
+    pub toolpath: &'a Toolpath,
+    pub tool: &'a Tool,
+    /// The setup it is cut in, and its machine's spindle where that is known.
+    pub setup: &'a Setup,
+    pub spindle: Option<&'a SpindleShape>,
+    /// The moves, by their place in the toolpath, in rising order.
+    pub moves: &'a [usize],
+    /// Those of them its shank was driven into the stock on, not only rubbing it, in rising order.
+    pub driven: &'a [usize],
+}
+
+/// `stock` with what ran into it on `bites` gone too, for a picture of where that was. What is cut
+/// from it later is gone already, so a bite shows only where the material still stands. `None` when
+/// they leave it as it is, or `cancel` answers true. One that can't be followed is passed over: the
+/// check says so.
+#[must_use]
+pub fn bitten(stock: &InProcessStock, bites: &[Bite<'_>], options: &ProcessOptions, cancel: &dyn Fn() -> bool) -> Option<PlayedStock> {
+    let mut cut = Cut { stock: stock.dexels.clone(), untouched: None, rubbed: None };
+    for b in bites {
+        let Ok(cutter) = Cutter::from_tool(b.tool) else { continue };
+        let Ok(tp) = into_stock(b.toolpath, &b.setup.wcs, &stock.frame) else { continue };
+        let Ok((spans, _)) = spans_through(&tp, options.sim.start, options.sim.chord_tol) else { continue };
+        let spans: Vec<Span> = spans.into_iter().filter(|s| b.moves.binary_search(&s.move_index).is_ok()).collect();
+        let held = b.tool.holder.as_ref().is_some_and(|h| !h.segments.is_empty());
+        let head = b.spindle.filter(|_| held).and_then(|s| Head::over(b.tool, s, b.toolpath, &tp).ok());
+        let by = StruckBy::of(&cutter);
+        for some in spans.chunks(CUT_BATCH) {
+            if cancel() {
+                return None;
+            }
+            cut.strike(&by, head.as_ref(), some, &|s| b.driven.binary_search(&s.move_index).is_ok());
+        }
+    }
+    let Cut { stock: left, untouched, rubbed } = cut;
+    untouched.is_some().then_some(PlayedStock { stock: InProcessStock { dexels: left, frame: stock.frame }, untouched, rubbed })
 }
 
 /// Less than this taken out by a part that doesn't cut is rounding, mm³.
@@ -103,41 +169,70 @@ impl Cut {
     fn cut(&mut self, op: &PlayedOp, spans: &[Span]) {
         let never = || false;
         self.stock.cut_spans(&op.cutter, spans, &never);
-        if let Some(u) = &mut self.untouched {
-            u.cut_spans(&op.cutter, spans, &never);
+        for s in self.untouched.iter_mut().chain(&mut self.rubbed) {
+            s.cut_spans(&op.cutter, spans, &never);
         }
-        // The columns another part of the tool takes something out of, as the flutes left them:
-        // only where one does is the whole stock copied.
-        let mut was = self.untouched.is_none().then(Was::default);
-        let mut struck_some = false;
+        self.strike(&op.struck, op.head.as_ref(), spans, &|_| false);
+    }
+
+    /// Takes away what runs into the stock on `spans` without cutting it. A shank rubs on a feed, but
+    /// where it is `driven` in it is as bad as a holder.
+    fn strike(&mut self, by: &StruckBy, head: Option<&Head>, spans: &[Span], driven: &dyn Fn(&Span) -> bool) {
+        let never = || false;
         let top = self.stock.top();
-        if let Some(head) = &op.head
+        // Only the moves that bring it down to the stock's top; as feeds, since a rapid cuts nothing.
+        let coming_down = |struck: &Cutter, on: &dyn Fn(&Span) -> bool| -> Vec<Span> {
+            let low = |s: &&Span| {
+                !s.fixed_axis() || [s.from, s.to].into_iter().filter_map(|tip| struck.lowest_z(tip, s.axis_from, |_| true)).any(|z| z < top)
+            };
+            spans.iter().filter(|s| on(s)).filter(low).map(|s| Span { rapid: false, ..*s }).collect()
+        };
+        // The columns a shank takes something out of, as the flutes left them: only where one does is
+        // the whole stock copied.
+        let mut before_rubs = self.untouched.is_none().then(Was::default);
+        let mut some = false;
+        if let Some(shank) = &by.shank {
+            let spans = coming_down(shank, &|s| !s.rapid && !driven(s));
+            if !spans.is_empty() {
+                some |= self.stock.cut_spans_noting(shank, &spans, &never, before_rubs.as_mut()) > STRUCK;
+                if let Some(rubbed) = &mut self.rubbed {
+                    rubbed.cut_spans(shank, &spans, &never);
+                }
+            }
+        }
+        // Then everything worse, the columns it changes as the shank left them.
+        let mut before_hits = self.rubbed.is_none().then(Was::default);
+        let mut hit = false;
+        if let Some(head) = head
             && let Some(stands) = self.stock.bounds()
         {
             let spans: Vec<Span> = spans.iter().filter(|s| head.reaches(s, stands)).map(|s| Span { rapid: false, ..*s }).collect();
             if !spans.is_empty() {
-                struck_some |= self.stock.cut_by_head(head, &spans, was.as_mut()) > STRUCK;
+                hit |= self.stock.cut_by_head(head, &spans, before_hits.as_mut()) > STRUCK;
             }
         }
-        for (struck, rapid) in op.struck.iter().zip([false, true]) {
+        let feed = |s: &Span| !s.rapid;
+        let worse: [(&Option<Cutter>, &dyn Fn(&Span) -> bool); 3] =
+            [(&by.shank, &|s| feed(s) && driven(s)), (&by.holder, &feed), (&by.rapid, &|s| s.rapid)];
+        for (struck, on) in worse {
             let Some(struck) = struck else { continue };
-            // Only the moves that bring it down to the stock's top; as feeds, since a rapid cuts nothing.
-            let low = |s: &&Span| {
-                !s.fixed_axis() || [s.from, s.to].into_iter().filter_map(|tip| struck.lowest_z(tip, s.axis_from, |_| true)).any(|z| z < top)
-            };
-            let spans: Vec<Span> = spans.iter().filter(|s| s.rapid == rapid).filter(low).map(|s| Span { rapid: false, ..*s }).collect();
+            let spans = coming_down(struck, on);
             if !spans.is_empty() {
-                struck_some |= self.stock.cut_spans_noting(struck, &spans, &never, was.as_mut()) > STRUCK;
+                hit |= self.stock.cut_spans_noting(struck, &spans, &never, before_hits.as_mut()) > STRUCK;
             }
         }
-        if let Some(was) = was.filter(|_| struck_some) {
-            self.untouched = Some(self.stock.as_it_was(&was));
+        if let Some(was) = before_hits.filter(|_| hit) {
+            self.rubbed = Some(self.stock.as_it_was(&was));
+        }
+        if let Some(was) = before_rubs.filter(|_| some || hit) {
+            self.untouched = Some(self.rubbed.as_ref().unwrap_or(&self.stock).as_it_was(&was));
         }
     }
 
     /// A copy to be kept: how it differs from the uncut stock `start`.
     fn kept(&self, start: &DexelStock) -> Kept {
-        Kept { stock: start.apart_from(&self.stock), untouched: self.untouched.as_ref().map(|u| self.stock.apart_from(u)) }
+        let apart = |s: &DexelStock| self.stock.apart_from(s);
+        Kept { stock: start.apart_from(&self.stock), untouched: self.untouched.as_ref().map(apart), rubbed: self.rubbed.as_ref().map(apart) }
     }
 }
 
@@ -149,18 +244,21 @@ struct Kept {
     stock: Was,
     /// The columns the stock as the flutes alone leave it has different from this one.
     untouched: Option<Was>,
+    /// Those the stock as the flutes and the shank leave it has different.
+    rubbed: Option<Was>,
 }
 
 impl Kept {
     fn cut(&self, start: &DexelStock) -> Cut {
         let stock = start.as_it_was(&self.stock);
-        let untouched = self.untouched.as_ref().map(|was| stock.as_it_was(was));
-        Cut { stock, untouched }
+        let [untouched, rubbed] = [&self.untouched, &self.rubbed].map(|w| w.as_ref().map(|was| stock.as_it_was(was)));
+        Cut { stock, untouched, rubbed }
     }
 
     /// Its size, bytes; never 0.
     fn bytes(&self) -> usize {
-        self.stock.bytes().saturating_add(self.untouched.as_ref().map_or(0, Was::bytes)).max(1)
+        let beside = self.untouched.iter().chain(&self.rubbed).map(Was::bytes).sum();
+        self.stock.bytes().saturating_add(beside).max(1)
     }
 }
 
@@ -376,7 +474,7 @@ impl Playback {
                 // not shown to cut (the stock check says it isn't checked).
                 let held = op.tool.holder.as_ref().is_some_and(|h| !h.segments.is_empty());
                 let head = shape.filter(|_| held).map(|s| Head::over(op.tool, s, op.toolpath, &tp)).transpose()?;
-                let struck = [false, true].map(|whole| cutter.as_struck(whole));
+                let struck = StruckBy::of(&cutter);
                 Ok((cutter, struck, head, spans, skipped))
             });
             let (cutter, struck, head, these, skipped) = match made {
@@ -719,7 +817,7 @@ impl Playback {
         if let Some((k, f)) = part.filter(|(_, f)| *f > 0.0) {
             self.cut(&mut stock, k, f);
         }
-        Some(PlayedStock { stock: InProcessStock { dexels: stock.stock, frame: self.frame }, untouched: stock.untouched })
+        Some(PlayedStock { stock: InProcessStock { dexels: stock.stock, frame: self.frame }, untouched: stock.untouched, rubbed: stock.rubbed })
     }
 
     /// Cuts span `k` from its start to the fraction `f` of it.

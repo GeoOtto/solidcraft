@@ -376,11 +376,10 @@ impl Cutter {
         Cutter { tool: tool.id.clone(), pieces: vec![(part, piece)], flute_length: piece.h_range().1, bottom: BottomOnce::default() }
     }
 
-    /// What runs into the stock where nothing should cut, as one thing that cuts it, for a picture:
-    /// the tool above its flutes, and on a rapid (`whole`) the flutes too. `None` when there is
-    /// nothing there.
-    pub(crate) fn as_struck(&self, whole: bool) -> Option<Cutter> {
-        let own = self.pieces.iter().filter(|(part, _)| whole || *part != ToolPart::Flutes);
+    /// The parts of the tool `of` names as one thing that cuts the stock, for a picture of what runs
+    /// into it where nothing should cut. `None` when it has none of them.
+    pub(crate) fn as_struck(&self, of: impl Fn(ToolPart) -> bool) -> Option<Cutter> {
+        let own = self.pieces.iter().filter(|(part, _)| of(*part));
         let pieces: Vec<_> = own.map(|&(_, piece)| (ToolPart::Flutes, piece)).collect();
         let length = pieces.iter().map(|(_, p)| p.h_range().1).fold(0.0, f64::max);
         (!pieces.is_empty()).then(|| Cutter { tool: self.tool.clone(), pieces, flute_length: length, bottom: BottomOnce::default() })

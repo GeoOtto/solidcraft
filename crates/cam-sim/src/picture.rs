@@ -62,6 +62,18 @@ pub struct StockPicture {
     pub lines: Vec<[[f64; 3]; 2]>,
 }
 
+/// What left a face of a drawn stock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Struck {
+    /// The flutes, or nothing: it is as it should be.
+    #[default]
+    No,
+    /// A shank rubbing on a feed.
+    Rubbed,
+    /// A holder, the machine's spindle, a shank driven in, or any of the tool on a rapid.
+    Hit,
+}
+
 /// How far inside material a point counts as in it, mm: past what two heights of one cut differ by.
 const IN_MATERIAL: f64 = 1e-3;
 
@@ -95,6 +107,19 @@ impl StockPicture {
             };
             in_front(middle) || p.into_iter().any(in_front)
         })
+    }
+
+    /// What left each of the triangles (still in the stock's own frame) of the played `stock`: none
+    /// but the flutes on nearly all of them.
+    #[must_use]
+    pub fn struck(&self, stock: &DexelStock, untouched: &DexelStock, rubbed: Option<&DexelStock>) -> Vec<Struck> {
+        let mut out: Vec<Struck> = self.facing(stock, untouched).into_iter().map(|s| if s { Struck::Rubbed } else { Struck::No }).collect();
+        if let Some(rubbed) = rubbed {
+            for (o, _) in out.iter_mut().zip(self.facing(stock, rubbed)).filter(|(_, hit)| *hit) {
+                *o = Struck::Hit;
+            }
+        }
+        out
     }
 
     /// The picture moved by `frame`.

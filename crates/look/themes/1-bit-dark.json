@@ -201,6 +201,7 @@
     "rubber_band": "#ffffff",
     "section_cap": "#ffffff",
     "cam_stock": "#ffffff",
+    "cam_stock_rubbed": "#ffffff",
     "section_hatch": [
       "#ffffff",
       "#ffffff"

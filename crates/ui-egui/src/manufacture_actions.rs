@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_stock_view::Bites;
 use solidcraft_engine::cmd::manufacture_output::OutputStep;
 use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
 use solidcraft_engine::doc::manufacture_program::NcProgram;
@@ -282,6 +283,8 @@ pub(crate) struct Checked {
     pub(crate) problems: Vec<(String, usize)>,
     /// The shortest each toolpath's tool can stick out.
     pub(crate) stick_outs: Vec<crate::manufacture_stick_out::StickOut>,
+    /// The moves something but the flutes surely met the stock on, by toolpath ([`bites_of`]).
+    pub(crate) bites: Bites,
     /// Its marks for the playback's timeline.
     pub(crate) marks: Vec<PlayMark>,
     /// The fingerprint of the toolpaths the marks were last handed in on.
@@ -915,6 +918,48 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
         .collect()
 }
 
+/// The moves the holder, the shank, the machine's spindle or a rapid surely met the stock on in
+/// `cam.simulate`'s answer. One that only may touch leaves no mark on the stock.
+pub(crate) fn bites_of(v: &Value) -> Bites {
+    let mut out = Bites::new();
+    for i in v.get("issues").and_then(Value::as_array).into_iter().flatten() {
+        let kind = i.get("kind").and_then(Value::as_str).unwrap_or_default();
+        let hit = matches!(kind, "rapid_into_stock" | "holder_hits_stock" | "spindle_hits_stock" | "shank_rubs_stock" | "shank_hits_stock");
+        if !hit || i.get("may_touch").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
+        let moves = i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok());
+        let moves: Vec<usize> = moves.collect();
+        let met = out.entry(text(i, "operation")).or_default();
+        if kind == "shank_hits_stock" {
+            met.driven.extend_from_slice(&moves);
+        }
+        met.moves.extend(moves);
+    }
+    out.retain(|_, met| {
+        for moves in [&mut met.moves, &mut met.driven] {
+            moves.sort_unstable();
+            moves.dedup();
+        }
+        !met.moves.is_empty()
+    });
+    out
+}
+
+/// What the checks found that ran into the stock on `operations` ([`bites_of`]), of each check that
+/// still holds: also what one still running has found so far.
+pub(crate) fn bites<'a>(app: &SolveApp, operations: impl Iterator<Item = &'a str>) -> Bites {
+    let c = &app.manufacture_actions.check;
+    let every = app.preferences.cam_check_every_operation;
+    let holds = |d: &&Checked| !d.bites.is_empty() && still_holds(d, &d.setup, revision(app, &d.setup), c.now_of(&d.setup), every);
+    let found: Vec<&Checked> = c.all_done().filter(holds).collect();
+    if found.is_empty() {
+        return Bites::new();
+    }
+    operations.filter_map(|op| found.iter().find_map(|d| d.bites.get_key_value(op)).map(|(op, moves)| (op.clone(), moves.clone()))).collect()
+}
+
 /// How many issues each operation has in `cam.simulate`'s answer, in the order first met.
 pub(crate) fn problems_of(v: &Value) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
@@ -1068,6 +1113,7 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
         Err(_) => (Vec::new(), Vec::new()),
     };
     let stick_outs = answer.as_ref().map(crate::manufacture_stick_out::read).unwrap_or_default();
+    let bites = answer.as_ref().map(bites_of).unwrap_or_default();
     let left = left_unchecked(&answer);
     let reasons = left.reasons();
     let outcome = outcome_of(setup, "cam.simulate", answer);
@@ -1079,6 +1125,7 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
         outcome,
         problems,
         stick_outs,
+        bites,
         marks: marks.clone(),
         marked_on,
         left,
@@ -1334,6 +1381,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
         outcome,
         problems: Vec::new(),
         stick_outs: Vec::new(),
+        bites: Bites::new(),
         marks: Vec::new(),
         marked_on,
         left,

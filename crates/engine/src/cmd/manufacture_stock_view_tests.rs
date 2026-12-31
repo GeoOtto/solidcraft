@@ -612,3 +612,47 @@ fn a_finer_grid_keeps_to_what_can_be_drawn() {
     let small = solidcraft_cam_sim::DexelStock::boxed([0.0, 0.0, 0.0], [60.0, 40.0, 20.0], 0.2).unwrap();
     assert_eq!(super::finer_cell(&small, 5_000), None);
 }
+
+/// George, 2026-12-31: "it'll show a little red divot where the holder was hitting it". On the moves
+/// a check found, and only for the view: the stock itself stays as the flutes leave it.
+#[test]
+fn a_bite_of_the_holder_is_drawn_red_beside_the_stock_the_flutes_leave() {
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let (mut s, setup) = plate();
+    // A holder 40 wide, 4.5 over the tip, in a pocket 6 deep.
+    let tool = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0];
+    (tool.flute_length, tool.shoulder_length, tool.body_length) = (4.0, 4.0, 4.5);
+    let segments = vec![HolderSegment { height: 30.0, lower_diameter: 40.0, upper_diameter: 40.0 }];
+    tool.holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let moves: Vec<usize> = (0..run(&mut s, "cam.toolpath", json!({"operation": op}))["toolpath"]["moves"].as_array().unwrap().len()).collect();
+    let go = AtomicBool::new(false);
+    let with = |bites: &[(&str, Vec<usize>)], finer: Option<f64>| {
+        let bites = bites.iter().map(|(o, m)| ((*o).to_string(), super::Met { moves: m.clone(), driven: Vec::new() })).collect::<super::Bites>();
+        let job = begin_stock_view(&s, &op).unwrap().with_bites(bites.into());
+        match finer {
+            Some(cell) => job.run_finer(cell, &go),
+            None => job.run_with(false, &go),
+        }
+        .unwrap()
+    };
+    let plain = with(&[], None);
+    assert!(plain.bitten.is_none() && plain.stock.struck.is_empty());
+    // Of another toolpath, or a move that met nothing.
+    assert!(with(&[("elsewhere", moves.clone())], None).bitten.is_none() && with(&[(&op, vec![0])], None).bitten.is_none());
+    for finer in [None, Some(plain.stock.cell * 0.6)] {
+        let all = with(&[(&op, moves.clone())], finer);
+        let bitten = all.bitten.unwrap();
+        assert!(all.stock.struck.is_empty() && bitten.cell == all.stock.cell && bitten.finer == all.stock.finer);
+        assert_eq!(bitten.struck.len(), bitten.triangles.len());
+        assert!(bitten.struck.contains(&super::Struck::Hit) && !bitten.struck.contains(&super::Struck::Rubbed));
+        // 1.5 deep over the 20 x 20 pocket and 15 more all round, less the pocket itself.
+        let gone = volume(&all.stock) - volume(&bitten);
+        assert!((800.0..3200.0).contains(&gone), "{gone}");
+        if finer.is_none() {
+            assert_eq!(all.stock.positions, plain.stock.positions, "the stock itself is as it was");
+        }
+    }
+}

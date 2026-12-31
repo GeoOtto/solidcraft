@@ -545,6 +545,7 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         outcome: quiet_outcome(),
         problems: vec![("op1".into(), 2)],
         stick_outs: Vec::new(),
+        bites: Default::default(),
         marks: Vec::new(),
         marked_on: fingerprint(&now),
         left: LeftUnchecked::default(),
@@ -639,6 +640,7 @@ fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now(
         outcome,
         problems: vec![("op2".into(), 2)],
         stick_outs: Vec::new(),
+        bites: Default::default(),
         marks: Vec::new(),
         marked_on: 0,
         left: LeftUnchecked::default(),
@@ -1255,4 +1257,27 @@ fn the_tools_list_says_when_the_shortest_stick_out_is_still_coming() {
     assert_eq!(says(&app), "31");
     app.manufacture_actions.check.done.as_mut().unwrap().stick_outs.clear();
     assert_eq!(says(&app), unknown, "checked, and it couldn't be told");
+}
+
+/// George, 2026-12-31: a holder's hit is red in the in-process stock, a shank's rub orange. Which of
+/// the check's lines leave a mark, and which of the shank's are more than a rub.
+#[test]
+fn the_moves_marked_in_the_stock_are_those_that_surely_met_it_and_a_shank_driven_in_is_told_apart() {
+    let line = |kind: &str, op: &str, at: usize, more: Value| {
+        let mut v = json!({"kind": kind, "operation": op, "move_index": at, "message": ""});
+        v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        v
+    };
+    let v = json!({"issues": [
+        line("holder_hits_stock", "op1", 9, json!({"also_at": [4, 6]})),
+        line("shank_rubs_stock", "op1", 2, json!({"also_at": [4]})),
+        line("shank_hits_stock", "op1", 7, json!({"also_at": [3]})),
+        line("shank_hits_stock", "op1", 8, json!({"may_touch": true})),
+        line("spindle_hits_stock", "op2", 1, json!({})),
+        line("cuts_into_part", "op3", 1, json!({})),
+    ]});
+    let of = bites_of(&v);
+    assert_eq!(of.keys().collect::<Vec<_>>(), ["op1", "op2"]);
+    assert_eq!((of["op1"].moves.as_slice(), of["op1"].driven.as_slice()), (&[2, 3, 4, 6, 7, 9][..], &[3, 7][..]));
+    assert_eq!((of["op2"].moves.as_slice(), of["op2"].driven.len()), (&[1][..], 0));
 }

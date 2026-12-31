@@ -9,7 +9,6 @@
 //! the [`Player`] and asking it for a stock are slow, so the window does both on a thread of
 //! its own; the pose and the tool's outline are cheap.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -18,14 +17,14 @@ pub use solidcraft_cam_sim::machine::{MachineAt, PlacedBody};
 use solidcraft_cam_sim::machine::{machine_at, nominal_offset, tool_lengths};
 use solidcraft_cam_sim::playback::PlayedStock;
 use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
-use solidcraft_cam_sim::{Cutter, DexelStock, Piece, Playback, PlaybackOptions, PlayedPose, RoundWall, SimError, ToolPart};
+use solidcraft_cam_sim::{Cutter, Piece, Playback, PlaybackOptions, PlayedPose, RoundWall, SimError, ToolPart};
 use solidcraft_doc::manufacture::model::{BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, TableTop, Tool, Toolpath, Vec3};
 use solidcraft_math::Rigid3;
 
 use super::manufacture_play_program::{PlayedText, ProgramLine, ProgramRuns};
 use super::manufacture_runs::{Runs, post_visit};
 use super::manufacture_stock_view::{
-    DrawnTenon, Finer, MAX_SHOWN_TRIANGLES, STOPPED, ShownStock, Toolpaths, drawn, gather, in_the_background, joined, moved_stock, shown,
+    DrawnTenon, Finer, MAX_SHOWN_TRIANGLES, STOPPED, ShownStock, Toolpaths, drawn, gather, in_the_background, joined, moved_stock, played_picture,
 };
 use super::manufacture_toolpath::{Frame, ShownRole, piece_role};
 use crate::Session;
@@ -800,16 +799,9 @@ impl Player {
 
     /// A played stock drawn from every `by`th column, in at most `most` triangles.
     fn picture(&self, operation: &str, (played, round): (&PlayedStock, &[RoundWall]), by: usize, most: usize) -> Result<ShownStock, SimError> {
-        fn thinned(s: &DexelStock, by: usize) -> Cow<'_, DexelStock> {
-            if by > 1 { Cow::Owned(s.thinned(by)) } else { Cow::Borrowed(s) }
-        }
-        let (stock, drawn) = (&played.stock, drawn(self.tenon, &played.stock));
-        let dexels = thinned(&drawn.dexels, by);
-        let picture = dexels.round_picture(most, round)?;
-        let finer = Finer::of_picture(&dexels, &picture, self.vises(), self.playback().earlier().iter().copied());
-        let struck = played.untouched.as_ref().map(|u| picture.facing(&thinned(&stock.dexels, by), &thinned(u, by))).unwrap_or_default();
-        let picture = picture.moved(&drawn.frame);
-        Ok(ShownStock { struck: struck.into(), finer, ..shown(operation, picture, dexels.cell(), Vec::new()) })
+        played_picture(operation, (played, round), self.tenon, (by, most), |dexels, picture| {
+            Finer::of_picture(dexels, picture, self.vises(), self.playback().earlier().iter().copied())
+        })
     }
 
     /// How many vises the setup is cut in.

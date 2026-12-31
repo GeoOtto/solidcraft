@@ -8,19 +8,23 @@
 //! decide anything. It is slow on a real part, so the window runs [`StockViewJob::run`] on a
 //! thread of its own, from a copy of the session that shares its toolpaths.
 
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use solidcraft_cam_sim::Struck;
 use solidcraft_cam_sim::process::{self, InProcessStock, OperationRun, ProcessOptions, SetupRun};
-use solidcraft_cam_sim::{DexelStock, Obstacle, SimError, StockPicture, round_walls};
+use solidcraft_cam_sim::{Bite, DexelStock, Obstacle, PlayedStock, RoundWall, SimError, StockPicture, round_walls};
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath};
 use solidcraft_kernel::Body;
 
 use super::manufacture_same_part::same_part;
 use super::manufacture_stock_check::{ReadStock, read_notes, stock_shapes, stock_solid};
-use super::manufacture_toolpath::{CurrentRun, Frame, current_cut, current_made, current_toolpath_in, is_probing, setup_of_stock, shown_stocks, tool_of_stock, toolpath_until};
+use super::manufacture_toolpath::{
+    CurrentRun, Frame, current_cut, current_made, current_toolpath_in, is_probing, setup_of_stock, shown_stocks, tool_of_stock, toolpath_until,
+};
 use crate::Session;
 
 /// The most triangles drawn for a stock; a finer stock is worked out again on a coarser grid.
@@ -108,9 +112,10 @@ pub struct ShownStock {
     pub triangles: Arc<[[u32; 3]]>,
     /// The direction each triangle's corners are shaded by, unit vectors.
     pub normals: Arc<[[[f32; 3]; 3]]>,
-    /// The triangles left by something that ran into the stock without cutting it (a holder, the
-    /// machine's spindle, a rapid), drawn red: one for each triangle, or empty when there is none.
-    pub struck: Arc<[bool]>,
+    /// The triangles left by something that ran into the stock without cutting it: a holder, the
+    /// machine's spindle or a rapid, drawn red, or a rubbing shank, drawn orange. One for each
+    /// triangle, or empty when there is none.
+    pub struck: Arc<[Struck]>,
     /// The material's own edges as lines, design coordinates: never the steps of the grid.
     pub edges: Arc<[[[f64; 3]; 2]]>,
     /// The simulation's grid, mm: walls are within about this of where they are.
@@ -127,6 +132,19 @@ pub struct ShownStock {
 pub struct StockViewJob {
     session: Session,
     operation: String,
+    bites: Arc<Bites>,
+}
+
+/// The moves of each operation that something but its tool's flutes met the stock on,
+/// as a stock check found them.
+pub type Bites = std::collections::BTreeMap<String, Met>;
+
+/// Where one operation's tool met the stock with something but its flutes, each list in rising order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Met {
+    pub moves: Vec<usize>,
+    /// Those of them its shank was driven in on, not only rubbing: red as a holder's.
+    pub driven: Vec<usize>,
 }
 
 /// Where the stock shown for `id` is taken: after an operation, by its setup's place and its own.
@@ -145,6 +163,9 @@ pub struct WorkedOut {
     pub stock: ShownStock,
     /// The stock before the last toolpath in `stock`: what is left to show when that one is edited.
     pub before: Option<ShownStock>,
+    /// `stock` with the bites asked for ([`StockViewJob::with_bites`]) out of it, for the view alone:
+    /// `None` where they leave it as it is.
+    pub bitten: Option<ShownStock>,
     /// How many toolpaths were cut to get it: the others' cuts were at hand.
     pub cut: usize,
     /// The last operation cut from `stock`, if any.
@@ -173,7 +194,7 @@ pub fn begin_stock_view(s: &Session, operation: &str) -> Result<StockViewJob, St
     if mfg.setups[si].operations.get(oi).is_some_and(|o| o.suppressed) {
         return Err("the toolpath is suppressed: it cuts nothing".into());
     }
-    Ok(StockViewJob { session: s.scratch(), operation: operation.to_string() })
+    Ok(StockViewJob { session: s.scratch(), operation: operation.to_string(), bites: Arc::default() })
 }
 
 /// What the stock after an operation is made from ([`stock_toolpaths`]).
@@ -345,6 +366,13 @@ impl StockViewJob {
         &self.operation
     }
 
+    /// The same, to show as well where the tools ran into the stock on the moves of `bites`
+    /// ([`WorkedOut::bitten`]; George, 2026-12-31: "a little red divot where the holder was hitting").
+    #[must_use]
+    pub fn with_bites(self, bites: Arc<Bites>) -> StockViewJob {
+        StockViewJob { bites, ..self }
+    }
+
     /// Works it out; `stop` is asked between operations and inside the simulation.
     ///
     /// # Errors
@@ -441,7 +469,15 @@ impl StockViewJob {
                 Ok(picture) => {
                     let shown = in_every_vise(s, at, shown(&self.operation, picture, used, these));
                     let finer = if finer.is_none() { Finer::of(&stock.dexels, shown.triangles.len(), kept_grids(&done)) } else { None };
-                    return Ok(WorkedOut { stock: ShownStock { finer, ..shown }, before, cut, last });
+                    let shown = ShownStock { finer, ..shown };
+                    let bitten = self.bitten(&runs, stock, gathered.tenon(), &cancel).map(|p| ShownStock {
+                        finer: shown.finer,
+                        ..in_every_vise(s, at, ShownStock { notes: Vec::new(), ..p })
+                    });
+                    if cancel() {
+                        return Err(STOPPED.into());
+                    }
+                    return Ok(WorkedOut { stock: shown, before, bitten, cut, last });
                 }
                 Err(SimError::TooMuchWork(_)) => cell = Some(used * 2.0),
                 Err(e) => return Err(e.to_string()),
@@ -449,6 +485,49 @@ impl StockViewJob {
         }
         Err("the in-process stock has too much detail to draw".into())
     }
+
+    /// `stock`, what `runs` leave, with the bites asked for out of it and what left each face. `None`
+    /// with none, and where it has too much detail to draw: the stock itself is shown then.
+    fn bitten(&self, runs: &[SetupRun<'_>], stock: &InProcessStock, tenon: Option<DrawnTenon>, cancel: &dyn Fn() -> bool) -> Option<ShownStock> {
+        if self.bites.is_empty() {
+            return None;
+        }
+        let mfg = &self.session.doc.manufacture;
+        let all: Vec<usize> = (0..mfg.setups.len()).collect();
+        let spindles = super::manufacture_stock_check::spindles(mfg, &all);
+        let mut bites: Vec<Bite<'_>> = Vec::new();
+        for r in runs {
+            for o in &r.operations {
+                if let Some(Met { moves, driven }) = self.bites.get(&o.toolpath.operation).filter(|m| !m.moves.is_empty()) {
+                    bites.push(Bite { toolpath: o.toolpath, tool: o.tool, setup: r.setup, spindle: spindles.get(&r.setup.id), moves, driven });
+                }
+            }
+        }
+        let played = solidcraft_cam_sim::bitten(stock, &bites, &ProcessOptions::default(), cancel)?;
+        let round = round_walls(runs, &stock.frame, ProcessOptions::default().sim.chord_tol);
+        played_picture(&self.operation, (&played, &round), tenon, (1, MAX_SHOWN_TRIANGLES), |_, _| None).ok()
+    }
+}
+
+/// A stock and what ran into it drawn from every `by`th column, in at most `most` triangles, with
+/// what left each of them.
+pub(crate) fn played_picture(
+    operation: &str,
+    (played, round): (&PlayedStock, &[RoundWall]),
+    tenon: Option<DrawnTenon>,
+    (by, most): (usize, usize),
+    finer: impl FnOnce(&DexelStock, &StockPicture) -> Option<Finer>,
+) -> Result<ShownStock, SimError> {
+    fn thinned(s: &DexelStock, by: usize) -> Cow<'_, DexelStock> {
+        if by > 1 { Cow::Owned(s.thinned(by)) } else { Cow::Borrowed(s) }
+    }
+    let (stock, drawn) = (&played.stock, drawn(tenon, &played.stock));
+    let dexels = thinned(&drawn.dexels, by);
+    let picture = dexels.round_picture(most, round)?;
+    let rubbed = played.rubbed.as_ref().map(|r| thinned(r, by));
+    let struck = played.untouched.as_ref().map(|u| picture.struck(&thinned(&stock.dexels, by), &thinned(u, by), rubbed.as_deref()));
+    let finer = finer(&dexels, &picture);
+    Ok(ShownStock { struck: struck.unwrap_or_default().into(), finer, ..shown(operation, picture.moved(&drawn.frame), dexels.cell(), Vec::new()) })
 }
 
 /// The grid and the bytes of each setup's stock a run keeps ([`Finer::of`]).
@@ -464,7 +543,7 @@ pub(crate) fn joined(mut all: ShownStock, more: &ShownStock) -> ShownStock {
     let normals: Vec<[[f32; 3]; 3]> = all.normals.iter().chain(more.normals.iter()).copied().collect();
     let edges: Vec<[[f64; 3]; 2]> = all.edges.iter().chain(more.edges.iter()).copied().collect();
     if !(all.struck.is_empty() && more.struck.is_empty()) {
-        let of = |one: &ShownStock| (0..one.triangles.len()).map(|k| one.struck.get(k).copied().unwrap_or(false)).collect::<Vec<_>>();
+        let of = |one: &ShownStock| (0..one.triangles.len()).map(|k| one.struck.get(k).copied().unwrap_or_default()).collect::<Vec<_>>();
         all.struck = [of(&all), of(more)].concat().into();
     }
     all.positions = positions.into();
@@ -572,10 +651,10 @@ impl DrawnTenon {
 }
 
 /// The stock to draw for `stock`, with `tenon`'s undercut when there is one.
-pub(crate) fn drawn(tenon: Option<DrawnTenon>, stock: &InProcessStock) -> std::borrow::Cow<'_, InProcessStock> {
+pub(crate) fn drawn(tenon: Option<DrawnTenon>, stock: &InProcessStock) -> Cow<'_, InProcessStock> {
     match tenon {
-        Some(t) => std::borrow::Cow::Owned(t.draw(stock)),
-        None => std::borrow::Cow::Borrowed(stock),
+        Some(t) => Cow::Owned(t.draw(stock)),
+        None => Cow::Borrowed(stock),
     }
 }
 

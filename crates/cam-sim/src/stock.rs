@@ -678,7 +678,7 @@ impl DexelStock {
         let (known, turned): (Vec<Span>, Vec<Span>) = spans.iter().partition(|s| head.sweeps(s).is_some());
         let sweeps: Vec<BlockSweep<'_>> = known.iter().filter_map(|s| head.sweeps(s)).flatten().collect();
         let taken = self.in_strips_noting(was.as_deref_mut(), &mut || (), |strip| sweeps.iter().map(|s| strip.cut_by(s)).sum::<f64>());
-        let round = head.round.as_struck(true).filter(|_| !turned.is_empty());
+        let round = head.round.as_struck(|_| true).filter(|_| !turned.is_empty());
         let rest = round.map_or(0.0, |c| self.cut_spans_noting(&c, &turned, &|| false, was));
         taken.into_iter().sum::<f64>() * cell * cell + rest
     }

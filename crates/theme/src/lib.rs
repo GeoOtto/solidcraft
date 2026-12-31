@@ -1342,6 +1342,9 @@ pub struct Tokens {
     /// never reads as the blue toolpath through it (George, 2026-12-09); each theme sets the shade
     /// that reads on its view. Preferences › Graphics › Stock color can replace it.
     pub cam_stock: Color32,
+    /// Where a tool's shank rubbed that stock: orange, between its yellow and the error red of a
+    /// holder that hit it (George, 2026-12-31).
+    pub cam_stock_rubbed: Color32,
     /// The section hatch's other colours by part, after `section_cap` (Preferences > Graphics >
     /// Section hatch): of its family and lightness, so a cut stays calm.
     pub section_hatch: [Color32; 2],
@@ -1742,6 +1745,7 @@ impl Tokens {
             sketch_point_free: view.sketch_point_free,
             section_cap: view.section_cap,
             cam_stock: view.cam_stock,
+            cam_stock_rubbed: view.cam_stock_rubbed,
             section_hatch: view.section_hatch,
             profile_fill: view.profile_fill,
             glyph_bg: view.glyph_bg,
@@ -2308,6 +2312,9 @@ mod tests {
             let [ar, ag, ab, _] = t.accent.to_array();
             let apart = (i32::from(r) - i32::from(ar)).abs() + (i32::from(g) - i32::from(ag)).abs() + (i32::from(b) - i32::from(ab)).abs();
             assert!(apart > 200, "{:?} vs {:?}", t.cam_stock, t.accent);
+            // Yellow, orange, red: what a shank rubbed reads as neither of the others.
+            let green = |c: Color32| i32::from(c.g()) - i32::from(c.b());
+            assert!(green(t.cam_stock) > green(t.cam_stock_rubbed) + 50 && green(t.cam_stock_rubbed) > green(t.error) + 50);
         }
     }
 

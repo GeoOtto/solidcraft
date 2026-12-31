@@ -82,15 +82,15 @@ struct StockOf {
     colour: Color32,
     /// How solid it is, percent.
     opacity: u8,
-    /// What ran into the stock is drawn in.
-    red: Color32,
+    /// What a holder or a rapid ran into is drawn in, and what a shank rubbed.
+    struck: [Color32; 2],
     /// Physical pixels per egui point (the card's line widths are in pixels).
     ppp: f32,
 }
 
 impl PartialEq for StockOf {
     fn eq(&self, o: &StockOf) -> bool {
-        (self.colour, self.opacity) == (o.colour, o.opacity) && self.red == o.red && self.ppp == o.ppp && same(self.stock.as_ref(), o.stock.as_ref())
+        (self.colour, self.opacity) == (o.colour, o.opacity) && self.struck == o.struck && self.ppp == o.ppp && same(self.stock.as_ref(), o.stock.as_ref())
     }
 }
 
@@ -143,7 +143,7 @@ impl PlayScenes {
         let of =
             ToolOf { tool: shown.tool, machine: shown.machine, colours: [t.warning, t.text, t.border, t.text_dim], tail: shown.tail, behind, ppp };
         self.tool.show(of, tool_scene);
-        self.stock.show(StockOf { stock: shown.stock, colour, opacity, red: t.error, ppp }, |of| {
+        self.stock.show(StockOf { stock: shown.stock, colour, opacity, struck: [t.error, t.cam_stock_rubbed], ppp }, |of| {
             let mut sc = GpuScene::default();
             if let Some(stock) = &of.stock {
                 crate::manufacture_stock_view::scene_stock(

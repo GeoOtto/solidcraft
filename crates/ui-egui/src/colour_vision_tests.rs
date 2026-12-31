@@ -524,6 +524,7 @@ const NO_MEANING: &[(&str, &str)] = &[
     ("library_highlights", "user-assigned named labels, not application status; menu/tooltip name each colour and library tests guard card contrast"),
     ("toolpath_moves", "Manufacture move kinds; the window's colour key names each beside its colour, and rapids are dashed as well"),
     ("cam_stock", "Manufacture in-process stock; it is a body drawn in the view, named in the Manufacture window, never a state told by colour alone"),
+    ("cam_stock_rubbed", "Manufacture stock a shank rubbed; the check's list names each rub and each holder hit in words"),
     ("hover_picture", "Manufacture hover pictures; every part is told by its shape and place, and words stand under the picture"),
     ("figure_white", "neutral axis label and highlight ink; letters identify the axes"),
     ("figure_black", "neutral hatching and shadows; pattern and geometry carry the meaning"),

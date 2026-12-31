@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Stroke};
-use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock, StockToolpaths, WorkedOut, begin_stock_view, stock_toolpaths};
+use solidcraft_engine::cmd::manufacture_stock_view::{
+    Bites, STOPPED, ShownStock, StockToolpaths, Struck, WorkedOut, begin_stock_view, stock_toolpaths,
+};
 use solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made;
 use solidcraft_kernel::api::Vec3;
 use solidcraft_theme::Tokens;
@@ -119,11 +121,15 @@ struct Done {
     as_fine_as_it_gets: bool,
     /// As [`Kept::whole`].
     whole: bool,
+    /// What the check has found that ran into it, as `marked` was worked out for.
+    bites: Arc<Bites>,
+    /// The answer with those out of it, drawn in its place: red where a holder hit, orange where a shank rubbed.
+    marked: Option<Arc<ShownStock>>,
 }
 
 impl Done {
     fn new(key: Key, from: StockToolpaths, answer: Result<Arc<ShownStock>, String>) -> Done {
-        Done { key, from, answer, seen: None, as_fine_as_it_gets: false, whole: false }
+        Done { key, from, answer, seen: None, as_fine_as_it_gets: false, whole: false, bites: Arc::default(), marked: None }
     }
 }
 
@@ -148,6 +154,8 @@ struct Running {
     finer: bool,
     /// For a toolpath below the picked one ([`ahead`]).
     ahead: bool,
+    /// What ran into it that is asked to be shown ([`mark`]).
+    bites: Arc<Bites>,
     stop: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     worker: crate::starting::Worker<Result<WorkedOut, String>>,
@@ -234,7 +242,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
     if st.done.as_ref().is_some_and(|d| d.key == key) {
         st.settling = None;
         #[cfg(not(target_arch = "wasm32"))]
-        if !ahead(app, ctx, &mut st, generating) {
+        if !mark(app, ctx, &mut st, generating) && !ahead(app, ctx, &mut st, generating) {
             sharpen(app, ctx, &mut st, generating);
         }
         return;
@@ -296,7 +304,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
     {
         let f = flag.clone();
         match crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run_with(before, &f)) {
-            Ok(worker) => st.running = Some(Running { key, from: toolpaths, finer: false, ahead: false, stop: flag, worker }),
+            Ok(worker) => st.running = Some(Running { key, from: toolpaths, finer: false, ahead: false, bites: Arc::default(), stop: flag, worker }),
             Err(e) => st.done = Some(Done::new(key, toolpaths, Err(e.to_string()))),
         }
     }
@@ -304,8 +312,49 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
     #[cfg(target_arch = "wasm32")]
     {
         let answer = job.run_with(before, &flag);
-        st.answered(key, toolpaths, (false, false), answer);
+        st.answered(key, toolpaths, (false, false), Arc::default(), answer);
     }
+}
+
+/// Works the stock on screen out again with what the check found that ran into it out of it (George,
+/// 2026-12-31: "I want where it's cut out to be red"), each time that is found, changed or gone:
+/// quietly, as [`ahead`]. With nothing found it costs nothing. Whether it is at it.
+#[cfg(not(target_arch = "wasm32"))]
+fn mark(app: &SolveApp, ctx: &egui::Context, st: &mut State, generating: bool) -> bool {
+    let Some(d) = st.done.as_mut().filter(|d| d.answer.is_ok()) else { return false };
+    let bites = crate::manufacture_actions::bites(app, d.from.cut_by());
+    if *d.bites == bites {
+        return false;
+    }
+    // What was marked is of toolpaths or a check that has changed.
+    d.marked = None;
+    let busy = generating || crate::manufacture_playback_view::active(ctx) || crate::manufacture_actions::person_waits(app);
+    if bites.is_empty() {
+        d.bites = Arc::default();
+        return false;
+    }
+    if st.running.as_ref().is_some_and(|r| r.finer || r.ahead) && (busy || st.running.as_ref().is_some_and(|r| *r.bites != bites)) {
+        st.running.take().iter().for_each(stop);
+        // The finer one is worked out again, with them.
+        (d.seen, d.as_fine_as_it_gets) = (None, false);
+    }
+    if st.running.is_some() {
+        poll(st);
+        return true;
+    }
+    if busy || short_of_memory() {
+        return false;
+    }
+    let Ok(job) = begin_stock_view(&app.session, &d.key.2) else { return false };
+    let (bites, flag) = (Arc::new(bites), Arc::new(AtomicBool::new(false)));
+    let (job, f, cell) = (job.with_bites(bites.clone()), flag.clone(), d.answer.as_ref().ok().filter(|s| s.finer.is_none()).map(|s| s.cell));
+    let work = move || match cell {
+        Some(cell) => job.run_finer(cell, &f),
+        None => job.run_quietly(&f),
+    };
+    let Ok(worker) = crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), work) else { return false };
+    st.running = Some(Running { key: d.key.clone(), from: d.from.clone(), finer: true, ahead: false, bites, stop: flag, worker });
+    true
 }
 
 /// Works out the stocks after the toolpaths below the picked one, one after another to the setup's last, once
@@ -348,7 +397,7 @@ fn ahead(app: &SolveApp, ctx: &egui::Context, st: &mut State, generating: bool) 
     let flag = Arc::new(AtomicBool::new(false));
     let f = flag.clone();
     let Ok(worker) = crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run_quietly(&f)) else { return false };
-    st.running = Some(Running { key: (uid, revision, next, from.key), from, finer: false, ahead: true, stop: flag, worker });
+    st.running = Some(Running { key: (uid, revision, next, from.key), from, finer: false, ahead: true, bites: Arc::default(), stop: flag, worker });
     true
 }
 
@@ -382,10 +431,10 @@ fn sharpen(app: &SolveApp, ctx: &egui::Context, st: &mut State, generating: bool
         return;
     }
     let Ok(job) = begin_stock_view(&app.session, &d.key.2) else { return };
-    let flag = Arc::new(AtomicBool::new(false));
-    let f = flag.clone();
+    let (bites, flag) = (d.bites.clone(), Arc::new(AtomicBool::new(false)));
+    let (job, f) = (job.with_bites(bites.clone()), flag.clone());
     if let Ok(worker) = crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run_finer(finer.cell, &f)) {
-        st.running = Some(Running { key: d.key.clone(), from: d.from.clone(), finer: true, ahead: false, stop: flag, worker });
+        st.running = Some(Running { key: d.key.clone(), from: d.from.clone(), finer: true, ahead: false, bites, stop: flag, worker });
     }
 }
 
@@ -402,8 +451,13 @@ fn poll(st: &mut State) {
         // A stopped run's answer is for a pick that is gone.
         if r.ahead && answer.is_err() {
             st.far_enough = st.setup.as_ref().map(|(_, all)| all.key);
-        } else if !matches!(&answer, Err(e) if e == STOPPED || r.finer) {
-            st.answered(r.key, r.from, (r.finer, r.ahead), answer);
+        } else if r.finer && answer.is_err() {
+            // The one on screen stays, and isn't asked for the same again.
+            if let Some(d) = st.done.as_mut() {
+                d.bites = r.bites;
+            }
+        } else if !matches!(&answer, Err(e) if e == STOPPED) {
+            st.answered(r.key, r.from, (r.finer, r.ahead), r.bites, answer);
         }
     }
 }
@@ -432,7 +486,7 @@ pub(crate) fn status(ctx: &egui::Context) -> Option<String> {
 
 impl State {
     /// Takes in the answer to a run for `key`, `asked` with those toolpaths.
-    fn answered(&mut self, key: Key, asked: StockToolpaths, (finer, ahead): (bool, bool), answer: Result<WorkedOut, String>) {
+    fn answered(&mut self, key: Key, asked: StockToolpaths, (finer, ahead): (bool, bool), bites: Arc<Bites>, answer: Result<WorkedOut, String>) {
         let worked = match answer {
             Ok(worked) => worked,
             Err(e) => {
@@ -442,6 +496,7 @@ impl State {
         };
         let made_from = worked.made_from(&asked);
         let stock = Arc::new(worked.stock);
+        let marked = worked.bitten.map(Arc::new);
         // One cut with a toolpath made meanwhile is only drawn until the next is there.
         let Some((from, before)) = made_from else {
             if !ahead {
@@ -459,7 +514,7 @@ impl State {
             self.keep(Kept { at, from: from.clone(), whole, stock: stock.clone() });
         }
         if !ahead {
-            self.done = Some(Done { whole, ..Done::new(key, from, Ok(stock)) });
+            self.done = Some(Done { whole, bites, marked, ..Done::new(key, from, Ok(stock)) });
         }
     }
 
@@ -528,7 +583,7 @@ fn current(ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     let shared = state(ctx);
     let st = shared.lock().ok()?;
     match st.holding(&picked) {
-        Some(answer) => answer.as_ref().ok().cloned(),
+        Some(answer) => st.done.as_ref().and_then(|d| d.marked.clone()).or_else(|| answer.as_ref().ok().cloned()),
         None => st.until_ready(&picked).or_else(|| st.kept_up_to(&picked)).cloned(),
     }
 }
@@ -562,13 +617,16 @@ fn face_alpha(opacity: u8) -> u8 {
 /// How solid a face is drawn that something ran into the stock left: it is what to look at.
 const STRUCK_ALPHA: u8 = 190;
 
-/// The color of face `i` of `stock`, and how solid it is drawn: `red` where a holder, the machine's
-/// spindle or a rapid went through material (George, 2026-12-24).
-fn face_color(stock: &ShownStock, i: usize, color: Color32, red: Color32, alpha: u8) -> [u8; 4] {
-    if stock.struck.get(i).copied().unwrap_or(false) {
-        let [r, g, b, _] = red.to_array();
-        return [r, g, b, STRUCK_ALPHA.max(alpha)];
-    }
+/// The color of face `i` of `stock`, and how solid it is drawn: red where a holder, the machine's
+/// spindle or a rapid went through material (George, 2026-12-24), orange where a shank rubbed it
+/// (2026-12-31: "it doesn't usually ruin a part").
+fn face_color(stock: &ShownStock, i: usize, color: Color32, t: &Tokens, alpha: u8) -> [u8; 4] {
+    let struck = |c: Color32| (c, STRUCK_ALPHA.max(alpha));
+    let (color, alpha) = match stock.struck.get(i).copied().unwrap_or_default() {
+        Struck::Hit => struck(t.error),
+        Struck::Rubbed => struck(t.cam_stock_rubbed),
+        Struck::No => (color, alpha),
+    };
     let [r, g, b, _] = color.to_array();
     [r, g, b, alpha]
 }
@@ -605,14 +663,14 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
         drawn.eye = Some(eye);
     }
     let mut mesh = egui::Mesh::default();
-    let red = Tokens::get().error;
+    let tokens = Tokens::get();
     for &i in &drawn.order {
         let Some(tri) = stock.triangles.get(i as usize) else { continue };
         let [a, b, c] = tri.map(point);
         let (Some(pa), Some(pb), Some(pc)) = (proj.to_screen(a), proj.to_screen(b), proj.to_screen(c)) else { continue };
         let normals = stock.normals.get(i as usize).copied().unwrap_or_default();
         let base = mesh.vertices.len() as u32;
-        let [r, g, b, alpha] = face_color(stock, i as usize, accent, red, alpha);
+        let [r, g, b, alpha] = face_color(stock, i as usize, accent, &tokens, alpha);
         for (p, n) in [pa, pb, pc].into_iter().zip(normals) {
             // Shaded by how squarely the material's surface there faces the eye.
             let facing = -(f64::from(n[0]) * eye.x + f64::from(n[1]) * eye.y + f64::from(n[2]) * eye.z);
@@ -775,12 +833,12 @@ pub(crate) fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, (co
     let alpha = face_alpha(opacity);
     sc.skin_solid = opacity > TINT_MOST;
     let point = |k: u32| v(stock.positions.get(k as usize).copied().unwrap_or_default());
-    let red = Tokens::get().error;
-    // The red faces last: a section's cut face takes the color of the first there.
-    let hit = |i: usize| stock.struck.get(i).copied().unwrap_or(false);
-    let faces = || stock.triangles.iter().zip(stock.normals.iter()).enumerate();
-    for (i, (tri, normals)) in faces().filter(|(i, _)| !hit(*i)).chain(faces().filter(|(i, _)| hit(*i))) {
-        let face = sc.color(face_color(stock, i, colour, red, alpha));
+    let tokens = Tokens::get();
+    // What ran into it last: a section's cut face takes the color of the first there.
+    let left_by = |i: usize| stock.struck.get(i).copied().unwrap_or_default();
+    let faces = |by| stock.triangles.iter().zip(stock.normals.iter()).enumerate().filter(move |(i, _)| left_by(*i) == by);
+    for (i, (tri, normals)) in [Struck::No, Struck::Rubbed, Struck::Hit].into_iter().flat_map(faces) {
+        let face = sc.color(face_color(stock, i, colour, &tokens, alpha));
         for (p, n) in tri.map(point).into_iter().zip(normals) {
             sc.skin_tri(p.to_f32(), *n, face);
         }

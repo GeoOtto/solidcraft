@@ -1421,6 +1421,7 @@ fn one_problem(h: &mut Harness, op: &str) {
         outcome: actions::simulated(&setup, &json!({"issues": [], "checked": true})),
         problems: vec![(op.to_string(), 1)],
         stick_outs: Vec::new(),
+        bites: Default::default(),
         marks: Vec::new(),
         marked_on: 0,
         left: Default::default(),

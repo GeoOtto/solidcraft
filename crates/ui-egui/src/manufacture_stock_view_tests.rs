@@ -90,14 +90,14 @@ fn the_stock_goes_to_the_graphics_card_whole_and_see_through() {
 fn a_stock_set_solid_goes_to_the_card_as_a_solid_with_its_lines_at_their_own_depth() {
     let mut stock = cube();
     stock.edges = vec![[[0.0; 3], [40.0, 0.0, 0.0]]].into();
-    stock.struck = (0..12).map(|k| k == 3).collect();
-    let (yellow, red) = (Color32::from_rgb(222, 172, 0), Tokens::get().error);
+    stock.struck = (0..12).map(|k| if k == 3 { Struck::Hit } else { Struck::No }).collect();
+    let (yellow, t) = (Color32::from_rgb(222, 172, 0), Tokens::get());
     let mut sc = crate::gpu::GpuScene::default();
     scene_stock(&mut sc, &stock, (yellow, 100), 2.4);
     assert!(sc.skin_solid && sc.overlay.is_empty());
     assert_eq!(sc.skin_lines.len(), solidcraft_viewport_gpu::view::LINE_SIZE);
-    assert_eq!(face_color(&stock, 0, yellow, red, face_alpha(100)), [222, 172, 0, 255]);
-    assert_eq!(face_color(&stock, 3, yellow, red, face_alpha(100))[3], 255, "what was run into is never fainter than the rest");
+    assert_eq!(face_color(&stock, 0, yellow, &t, face_alpha(100)), [222, 172, 0, 255]);
+    assert_eq!(face_color(&stock, 3, yellow, &t, face_alpha(100))[3], 255, "what was run into is never fainter than the rest");
     // A tint still lets the toolpath and the edges under it through.
     let mut sc = crate::gpu::GpuScene::default();
     scene_stock(&mut sc, &stock, (yellow, TINT_MOST), 2.4);
@@ -108,17 +108,20 @@ fn a_stock_set_solid_goes_to_the_card_as_a_solid_with_its_lines_at_their_own_dep
 #[test]
 fn the_faces_something_ran_into_are_red_and_the_others_the_stocks_color() {
     let mut stock = cube();
-    stock.struck = (0..12).map(|k| k == 3).collect();
-    let (yellow, red) = (Color32::from_rgb(222, 172, 0), Tokens::get().error);
-    assert_eq!(face_color(&stock, 3, yellow, red, face_alpha(DEFAULT_OPACITY)), [red.r(), red.g(), red.b(), STRUCK_ALPHA]);
+    stock.struck = (0..12).map(|k| if k == 3 { Struck::Hit } else { Struck::No }).collect();
+    let (yellow, t) = (Color32::from_rgb(222, 172, 0), Tokens::get());
+    assert_eq!(face_color(&stock, 3, yellow, &t, face_alpha(DEFAULT_OPACITY)), [t.error.r(), t.error.g(), t.error.b(), STRUCK_ALPHA]);
     for k in [0, 2, 4, 11] {
-        assert_eq!(face_color(&stock, k, yellow, red, face_alpha(DEFAULT_OPACITY)), [222, 172, 0, face_alpha(DEFAULT_OPACITY)]);
+        assert_eq!(face_color(&stock, k, yellow, &t, face_alpha(DEFAULT_OPACITY)), [222, 172, 0, face_alpha(DEFAULT_OPACITY)]);
     }
     assert_eq!(
-        face_color(&cube(), 3, yellow, red, face_alpha(DEFAULT_OPACITY)),
+        face_color(&cube(), 3, yellow, &t, face_alpha(DEFAULT_OPACITY)),
         [222, 172, 0, face_alpha(DEFAULT_OPACITY)],
         "with nothing hit there is no list"
     );
+    // A shank that rubs is no crash (George, 2026-12-31: "Maybe like orange").
+    stock.struck = (0..12).map(|k| if k == 3 { Struck::Rubbed } else { Struck::No }).collect();
+    assert_eq!(face_color(&stock, 3, yellow, &t, face_alpha(DEFAULT_OPACITY)), [t.cam_stock_rubbed.r(), t.cam_stock_rubbed.g(), t.cam_stock_rubbed.b(), STRUCK_ALPHA]);
 }
 
 /// The stock is one color from the setup form to the last cut: the form's live stock is drawn in
@@ -325,6 +328,64 @@ fn an_edit_above_works_out_the_stocks_below_the_picked_toolpath_too() {
     let at = (h.app.session.uid, 0);
     st.keep(Kept { at, from: StockToolpaths::default(), whole: false, stock: Arc::new(ShownStock { triangles: vec![[0; 3]; MOST_KEPT_TRIANGLES * 2 / 3].into(), ..cube() }) });
     assert!(!st.has_room());
+}
+
+/// George, 2026-12-31: "I want it to show on the in-process stock, and I want where it's cut out to be
+/// red." A drill's holder sunk in the block, once the check has found it, on the first picture and on
+/// the finer one, and gone with the toolpath it was found on.
+#[test]
+fn a_holder_the_check_finds_in_the_stock_leaves_a_red_bite_in_it() {
+    use serde_json::json;
+    use solidcraft_kernel::FaceSurface;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "corner": [0, 0, 0], "body_name": "Part"})).unwrap();
+    h.app
+        .run("solid.cylinder", json!({"radius": 3, "height": 16, "base": [20, 15, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}))
+        .unwrap();
+    h.app.ui.tab = crate::manufacture_window::TAB.into();
+    h.frames(2);
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"].clone();
+    // 8 of it out of a holder 24 wide, for a hole 16 deep.
+    let holder = json!({"description": "h", "product_id": null, "segments": [{"height": 30.0, "lower_diameter": 24.0, "upper_diameter": 24.0}]});
+    let tool = json!({"id": "dr6", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "drill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 6.0, "corner_radius": 0.0, "tip_angle": 2.0, "flute_length": 7.0,
+        "shoulder_length": 7.0, "body_length": 8.0, "overall_length": 60.0, "shaft_diameter": 6.0, "flutes": 2,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": holder, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    let st = h.app.session.world_state().unwrap();
+    let part = st.body("Part").unwrap();
+    let names = solidcraft_engine::doc::naming::face_names(part);
+    let wall = |i: &usize| matches!(solidcraft_kernel::face_surface(&part.body, *i), Some(FaceSurface::Cylinder { .. }));
+    let hole = format!("Part::{}", names[(0..names.len()).find(wall).unwrap()]);
+    let kind = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let made = h.app.run("cam.operation.create", json!({"setup": setup, "tool": "dr6", "kind": kind, "spindle_rpm": 2000.0, "cutting_feed": 200.0, "plunge_feed": 200.0}));
+    let op = made.unwrap()["operation"].as_str().unwrap().to_string();
+    h.app.manufacture.as_mut().unwrap().pick = Some(crate::manufacture_window::Pick::Operation(op.clone()));
+    h.app.manufacture_actions.check.off = true;
+    let kinds = |h: &Harness| still(&h.app, &h.ctx).map_or((0, 0), |s| (s.struck.iter().filter(|k| **k == Struck::Hit).count(), s.triangles.len()));
+    crate::manufacture_window::tests::wait_for(&mut h, "the stock", &|h| kinds(h).1 > 12);
+    assert_eq!(kinds(&h).0, 0, "nothing is checked yet");
+
+    let ctx = h.ctx.clone();
+    crate::manufacture_actions::check_here(&mut h.app, &ctx, setup.as_str().unwrap());
+    assert!(!crate::manufacture_actions::bites(&h.app, [op.as_str()].into_iter()).is_empty(), "the check finds the holder");
+    crate::manufacture_window::tests::wait_for(&mut h, "the bite", &|h| kinds(h).0 > 0);
+    // On every frame from there on, whatever finer picture comes.
+    for _ in 0..200 {
+        h.frames(1);
+        assert!(kinds(&h).0 > 0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let shown = still(&h.app, &h.ctx).unwrap();
+    let floor = |k: usize| shown.triangles[k].iter().map(|c| shown.positions[*c as usize][2]).fold(f64::MIN, f64::max);
+    let lowest = (0..shown.triangles.len()).filter(|k| shown.struck[*k] == Struck::Hit).map(floor).fold(f64::MAX, f64::min);
+    assert!((9.0..15.0).contains(&lowest), "the holder's floor is red: {lowest}");
+
+    // A shallower hole: what was found is of the old one.
+    h.app.run("cam.operation.update", json!({"operation": op, "tool": "dr6", "kind": {"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "peck", "peck": 2.0}}})).unwrap();
+    h.frames(1);
+    assert_eq!(kinds(&h).0, 0, "of the toolpath before the edit");
 }
 
 /// Seen on the home PC, 2026-12-30: a stock drawn in the design stayed solid over the part after

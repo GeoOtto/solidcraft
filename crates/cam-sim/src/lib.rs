@@ -58,8 +58,8 @@ pub use head::{SpindleBox, SpindleLow, SpindleShape};
 pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
 pub use motion::{MoveLeftOut, Pose, poses, spans_through};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, EdgeChamfer, HalfSpace, HoleCuts, Less, Obstacle, ObstacleError, Prism, RunTool, Union};
-pub use picture::StockPicture;
-pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
+pub use picture::{StockPicture, Struck};
+pub use playback::{Bite, Playback, PlaybackOptions, PlayedOp, PlayedPose, PlayedStock, bitten};
 pub use plunge::{Plunge, at_a_glance, no_center_edge};
 pub use process::{
     CloserLook, ConservativeSkin, Earlier, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock,
