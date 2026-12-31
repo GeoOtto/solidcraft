@@ -408,7 +408,7 @@ const PINNED: &[(&str, &str)] = &[
     ("drill", "f1b64e74819f9e8d"),
     ("thread_mill", "a82425070d0cd846"),
     ("bore", "f54eb226fd4fa159"),
-    ("adaptive3d", "3307187bd30bc25a"),
+    ("adaptive3d", "de6da7634f13770f"),
     ("parallel3d", "346a76ca585a3f56"),
     ("contour3d", "8693b32fbf9e4990"),
     ("steep_shallow3d", "5f56f8d3801aed9b"),

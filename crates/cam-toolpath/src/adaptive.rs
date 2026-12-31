@@ -2397,7 +2397,7 @@ fn piece_plan_rounding<K: Regions>(
             continue;
         }
         widest = f64::INFINITY;
-        aside = None;
+        (aside, once) = (None, false);
         // The kernel refusing every try ends the fronts here: what they left is reported as
         // unreached (George's rule: a toolpath with its problems named, not a refusal), unless
         // the kernel refuses that check too.
