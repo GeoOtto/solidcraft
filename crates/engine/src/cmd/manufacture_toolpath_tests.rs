@@ -2877,6 +2877,69 @@ fn a_setup_change_that_leaves_the_toolpaths_as_they_were_keeps_the_stock() {
     assert!(kept(&s) != stock && shown(&s) != picture, "a bigger blank");
 }
 
+/// George, 2026-12-31: "when I changed something in the setup that didn't actually change anything, it
+/// had to redo all of the generation". Each change that leaves a toolpath current leaves it as it
+/// is made from nothing with that change; OK with nothing changed is none.
+#[test]
+fn a_setup_change_no_toolpath_reads_leaves_them_current_and_as_they_would_be_made() {
+    use solidcraft_doc::manufacture::model::{OffsetFrom, OffsetPlace, WorkOffset};
+    let (mut s, setup) = plate();
+    let (floor, hole) = (floor_face(&s), hole_face(&s));
+    let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let probe = add_op_with(&mut s, &setup, "P", json!({"kind": "three_axis", "strategy": "probe", "probe": "surface_z", "target": [top]}));
+    let mut ops = vec![
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)})),
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)})),
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "peck", "peck": 2.0}})),
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "optimal_load": 2.0, "tolerance": 0.1, "rest": true,
+            "passes": passes(21.0, 15.0)})),
+    ];
+    let cuts = ops.clone();
+    ops.push(probe.clone());
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let made = |s: &Session, ops: &[String]| ops.iter().map(|o| current_toolpath(s, o).unwrap()).collect::<Vec<_>>();
+    let as_made = |s: &Session| {
+        let mut fresh = s.scratch();
+        fresh.uid = u64::MAX - 77;
+        store().retain(|e| e.session != fresh.uid);
+        stocks().retain(|e| e.session != fresh.uid);
+        run(&mut fresh, "cam.operation.generate", json!({"setup": setup}));
+        made(&fresh, &ops)
+    };
+    type Change = fn(&mut Setup);
+    // Those of the probe go by the work offset too.
+    let changes: [(&str, bool, Change); 7] = [
+        ("op number", true, |su| su.op_number = Some(60)),
+        ("work offset", false, |su| su.wcs.offset = WorkOffset::Standard { number: 57 }),
+        ("material", true, |su| (su.material, su.material_text) = (Some("aluminum".into()), Some("6061".into()))),
+        ("made by", true, |su| su.made_by = Some("elsewhere".into())),
+        ("how the stock was sized", true, |su| su.stock_rule = None),
+        ("where the zero stands", true, |su| su.offset_place = Some(OffsetPlace { at: [-300.0, -200.0, -400.0], from: OffsetFrom::Typed })),
+        ("name", true, |su| su.name = "OP60".into()),
+    ];
+    for (what, probe_too, change) in changes {
+        let before = made(&s, &ops);
+        Arc::make_mut(&mut s.doc_mut().manufacture).setups.iter_mut().for_each(change);
+        let left = if probe_too { &ops } else { &cuts };
+        for (o, was) in left.iter().zip(&before) {
+            assert!(current_toolpath(&s, o).is_some_and(|t| Arc::ptr_eq(&t, was)), "{what}: {o} is to be made again");
+        }
+        assert_eq!(current_toolpath(&s, &probe).is_some(), probe_too, "{what}");
+        for (was, is) in before.iter().zip(as_made(&s)) {
+            assert!(was.moves == is.moves && was.findings == is.findings, "{what}: {} comes out another", is.operation);
+        }
+        run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    }
+    // Another name typed, with the other values written back as they were.
+    let before = made(&s, &ops);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "name": "OP60 side two", "op_number": 60, "wcs": {"offset": 57}}));
+    assert!(made(&s, &ops).iter().zip(&before).all(|(a, b)| Arc::ptr_eq(a, b)), "only the name was changed");
+    // What the moves do go by.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 3.0, "top": 2.0, "bottom": 0.0}}));
+    assert!(ops.iter().any(|o| current_toolpath(&s, o).is_none()), "a bigger blank");
+}
+
 /// Verify Vera (2026-12-24): with machines picked, the setup after one never went on from its kept
 /// stock, since the one asked for has both setups' spindles.
 #[test]

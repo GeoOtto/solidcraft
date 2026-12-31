@@ -6752,6 +6752,31 @@ pub(super) fn without_name(setup: &Setup) -> Setup {
     Setup { name: String::new(), operations: Vec::new(), findings, stock_piece: None, copy_of: None, ..setup.clone() }
 }
 
+/// [`without_name`] less what no toolpath reads either, for `op` in it, or with none for what its
+/// operations leave of the stock: its op number (engraved text may hold it), the material (speeds
+/// and feeds are filled into each operation when it is picked), where its zero stands on the
+/// machine, how its stock was sized, and the setup it was made from. The work offset's number is
+/// read by a probe and a Manual NC line, and names each of several vises (George, 2026-12-31:
+/// "keep track of changes that don't actually need the generation to change"). A value worked out
+/// while a toolpath is made that reads one of these has to put it back.
+fn read_by_moves(setup: &Setup, op: Option<&Operation>) -> Setup {
+    let mut setup = without_name(setup);
+    let strategy = op.and_then(|o| o.kind.strategy());
+    if !matches!(strategy, Some(Strategy::Engrave(_))) {
+        setup.op_number = None;
+    }
+    // A line about one of several vises may call it by its offset.
+    let named = setup.runs().len() > 1 || op.is_some_and(is_probing) || matches!(strategy, Some(Strategy::ManualNc(_)));
+    if !named {
+        setup.wcs.offset = Default::default();
+    }
+    (setup.material, setup.material_text, setup.stock_rule, setup.made_by, setup.offset_place) = (None, None, None, None, None);
+    for run in &mut setup.run_on {
+        run.offset_place = None;
+    }
+    setup
+}
+
 /// Operation `op_id`'s own values, its tool's and its setup's, as one number: nothing of the
 /// operations before it.
 fn own_values(s: &Session, op_id: &str) -> Option<u64> {
@@ -6761,7 +6786,7 @@ fn own_values(s: &Session, op_id: &str) -> Option<u64> {
     let op = setup.operations.get(oi)?;
     let tool = mfg.tool(&op.tool).map(|t| solidcraft_doc::manufacture::model::Tool { source: None, ..t.clone() });
     let mut h = DefaultHasher::new();
-    serde_json::to_string(&(what_it_cuts(op), tool, without_name(setup))).ok()?.hash(&mut h);
+    serde_json::to_string(&(what_it_cuts(op), tool, read_by_moves(setup, Some(op)))).ok()?.hash(&mut h);
     Some(h.finish())
 }
 
@@ -6798,7 +6823,7 @@ pub(super) fn feed_key<H: Hasher>(
     // The tool's library link (and its copy of the master) cuts nothing: linking, sending to the
     // library or relinking leaves the toolpath current; taking the master's settings does not.
     let tool = mfg.tool(&op.tool).map(|t| solidcraft_doc::manufacture::model::Tool { source: None, ..t.clone() });
-    let mut bare = without_name(setup);
+    let mut bare = read_by_moves(setup, Some(op));
     // One with its own clearance to fixtures doesn't follow the setup's, unless it reads what
     // earlier ones left: those may follow it. (Rest roughing's setups are hashed whole below.)
     if op.fixture_avoid.is_some() && !reads_earlier(setup, oi) {
@@ -6817,7 +6842,7 @@ pub(super) fn feed_key<H: Hasher>(
     for k in rest_chain(mfg, si, oi).iter().flatten() {
         let su = mfg.setups.get(*k)?;
         let ops = if *k == si { su.operations.get(..oi)? } else { &su.operations[..] };
-        serde_json::to_string(&without_name(su)).ok()?.hash(h);
+        serde_json::to_string(&read_by_moves(su, None)).ok()?.hash(h);
         for o in ops.iter().filter(|_| stock_ops) {
             serde_json::to_string(&o.without_note()).ok()?.hash(h);
             serde_json::to_string(&mfg.tool(&o.tool)).ok()?.hash(h);
@@ -6833,7 +6858,7 @@ pub(super) fn feed_key<H: Hasher>(
     if reads_earlier(setup, oi) {
         let slow = |o: &Operation| Operation { spindle_rpm: 0.0, cutting_feed: 0.0, plunge_feed: 0.0, note: String::new(), ..o.clone() };
         for before in setups_before(mfg, setup) {
-            serde_json::to_string(&without_name(before)).ok()?.hash(h);
+            serde_json::to_string(&read_by_moves(before, None)).ok()?.hash(h);
             for earlier in &before.operations {
                 serde_json::to_string(&slow(earlier)).ok()?.hash(h);
                 serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(h);
