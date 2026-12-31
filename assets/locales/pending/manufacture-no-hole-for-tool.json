@@ -15,11 +15,9 @@
     "ui.cam_op_spot_edge": "Spot edge break",
     "ui.cam_op_tap_holes_by_size": "{count} holes of its tap drill size picked. Check them.",
     "ui.cam_op_tap_holes_no_pitch": "This tap has no thread pitch, so its holes can't be found. Set it in the tool, or click the holes to tap.",
-    "ui.cam_op_through_held": "Through holes that stop at their bottom: {count}. Give them their own Drill to go through.",
     "ui.cam_op_tip_drill_change_to": "Keeps the tool and the picked holes.",
     "ui.cam_op_tip_drill_set_tap": "The tap then turns back out of the thread at its pitch.",
     "ui.cam_op_tip_spot_edge": "How far each hole's edge is broken, a side, though the model may have none there. The spot's depth comes from it.",
-    "ui.cam_op_tip_through_held": "Tip through the bottom is for all the holes of a toolpath at once. On the blind ones it would cut into the part.",
     "ui.cam_op_under_wait": "Still looking under the holes. Press Save again in a moment."
   },
   "ar": {
@@ -38,11 +36,9 @@
     "ui.cam_op_spot_edge": "كسر حافة التنقيط",
     "ui.cam_op_tap_holes_by_size": "تم اختيار {count} من الثقوب بمقاس مثقاب التسنين. تحقق منها.",
     "ui.cam_op_tap_holes_no_pitch": "لا توجد خطوة لولب لهذا الذكر، لذلك لا يمكن العثور على ثقوبه. حددها في الأداة، أو انقر على الثقوب.",
-    "ui.cam_op_through_held": "ثقوب نافذة تتوقف عند قاعها: {count}. خصّص لها عملية ثقب مستقلة لتنفذ.",
     "ui.cam_op_tip_drill_change_to": "تبقى الأداة والثقوب المختارة كما هي.",
     "ui.cam_op_tip_drill_set_tap": "عندها يدور ذكر القلوظة عكسيًا خارج السن بمقدار خطوته.",
     "ui.cam_op_tip_spot_edge": "مقدار كسر حافة كل ثقب من كل جانب، حتى إن لم تكن في النموذج. ومنه يُحسب عمق التنقيط.",
-    "ui.cam_op_tip_through_held": "إخراج رأس المثقاب من الأسفل يسري على جميع ثقوب المسار معًا. في الثقوب غير النافذة سيقطع داخل القطعة.",
     "ui.cam_op_under_wait": "ما زال يجري التحقق مما تحت الثقوب. اضغط حفظ مرة أخرى بعد لحظة."
   },
   "de": {
@@ -61,11 +57,9 @@
     "ui.cam_op_spot_edge": "Kantenbruch beim Anbohren",
     "ui.cam_op_tap_holes_by_size": "{count} Bohrungen in Kernlochgröße gewählt. Bitte prüfen.",
     "ui.cam_op_tap_holes_no_pitch": "Dieser Gewindebohrer hat keine Steigung, daher sind seine Bohrungen nicht zu finden. Geben Sie sie im Werkzeug an, oder klicken Sie auf die Bohrungen.",
-    "ui.cam_op_through_held": "Durchgangsbohrungen, die an ihrem Grund enden: {count}. Geben Sie ihnen ein eigenes Bohren, damit sie durchgehen.",
     "ui.cam_op_tip_drill_change_to": "Werkzeug und gewählte Bohrungen bleiben.",
     "ui.cam_op_tip_drill_set_tap": "Der Gewindebohrer dreht dann mit seiner Steigung wieder aus dem Gewinde heraus.",
     "ui.cam_op_tip_spot_edge": "So weit wird die Kante jeder Bohrung je Seite gebrochen, auch wenn das Modell dort keine Fase hat. Daraus ergibt sich die Tiefe.",
-    "ui.cam_op_tip_through_held": "Spitze durch die Unterseite gilt für alle Bohrungen eines Werkzeugwegs zugleich. Bei den Sacklöchern würde sie ins Teil schneiden.",
     "ui.cam_op_under_wait": "Es wird noch geprüft, was unter den Bohrungen liegt. Gleich noch einmal speichern."
   },
   "he": {
@@ -84,11 +78,9 @@
     "ui.cam_op_spot_edge": "שבירת קצה בניקוב",
     "ui.cam_op_tap_holes_by_size": "נבחרו {count} חורים במידת הקידוח להברזה. בדקו אותם.",
     "ui.cam_op_tap_holes_no_pitch": "לברז הזה אין פסיעה, ולכן אי אפשר למצוא את החורים שלו. קבעו אותה בכלי, או לחצו על החורים.",
-    "ui.cam_op_through_held": "חורים עוברים שנעצרים בתחתית שלהם: {count}. תנו להם קידוח משלהם כדי שיעברו.",
     "ui.cam_op_tip_drill_change_to": "הכלי והחורים שנבחרו נשארים.",
     "ui.cam_op_tip_drill_set_tap": "הברז יוצא אז מההברגה בסיבוב חזרה, לפי הפסיעה שלו.",
     "ui.cam_op_tip_spot_edge": "עד כמה נשבר הקצה של כל חור, לכל צד, גם אם אין שם שפוע במודל. לפי זה נקבע העומק.",
-    "ui.cam_op_tip_through_held": "חוד המקדח דרך התחתית חל על כל החורים במסלול יחד. בחורים העיוורים הוא יחתוך לתוך החלק.",
     "ui.cam_op_under_wait": "עדיין נבדק מה יש מתחת לחורים. יש ללחוץ שוב על שמירה בעוד רגע."
   },
   "ja": {
@@ -107,11 +99,9 @@
     "ui.cam_op_spot_edge": "もみつけの糸面取り",
     "ui.cam_op_tap_holes_by_size": "下穴サイズの穴を {count} 個選びました。確認してください。",
     "ui.cam_op_tap_holes_no_pitch": "このタップにはピッチがないため、穴を探せません。工具で設定するか、穴をクリックしてください。",
-    "ui.cam_op_through_held": "底で止まる貫通穴: {count}。貫通させるには別の穴あけにしてください。",
     "ui.cam_op_tip_drill_change_to": "工具と選択した穴はそのままです。",
     "ui.cam_op_tip_drill_set_tap": "タップがピッチに合わせて逆回転し、ねじから抜けます。",
     "ui.cam_op_tip_spot_edge": "各穴の縁を片側でどれだけ落とすか。モデルに面取りがなくても付きます。深さはこの値から決まります。",
-    "ui.cam_op_tip_through_held": "先端を底から抜く はツールパスのすべての穴に一度に効きます。止まり穴では部品に切り込みます。",
     "ui.cam_op_under_wait": "穴の下をまだ確認中です。少し待ってからもう一度保存してください。"
   },
   "ko": {
@@ -130,11 +120,9 @@
     "ui.cam_op_spot_edge": "스폿 모서리 깎기",
     "ui.cam_op_tap_holes_by_size": "탭 드릴 크기의 구멍 {count}개를 선택했습니다. 확인하세요.",
     "ui.cam_op_tap_holes_no_pitch": "이 탭에는 나사 피치가 없어 구멍을 찾을 수 없습니다. 공구에서 정하거나 구멍을 누르세요.",
-    "ui.cam_op_through_held": "바닥에서 멈추는 관통 구멍: {count}개. 관통하려면 따로 드릴 가공을 만드세요.",
     "ui.cam_op_tip_drill_change_to": "공구와 선택한 구멍은 그대로 유지됩니다.",
     "ui.cam_op_tip_drill_set_tap": "그러면 탭이 피치에 맞춰 역회전하며 나사산에서 빠져나옵니다.",
     "ui.cam_op_tip_spot_edge": "각 구멍 모서리를 한쪽으로 얼마나 깎을지 정합니다. 모델에 모따기가 없어도 생깁니다. 깊이는 이 값에서 나옵니다.",
-    "ui.cam_op_tip_through_held": "끝날을 바닥까지 관통: 툴패스의 모든 구멍에 함께 적용됩니다. 막힌 구멍에서는 부품을 파고듭니다.",
     "ui.cam_op_under_wait": "구멍 아래를 아직 확인 중입니다. 잠시 후 다시 저장하세요."
   },
   "vi": {
@@ -153,11 +141,9 @@
     "ui.cam_op_spot_edge": "Vát cạnh khi khoan mồi",
     "ui.cam_op_tap_holes_by_size": "Đã chọn {count} lỗ cỡ khoan taro. Hãy kiểm tra lại.",
     "ui.cam_op_tap_holes_no_pitch": "Mũi taro này không có bước ren nên không tìm được lỗ của nó. Hãy đặt bước ren trong dao, hoặc nhấp vào các lỗ.",
-    "ui.cam_op_through_held": "Lỗ suốt dừng ở đáy lỗ: {count}. Hãy tạo nguyên công khoan riêng cho chúng để khoan suốt.",
     "ui.cam_op_tip_drill_change_to": "Giữ nguyên dao và các lỗ đã chọn.",
     "ui.cam_op_tip_drill_set_tap": "Khi đó mũi ta rô quay ngược ra khỏi ren theo đúng bước ren.",
     "ui.cam_op_tip_spot_edge": "Cạnh mỗi lỗ được vát bao nhiêu mỗi bên, dù mô hình có thể không có. Chiều sâu khoan mồi tính từ giá trị này.",
-    "ui.cam_op_tip_through_held": "Mũi khoan xuyên qua đáy áp dụng cho mọi lỗ của đường chạy dao cùng lúc. Ở lỗ kín, nó sẽ cắt vào chi tiết.",
     "ui.cam_op_under_wait": "Vẫn đang kiểm tra bên dưới các lỗ. Hãy bấm Lưu lại sau giây lát."
   },
   "zh": {
@@ -176,11 +162,9 @@
     "ui.cam_op_spot_edge": "点钻倒棱",
     "ui.cam_op_tap_holes_by_size": "已选 {count} 个底孔尺寸的孔。请检查。",
     "ui.cam_op_tap_holes_no_pitch": "此丝锥没有螺距，无法找出它的孔。请在刀具中设置，或点击这些孔。",
-    "ui.cam_op_through_held": "停在孔底的通孔：{count}。请为它们单独建立钻孔以钻穿。",
     "ui.cam_op_tip_drill_change_to": "保留刀具和已选的孔。",
     "ui.cam_op_tip_drill_set_tap": "丝锥随后会按螺距反转退出螺纹。",
     "ui.cam_op_tip_spot_edge": "每个孔口单侧倒棱的大小，即使模型上没有。点钻深度由此得出。",
-    "ui.cam_op_tip_through_held": "钻尖穿过底面 同时作用于刀具路径中的所有孔。对盲孔会切入零件。",
     "ui.cam_op_under_wait": "仍在检查孔的下方。请稍后再次保存。"
   }
 }

@@ -753,6 +753,11 @@ pub struct OperationForm {
     /// What both were read for.
     walls_read: Option<ReadKey>,
     pub break_through: String,
+    /// The holes open below go past their end by themselves, each of them only: a new drilling, or
+    /// one saved so.
+    pub(crate) by_hole: bool,
+    /// [`Self::tip_through`] goes by the holes till a person ticks it.
+    pub(crate) tip_by_hole: bool,
     /// How far the tool stays off the setup's fixtures beside them (George, 2026-12-24: "where can i
     /// overide the clearance to be smaller").
     pub fixture_clearance: String,
@@ -1119,6 +1124,7 @@ pub struct Filled {
     pub stepdown: Option<String>,
     pub bore_pitch: Option<String>,
     pub bore_through: Option<String>,
+    pub break_through: Option<String>,
     pub hole_from: Option<String>,
     pub hole_to: Option<String>,
     /// Wall and floor stock, of a new operation only.
@@ -1476,6 +1482,8 @@ impl OperationForm {
             higher_floor: None,
             walls_read: None,
             break_through: len(0.0),
+            by_hole: true,
+            tip_by_hole: true,
             fixture_clearance: len(FixtureAvoid::DEFAULT.radial),
             fixture_floor: len(FixtureAvoid::DEFAULT.axial),
             fixture_avoid: FixtureAvoid::DEFAULT,
@@ -1642,6 +1650,7 @@ impl OperationForm {
             clearance: Some(form.clearance.clone()),
             retract: Some(form.retract.clone()),
             engrave_top: Some(form.engrave_top.clone()),
+            break_through: Some(form.break_through.clone()),
             // The form's own zeros, so a roughing type's amount takes their place.
             radial_stock: Some(form.radial_stock.clone()),
             axial_stock: Some(form.axial_stock.clone()),
@@ -1986,7 +1995,7 @@ impl OperationForm {
                 self.chamfer_profile = *profile;
                 self.chamfer_cusp = *cusp;
             }
-            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom, bottom_face, feed_height } => {
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, through_only, to_stock_bottom, bottom_face, feed_height } => {
                 self.geometry = holes.clone();
                 self.drill_feed_height = len(feed_height.unwrap_or(DEFAULT_DRILL_FEED_HEIGHT));
                 self.drill_feed_height_unset = feed_height.is_none();
@@ -1994,6 +2003,10 @@ impl OperationForm {
                 self.drill_bottom_face.clone_from(bottom_face);
                 self.tip_through = *tip_through;
                 self.break_through = len(*break_through);
+                // Its point goes by the holes on, but where a person took it off holes gone past.
+                (self.by_hole, self.tip_by_hole) = (*through_only, *through_only && (*tip_through || *break_through == 0.0));
+                self.filled.break_through = Some(self.break_through.clone())
+                    .filter(|_| *through_only && [0.0, solidcraft_engine::doc::manufacture::model::DRILL_BREAK_THROUGH].iter().any(|own| (break_through - own).abs() < 1e-3));
                 self.hole_chamfer = chamfer.is_some();
                 if chamfer.is_some() {
                     // A saved size stays whatever tool is picked next.
@@ -2863,6 +2876,12 @@ impl OperationForm {
                 drive(&mut self.bore_through, &mut self.filled.bore_through, shown(tool.bore_break_through()), typing);
             }
         }
+        if self.by_hole
+            && !self.mine.holds(Own::BreakThrough)
+            && let Some(past) = self.goes_past(doc)
+        {
+            drive(&mut self.break_through, &mut self.filled.break_through, shown(past), typing);
+        }
         if self.strategy.geometry() == Geometry::Holes {
             // A tap's holes are its tap drill's size.
             let taps = doc.manufacture.tool(&self.tool).filter(|t| t.kind == ToolKind::Tap && self.strategy == StrategyChoice::Drill);
@@ -3213,9 +3232,38 @@ impl OperationForm {
     /// Whether the drill's point goes out through the bottom of every picked hole without meeting
     /// the part, so the full diameter can go all the way down: a through hole, one that opens into
     /// a countersink below included (a drill stopped where the countersink starts leaves the hole
-    /// closed). Never for a hole chamfer, whose depth is the chamfer's, or a tap.
+    /// closed). Where each hole goes past its own end, one of them is enough. Never for a hole chamfer,
+    /// whose depth is the chamfer's, or a tap.
     pub(crate) fn point_clears(&self, doc: &Document) -> bool {
-        self.open_past_point(doc).is_some_and(|(open, of)| open == of && of > 0)
+        self.open_past_point(doc).is_some_and(|(open, of)| open == of && of > 0 || self.by_hole && self.drill_depth != DRILL_TO_FACE && open > 0)
+    }
+
+    /// How far past the end of the holes a drill goes when nobody typed it, mm: the shop's .050 in
+    /// where any of them goes through, else 0. `None` while the holes are being read.
+    pub(crate) fn goes_past(&self, doc: &Document) -> Option<f64> {
+        let drills = doc.manufacture.tool(&self.tool).is_some_and(|t| t.kind == ToolKind::Drill)
+            && self.strategy == StrategyChoice::Drill
+            && !self.hole_chamfer
+            && self.drill_depth != DRILL_TO_FACE
+            && CYCLES.get(self.cycle) != Some(&"tap");
+        if drills && self.holes_unread() {
+            return None;
+        }
+        Some(if drills && self.point_clears(doc) { solidcraft_engine::doc::manufacture::model::DRILL_BREAK_THROUGH } else { 0.0 })
+    }
+
+    /// Whether what is under the holes of a saved drilling is still to be read: it stays as saved.
+    pub(crate) fn holes_unread(&self) -> bool {
+        self.open_under.job.is_some() || self.editing.is_some() && self.open_under.read.is_none()
+    }
+
+    /// Whether only the holes open below are gone past, as [`Strategy::Drill`]'s `through_only`:
+    /// not where a depth past the bottom was asked for on blind ones.
+    fn through_only(&self, doc: &Document) -> bool {
+        let asked = self.tip_through || self.filled.break_through.as_deref() != Some(self.break_through.as_str());
+        let any = self.open_past_point(doc).is_some_and(|(open, _)| open > 0);
+        let drills = !self.hole_chamfer && self.drill_depth != DRILL_TO_FACE && CYCLES.get(self.cycle) != Some(&"tap");
+        self.by_hole && drills && (any || self.holes_unread() || !asked)
     }
 
     /// How many of the picked holes the drill's point can go out through the bottom of, and of how
@@ -3225,18 +3273,11 @@ impl OperationForm {
             return None;
         }
         let t = doc.manufacture.tool(&self.tool)?;
-        let half = t.tip_angle.filter(|a| *a > 1e-3 && *a <= std::f64::consts::PI)? / 2.0;
+        let usual = (t.kind == ToolKind::Drill).then(|| solidcraft_engine::doc::manufacture::model::DRILL_USUAL_POINT.to_radians());
+        let half = t.tip_angle.or(usual).filter(|a| *a > 1e-3 && *a <= std::f64::consts::PI)? / 2.0;
         let point = t.diameter / 2.0 / cad_geom::det::DetMath::det_tan(half);
         let under = self.open_under.read.as_ref().filter(|_| point > 1e-6)?;
         Some((under.iter().filter(|open| **open >= point).count(), under.len()))
-    }
-
-    /// How many through holes stop at their bottom because blind ones are drilled with them: the
-    /// box that lets the point through is for all the holes at once.
-    pub(crate) fn held_by_blind(&self, doc: &Document) -> usize {
-        // To the stock's bottom or a picked face, every hole goes there.
-        let through = self.tip_through || self.drill_depth != 0;
-        self.open_past_point(doc).filter(|(open, of)| !through && open < of).map_or(0, |(open, _)| open)
     }
 
     /// Whether a 2D adaptive clears round the picks from outside the stock: as ticked or saved,
@@ -3338,7 +3379,7 @@ impl OperationForm {
     /// Whether the picks or Tip through the bottom still wait for the holes to be read
     /// ([`drop_covered`], [`refresh_under`]).
     fn looking_under(&self) -> bool {
-        let tip = self.open_under.job.is_some() && !my_defaults::tip_owned(self);
+        let tip = self.open_under.job.is_some() && self.by_hole;
         self.strategy == StrategyChoice::Drill && (tip || self.auto_holes && self.under_metal.job.is_some())
     }
 
@@ -3990,6 +4031,7 @@ impl OperationForm {
                     chamfer,
                     tip_through: self.tip_through,
                     break_through: len(&self.break_through, tr!("ui.cam_op_break_through").to_string())?,
+                    through_only: self.through_only(doc),
                     to_stock_bottom: self.drill_depth == 1,
                     bottom_face: self.drill_bottom_face.clone().filter(|_| self.drill_depth == DRILL_TO_FACE),
                     feed_height: (!as_saved).then_some(above),
@@ -6995,7 +7037,7 @@ pub(crate) fn drop_covered(app: &mut SolveApp, ctx: Option<&egui::Context>, form
 /// Read again how far each picked hole of a new drilling is open below it, when the holes, the plane
 /// or the design changed ([`PartRead::follow`]).
 pub(crate) fn refresh_under(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
-    if form.strategy != StrategyChoice::Drill || form.editing.is_some() || form.kept_kind.is_some() || form.geometry.is_empty() {
+    if form.strategy != StrategyChoice::Drill || !form.by_hole || form.kept_kind.is_some() || form.geometry.is_empty() {
         return form.open_under.clear();
     }
     let by = json!({"setup": form.setup, "plane": form.plane(), "holes": form.geometry});
@@ -8417,7 +8459,7 @@ fn warns(doc: &Document, form: &OperationForm, key: &str) -> bool {
             let fit = tool_fit_lines(doc, form).iter().any(|(_, tone)| *tone != ui_kit::StatusTone::Dim);
             fit || form.note.is_some() || !unread_loops(form).is_empty()
         }
-        "depth" if form.strategy == StrategyChoice::Drill => form.not_a_drill(doc).is_some() || !form.hole_chamfer && form.held_by_blind(doc) > 0,
+        "depth" if form.strategy == StrategyChoice::Drill => form.not_a_drill(doc).is_some(),
         "depth" => lost(form, Height::Top) || lost(form, Height::Bottom),
         "size" => match form.strategy {
             StrategyChoice::Chamfer => chamfer_angle_off(doc, form).is_some(),
@@ -9353,11 +9395,6 @@ fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm
             my_defaults::row(doc, ui, form, Own::TipThrough, |ui, form| {
                 tip(ui, tr!("ui.cam_op_tip_tip_through"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tip_through"), &mut form.tip_through))
             });
-            let held = form.held_by_blind(doc);
-            if held > 0 {
-                let line = tr!("ui.cam_op_through_held", count = &held.to_string());
-                tip(ui, tr!("ui.cam_op_tip_through_held"), |ui| ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning));
-            }
         }
         layout::watch(ui, hot, CutDim::Through, |ui| {
             my_defaults::row(doc, ui, form, Own::BreakThrough, |ui, form| {

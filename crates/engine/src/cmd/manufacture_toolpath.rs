@@ -2748,8 +2748,9 @@ fn countersink_top(frame: &Frame, b: &ModelBody, wall: usize, at: Vec2, top: f64
 fn adds_its_point(strategy: &Strategy, tool: &Tool) -> Option<f64> {
     use solidcraft_doc::manufacture::model::{DrillCycle, ToolKind};
     use solidcraft_math::prelude::*;
-    let Strategy::Drill { cycle, chamfer: None, tip_through: false, break_through, bottom_face: None, .. } = strategy else { return None };
-    if *break_through != 0.0 || matches!(cycle, DrillCycle::Tap { .. }) || tool.kind != ToolKind::Drill {
+    let Strategy::Drill { cycle, chamfer: None, tip_through, break_through, through_only, bottom_face: None, .. } = strategy else { return None };
+    let goes_past = !through_only && (*tip_through || *break_through != 0.0);
+    if goes_past || matches!(cycle, DrillCycle::Tap { .. }) || tool.kind != ToolKind::Drill {
         return None;
     }
     let angle = tool.tip_angle.filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::PI).unwrap_or(solidcraft_cam_toolpath::drill::USUAL_POINT.to_radians());
@@ -6249,7 +6250,9 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
 #[must_use]
 pub fn drill_depths(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<(f64, f64)> {
     let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return None };
-    let Strategy::Drill { cycle, chamfer: None, tip_through, break_through, to_stock_bottom, bottom_face, .. } = strategy else { return None };
+    let Strategy::Drill { cycle, chamfer: None, tip_through, break_through, through_only, to_stock_bottom, bottom_face, .. } = strategy else {
+        return None;
+    };
     let program = &s.doc.manufacture;
     let tool = program.tool(tool)?;
     let mut setup = match editing {
@@ -6270,18 +6273,23 @@ pub fn drill_depths(s: &Session, setup: &str, editing: Option<&str>, tool: &str,
     if !tap_stops(s, &st, &setup, oi, &frame, (strategy, tool), false, (&mut g, &mut Vec::new()), Stop::NEVER) {
         return None;
     }
-    if *to_stock_bottom && bottom_face.is_none() {
+    let by_hole = *through_only && bottom_face.is_none();
+    let mut stock_bottom = f64::NEG_INFINITY;
+    if (*to_stock_bottom || by_hole) && bottom_face.is_none() {
         let plane = match kind {
             OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
             _ => None,
         };
         let (low, _) = solidcraft_cam_toolpath::face::stock_extent(&super::manufacture::outline_of_stock(s, &setup), plane.as_ref()).ok()?;
-        for h in &mut g.holes {
-            *h = solidcraft_cam_toolpath::drill::to_stock_bottom(h, low[2]);
+        stock_bottom = low[2];
+        for h in g.holes.iter_mut().filter(|_| *to_stock_bottom) {
+            *h = solidcraft_cam_toolpath::drill::to_stock_bottom(h, stock_bottom);
         }
     }
-    let past = solidcraft_cam_toolpath::drill::extra_depth(*cycle, *tip_through, *break_through, tool).ok()?;
-    span(g.holes.iter().map(|h| h.depth + past))
+    use solidcraft_cam_toolpath::drill::{extra_depth, extra_of};
+    let past = extra_depth(*cycle, *tip_through, *break_through, tool).ok()?;
+    let point = if by_hole { extra_depth(*cycle, true, 0.0, tool).unwrap_or(0.0) } else { 0.0 };
+    span(g.holes.iter().map(|h| h.depth + extra_of(h, past, point, by_hole, stock_bottom)))
 }
 
 fn strategy_of(op: &Operation) -> Option<&Strategy> {

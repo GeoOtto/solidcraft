@@ -883,11 +883,11 @@ fn held(doc: &Document, form: &OperationForm, field: Field, amount: &Amount) -> 
     })
 }
 
-/// Ticks Tip through the bottom on a new drilling whose picked holes are all open below
+/// Ticks Tip through the bottom on a new drilling with picked holes open below
 /// ([`OperationForm::point_clears`]), and takes it off again when they are not, until a person
 /// ticks the box or has a default of their own for it.
 pub(crate) fn tip_by_holes(doc: &Document, form: &mut OperationForm) {
-    if form.strategy == S::Drill && form.editing.is_none() && form.kept_kind.is_none() && !tip_owned(form) {
+    if form.strategy == S::Drill && form.tip_by_hole && !(form.editing.is_some() && form.holes_unread()) && form.kept_kind.is_none() && !tip_owned(form) {
         form.tip_through = form.point_clears(doc);
     }
 }
@@ -992,6 +992,9 @@ fn shop_held(doc: &Document, form: &OperationForm, field: Field) -> Held {
     if field == F::TipThrough {
         // The box's own start goes by the holes (`tip_by_holes`).
         return Held::On(form.point_clears(doc));
+    }
+    if field == F::BreakThrough {
+        return Held::Text(form.goes_past(doc).map_or_else(|| form.break_through.clone(), |past| length_input::shown(doc, past)));
     }
     if table_slot(field).is_some() {
         plain.shop_feeds = form.shop_feeds.clone();

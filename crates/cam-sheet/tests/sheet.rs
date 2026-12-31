@@ -446,6 +446,7 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 chamfer: None,
                 tip_through: false,
                 break_through: 0.0,
+                through_only: false,
                 to_stock_bottom: false,
                 bottom_face: None,
                 feed_height: None,

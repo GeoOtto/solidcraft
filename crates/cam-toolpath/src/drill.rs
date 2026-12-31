@@ -68,8 +68,7 @@ pub fn standing_findings(holes: &[Hole]) -> Vec<Finding> {
     vec![Finding { at: [first.at.x, first.at.y, first.top], kind: FindingKind::note(&text, &[most]) }]
 }
 
-/// The point of a drill that gives none, degrees.
-pub const USUAL_POINT: f64 = 118.0;
+pub use solidcraft_cam_model::DRILL_USUAL_POINT as USUAL_POINT;
 
 /// How much bigger than a hole a drill may be before it is taken for the wrong one: a hole drawn at a
 /// thread's inside diameter is opened up for an insert, or a hole is drilled out on purpose.
@@ -125,6 +124,17 @@ pub fn extra_depth(cycle: DrillCycle, tip_through: bool, break_through: f64, too
         return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
     }
     Ok(point + break_through)
+}
+
+/// How much deeper than `hole` its cycle goes, mm, of the `extra` asked for: all of it, or with
+/// `through_only` only on a hole open below for the whole of the drill's `point` (or ending at the
+/// stock's bottom), and there no farther than it is open. A blind hole keeps its own depth.
+pub fn extra_of(hole: &Hole, extra: f64, point: f64, through_only: bool, stock_bottom: f64) -> f64 {
+    if !through_only || hole.top - hole.depth <= stock_bottom + THROUGH_TOL {
+        return extra;
+    }
+    let open = if hole.open_depth.is_finite() { hole.open_depth.max(0.0) } else { 0.0 };
+    if open > THROUGH_TOL && open >= point { extra.min(open) } else { 0.0 }
 }
 
 /// Notes for a cycle that goes `extra` mm past each hole's floor (Verify Vera and Bench Ben,

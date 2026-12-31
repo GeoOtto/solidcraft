@@ -7581,25 +7581,90 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
     run(&mut app, "solid.cylinder", json!({"diameter": 8, "height": 5, "base": [20, 15, 0], "operation": "join", "targets": ["Part"]}));
     let mut form = form_of(&mut app, &setup);
     assert!(!form.tip_through, "open {:?}", form.open_under.read);
-    // Nothing goes through here, so nothing is said of it. With through holes beside it, they are
-    // counted, until the point goes through anyway or the drill goes to the stock's bottom or a face.
+    // Through holes beside it go through by themselves; to a picked face every hole goes there.
     let doc = &app.session.doc;
-    assert_eq!(form.held_by_blind(doc), 0);
     let under = |form: &mut OperationForm, open: &[f64]| form.open_under.read = Some(open.to_vec());
     under(&mut form, &[0.0, 1e6, 1e6]);
-    assert!(!form.point_clears(doc));
-    assert_eq!(form.held_by_blind(doc), 2);
-    form.tip_through = true;
-    assert_eq!(form.held_by_blind(doc), 0);
-    (form.tip_through, form.drill_depth) = (false, 1);
-    assert_eq!(form.held_by_blind(doc), 0);
-    // To a picked face every hole goes there, the blind ones too.
+    assert!(form.point_clears(doc));
     form.drill_depth = DRILL_TO_FACE;
-    assert_eq!(form.held_by_blind(doc), 0);
+    assert!(!form.point_clears(doc));
     form.drill_depth = 0;
     under(&mut form, &[1e6, 1e6]);
     assert!(form.point_clears(doc));
-    assert_eq!(form.held_by_blind(doc), 0, "through holes alone go through by themselves");
+}
+
+/// Break through starts at .050 in with a through hole picked and at 0 with none, follows the picks and
+/// a cleared box, and leaves a typed number alone. A drilling saved so follows on when it is changed;
+/// one saved before keeps going past every hole.
+#[test]
+fn a_drills_break_through_goes_by_the_picked_holes() {
+    let mut drill = end_mill();
+    for (key, value) in
+        [("id", json!("dr8")), ("number", json!(5)), ("kind", json!("drill")), ("diameter", json!(8.0)), ("tip_angle", json!(118f64.to_radians()))]
+    {
+        drill[key] = value;
+    }
+    let (mut app, setup) = job();
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.tool = "dr8".into();
+    holes_for_tool(&mut app, &mut form);
+    let doc = &app.session.doc;
+    let shown = |mm: f64| length_input::shown(doc, mm);
+    let follow = |form: &mut OperationForm, open: &[f64]| {
+        form.open_under.read = Some(open.to_vec());
+        my_defaults::tip_by_holes(doc, form);
+        form.drive_defaults(doc);
+    };
+    let saved = |form: &OperationForm| {
+        let kind = form.kind(doc).unwrap();
+        (kind["break_through"].as_f64().unwrap(), kind["tip_through"].as_bool().unwrap(), kind.get("through_only").is_some_and(|v| v == true))
+    };
+    follow(&mut form, &[0.0]);
+    assert_eq!(form.break_through, shown(0.0));
+    assert_eq!(saved(&form), (0.0, false, true));
+    follow(&mut form, &[0.0, 1e6]);
+    assert_eq!(form.break_through, shown(1.27));
+    let through = form.kind(doc).unwrap();
+    assert_eq!(saved(&form), (1.27, true, true));
+    // A tap goes by its own rule, and so does a picked face.
+    form.set_cycle("tap");
+    follow(&mut form, &[0.0, 1e6]);
+    assert_eq!(form.break_through, shown(0.0));
+    assert!(!saved(&form).2);
+    form.set_cycle("drill");
+    follow(&mut form, &[0.0, 1e6]);
+    assert_eq!(form.break_through, shown(1.27));
+    // Typed, it stays, for the through holes; with none, it is for the blind ones asked for.
+    form.break_through = "3 mm".into();
+    follow(&mut form, &[0.0]);
+    assert_eq!((form.break_through.as_str(), saved(&form)), ("3 mm", (3.0, false, false)));
+    follow(&mut form, &[0.0, 1e6]);
+    assert_eq!(saved(&form), (3.0, true, true));
+    form.break_through.clear();
+    follow(&mut form, &[0.0, 1e6]);
+    assert_eq!(form.break_through, shown(1.27));
+
+    let (id, mut params) = form.command(doc).unwrap();
+    let mut before = through.clone();
+    before.as_object_mut().unwrap().remove("through_only");
+    let ids = [through, before].map(|kind| {
+        params["kind"] = kind;
+        run(&mut app, id, params.clone())["operation"].as_str().unwrap().to_string()
+    });
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let again = ids.map(|op| {
+        let mut back = OperationForm::edit(doc, &p, &op).unwrap();
+        back.open_under.read = Some(vec![0.0]);
+        my_defaults::tip_by_holes(doc, &mut back);
+        back.drive_defaults(doc);
+        let kind = back.kind(doc).unwrap();
+        (back.break_through, kind["break_through"].as_f64().unwrap(), kind.get("through_only").is_some())
+    });
+    let shown = |mm: f64| length_input::shown(doc, mm);
+    assert_eq!(again, [(shown(0.0), 0.0, true), (shown(1.27), 1.27, false)], "the first follows on, the old one is as it was saved");
 }
 
 /// The look-alike's walk, 2026-12-25: a contour picked by a slot's floor edge started on Outside, in

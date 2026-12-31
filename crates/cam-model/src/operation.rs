@@ -515,6 +515,11 @@ pub enum Strategy {
         tip_through: bool,
         #[serde(default)]
         break_through: f64,
+        /// The point and `break_through` go only past the holes that are open below, and no farther
+        /// than they are open; blind ones beside them keep their own depth. Not with a `bottom_face`,
+        /// which every hole is drilled past. Left out of the file when off: older files go past every hole.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        through_only: bool,
         /// A hole that runs through the part is drilled on to the bottom of the stock (then the
         /// point and `break_through` past it), so the stock left under the part is cut too. A
         /// blind hole keeps its own depth. Left out of the file when off.
@@ -1461,6 +1466,14 @@ pub struct Passes {
     #[serde(default, skip_serializing_if = "crate::probe::is_zero")]
     pub overlap: f64,
 }
+
+/// What a new 2D contour runs past its start (mm, .050 in).
+pub const CONTOUR_OVERLAP: f64 = 1.27;
+
+/// How far past the end of a through hole a new drilling goes when nobody typed it (mm, .050 in).
+pub const DRILL_BREAK_THROUGH: f64 = 1.27;
+/// The point of a drill that gives none, degrees.
+pub const DRILL_USUAL_POINT: f64 = 118.0;
 
 /// How a cut along a wall is joined on and off: a straight run, then an arc that turns onto the
 /// wall (and the same mirrored at the end when `lead_out`). Lengths in mm, `sweep` in radians.

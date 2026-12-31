@@ -46,11 +46,13 @@ pub use manual::{BREAK_TOLERANCE_MAX, DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MAN
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection};
 pub use nc_time::{NcTime, NcTimeParts, NcTimeSection, NotTimed, NotTimedKind};
 pub use operation::{
-    BetweenPasses, BlendCurves, BlendOrder, Boundary3d, BoundaryAround, BoundaryBy, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle,
-    EdgeProfile, Engrave, EngraveContent, FACE_ARC_OF_DIAMETER, FACE_LEAST_RUN_OUT, FACE_RUN_OUT_OF_DIAMETER, FaceDirection, FaceEnds, FeedField, FeedFrom,
-    FeedsSource, FilledFeed, FlowLines, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare,
-    ImportInAir, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, LoopSide, MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy,
-    Operation, OperationKind, OwnModel, Passes, ROUGH_LEAVES_OF_DIAMETER, ResolvedHeights, ShallowPasses, Side, SameSize, SketchCurves, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed, ThreadHand,
+    BetweenPasses, BlendCurves, BlendOrder, Boundary3d, BoundaryAround, BoundaryBy, CONTOUR_OVERLAP, Compensation, CutDirection,
+    DRILL_BREAK_THROUGH, DRILL_USUAL_POINT,
+    DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile, Engrave, EngraveContent, FACE_ARC_OF_DIAMETER, FACE_LEAST_RUN_OUT,
+    FACE_RUN_OUT_OF_DIAMETER, FaceDirection, FaceEnds, FeedField, FeedFrom, FeedsSource, FilledFeed, FlowLines, HeavyBite, HeightFrom, HeightLevels,
+    HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportInAir, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, LoopSide,
+    MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation, OperationKind, OwnModel, Passes, ROUGH_LEAVES_OF_DIAMETER, ResolvedHeights, SameSize,
+    ShallowPasses, Side, SketchCurves, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed, ThreadHand,
     TraceChamfer, UnresolvedHeight, chamfer_whole_width, rough_leaves,
 };
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};

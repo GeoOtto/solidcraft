@@ -174,6 +174,7 @@ fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
             chamfer: None,
             tip_through: false,
             break_through: 0.0,
+            through_only: false,
             to_stock_bottom: false,
             bottom_face: None,
             feed_height: None,
@@ -5043,6 +5044,7 @@ fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
             chamfer: None,
             tip_through: false,
             break_through: 0.0,
+            through_only: false,
             to_stock_bottom: false,
             bottom_face: None,
             feed_height: None,
@@ -5081,6 +5083,7 @@ fn a_drills_r_plane_is_its_feed_height_and_through_holes_can_reach_the_stocks_bo
             chamfer: None,
             tip_through: false,
             break_through,
+            through_only: false,
             to_stock_bottom,
             bottom_face: None,
             feed_height,
@@ -5115,6 +5118,7 @@ fn a_drills_r_plane_is_its_feed_height_and_through_holes_can_reach_the_stocks_bo
         chamfer: None,
         tip_through: false,
         break_through: 0.0,
+        through_only: false,
         to_stock_bottom: true,
         bottom_face: None,
         feed_height: Some(7.62),
@@ -5198,6 +5202,7 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
             chamfer: None,
             tip_through: false,
             break_through: 0.0,
+            through_only: false,
             to_stock_bottom: false,
             bottom_face: None,
             feed_height: None,
@@ -8859,6 +8864,7 @@ fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
         chamfer: None,
         tip_through: false,
         break_through: 0.0,
+        through_only: false,
         to_stock_bottom: false,
         bottom_face: None,
         feed_height: None,
@@ -8890,6 +8896,7 @@ fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
         chamfer: None,
         tip_through: false,
         break_through: 0.0,
+        through_only: false,
         to_stock_bottom: false,
         bottom_face: None,
         feed_height: None,
@@ -8927,6 +8934,7 @@ fn a_through_hole_over_a_parallel_is_drilled_and_says_how_far_into_it() {
             chamfer: None,
             tip_through: false,
             break_through,
+            through_only: false,
             to_stock_bottom: false,
             bottom_face: None,
             feed_height: None,
@@ -8995,6 +9003,7 @@ fn holes_close_inside_the_jaws_of_a_vise_are_drilled_and_say_nothing() {
             chamfer: None,
             tip_through: false,
             break_through,
+            through_only: false,
             to_stock_bottom: false,
             bottom_face: None,
             feed_height: None,
@@ -9050,6 +9059,7 @@ fn a_thread_mill_orbit_is_checked_against_a_clamp_not_only_the_hole_axis() {
             chamfer: None,
             tip_through: false,
             break_through: 0.0,
+            through_only: false,
             to_stock_bottom: false,
             bottom_face: None,
             feed_height: None,
@@ -9119,6 +9129,7 @@ fn a_drill_op_with_a_chamfer_plunges_each_hole_as_deep_as_the_chamfer_needs() {
             chamfer: Some(c),
             tip_through: false,
             break_through: 0.0,
+            through_only: false,
             to_stock_bottom: false,
             bottom_face: None,
             feed_height: None,
@@ -9156,6 +9167,7 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
             chamfer: Some(c),
             tip_through: false,
             break_through: 0.0,
+            through_only: false,
             to_stock_bottom: false,
             bottom_face: None,
             feed_height: None,
@@ -9191,6 +9203,7 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
         chamfer: Some(HoleChamfer::TopDiameter { diameter: 7.0 }),
         tip_through: false,
         break_through: 0.0,
+        through_only: false,
         to_stock_bottom: false,
         bottom_face: None,
         feed_height: None,
@@ -9205,6 +9218,7 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
         chamfer: Some(HoleChamfer::TopDiameter { diameter: 9.5 }),
         tip_through: false,
         break_through: 0.0,
+        through_only: false,
         to_stock_bottom: false,
         bottom_face: None,
         feed_height: None,
@@ -9223,6 +9237,7 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
         chamfer: Some(HoleChamfer::Width { width: 0.5 }),
         tip_through: false,
         break_through: 0.0,
+        through_only: false,
         to_stock_bottom: false,
         bottom_face: None,
         feed_height: None,
@@ -10008,6 +10023,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
                 chamfer: None,
                 tip_through: false,
                 break_through: 0.0,
+                through_only: false,
                 to_stock_bottom: false,
                 bottom_face: None,
                 feed_height: None,
@@ -10072,6 +10088,7 @@ fn a_through_hole_is_drilled_down_to_another_part_body_it_rests_on() {
         chamfer: None,
         tip_through: false,
         break_through,
+        through_only: false,
         to_stock_bottom: false,
         bottom_face: None,
         feed_height: None,
@@ -10090,6 +10107,54 @@ fn a_through_hole_is_drilled_down_to_another_part_body_it_rests_on() {
     assert!(far.is_some_and(|d| (d - 1.0).abs() < 0.1), "{:?}", into.findings);
 }
 
+/// With through and blind holes in one drilling, the point and the break through go past the through
+/// ones only: no farther than each is open, and past nothing where even the point would meet the part.
+/// A fixture close under a through hole is still said.
+#[test]
+fn a_drilling_goes_past_only_the_holes_open_below() {
+    let hole = |x: f64, open_depth: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth, standing: None };
+    let holes = vec![hole(10.0, drill::OPEN_ALL), hole(30.0, 0.0), hole(50.0, 3.5), hole(70.0, 2.0)];
+    let mill = Tool { kind: ToolKind::Drill, tip_angle: Some(118f64.to_radians()), ..tool() };
+    let point = mill.diameter / 2.0 / 59f64.to_radians().tan();
+    assert!(point > 2.0 && point < 3.5 && point + 1.27 > 3.5, "{point}");
+    let run = |tip_through: bool, through_only: bool, others: Vec<_>| {
+        let drill = Strategy::Drill {
+            holes: vec![],
+            cycle: DrillCycle::Drill { dwell_s: 0.0 },
+            chamfer: None,
+            tip_through,
+            break_through: 1.27,
+            through_only,
+            to_stock_bottom: false,
+            bottom_face: None,
+            feed_height: None,
+        };
+        let geo = Geometry { holes: holes.clone(), other_parts: others, ..Default::default() };
+        let mut su = setup();
+        su.stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [100.0, 50.0, 0.0], tenon: None };
+        let tp = generate(&K, &su, &op(drill), &mill, &geo).unwrap();
+        let mut deep: Vec<(f64, f64)> =
+            tp.moves.iter().filter_map(|m| if let MoveKind::Cycle { depth, .. } = m.kind { Some((m.to[0], depth - 10.0)) } else { None }).collect();
+        deep.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (deep.into_iter().map(|(_, d)| d).collect::<Vec<_>>(), tp.findings)
+    };
+    let is = |got: &[f64], want: [f64; 4]| {
+        assert!(got.len() == 4 && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9), "{got:?}, not {want:?}");
+    };
+    let past = |found: &[Finding]| found.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("past the floor"))).count();
+    let (deep, found) = run(true, true, Vec::new());
+    is(&deep, [point + 1.27, 0.0, 3.5, 0.0]);
+    assert_eq!(past(&found), 0, "{found:?}");
+    let (deep, _) = run(false, true, Vec::new());
+    is(&deep, [1.27, 0.0, 1.27, 0.0]);
+    // As older files go: past every one of them.
+    let (deep, found) = run(true, false, Vec::new());
+    is(&deep, [point + 1.27; 4]);
+    assert_eq!(past(&found), 3, "{found:?}");
+    let (_, found) = run(true, true, vec![other_part("Lower", [0.0, 0.0, -30.0], [20.0, 50.0, -12.0])]);
+    assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::DrillsIntoPart { body, .. } if body == "Lower")), "{found:?}");
+}
+
 #[test]
 fn a_tool_far_too_big_for_its_hole_is_said_and_not_the_part_it_meets() {
     let at = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(8.0), open_depth: drill::OPEN_ALL, standing: None };
@@ -10106,6 +10171,7 @@ fn a_tool_far_too_big_for_its_hole_is_said_and_not_the_part_it_meets() {
             chamfer,
             tip_through: false,
             break_through: 0.0,
+            through_only: false,
             to_stock_bottom: false,
             bottom_face: None,
             feed_height: None,
@@ -10137,6 +10203,7 @@ fn a_tool_far_too_big_for_its_hole_is_said_and_not_the_part_it_meets() {
         chamfer: None,
         tip_through: false,
         break_through: 0.0,
+        through_only: false,
         to_stock_bottom: false,
         bottom_face: None,
         feed_height: None,

@@ -1947,6 +1947,8 @@ pub(super) fn rebuild(
         feed_height: None,
         height_refs: None,
         leads: Some(Leads::for_tool(d)),
+        // As the source ran it: it gives none.
+        overlap: 0.0,
     };
     passes.height_refs = height_refs(st, setup, original, r, &passes, &mut gaps).map(Box::new);
     if let Some(f) = r.heights.feed_height {
@@ -2470,7 +2472,7 @@ pub(super) fn rebuild(
             };
             // A drill has no heights, step-downs or stock to leave: only the cycle can be a default.
             defaults.retain(|d| *d == "cycle");
-            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom: false, bottom_face: None, feed_height: None }
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, through_only: false, to_stock_bottom: false, bottom_face: None, feed_height: None }
         }
     };
     let waits = left_over || (r.kind.is_3d() && !moves.is_empty());

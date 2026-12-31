@@ -4,7 +4,7 @@
 use egui::Color32;
 
 use crate::manufacture_hover_pictures::{
-    self as forms, End, HALF, Height, Pen, Picture, below_edge, cycle, dwell, heights, leave, plate, spin, stylus, thread, tip_through,
+    self as forms, End, HALF, Height, Pen, Picture, below_edge, cycle, dwell, heights, leave, plate, spin, stylus, thread,
     tolerance_zone,
 };
 use crate::manufacture_hover_pictures_setup::{
@@ -508,7 +508,6 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
     ("ui.cam_op_tip_thread", Picture::One(thread_name)),
     ("ui.cam_op_tip_thread_series", Picture::Two([("UNC", |p| thread(p, 25.0, 14.0, 3)), ("UNF", |p| thread(p, 13.0, 8.0, 3))])),
     ("ui.cam_op_tip_thread_size", Picture::One(thread_name)),
-    ("ui.cam_op_tip_through_held", Picture::One(|p| tip_through(&p.middle(), true))),
     ("ui.cam_op_tip_tool", Picture::One(|p| one_tool(p, End::Flat))),
     ("ui.cam_several_tip_speed", Picture::Two([("rpm", |p| spin(p, false)), ("SFM", |p| spin(p, true))])),
     ("ui.cam_tools_copy_to_library_help", Picture::One(|p| tool_moves(p, false, true))),

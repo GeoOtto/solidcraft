@@ -1537,7 +1537,7 @@ fn made<K: Regions>(
             findings.extend(off.note);
             moves
         }
-        Strategy::Drill { cycle, chamfer, tip_through, break_through, to_stock_bottom, bottom_face, feed_height, .. } => {
+        Strategy::Drill { cycle, chamfer, tip_through, break_through, through_only, to_stock_bottom, bottom_face, feed_height, .. } => {
             let wide = |h: &drill::Hole| drill::too_wide(h, tool, *cycle, chamfer.is_some(), bottom_face.is_some());
             // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
             let chamfered;
@@ -1566,11 +1566,16 @@ fn made<K: Regions>(
             let clearance = reached.iter().fold(top + drill::DEFAULT_CLEARANCE_ABOVE, |z, h| z.max(h.top + above));
             // A chamfer's depth is the chamfer's own: going through the part is for drilling.
             let extra = if chamfer.is_some() { 0.0 } else { drill::extra_depth(*cycle, *tip_through, *break_through, tool)? };
-            let deep: Vec<drill::Hole> = reached.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
+            let by_hole = *through_only && chamfer.is_none() && bottom_face.is_none();
+            let point = if by_hole { drill::extra_depth(*cycle, true, 0.0, tool).unwrap_or(0.0) } else { 0.0 };
+            let deep: Vec<drill::Hole> =
+                reached.iter().map(|h| drill::Hole { depth: h.depth + drill::extra_of(h, extra, point, by_hole, stock_bottom), ..*h }).collect();
             // Material standing over a hole lifts its R plane; the rapids between stay over it.
             let clearance = deep.iter().map(|h| h.r_plane(above)).fold(clearance, f64::max);
             findings.extend(drill::standing_findings(&deep));
-            findings.extend(drill::through_findings(&reached, extra, stock_bottom));
+            if !by_hole {
+                findings.extend(drill::through_findings(&reached, extra, stock_bottom));
+            }
             let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, above, feeds.plunge);
             match fixtures {
                 Some(fx) => {
