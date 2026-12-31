@@ -219,20 +219,40 @@ fn squash(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// How much of `library`'s name is in the names of a machine: the length of the longest part of it
+/// with a number in it that is; 0 for none.
+fn named_in(library: &str, names: [&str; 3]) -> usize {
+    let names = names.map(squash);
+    let parts = library.split(" - ").chain(library.split(|c: char| !c.is_alphanumeric())).map(squash);
+    let its = parts.filter(|p| p.chars().count() >= 3 && p.chars().any(|c| c.is_ascii_digit()) && names.iter().any(|n| n.contains(p.as_str())));
+    its.map(|p| p.chars().count()).max().unwrap_or(0)
+}
+
+/// Every name machine `m` goes by.
+fn names_of(m: &Machine) -> [&str; 3] {
+    [&m.id, &m.name, solidcraft_engine::cmd::machine_shown_name(&m.id, &m.name)]
+}
+
+/// The shop's machines.
+fn shop() -> &'static [Machine] {
+    static SHOP: OnceLock<Vec<Machine>> = OnceLock::new();
+    SHOP.get_or_init(solidcraft_engine::cmd::shop_machines)
+}
+
 /// Where a library's tools go in a list for `machine`; the lower first. The shop names its
 /// libraries after the machine and whether the tools are in it ("500 - In Machine - 500", "VM3-A",
 /// "_VF2ss"), so a part of the name with a number in it that is in the machine's own name makes it
-/// that machine's. 0 is the library the machine names itself, or its tools in the machine; 1 its
-/// other tools; 2 those out of the machine; [`OTHER`] is every other library, and all of them when
-/// there is no machine.
+/// that machine's, unless more of it is in the name of another of the shop's: "VM3" is in both
+/// VM-3s, "VM3-A" in one. 0 is the library the machine names itself, or its tools in the machine;
+/// 1 its other tools; 2 those out of the machine; [`OTHER`] is every other library, and all of them
+/// when there is no machine.
 pub(crate) fn rank(library: &str, machine: Option<&Machine>) -> u8 {
     let Some(machine) = machine else { return OTHER };
     if machine.tool_library.as_deref() == Some(library) {
         return 0;
     }
-    let names = [squash(&machine.id), squash(&machine.name)];
-    let parts = library.split(" - ").chain(library.split(|c: char| !c.is_alphanumeric()));
-    let its = parts.map(squash).any(|p| p.chars().count() >= 3 && p.chars().any(|c| c.is_ascii_digit()) && names.iter().any(|n| n.contains(&p)));
+    let own = named_in(library, names_of(machine));
+    let its = own > 0 && !shop().iter().any(|m| m.id != machine.id && named_in(library, names_of(m)) > own);
     let word = |w: &str| library.split(|c: char| !c.is_alphanumeric()).any(|p| p.eq_ignore_ascii_case(w));
     match (its, word("in"), word("out")) {
         (false, ..) => OTHER,
@@ -245,10 +265,8 @@ pub(crate) fn rank(library: &str, machine: Option<&Machine>) -> u8 {
 /// Whether `library` holds another of the shop's machines' tools, and not this one's: its tools are
 /// set up for a spindle, a length and a pocket `machine` doesn't have.
 pub(crate) fn elsewhere(library: &str, machine: Option<&Machine>) -> bool {
-    static SHOP: OnceLock<Vec<Machine>> = OnceLock::new();
     let Some(here) = machine else { return false };
-    let shop = SHOP.get_or_init(solidcraft_engine::cmd::shop_machines);
-    rank(library, machine) == OTHER && shop.iter().any(|m| m.id != here.id && rank(library, Some(m)) != OTHER)
+    rank(library, machine) == OTHER && shop().iter().any(|m| m.id != here.id && rank(library, Some(m)) != OTHER)
 }
 
 /// [`rank`] of a library that isn't the machine's.

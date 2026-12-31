@@ -17,7 +17,15 @@ fn a_library_goes_with_the_machine_its_name_says() {
     assert_eq!(ranks, [0, 1, 2, OTHER, OTHER, OTHER, OTHER]);
     let of = |id: &str, library: &str| rank(library, Some(&machine(id))) != OTHER;
     assert!(of("haas-vf-2ss", "_VF2ss") && !of("haas-vf-2ss", "VF9"));
-    assert!(of("haas-vm-3-2017", "VM3-A") && !of("haas-vm-3-2017", "VM6"));
+    // Two machines of one kind: each has its own letter's, both the one that says no letter.
+    assert!(of("haas-vm-3-2013", "VM3-A") && !of("haas-vm-3-2013", "VM3-B"));
+    assert!(of("haas-vm-3-2017", "VM3-B") && !of("haas-vm-3-2017", "VM3-A") && !of("haas-vm-3-2017", "VM6"));
+    assert!(of("haas-vm-3-2013", "VM3") && of("haas-vm-3-2017", "VM3"));
+    // Each library of the shop's is one machine's only.
+    for library in ["500 - In Machine - 500", "750 - Out Machine - 750", "EZ16X - In Machine - 16X", "VM3-A", "VM3-B", "VM6", "VF9", "_VF2ss"] {
+        let its: Vec<&str> = shop().iter().filter(|m| rank(library, Some(m)) != OTHER).map(|m| m.id.as_str()).collect();
+        assert_eq!(its.len(), 1, "{library}: {its:?}");
+    }
     assert!(of("mazak-vc-ez-16x", "EZ16X - Out Machine -16X"));
     assert!(of("haas-smm2", "Super Mini Mill 2 - Shear Hangers"));
     assert_eq!(rank("500", None), OTHER, "no machine yet: every library alike");
@@ -33,6 +41,8 @@ fn a_tool_from_another_machines_library_does_not_suit_the_toolpath() {
     assert!(elsewhere("750 - In Machine-750", Some(&umc)) && elsewhere("_VF2ss", Some(&umc)));
     assert!(!elsewhere("500 - In Machine - 500", Some(&umc)) && !elsewhere("M Tools", Some(&umc)));
     assert!(!elsewhere("_VF2ss", None));
+    let vm3 = machine("haas-vm-3-2013");
+    assert!(elsewhere("VM3-B", Some(&vm3)) && !elsewhere("VM3-A", Some(&vm3)));
 }
 
 /// With no folder set, every frame of an open form asks whether the shop's drive has one. The

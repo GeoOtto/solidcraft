@@ -3382,7 +3382,7 @@ fn what_is_generated_is_named_with_its_machine_where_the_op_has_more_than_one() 
         (op.name.clone(), made_name(&h.app, &program, &op.id).unwrap())
     });
     assert_eq!(said[0].0, said[1].0, "a copy has the name of the first");
-    for (words, machine) in said.iter().zip(["VF-2SS", "VM-3 (2017)"]) {
+    for (words, machine) in said.iter().zip(["VF-2SS", "VM3-B"]) {
         assert_eq!(words.1, tr!("ui.cam.versions_named", name = words.0.as_str(), machine = machine));
     }
     assert_eq!(said[2].0, said[2].1);

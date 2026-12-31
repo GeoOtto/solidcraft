@@ -550,3 +550,13 @@ fn better_settings_leave_a_measured_table_where_it_is() {
     assert_eq!(moved.models, m.models);
     assert_eq!(moved.table_axes[0].pivot[0], -12.0 * 25.4);
 }
+
+/// The two VM-3s are shown by their letters; what a job saves, and posts, is as it was.
+#[test]
+fn the_two_vm_3s_are_shown_by_their_letters() {
+    use solidcraft_cam_kinematics::{shown_name, vf_2ss, vm_3_2013, vm_3_2017};
+    let shown = [vm_3_2013(), vm_3_2017(), vf_2ss()].map(|m| shown_name(&m.id, &m.name).to_owned());
+    assert_eq!(shown, ["Haas VM3-A", "Haas VM3-B", "Haas VF-2SS"]);
+    assert_eq!(vm_3_2013().name, "Haas VM-3 (2013)");
+    assert_eq!(shown_name("haas-vm-3-2013", "Back corner"), "Back corner");
+}

@@ -50,7 +50,7 @@ pub(crate) fn machine_of(app: &SolveApp, setup: &str, own: Option<&str>) -> Opti
     let m = &app.session.doc.manufacture;
     let id = own.filter(|id| !id.is_empty()).or_else(|| m.setup(setup)?.machine.as_deref())?;
     let name = m.machines.iter().find(|x| x.id == id).map_or(id, |x| x.name.as_str());
-    Some((id.to_string(), name.to_string()))
+    Some((id.to_string(), solidcraft_engine::cmd::machine_shown_name(id, name).to_string()))
 }
 
 /// The folder machine `id` reads its programs from, once one was picked.

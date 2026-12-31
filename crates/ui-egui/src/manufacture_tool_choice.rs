@@ -205,7 +205,9 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                     };
                     tools.into_iter().map(row).collect::<Vec<_>>()
                 };
-                let machines = machine.map(|m| tr!("ui.cam_op_tools_machine", machine = &m.name).to_string()).unwrap_or_default();
+                let machines = machine
+                    .map(|m| tr!("ui.cam_op_tools_machine", machine = solidcraft_engine::cmd::machine_shown_name(&m.id, &m.name)).to_string())
+                    .unwrap_or_default();
                 for (heading, id, tools) in
                     [(machines.as_str(), "cam_op_tools_machine", rows(its)), (tr!("ui.cam_op_tools_shop"), "cam_op_tools_shop", rows(rest))]
                 {

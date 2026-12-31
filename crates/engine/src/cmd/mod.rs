@@ -332,7 +332,7 @@ mod manufacture_drill_tools;
 pub mod manufacture_face_spots;
 pub mod manufacture_feeds;
 pub use manufacture_feeds::keep_shop_feeds;
-pub use manufacture_machines::shop_machines;
+pub use manufacture_machines::{machine_shown_name, shop_machines};
 mod manufacture_filing;
 pub mod manufacture_finish_after;
 pub mod manufacture_fixture_edit;

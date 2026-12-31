@@ -552,7 +552,7 @@ fn setup_words(program: &Value, s: &Value) -> (String, String) {
 fn machine_name(program: &Value, id: &Value) -> Option<String> {
     let id = id.as_str().filter(|m| !m.is_empty())?;
     let named = program["machines"].as_array().into_iter().flatten().find(|m| m["id"] == id).and_then(|m| m["name"].as_str());
-    Some(named.unwrap_or(id).to_string())
+    Some(solidcraft_engine::cmd::machine_shown_name(id, named.unwrap_or(id)).to_string())
 }
 
 /// The program's machines and the shop's, id and name.

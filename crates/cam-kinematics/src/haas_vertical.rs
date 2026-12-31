@@ -141,6 +141,17 @@ pub fn vm_3_2017() -> Machine {
     vertical("haas-vm-3-2017", "Haas VM-3 (2017)", [40.0, 26.0, 25.0], [54.0, 25.0, 29.2], 12_000.0, 710.0, 500.0, false, Some(2.8))
 }
 
+/// What the shop calls machine `id`, that is named `name`, as the screen says it: the two VM-3s go
+/// by their letters, whatever a job saved before holds. A machine renamed in its job keeps that name.
+#[must_use]
+pub fn shown_name<'a>(id: &str, name: &'a str) -> &'a str {
+    match (id, name) {
+        ("haas-vm-3-2013", "Haas VM-3 (2013)") => "Haas VM3-A",
+        ("haas-vm-3-2017", "Haas VM-3 (2017)") => "Haas VM3-B",
+        _ => name,
+    }
+}
+
 /// Haas VF-9: travel 84 x 40 x 30 in, 8,100 rpm 40-taper, 600 ipm rapids,
 /// 500 ipm cutting, 30+1 side-mount tool changer.
 #[must_use]

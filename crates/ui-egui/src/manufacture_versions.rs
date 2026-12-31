@@ -51,7 +51,7 @@ pub(crate) fn last_op(m: &Manufacture) -> Option<&Setup> {
 pub(crate) fn machine_of(m: &Manufacture, setup: &Setup) -> String {
     let Some(id) = setup.machine.as_deref().filter(|x| !x.is_empty()) else { return tr!("ui.cam.machine_none").to_string() };
     let name = m.machines.iter().find(|x| x.id == id).map_or(id, |x| x.name.as_str());
-    copies::short_machine(name).to_string()
+    copies::short_machine(solidcraft_engine::cmd::machine_shown_name(id, name)).to_string()
 }
 
 /// The machine of `setup`, where its op is on more than one.

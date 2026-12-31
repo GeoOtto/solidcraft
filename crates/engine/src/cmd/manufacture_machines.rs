@@ -30,6 +30,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("machine: a shop machine's id → machine, added (false when the program had it)"),
 ];
 
+/// What the shop calls a machine, as the screen says it (the kinematics crate's names).
+pub use solidcraft_cam_kinematics::shown_name as machine_shown_name;
+
 /// The shop's machines in list order: the Haas UMC-750 first (most of the shop's work is 5-axis,
 /// George 2026-12-05), the UMC-500, the Haas verticals (VF-2SS first), then the Mazak.
 pub fn shop_machines() -> Vec<Machine> {
@@ -88,7 +91,7 @@ pub(super) fn default_for_new_setup(s: &Session) -> Option<String> {
 }
 
 fn listed(m: &Machine, in_program: bool) -> Value {
-    json!({ "id": m.id, "name": m.name, "in_program": in_program, "travel": [m.travel('X'), m.travel('Y')] })
+    json!({ "id": m.id, "name": machine_shown_name(&m.id, &m.name), "in_program": in_program, "travel": [m.travel('X'), m.travel('Y')] })
 }
 
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
