@@ -877,7 +877,7 @@ fn marked_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Op
             Some(mark) if !mark.button => (Some(mark.tip), None),
             mark => (None, mark),
         };
-        let help = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(LABEL_TOOLTIP)).cloned();
+        let help = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(LABEL_TOOLTIP).filter(|tip| !tip.is_empty())).cloned();
         let said = [note, help.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         with_row_label_tooltip(ui, &said, |ui| marked_box(ui, label, value, hint, button))
     })
@@ -1111,7 +1111,7 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     let label_rect = egui::Rect::from_min_size(rect.min, vec2(label_width, label_height));
     let label_font = if above { t.font_small } else { t.font_label };
     let help = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(super::preferences_small::ROW_HELP)).cloned();
-    let tooltip = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(LABEL_TOOLTIP)).cloned();
+    let tooltip = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(LABEL_TOOLTIP).filter(|tip| !tip.is_empty())).cloned();
     let icon = label_icon(ui, text);
     let add_label = |ui: &mut Ui| {
         if let Some(icon) = icon {

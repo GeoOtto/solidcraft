@@ -12,22 +12,57 @@ use crate::SolveApp;
 use crate::manufacture_stock::StockType;
 
 /// How many times, 2 seconds apart, a file that isn't there is looked for again.
-#[cfg(not(target_arch = "wasm32"))]
 const TRIES_FOR_A_NEW_FILE: usize = 4;
 
 type Read = Result<Option<PartStock>, String>;
+
+/// What the drive answered: the file, and with no file whether the folder of all the customers
+/// could be seen at all.
+#[derive(Clone, Debug)]
+struct Answer {
+    read: Read,
+    away: Option<String>,
+}
+
+impl Answer {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn of(path: &std::path::Path) -> Self {
+        let read = part_stock::read(path);
+        // The file is in a folder of the part's, in the customer's, in the shop's.
+        let customers = path.ancestors().nth(4).filter(|_| !matches!(read, Ok(Some(_))));
+        Self { away: customers.filter(|c| !c.is_dir()).map(|c| c.display().to_string()), read }
+    }
+}
+
+/// Where the button that gets ProShop's sizes stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Asked {
+    #[default]
+    No,
+    /// Pressed, and the drive hasn't answered.
+    Waits,
+    /// Answered: the sizes go in the boxes, typed or not.
+    Take,
+    /// Settled: what there wasn't is said until it is pressed again.
+    Done,
+}
 
 /// What ProShop has for the part, for one setup form.
 #[derive(Clone, Debug, Default)]
 pub struct PartStockFields {
     /// The file as read; empty until the drive answers. `None`: not asked for.
-    slot: Option<Arc<OnceLock<Read>>>,
+    slot: Option<Arc<OnceLock<Answer>>>,
     /// The drive was asked, so an empty slot means it hasn't answered yet.
     asked: bool,
     /// The job the design was opened for: the Work Order's own rows come before the part's.
     job: JobContext,
     /// The row picked when several fit the stock's shape: 0 none yet, else its place plus one.
     pub picked: usize,
+    /// The button to get the sizes, and how often it was pressed.
+    button: Asked,
+    presses: usize,
+    /// No path to look at: the design is in no part's folder.
+    no_folder: bool,
 }
 
 impl PartialEq for PartStockFields {
@@ -37,7 +72,7 @@ impl PartialEq for PartStockFields {
             (None, None) => true,
             _ => false,
         };
-        same && self.picked == other.picked && self.job == other.job
+        same && (self.picked, self.button, self.presses) == (other.picked, other.button, other.presses) && self.job == other.job
     }
 }
 
@@ -54,29 +89,39 @@ impl PartStockFields {
     /// Starts reading the part's file, once. Only the first setup is cut from the stock as bought;
     /// the caller leaves later ones out.
     pub fn start(&mut self, app: &SolveApp, ctx: &egui::Context) {
-        if self.slot.is_some() {
-            return;
+        if self.slot.is_none() {
+            self.look(app, ctx, TRIES_FOR_A_NEW_FILE);
         }
+    }
+
+    /// Reads the file again because the person asked for its sizes.
+    pub fn get(&mut self, app: &SolveApp, ctx: &egui::Context) {
+        self.look(app, ctx, 0);
+        (self.picked, self.button) = (0, Asked::Waits);
+        self.presses += 1;
+    }
+
+    fn look(&mut self, app: &SolveApp, ctx: &egui::Context, tries: usize) {
         let slot = Arc::new(OnceLock::new());
         self.slot = Some(slot.clone());
         self.job.clone_from(&app.session.cam_job);
-        let Some(path) = solidcraft_engine::cmd::manufacture_output::part_stock_file(&app.session, &app.preferences.cam_customers_folder) else {
-            return;
-        };
+        let path = solidcraft_engine::cmd::manufacture_output::part_stock_file(&app.session, &app.preferences.cam_customers_folder);
+        (self.asked, self.no_folder) = (false, path.is_none());
+        let Some(path) = path else { return };
         // No threads and no drive in the browser.
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.asked = true;
             let ctx = ctx.clone();
             let spawned = std::thread::Builder::new().name("part stock file".into()).spawn(move || {
-                let mut read = part_stock::read(&path);
+                let mut read = Answer::of(&path);
                 // ProShop's side writes the file as it opens the design, so it can land after.
-                for _ in 0..TRIES_FOR_A_NEW_FILE {
-                    if !matches!(read, Ok(None)) {
+                for _ in 0..tries {
+                    if !matches!(read.read, Ok(None)) {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_secs(2));
-                    read = part_stock::read(&path);
+                    read = Answer::of(&path);
                 }
                 let _ = slot.set(read);
                 ctx.request_repaint();
@@ -84,11 +129,11 @@ impl PartStockFields {
             if let Err(e) = spawned
                 && let Some(slot) = &self.slot
             {
-                let _ = slot.set(Err(e.to_string()));
+                let _ = slot.set(Answer { read: Err(e.to_string()), away: None });
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = (ctx, path);
+        let _ = (ctx, path, tries);
     }
 
     /// The form as if the file was asked for and the drive hasn't answered.
@@ -101,12 +146,73 @@ impl PartStockFields {
     #[cfg(test)]
     pub fn as_read(read: Read) -> Self {
         let slot = OnceLock::new();
-        let _ = slot.set(read);
+        let _ = slot.set(Answer { read, away: None });
         Self { slot: Some(Arc::new(slot)), ..Self::default() }
     }
 
     fn read(&self) -> Option<&Read> {
-        self.slot.as_ref().and_then(|s| s.get())
+        self.slot.as_ref().and_then(|s| s.get()).map(|a| &a.read)
+    }
+
+    /// Whether the button was pressed and the drive hasn't answered.
+    pub fn getting(&self) -> bool {
+        self.button == Asked::Waits && self.reading()
+    }
+
+    /// The type of stock to go to once the button's answer is in: `t`, or the one ProShop's rows are
+    /// of when none is of `t`'s shape.
+    pub fn answered(&mut self, t: StockType) -> Option<StockType> {
+        if self.button != Asked::Waits || self.reading() {
+            return None;
+        }
+        self.button = Asked::Take;
+        let others = [StockType::FixedBox, StockType::FixedCylinder, StockType::FixedTube];
+        std::iter::once(t).chain(others).find(|t| !self.rows(*t).is_empty())
+    }
+
+    /// Whether the sizes just gotten go in every box, once.
+    pub fn take(&mut self) -> bool {
+        let take = self.button == Asked::Take;
+        if take {
+            self.button = Asked::Done;
+        }
+        take
+    }
+
+    /// Why a press found nothing for the boxes.
+    pub fn nothing(&self) -> Option<String> {
+        if !matches!(self.button, Asked::Take | Asked::Done) {
+            return None;
+        }
+        if self.no_folder {
+            return Some(tr!("ui.cam.stock_proshop_no_folder").to_string());
+        }
+        let answer = self.slot.as_ref().and_then(|s| s.get())?;
+        if let Some(folder) = &answer.away {
+            return Some(tr!("ui.cam.stock_proshop_away", folder = folder).to_string());
+        }
+        let stock = match &answer.read {
+            Err(why) => return Some(tr!("ui.cam.stock_proshop_error", why = why).to_string()),
+            Ok(None) => return Some(tr!("ui.cam.stock_proshop_none").to_string()),
+            Ok(Some(stock)) => stock,
+        };
+        let theirs = self.job.part_number.as_deref().is_some_and(|p| !p.trim().eq_ignore_ascii_case(stock.part.trim()));
+        if theirs && !stock.part.is_empty() {
+            return Some(tr!("ui.cam.stock_proshop_other_part", part = &stock.part).to_string());
+        }
+        let rows = stock.rows_for(&self.job).1;
+        let sized = |r: &StockRow| !matches!(r.shape, StockShape::Other) && given(r, [1.0; 3]) != Given::default();
+        match rows.first() {
+            None => Some(tr!("ui.cam.stock_proshop_none").to_string()),
+            Some(row) if !rows.iter().any(sized) => Some(tr!("ui.cam.stock_proshop_unread", row = &row.words()).to_string()),
+            Some(_) => None,
+        }
+    }
+
+    /// The day ProShop's sizes for `t` were read, as the shop writes it.
+    pub fn day(&self, t: StockType) -> Option<String> {
+        let Some(Ok(Some(stock))) = self.read() else { return None };
+        (!self.rows(t).is_empty()).then(|| day(&stock.read_at)).filter(|d| !d.is_empty())
     }
 
     /// Why a file that is there could not be used.
@@ -174,8 +280,8 @@ impl PartStockFields {
     }
 
     /// What the sizes come from, so they are filled again when it changes.
-    pub fn key(&self) -> (bool, usize) {
-        (self.read().is_some(), self.picked)
+    pub fn key(&self) -> (bool, usize, usize) {
+        (self.read().is_some(), self.picked, self.presses)
     }
 
     /// The row's words, when it was read, and anything ProShop's side wasn't sure of, for the
@@ -192,9 +298,9 @@ impl PartStockFields {
         };
         // The part and the day say whose size it is and how old: a file ProShop could not write
         // again stays as it was. "2026-12-23" of "2026-12-23T09:40:00-05:00" is enough.
-        let day = stock.read_at.get(..10).unwrap_or(&stock.read_at);
+        let day = day(&stock.read_at);
         words.push('\n');
-        words.push_str(&tr!("ui.cam.stock_proshop_read", part = &stock.part, day = day));
+        words.push_str(&tr!("ui.cam.stock_proshop_read", part = &stock.part, day = &day));
         if !row.parts_per_length.is_empty() {
             words.push('\n');
             words.push_str(&tr!("ui.cam.stock_proshop_per_length", count = &row.parts_per_length));
@@ -206,6 +312,15 @@ impl PartStockFields {
             }
         }
         Some(words)
+    }
+}
+
+/// `2026-12-23T09:40:00-05:00` as `12/23/2026`; anything else as it is.
+fn day(read_at: &str) -> String {
+    let date = read_at.get(..10).unwrap_or(read_at);
+    match date.split('-').collect::<Vec<_>>().as_slice() {
+        [y, m, d] if [y, m, d].iter().all(|n| n.parse::<u32>().is_ok()) => format!("{}/{}/{y}", m.trim_start_matches('0'), d.trim_start_matches('0')),
+        _ => date.to_string(),
     }
 }
 

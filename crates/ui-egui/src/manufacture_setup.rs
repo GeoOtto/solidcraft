@@ -756,7 +756,7 @@ impl Placement {
     }
 
     /// The setup's X, Y and Z as directions, once the tool axis is known.
-    fn axes(&self) -> Option<[[f64; 3]; 3]> {
+    pub(crate) fn axes(&self) -> Option<[[f64; 3]; 3]> {
         let z = self.z_dir()?;
         let x = solidcraft_engine::cmd::manufacture_pick::x_for(z, self.x_dir())?;
         Some([x, [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]], z])

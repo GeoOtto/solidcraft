@@ -2245,10 +2245,12 @@ fn fixed_stock_sizes_fill_with_the_rest_unfinished_and_follow_the_part() {
     f.place.part = part;
     follow_stock_sizes(&h.app, &mut f);
     assert_eq!(f.stock.size, [inch(2.0), inch(1.0), inch(0.5)]);
-    // Turned so the part's X is up, the sizes turn with it, and the extra around it counts.
+    // Turned so the part's X is up, the sizes turn with it; an extra around it given then counts.
     let dir = |k: &str| DIRECTIONS.iter().position(|(key, _)| solidcraft_ui_text::tr_by_id(key) == k);
     (f.place.z, f.place.x) = (dir("+X"), dir("+Y"));
     assert!(f.place.z.is_some() && f.place.x.is_some());
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(1.0), inch(0.5), inch(2.0)]);
     f.stock.side = "0.1".into();
     follow_stock_sizes(&h.app, &mut f);
     assert_eq!(f.stock.size, [inch(1.2), inch(0.7), inch(2.0)]);
@@ -2932,6 +2934,134 @@ fn a_new_setup_form_stays_inside_a_narrow_panel() {
         }
     }
     assert!(wide.is_empty(), "{}", wide.join("\n"));
+}
+
+/// A number typed key by key in each of a fixed stock's boxes goes in whole: neither the box no
+/// longer holding what the form filled in, nor a line that comes over the form or under the boxes,
+/// ends the typing. That a size is too small is said once its box is left.
+#[test]
+fn a_number_typed_in_a_stock_box_goes_in_whole() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.session.doc_mut().units = "in".into();
+    let prog = program(&mut h.app);
+    let mut f = new_setup_form(&h.app, &prog);
+    f.stock.kind = crate::manufacture_stock::index_of(crate::manufacture_stock::StockType::FixedBox);
+    f.machine = Some("haas-vf-2ss".into());
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 4000.0));
+    let mut time = 0.0;
+    let mut frame = |f: &mut SetupForm, events: Vec<egui::Event>| {
+        time += 0.05;
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            side_room(ui, |ui| {
+                setup_form(&mut h.app, ui, f, &mut None, &mut None);
+            });
+        });
+        out.textures_delta.clear();
+    };
+    for _ in 0..3 {
+        frame(&mut f, vec![]);
+    }
+    let doc = solidcraft_engine::doc::Document { units: "in".into(), ..Default::default() };
+    let typed = |f: &SetupForm, i: usize| {
+        let boxes = [&f.stock.size[0], &f.stock.size[1], &f.stock.size[2], &f.stock.fixed_top, &f.stock.off_center[0], &f.stock.off_center[1]];
+        boxes[i].clone()
+    };
+    let off = tr!("ui.cam.stock_off_center");
+    let (off_x, off_y) = (format!("{off} X"), format!("{off} Y"));
+    let [x, y, z] = [tr!("ui.cam.stock_size_x"), tr!("ui.cam.stock_size_y"), tr!("ui.cam.stock_size_z")];
+    let long = |f: &SetupForm| long_stock_lines(&doc, f, f.drawn().and_then(stock_size)).len();
+    assert_eq!(long(&f), 0);
+    // Too small, longer than the machine goes, then the others.
+    let rows = [
+        (0, x, "1.25"),
+        (1, y, "1.05"),
+        (0, x, "99.5"),
+        (2, z, "2.75"),
+        (3, tr!("ui.cam.stock_fixed_top"), "0.15"),
+        (4, &off_x, "-0.25"),
+        (5, &off_y, "0.35"),
+    ];
+    for (i, label, number) in rows {
+        let at = solidcraft_ui_registry::rect_of(&format!("dialog:control:{label}")).unwrap_or_else(|| panic!("{label}'s box")).center();
+        let button =
+            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut f, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut f, vec![button(true)]);
+        frame(&mut f, vec![button(false)]);
+        let all = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        frame(&mut f, vec![all]);
+        let said = f.stock.said_smaller;
+        for key in number.chars() {
+            frame(&mut f, vec![egui::Event::Text(key.to_string())]);
+            frame(&mut f, vec![]);
+            assert!(said || !f.stock.said_smaller, "{label}: nothing new is said at {}", typed(&f, i));
+        }
+        assert_eq!(typed(&f, i), number, "{label}");
+        if i == 1 {
+            let away = egui::pos2(200.0, 3990.0);
+            let button = |pressed| egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            for event in [egui::Event::PointerMoved(away), button(true), button(false)] {
+                frame(&mut f, vec![event]);
+            }
+            frame(&mut f, vec![]);
+            assert!(f.stock.said_smaller, "too small, said once the size boxes are left");
+        }
+    }
+    assert_eq!(long(&f), 1, "longer than the machine goes");
+}
+
+/// A new setup's form on a 6 x 4 x 2 in part, with a fixed block typed 7 x 4.5 x 2.5 in, .15 over
+/// the part and .1 and -.2 off its middle.
+fn typed_block() -> (Harness, SetupForm) {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 152.4, "width": 101.6, "height": 50.8})).unwrap();
+    h.app.session.doc_mut().units = "in".into();
+    let prog = program(&mut h.app);
+    let mut f = new_setup_form(&h.app, &prog);
+    f.stock.kind = crate::manufacture_stock::index_of(crate::manufacture_stock::StockType::FixedBox);
+    follow_stock_sizes(&h.app, &mut f);
+    f.stock.size = ["7", "4.5", "2.5"].map(String::from);
+    f.stock.fixed_top = "0.15".into();
+    f.stock.off_center = ["0.1", "-0.2"].map(String::from);
+    (h, f)
+}
+
+/// The corners of the drawn stock's box in design coordinates, to .0001 in.
+fn stock_corners(app: &SolveApp, f: &mut SetupForm) -> [[i64; 3]; 2] {
+    follow_stock_sizes(app, f);
+    refresh_preview(app, f, None);
+    let points: Vec<[f64; 3]> = f.drawn().unwrap().stock_edges.iter().flatten().copied().collect();
+    let whole = |v: f64| (v / 0.00254).round() as i64;
+    let side = |pick: fn(f64, f64) -> f64, from: f64| [0, 1, 2].map(|i| whole(points.iter().map(|p| p[i]).fold(from, pick)));
+    [side(f64::min, f64::INFINITY), side(f64::max, f64::NEG_INFINITY)]
+}
+
+/// Whichever way the setup is turned, a typed block stays where it is around the part, and its
+/// sizes move to the boxes of the axes they lie along. Turned back, every box
+/// reads as it was typed.
+#[test]
+fn a_typed_block_stays_on_the_part_when_the_setup_turns() {
+    let (h, mut f) = typed_block();
+    let stands = stock_corners(&h.app, &mut f);
+    let typed = f.stock.clone();
+    for z in 0..6 {
+        for x in crate::manufacture_setup::x_choices(z) {
+            (f.place.z, f.place.x) = (Some(z), Some(x));
+            assert_eq!(stock_corners(&h.app, &mut f), stands, "Z {z} X {x}");
+            let along = [x / 2, 3 - x / 2 - z / 2, z / 2].map(|axis| ["7", "4.5", "2.5"][axis]);
+            assert_eq!(f.stock.size, along, "Z {z} X {x}");
+        }
+    }
+    (f.place.z, f.place.x) = (Some(4), Some(0));
+    assert_eq!(stock_corners(&h.app, &mut f), stands);
+    assert_eq!((&f.stock.size, &f.stock.fixed_top), (&typed.size, &"0.15 in".to_string()));
+    let mm = |v: &String| crate::length_input::eval(&h.app.session.doc, v, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+    assert!((mm(&f.stock.off_center[0]) - 2.54).abs() < 1e-4 && (mm(&f.stock.off_center[1]) + 5.08).abs() < 1e-4);
 }
 
 /// What is behind a vise's handle, or under the pointer while the vise is dragged, never turns the

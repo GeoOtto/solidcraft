@@ -119,8 +119,9 @@ fn a_program_that_did_not_say_what_it_was_made_from_or_says_more_than_is_known_i
 #[test]
 fn a_program_with_a_toolpath_from_before_its_fix_says_so() {
     let steep = json!({"kind": "three_axis", "strategy": "steep_shallow3d", "faces": [], "slope": 45f64.to_radians(), "passes": passes(21.0, 15.0)});
-    let face = json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)});
-    for (kind, then) in [(steep, (ProgramState::Changed, vec![Since::Fix])), (face, (ProgramState::Posted, Vec::new()))] {
+    let edge = front_bottom_edge(&plate().0);
+    let contour = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "side": "outside", "passes": passes(21.0, 0.0)});
+    for (kind, then) in [(steep, (ProgramState::Changed, vec![Since::Fix])), (contour, (ProgramState::Posted, Vec::new()))] {
         let (s, _, op, gcode) = posted_with("from-before-a-fix", kind);
         let mut s = opened(&s);
         let last = Arc::make_mut(&mut s.doc_mut().manufacture).nc_programs[0].last_post.as_mut().unwrap();

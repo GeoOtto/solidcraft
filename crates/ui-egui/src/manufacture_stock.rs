@@ -168,6 +168,8 @@ pub struct StockFields {
     pub changed: bool,
     /// The button for that was pressed; the form takes it.
     pub put_back: bool,
+    /// The line that a size is smaller than the part is in view.
+    pub said_smaller: bool,
 }
 
 /// The sizes the form filled in itself, as it wrote them. A box that still holds its own follows
@@ -196,7 +198,13 @@ pub struct FilledSizes {
     pub part_from: Option<Value>,
     /// What the sizes were last worked out from, so an unchanged form does not do it again.
     pub from: Option<Value>,
+    /// The setup's axes as `part` was read, and the ones the boxes hold the stock along.
+    pub axes: Option<Axes>,
+    pub stands_in: Option<(Axes, [f64; 3])>,
 }
+
+/// A setup's X, Y and Z in design coordinates.
+pub type Axes = [[f64; 3]; 3];
 
 /// One saw cut as the model stores it (a plane in design coordinates, its normal into the
 /// offcut) and as the earlier setup's WCS reads it.
@@ -284,14 +292,13 @@ impl StockFields {
         self.filled.held = held;
     }
 
-    /// Another of ProShop's rows picked: it is asked for, so it goes in every box it has a size
-    /// for, typed or not.
+    /// Another of ProShop's rows picked, or its sizes gotten with the button: they are asked for,
+    /// so they go in every box there is a size for, typed or not.
     fn make_room_for_the_picked_row(&mut self, doc: &Document) {
-        if self.filled.picked == self.proshop.picked {
-            return;
-        }
+        let gotten = self.proshop.take();
+        let picked = self.filled.picked != self.proshop.picked && self.proshop.picked != 0;
         self.filled.picked = self.proshop.picked;
-        if self.proshop.picked == 0 {
+        if !gotten && !picked {
             return;
         }
         let given = given(doc, self);
@@ -503,6 +510,129 @@ pub(crate) fn say_where_it_stands(doc: &Document, f: &mut StockFields, part: [f6
         }
     }
     f.loaded = saved;
+}
+
+/// A fixed stock taken along when the setup's axes turn: see [`turn`].
+pub struct Turned {
+    /// The boxes of [`StockFields::size`] as they read along the new axes: `None` when those are
+    /// not square to the old ones, so the sizes the form filled in are the part's own there.
+    sizes: Option<[String; 3]>,
+    /// From the part's middle to the stock's, in design coordinates; `None` for a round stock put
+    /// on its side, which has no place to keep.
+    middle: Option<[f64; 3]>,
+    axes: Axes,
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Which old axis each of the setup's new ones lies nearest to, and whether each lies along it.
+fn nearest(old: &Axes, new: &Axes) -> ([usize; 3], bool) {
+    const WAYS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [2, 1, 0], [1, 2, 0], [2, 0, 1]];
+    let near = |way: &[usize; 3]| -> f64 { (0..3).map(|i| dot(new[i], old[way[i]]).abs()).sum() };
+    let best = WAYS.iter().fold((WAYS[0], near(&WAYS[0])), |best, way| if near(way) > best.1 + 1e-9 { (*way, near(way)) } else { best });
+    (best.0, best.1 > 3.0 - 1e-9)
+}
+
+/// The height of a dovetail blank's tenon, mm; 0 with none.
+fn tenon_under(doc: &Document, f: &StockFields) -> f64 {
+    let typed = length_input::eval(doc, &f.tenon_height, Kind::Length).ok().filter(|mm| mm.is_finite() && *mm > 0.0);
+    if f.stock_type().dovetail() { typed.unwrap_or(TENON_HEIGHT_MM) } else { 0.0 }
+}
+
+/// A fixed stock's size along the setup's Z over any tenon, and its top above the part's, mm.
+fn height_and_top(doc: &Document, f: &StockFields) -> Option<(f64, f64)> {
+    let mm = |v: &str| length_input::eval(doc, v, Kind::Length).ok().filter(|mm| mm.is_finite());
+    let height = mm(if f.stock_type().boxed() { &f.size[2] } else { &f.length })?;
+    let top = if f.fixed_top.trim().is_empty() { 0.0 } else { mm(&f.fixed_top)? };
+    Some((height - tenon_under(doc, f), top))
+}
+
+/// The setup now faces along `axes`: the typed stock stays where it is around the part, so
+/// its sizes move to the boxes of the axes they lie along now. A dovetail blank's tenon stays at the bottom, so it is the block over it that stays. `None`
+/// when the axes are the ones the boxes are for already. [`settle_turned`] goes after it, once the
+/// part is read along the new axes.
+pub(crate) fn turn(doc: &Document, f: &mut StockFields, axes: Axes) -> Option<Turned> {
+    let (old, part) = f.filled.stands_in.filter(|_| !f.changed)?;
+    if old.iter().zip(&axes).all(|(a, b)| dot(*a, *b) > 1.0 - 1e-12) {
+        return None;
+    }
+    let (from, square) = nearest(&old, &axes);
+    let off = side_pair(doc, &f.off_center).ok().map(Option::unwrap_or_default);
+    // A bar stands along the setup's Z: on its side it is another stock.
+    let stands = f.stock_type().boxed() || from[2] == 2;
+    let middle = height_and_top(doc, f).zip(off).filter(|_| stands).map(|((height, top), off)| {
+        let up = top + (part[2] - height) / 2.0;
+        [0, 1, 2].map(|i| off[0] * old[0][i] + off[1] * old[1][i] + up * old[2][i])
+    });
+    let tenon = tenon_under(doc, f);
+    let turned = |texts: &[String; 3]| {
+        [0, 1, 2].map(|i| {
+            let text = &texts[from[i]];
+            // The tenon is under the new bottom, not on the side it was turned to.
+            let more = f64::from(u8::from(i == 2)) - f64::from(u8::from(from[i] == 2));
+            match length_input::eval(doc, text, Kind::Length) {
+                Ok(mm) if tenon > 0.0 && more != 0.0 => length_input::shown(doc, mm + more * tenon),
+                _ => text.clone(),
+            }
+        })
+    };
+    let (sizes, was) = (turned(&f.size), turned(&f.filled.size));
+    (f.size, f.filled.size) = (sizes.clone(), was);
+    let held = f.filled.held;
+    for (i, from) in from.into_iter().enumerate() {
+        f.filled.held[i] = held[from];
+    }
+    // The tenon runs along the same side of the blank after a turn about Z.
+    if from == [1, 0, 2] {
+        f.tenon_along = usize::from(f.tenon_along == 0);
+    }
+    Some(Turned { sizes: square.then_some(sizes), middle, axes })
+}
+
+/// Puts the stock [`turn`] took along back where it stood, `part` being the part's size along the
+/// new axes and any size still following the part filled in.
+pub(crate) fn settle_turned(doc: &Document, f: &mut StockFields, turned: Turned, part: [f64; 3]) {
+    // What was added on one side only is on another side now, so sizes with it in stay typed.
+    let added = [&f.side, &f.top, &f.bottom, &f.round_to, &f.extra[0], &f.extra[1]];
+    let added = added.iter().any(|v| length_input::eval(doc, v, Kind::Length).is_ok_and(|mm| mm != 0.0));
+    for (i, size) in turned.sizes.into_iter().flatten().enumerate().filter(|(_, size)| !size.trim().is_empty()) {
+        let follows = f.size[i] == f.filled.size[i] && !added;
+        if follows {
+            f.filled.size[i].clone_from(&size);
+        } else if f.filled.size[i] == size {
+            f.filled.size[i].clear();
+        }
+        f.size[i] = size;
+    }
+    let Some(middle) = turned.middle else { return };
+    // With no height to go by, the place waits as it was.
+    let Some((height, _)) = height_and_top(doc, f) else { return };
+    let [x, y, z] = turned.axes.map(|axis| dot(middle, axis));
+    let place = |text: &mut String, mm: f64| {
+        let mm = if mm.abs() < 1e-5 { 0.0 } else { mm };
+        // A place that stays the same stays as typed.
+        if !length_input::eval(doc, text, Kind::Length).is_ok_and(|was| (was - mm).abs() < 1e-4) {
+            *text = length_input::shown(doc, mm);
+        }
+    };
+    place(&mut f.off_center[0], x);
+    place(&mut f.off_center[1], y);
+    place(&mut f.fixed_top, z + (height - part[2]) / 2.0);
+    f.filled.top = None;
+}
+
+/// A fixed box as it reads with the setup facing along `axes`, for drawing what a click would do:
+/// `f` itself for axes not square to its own.
+pub(crate) fn seen_along(doc: &Document, f: &StockFields, axes: Axes) -> StockFields {
+    let mut seen = f.clone();
+    let Some((old, part)) = f.filled.stands_in else { return seen };
+    let (from, square) = nearest(&old, &axes);
+    if square && let Some(turned) = turn(doc, &mut seen, axes) {
+        settle_turned(doc, &mut seen, turned, from.map(|i| part[i]));
+    }
+    seen
 }
 
 /// Two typed lengths in X and Y, in mm; `None` when both are 0.
@@ -785,8 +915,7 @@ pub fn part_size(around: &Value) -> Option<[f64; 3]> {
 /// What the part takes of a fixed stock along X, Y and Z: its size, and the tenon under it.
 fn needed(doc: &Document, f: &StockFields) -> Option<[f64; 3]> {
     let [x, y, z] = f.filled.part?;
-    let tenon = length_input::eval(doc, &f.tenon_height, Kind::Length).ok().filter(|mm| mm.is_finite() && *mm > 0.0);
-    Some([x, y, z + if f.stock_type().dovetail() { tenon.unwrap_or(TENON_HEIGHT_MM) } else { 0.0 }])
+    Some([x, y, z + tenon_under(doc, f)])
 }
 
 /// What ProShop's row gives the boxes of the picked type.
@@ -1121,10 +1250,9 @@ fn sizes(ui: &mut egui::Ui, f: &mut StockFields) {
     };
     let filled = |ui: &mut egui::Ui, label: &str, text: &mut String, was: &str, given: Option<f64>| {
         let filled = !text.trim().is_empty() && text.as_str() == was;
-        match from_proshop.as_ref().filter(|_| given.is_some()).or(Some(&around)).filter(|_| filled) {
-            Some(tip) => ui_kit::with_row_label_tooltip(ui, tip, |ui| ui_kit::expr_row(ui, label, text)),
-            None => ui_kit::expr_row(ui, label, text),
-        }
+        let tip = from_proshop.as_ref().filter(|_| given.is_some()).unwrap_or(&around);
+        // Drawn the same with nothing to say: another box after the first key would end the typing.
+        ui_kit::with_row_label_tooltip(ui, if filled { tip.as_str() } else { "" }, |ui| ui_kit::expr_row(ui, label, text))
     };
     let rows = |ui: &mut egui::Ui, f: &mut StockFields, hot: &mut Option<StockDim>| {
         if t.relative() {
@@ -1362,6 +1490,31 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     ui.add_enabled_ui(!locked, |ui| rows(app, ui, f));
 }
 
+/// The button that gets the stock's sizes from ProShop, the day they are of, and why there are none.
+fn get_from_proshop(app: &SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
+    let t = f.stock_type();
+    ui.horizontal_wrapped(|ui| {
+        let button = ui_kit::icon_label_button(ui, tr!("ui.cam.stock_proshop_get"), "import", !f.proshop.getting(), false)
+            .backing_on_hover_text(tr!("help.cam.stock_proshop_get"));
+        crate::scenario::publish_target("cam:stock-from-proshop", button.rect);
+        if button.clicked() {
+            f.proshop.get(app, ui.ctx());
+        }
+        if let Some(day) = f.proshop.day(t) {
+            ui_kit::text(ui, &tr!("ui.cam.stock_proshop_day", day = &day), ui_kit::Text::Note("cam_stock_proshop_day"));
+        }
+    });
+    if let Some(to) = f.proshop.answered(t) {
+        f.kind = index_of(to);
+        room_for_tenon(&app.session.doc, f, t);
+        f.filled.from = None;
+        ui.ctx().request_repaint();
+    }
+    if let Some(why) = f.proshop.nothing() {
+        ui_kit::text(ui, &why, ui_kit::Text::Note("cam_stock_proshop_none"));
+    }
+}
+
 /// The section's shapes and the rows of the one picked.
 fn rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let before = f.stock_type();
@@ -1408,13 +1561,19 @@ fn rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
                 f.proshop.picked = f.proshop.picked.min(rows.len());
                 ui_kit::choice_row(ui, tr!("ui.cam.stock_proshop"), "cam_stock_proshop", &mut f.proshop.picked, &names);
             }
-            sizes(ui, f);
+            if !t.relative() {
+                get_from_proshop(app, ui, f);
+            }
+            let typing = page::typed_in(ui, |ui| sizes(ui, f));
             // The changed one is held against the part by the engine, as it is.
-            if let Some(why) = Some(()).filter(|()| !f.changed).and_then(|()| smaller_than_part(&app.session.doc, f)) {
+            let why = Some(()).filter(|()| !f.changed).and_then(|()| smaller_than_part(&app.session.doc, f));
+            // A size half typed is always too small: a new line waits until the box is left.
+            f.said_smaller = why.is_some() && (f.said_smaller || !typing);
+            if let Some(why) = why.filter(|_| f.said_smaller) {
                 ui_kit::text(ui, &why, ui_kit::Text::Error("cam_stock_smaller"));
             }
             if t.dovetail() {
-                tenon_rows(app, ui, f);
+                page::kept(ui, "cam_stock_tenon", |ui| tenon_rows(app, ui, f));
             }
         }
     }

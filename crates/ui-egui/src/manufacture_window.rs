@@ -3874,7 +3874,8 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     let Some(params) = params_without_picks(&app.session.doc, &probe) else { return };
     // The bore follows a typed diameter and a dovetail blank's height its tenon, so both count too.
     // So does ProShop's answer, whenever the drive gives it.
-    let from = json!([app.session.work_revision(), f.stock.kind, f.stock.diameter, f.stock.tenon_height, f.stock.proshop.key(), params]);
+    let from =
+        json!([app.session.work_revision(), f.stock.kind, f.stock.diameter, f.stock.tenon_height, f.stock.proshop.key(), f.stock.changed, params]);
     if f.stock.filled.from.as_ref() == Some(&from) {
         return;
     }
@@ -3894,12 +3895,25 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
         if let Some(at) = part.as_ref().and_then(crate::manufacture_stock::middle_and_top) {
             crate::manufacture_stock::say_where_it_stands(&app.session.doc, &mut f.stock, at);
         }
+        let faces = part_from.as_ref().and_then(|p| solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &p[1]).ok());
+        f.stock.filled.axes = faces.map(|p| [p.x, p.y, p.z]);
         f.stock.filled.part_from = part_from;
     }
+    let doc = &app.session.doc;
+    let turned = f.stock.filled.axes.and_then(|axes| crate::manufacture_stock::turn(doc, &mut f.stock, axes));
     if let Some(stock) = read(&params) {
         crate::manufacture_stock::refill(&app.session.doc, &mut f.stock, &stock);
-        crate::manufacture_stock::drive_tenon_width(&app.session.doc, &mut f.stock);
     }
+    if let Some(part) = f.stock.filled.part {
+        if let Some(turned) = turned {
+            crate::manufacture_stock::settle_turned(doc, &mut f.stock, turned, part);
+        }
+        // Changed in Design, the typed stock is turned once it is put back.
+        if !f.stock.changed {
+            f.stock.filled.stands_in = f.stock.filled.axes.map(|axes| (axes, part));
+        }
+    }
+    crate::manufacture_stock::drive_tenon_width(doc, &mut f.stock);
     f.stock.filled.from = Some(from);
 }
 
@@ -4055,7 +4069,10 @@ fn drawn_from(f: &SetupForm) -> SetupForm {
 /// they held the whole window up.
 fn refresh_hovered(app: &SolveApp, f: &mut SetupForm, place: Option<crate::manufacture_setup::Placement>, again: bool) {
     let hovered = place.and_then(|place| {
-        let probe = SetupForm { place, ..drawn_from(f) };
+        let mut probe = SetupForm { place, ..drawn_from(f) };
+        if let Some(axes) = probe.place.axes() {
+            probe.stock = crate::manufacture_stock::seen_along(&app.session.doc, &probe.stock, axes);
+        }
         let params = setup_params(&app.session.doc, &probe).ok().or_else(|| params_without_picks(&app.session.doc, &probe))?;
         if let Some(last) = f.hovered.take().filter(|(was, _)| !again && *was == params) {
             return Some(last);
@@ -4132,7 +4149,7 @@ pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<c
 /// One part of the setup form under a header that folds it away. Folded, the header keeps
 /// one line saying what the part holds; egui keeps each fold as it was left, form to form.
 fn setup_part(ui: &mut egui::Ui, id: &str, title: &str, summary: &str, add: impl FnOnce(&mut egui::Ui)) {
-    if ui_kit::section(ui, id, title, true, add).is_none() && !summary.is_empty() {
+    if ui_kit::section(ui, id, title, true, |ui| page::kept(ui, id, add)).is_none() && !summary.is_empty() {
         ui_kit::text(ui, summary, ui_kit::Text::Note(id));
     }
 }
@@ -4346,6 +4363,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     }
     // Each section folds away once it is done (George 2026-12-07), and folded shows what it holds.
     let mut shown = None;
+    let faced = f.place.axes();
     for part in crate::manufacture_setup_order::order(&app.preferences.cam_setup_order) {
         match part {
             SetupPart::Stock => stock_part(app, ui, f, size, error),
@@ -4357,6 +4375,10 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     // Read by the sections just now: the line is over them.
     if crate::manufacture_shop_folder::out_of_reach(f) != out_of_reach {
         ui.ctx().request_repaint();
+    }
+    // Turned just now: the stock is drawn where it stands, not turned with the axes for a moment.
+    if f.place.axes() != faced {
+        follow_stock_sizes(app, f);
     }
     refresh_preview(app, f, shown);
     // Saved as one fixture from the setup as it now stands.

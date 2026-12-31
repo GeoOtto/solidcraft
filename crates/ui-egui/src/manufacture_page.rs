@@ -262,6 +262,13 @@ fn has_keyboard(ui: &egui::Ui, rect: Rect) -> bool {
     ui.ctx().memory(|m| m.focused()).and_then(|f| ui.ctx().read_response(f)).is_some_and(|r| rect.contains(r.rect.center()))
 }
 
+/// Draws `add` under a name of its own (`salt`): its boxes are the same ones whatever comes or goes
+/// over them, so a line that appears while a number is typed doesn't end the typing.
+pub(crate) fn kept<R>(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = ui.scope_id().with(("cam_kept", egui::Id::unique(salt)));
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), add).inner
+}
+
 /// Draw `row`; true while its box has the keyboard.
 pub(crate) fn typed_in<R>(ui: &mut egui::Ui, row: impl FnOnce(&mut egui::Ui) -> R) -> bool {
     let drawn = ui.scope(row);
@@ -300,7 +307,11 @@ pub(crate) fn beside_picture<C, D, R>(
     let rows = ui.scope_id().with(("cam_beside_rows", target));
     let beside = |need: Option<f32>| width >= BESIDE && need.is_none_or(|need| need <= width - wide - t.space_8);
     let was = beside(ui_kit::rows_need(ui, rows));
-    let add = |ui: &mut egui::Ui, ctx: &mut C, hot: &mut Option<D>| ui_kit::with_rows_measured(ui, rows, |ui| add(ui, ctx, hot));
+    // The same boxes beside the picture as under it.
+    let known = rows.with("cam_kept");
+    let add = |ui: &mut egui::Ui, ctx: &mut C, hot: &mut Option<D>| {
+        ui.scope_builder(egui::UiBuilder::new().scope_id(known), |ui| ui_kit::with_rows_measured(ui, rows, |ui| add(ui, ctx, hot))).inner
+    };
     let (pic, out) = if was {
         let top = ui.next_widget_position();
         let area = Rect::from_min_max(pos2(top.x + wide + t.space_8, top.y), pos2(top.x + width, f32::INFINITY));

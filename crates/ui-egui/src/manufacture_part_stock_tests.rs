@@ -41,7 +41,7 @@ fn a_fixed_box_fills_with_proshops_size() {
     assert_eq!(f.size, [shown(5.625), shown(8.0), shown(0.75)]);
     assert_eq!(f.fixed_top, "0.1");
     let source = f.proshop.source(StockType::FixedBox).unwrap();
-    assert!(source.contains("0.75 x 5.625 x 8") && source.contains("TEST-1") && source.contains("2026-12-23"), "{source}");
+    assert!(source.contains("0.75 x 5.625 x 8") && source.contains("TEST-1") && source.contains("12/23/2026"), "{source}");
     assert_eq!(crate::manufacture_stock::smaller_than_part(&doc, &f), None);
     // Opened for a Work Order the file has no rows for: the hover says these are the Part's.
     f.proshop.job.work_order = Some("26-1".into());
@@ -165,4 +165,74 @@ fn a_picked_row_sets_a_saved_setups_sizes() {
     f.note_held();
     refill(&doc, &mut f, &around);
     assert_eq!(f.size, ["6".to_string(), shown(8.0), shown(0.75)]);
+}
+
+/// The button reads the file in the open design's part folder and puts its size in every box, typed or not. With nothing there,
+/// one line says why, and the typed sizes stay.
+#[test]
+fn the_button_gets_the_sizes_or_says_why_not() {
+    let customers = std::env::temp_dir().join(format!("solidcraft-part-stock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&customers);
+    let part = customers.join("ACME").join("TEST-1");
+    std::fs::create_dir_all(part.join("Part Information")).unwrap();
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.session.doc_mut().units = "in".into();
+    let shown = |v: f64| crate::length_input::shown(&inch_doc(), v * IN);
+    let typed = ["9", "8", "7"].map(String::from);
+    let press = |app: &SolveApp, rows: Option<serde_json::Value>, t: StockType| {
+        let file = part.join("Part Information").join("Part Stock.json");
+        let _ = std::fs::remove_file(&file);
+        if let Some(rows) = rows {
+            let at =
+                json!({"format": "millmold-part-stock", "version": 1, "read_at": "2026-12-23T09:40:00-05:00", "part": "TEST-1", "part_stock": rows});
+            std::fs::write(&file, at.to_string()).unwrap();
+        }
+        let doc = &app.session.doc;
+        let mut f = new_fields(doc, vec![], vec![]);
+        f.kind = crate::manufacture_stock::index_of(t);
+        f.filled.part = Some([5.5 * IN, 7.75 * IN, 0.5 * IN]);
+        f.size.clone_from(&typed);
+        f.note_held();
+        f.proshop.get(app, &egui::Context::default());
+        for _ in 0..500 {
+            if !f.proshop.reading() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if let Some(to) = f.proshop.answered(t) {
+            f.kind = crate::manufacture_stock::index_of(to);
+        }
+        let bar = json!({"kind": "cylinder", "radius": 1.0 * IN, "z_min": 0.0, "z_max": 3.0 * IN});
+        let round = f.stock_type() == StockType::FixedCylinder;
+        refill(doc, &mut f, &if round { bar } else { around([5.5, 7.75, 0.5], 0.0) });
+        f
+    };
+    let one = json!([block(0.75, 5.625, 8.0)]);
+    let round = json!([{"shape": "round", "unit": "in", "diameter": 2.5, "length": 4.0, "sure": true}]);
+    h.app.preferences.cam_customers_folder = customers.display().to_string();
+    let f = press(&h.app, Some(one.clone()), StockType::FixedBox);
+    assert_eq!((&f.size, f.proshop.nothing()), (&typed, Some(tr!("ui.cam.stock_proshop_no_folder").to_string())), "never saved");
+    // Opened by hand: no job, only where the design is.
+    h.app.session.path = Some(part.join("TEST-1.sc").display().to_string());
+    let f = press(&h.app, Some(one.clone()), StockType::FixedBox);
+    assert_eq!((f.size.clone(), f.proshop.nothing()), ([shown(5.625), shown(8.0), shown(0.75)], None));
+    assert_eq!(f.proshop.day(StockType::FixedBox).as_deref(), Some("12/23/2026"));
+    let f = press(&h.app, Some(json!([block(1.0, 4.0, 4.0), block(0.75, 5.625, 8.0)])), StockType::FixedBox);
+    assert!(f.size == typed && f.proshop.asks(StockType::FixedBox) && f.proshop.nothing().is_none(), "the person picks");
+    let f = press(&h.app, Some(round), StockType::FixedBox);
+    assert_eq!((f.stock_type(), &f.diameter, &f.length), (StockType::FixedCylinder, &shown(2.5), &shown(4.0)));
+    let f = press(&h.app, None, StockType::FixedBox);
+    assert_eq!((&f.size, f.proshop.nothing()), (&typed, Some(tr!("ui.cam.stock_proshop_none").to_string())));
+    h.app.session.cam_job.part_number = Some("TEST-2".into());
+    let f = press(&h.app, Some(one), StockType::FixedBox);
+    assert_eq!((&f.size, f.proshop.nothing()), (&typed, Some(tr!("ui.cam.stock_proshop_other_part", part = "TEST-1").to_string())));
+    // The shop's drive is not there.
+    let away = customers.join("Away").display().to_string();
+    h.app.preferences.cam_customers_folder.clone_from(&away);
+    h.app.session.path = Some(format!("{away}/ACME/TEST-1/TEST-1.sc"));
+    let f = press(&h.app, None, StockType::FixedBox);
+    assert_eq!((&f.size, f.proshop.nothing()), (&typed, Some(tr!("ui.cam.stock_proshop_away", folder = &away).to_string())));
+    let _ = std::fs::remove_dir_all(&customers);
 }

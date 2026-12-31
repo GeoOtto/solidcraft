@@ -442,6 +442,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.stock_added", "offset_two_sides"),
     ("ui.cam.stock_fixed", "box"),
     ("ui.cam.stock_draw", "cam_stock"),
+    ("ui.cam.stock_proshop_get", "import"),
     ("ui.cam.stock_proshop_pick", "list"),
     ("ui.cam.zero_again", "origin"),
     ("ui.cam.zero_stock_add", "cam_stock"),
