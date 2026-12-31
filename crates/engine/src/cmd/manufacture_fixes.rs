@@ -9,7 +9,7 @@ use solidcraft_doc::manufacture::model::Operation;
 /// touches, and never takes one away.
 const FIXES: &[(&str, &[&str])] = &[
     ("adaptive2d", &["crumb_after_its_floor", "middle_of_a_near_ring"]),
-    ("adaptive3d", &["skin_over_the_flutes", "crumb_after_its_floor", "middle_of_a_near_ring"]),
+    ("adaptive3d", &["skin_over_the_flutes", "crumb_after_its_floor", "middle_of_a_near_ring", "skin_off_where_the_shank_goes"]),
 ];
 
 /// The names of the fixes the toolpaths of `op`'s kind have in this version.
