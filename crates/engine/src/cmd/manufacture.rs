@@ -1665,6 +1665,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         free_feed: r.free_feed.filter(|f| *f != 0.0),
         note: r.note.as_deref().map_or_else(String::new, |n| n.trim().to_string()),
         formulas: given_formulas(&s.doc, r.formulas),
+        auto: r.auto,
         same_size: r.same_size.map(given_same_size),
     };
     if let (Some(folder), Some(_)) = (&r.feeds_folder, tool) {
@@ -1856,6 +1857,10 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         &s.doc.manufacture,
         &s.doc.manufacture.setups[si],
     );
+    match r.auto {
+        Some(auto) => op.auto = auto,
+        None => op.given_over(&before),
+    }
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
     if new_model {
         check_model(CMD, s, si, &op)?;

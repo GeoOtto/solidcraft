@@ -391,6 +391,22 @@ pub type MathValues = std::sync::Arc<std::collections::HashMap<String, String>>;
 
 const MATH_VALUES: &str = "sc_math_values";
 
+/// The boxes `add` draws hold a number worked out for them, when there is a `line` that says what it
+/// goes by: the number is gray and the row's hover ends with the line. The rows keep their ids
+/// either way, so a box that stops following while it is typed in keeps the keyboard. Tokens: `form_dim`.
+pub fn with_following<R>(ui: &mut Ui, line: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let info = egui::UiStackInfo::default().with_tag_value(FOLLOWING, line.unwrap_or_default().to_owned());
+    ui.scope_builder(egui::UiBuilder::new().id_salt("sc_following").ui_stack_info(info), add).inner
+}
+
+const FOLLOWING: &str = "sc_following";
+
+/// What the box drawn here goes by, in [`with_following`].
+pub(super) fn following(ui: &Ui) -> Option<&str> {
+    let line = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(FOLLOWING))?;
+    Some(line.as_str()).filter(|line| !line.is_empty())
+}
+
 /// What `text`, in the box drawn here, comes to; `None` outside [`with_math_values`].
 pub(super) fn math_value<'a>(ui: &'a Ui, text: &str) -> Option<&'a str> {
     let values = ui.stack().iter().find_map(|node| node.tags().get_downcast::<MathValues>(MATH_VALUES))?;
@@ -696,7 +712,7 @@ pub fn with_row_label_tooltip<R>(ui: &mut Ui, tip: &str, add: impl FnOnce(&mut U
             .and_then(|id| ui.ctx().read_response(id))
             .is_some_and(|field| pointer.is_some_and(|at| field.rect.contains(at)));
         if !typing {
-            over.backing_on_hover_text(tip);
+            super::container::hover_text_and(&over, tip, following(ui));
         }
     }
     drawn.inner

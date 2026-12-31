@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam_op_auto_depth": "Automatic. It goes by the depth and the tool's flutes. Type a number to set your own.",
+    "ui.cam_op_auto_picks": "Automatic. It goes by what you picked. Type a number to set your own.",
+    "ui.cam_op_auto_stock": "Automatic. It goes by the stock that is there. Type a number to set your own.",
+    "ui.cam_op_auto_tool": "Automatic. It goes by the tool. Type a number to set your own."
+  },
+  "ar": {
+    "ui.cam_op_auto_depth": "تلقائي. تعتمد القيمة على العمق وطول حواف القطع في الأداة. اكتب رقمًا لتعيين قيمتك.",
+    "ui.cam_op_auto_picks": "تلقائي. تعتمد القيمة على ما اخترته. اكتب رقمًا لتعيين قيمتك.",
+    "ui.cam_op_auto_stock": "تلقائي. تعتمد القيمة على المادة الخام الموجودة. اكتب رقمًا لتعيين قيمتك.",
+    "ui.cam_op_auto_tool": "تلقائي. تعتمد القيمة على الأداة. اكتب رقمًا لتعيين قيمتك."
+  },
+  "de": {
+    "ui.cam_op_auto_depth": "Automatisch. Der Wert richtet sich nach der Tiefe und den Schneiden des Werkzeugs. Geben Sie eine Zahl ein, um einen eigenen zu setzen.",
+    "ui.cam_op_auto_picks": "Automatisch. Der Wert richtet sich nach Ihrer Auswahl. Geben Sie eine Zahl ein, um einen eigenen zu setzen.",
+    "ui.cam_op_auto_stock": "Automatisch. Der Wert richtet sich nach dem vorhandenen Rohteil. Geben Sie eine Zahl ein, um einen eigenen zu setzen.",
+    "ui.cam_op_auto_tool": "Automatisch. Der Wert richtet sich nach dem Werkzeug. Geben Sie eine Zahl ein, um einen eigenen zu setzen."
+  },
+  "he": {
+    "ui.cam_op_auto_depth": "אוטומטי. הערך נקבע לפי העומק ואורך הלהבים של הכלי. הקלידו מספר כדי לקבוע ערך משלכם.",
+    "ui.cam_op_auto_picks": "אוטומטי. הערך נקבע לפי מה שבחרתם. הקלידו מספר כדי לקבוע ערך משלכם.",
+    "ui.cam_op_auto_stock": "אוטומטי. הערך נקבע לפי חומר הגלם הקיים. הקלידו מספר כדי לקבוע ערך משלכם.",
+    "ui.cam_op_auto_tool": "אוטומטי. הערך נקבע לפי הכלי. הקלידו מספר כדי לקבוע ערך משלכם."
+  },
+  "ja": {
+    "ui.cam_op_auto_depth": "自動。深さと工具の刃長から決まります。数値を入力すると自分の値になります。",
+    "ui.cam_op_auto_picks": "自動。選択した形状から決まります。数値を入力すると自分の値になります。",
+    "ui.cam_op_auto_stock": "自動。残っている素材から決まります。数値を入力すると自分の値になります。",
+    "ui.cam_op_auto_tool": "自動。工具から決まります。数値を入力すると自分の値になります。"
+  },
+  "ko": {
+    "ui.cam_op_auto_depth": "자동. 깊이와 공구 날 길이에 따라 정해집니다. 직접 정하려면 숫자를 입력하세요.",
+    "ui.cam_op_auto_picks": "자동. 선택한 형상에 따라 정해집니다. 직접 정하려면 숫자를 입력하세요.",
+    "ui.cam_op_auto_stock": "자동. 남아 있는 소재에 따라 정해집니다. 직접 정하려면 숫자를 입력하세요.",
+    "ui.cam_op_auto_tool": "자동. 공구에 따라 정해집니다. 직접 정하려면 숫자를 입력하세요."
+  },
+  "vi": {
+    "ui.cam_op_auto_depth": "Tự động. Giá trị theo chiều sâu và chiều dài lưỡi cắt của dao. Nhập một số để đặt giá trị của bạn.",
+    "ui.cam_op_auto_picks": "Tự động. Giá trị theo những gì bạn đã chọn. Nhập một số để đặt giá trị của bạn.",
+    "ui.cam_op_auto_stock": "Tự động. Giá trị theo phôi hiện có. Nhập một số để đặt giá trị của bạn.",
+    "ui.cam_op_auto_tool": "Tự động. Giá trị theo dao. Nhập một số để đặt giá trị của bạn."
+  },
+  "zh": {
+    "ui.cam_op_auto_depth": "自动。由深度和刀具刃长决定。输入数字可设置自己的值。",
+    "ui.cam_op_auto_picks": "自动。由您选择的几何决定。输入数字可设置自己的值。",
+    "ui.cam_op_auto_stock": "自动。由现有毛坯决定。输入数字可设置自己的值。",
+    "ui.cam_op_auto_tool": "自动。由刀具决定。输入数字可设置自己的值。"
+  }
+}

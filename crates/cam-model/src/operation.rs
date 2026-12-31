@@ -61,6 +61,11 @@ pub struct Operation {
     /// are the ones every reader reads. Empty: plain numbers, as in every older design.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub formulas: Vec<crate::FieldFormula>,
+    /// The numbers nobody typed, by the names of [`crate::formula::FIELDS`] and
+    /// [`crate::auto::ROUGH_PASSES`]: each follows what it was worked out from. A number that isn't
+    /// named was typed. Empty in every older design, whose numbers stay as they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto: Vec<String>,
     /// Holes picked by size: every hole of these diameters is taken. The picks themselves are in
     /// `kind`, as for any toolpath, so this changes no cut. `None`: only what was clicked.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -636,6 +636,7 @@ fn rebuilt_op(
         free_feed: None,
         note: String::new(),
         formulas: Vec::new(),
+        auto: Vec::new(),
         same_size: None,
         both_ways: made.both_ways,
         id,

@@ -1147,6 +1147,8 @@ pub struct Filled {
     /// The Offset of a box, circle, chain or sketch boundary.
     pub limit_offset: Option<String>,
     pub corner_to_leave: Option<String>,
+    /// The lead's radius, as the tool gave it.
+    pub lead_radius: Option<String>,
     /// 3D Adaptive's widest opening to ride over: [`CAP_TOOLS`] times the tool.
     pub cap_width: Option<String>,
 }
@@ -1155,7 +1157,7 @@ pub struct Filled {
 /// ([`OperationForm::keep_typed`]).
 struct Followers {
     of: (String, StrategyChoice),
-    held: [Option<String>; 27],
+    held: [Option<String>; 28],
 }
 
 /// How far over a hole's top a bore starts when nobody typed it (mm, .050 in).
@@ -1826,6 +1828,7 @@ impl OperationForm {
         }
         if form.kept_kind.is_none() {
             crate::manufacture_formula_boxes::show(doc, &mut form, o);
+            crate::manufacture_auto::show(&mut form, o);
             form.all_of_size = crate::manufacture_same_size::AllOfSize::saved(o, &form.geometry);
         }
         // The boxes the shop's table filled follow it again once the tool or type changes.
@@ -2325,6 +2328,7 @@ impl OperationForm {
             // A chamfer saved to go straight down goes on doing so with another tool.
             if self.chamfer_leads != Some(None) {
                 self.lead_radius = len(d * self.lead_share());
+                self.filled.lead_radius = Some(self.lead_radius.clone());
             }
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
         }
@@ -2357,6 +2361,7 @@ impl OperationForm {
                 self.put_speed(doc, at, value);
             }
         }
+        let ours = crate::manufacture_auto::names(self);
         for (mine, was, now) in [
             (&mut self.stepover, was.stepover, given.stepover),
             (&mut self.stepdown, was.stepdown, given.stepdown),
@@ -2367,6 +2372,7 @@ impl OperationForm {
                 *mine = now;
             }
         }
+        crate::manufacture_auto::still_follow(self, &ours);
         if self.coolant == was.coolant {
             self.coolant = given.coolant;
         }
@@ -2762,7 +2768,7 @@ impl OperationForm {
     }
 
     /// Every box that follows a source, with what it holds and what the form last put in it.
-    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 27] {
+    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 28] {
         let spacing = if self.is_adaptive() { &self.optimal_load } else { &self.stepover };
         let [rpm, cutting, plunge, stepdown, across] = &mut self.shop_filled;
         let f = &mut self.filled;
@@ -2794,6 +2800,7 @@ impl OperationForm {
             (&self.limit.offset, &mut f.limit_offset),
             (&self.corner_to_leave, &mut f.corner_to_leave),
             (&self.cap_width, &mut f.cap_width),
+            (&self.lead_radius, &mut f.lead_radius),
         ]
     }
 
@@ -2825,13 +2832,11 @@ impl OperationForm {
         crate::manufacture_height_from::settle(doc, self, typing);
         let diameter = doc.manufacture.tool(&self.tool).map(|t| t.diameter).filter(|d| *d > 0.0);
         let shown = |mm: f64| length_input::shown(doc, mm);
-        // A new roughing operation leaves stock for the one that finishes; changed to another
-        // type, its own amount goes with it. A typed amount stays, 0 too.
-        if self.editing.is_none() {
-            let leaves = if self.strategy.roughs() { diameter.map_or(0.0, rough_leaves) } else { 0.0 };
-            drive(&mut self.radial_stock, &mut self.filled.radial_stock, shown(leaves), typing);
-            drive(&mut self.axial_stock, &mut self.filled.axial_stock, shown(leaves), typing);
-        }
+        // A roughing operation leaves stock for the one that finishes; changed to another type, its
+        // own amount goes with it. A typed amount stays, 0 too, and so does a saved one that was.
+        let leaves = if self.strategy.roughs() { diameter.map_or(0.0, rough_leaves) } else { 0.0 };
+        drive(&mut self.radial_stock, &mut self.filled.radial_stock, shown(leaves), typing);
+        drive(&mut self.axial_stock, &mut self.filled.axial_stock, shown(leaves), typing);
         crate::manufacture_boundary_form::follow_offset(doc, self, typing);
         self.take_clear(doc, typing);
         if let Some(top) = self.top_by_stock(doc) {
@@ -2849,16 +2854,14 @@ impl OperationForm {
                 let each = self.contour_passes(doc).map_or((t - b).max(0.0), |(_, each)| each);
                 drive(&mut self.stepdown, &mut self.filled.stepdown, shown(each), typing);
             }
-            if self.editing.is_none()
-                && let Some(count) = self.passes_for_the_stock(doc)
-            {
+            if let Some(count) = self.passes_for_the_stock(doc) {
                 drive(&mut self.rough_passes, &mut self.filled.rough_passes, count.to_string(), typing);
             }
         }
         if self.strategy == StrategyChoice::ThreadMill {
             self.follow_thread(doc, typing);
         }
-        if self.strategy == StrategyChoice::Trace && self.editing.is_none() && !self.mine.holds(Own::BelowLine) {
+        if self.strategy == StrategyChoice::Trace && !self.mine.holds(Own::BelowLine) {
             // A chamfer's own width says how deep the tip goes.
             let marks = !self.trace_sketch.is_empty() && !self.trace_chamfer;
             drive(&mut self.axial_offset, &mut self.filled.axial_offset, shown(if marks { MARKING_DEPTH } else { 0.0 }), typing);
@@ -4718,6 +4721,7 @@ impl OperationForm {
             && let Some(o) = p.as_object_mut()
         {
             o.insert("formulas".into(), json!(crate::manufacture_formula_boxes::typed(doc, &mut self.clone())));
+            o.insert("auto".into(), json!(crate::manufacture_auto::names(self)));
         }
         let same_size = self.all_of_size.to_save(self);
         if (!same_size.sizes.is_empty() || self.editing.is_some())

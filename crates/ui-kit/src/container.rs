@@ -203,6 +203,19 @@ fn tip_body(ui: &mut egui::Ui, text: WidgetText) {
     ui.label(text);
 }
 
+/// [`BackingTooltipExt::backing_on_hover_text`] with a `line` of its own under the words or the picture.
+pub(crate) fn hover_text_and(r: &egui::Response, text: &str, line: Option<&str>) {
+    describe_for_accessibility(r, text);
+    let tip = beside_the_panel(r, text, egui::Tooltip::for_enabled(r));
+    show_backing_tooltip(r.id, tip, |ui| {
+        tip_body(ui, text.into());
+        if let Some(line) = line {
+            let t = Tokens::get();
+            ui.label(egui::RichText::new(line).size(t.font_label).color(t.form_dim));
+        }
+    });
+}
+
 /// The panels drawn in this frame and the last, each with the frame it was drawn in.
 type DrawnPanels = Vec<(u64, egui::Rect)>;
 

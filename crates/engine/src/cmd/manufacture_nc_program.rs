@@ -454,6 +454,7 @@ fn typed(m: &Manufacture, setup: &Setup) -> u64 {
         o.feeds_source = Default::default();
         o.feeds_filled.clear();
         o.formulas.clear();
+        o.auto.clear();
         o.same_size = None;
     }
     let (mut name, _) = naming::setup_program("", setup.op_number.unwrap_or(0), &setup.name, false);

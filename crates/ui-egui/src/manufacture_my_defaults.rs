@@ -925,6 +925,9 @@ fn fill(form: &mut OperationForm, field: Field, value: Held) {
         F::Stepdown => (form.filled.stepdown, form.wall_cusp_typed) = (None, false),
         F::Stepover => form.cusp_typed = false,
         F::BorePitch => form.filled.bore_pitch = None,
+        F::BelowLine => form.filled.axial_offset = None,
+        F::BreakThrough => form.filled.break_through = None,
+        F::LeadRadius => form.filled.lead_radius = None,
         F::RoughPasses => form.filled.rough_passes = None,
         F::WallStock => form.filled.radial_stock = None,
         F::FloorStock => form.filled.axial_stock = None,
@@ -947,6 +950,9 @@ fn fill_shop(form: &mut OperationForm, field: Field, value: Held) {
         F::Stepdown => (form.filled.stepdown, form.wall_cusp_typed) = (text, false),
         F::Stepover => form.cusp_typed = false,
         F::BorePitch => form.filled.bore_pitch = text,
+        F::BelowLine => form.filled.axial_offset = text,
+        F::BreakThrough => form.filled.break_through = text,
+        F::LeadRadius => form.filled.lead_radius = text,
         F::RoughPasses => form.filled.rough_passes = text,
         F::WallStock => form.filled.radial_stock = text,
         F::FloorStock => form.filled.axial_stock = text,
@@ -1175,7 +1181,8 @@ pub(crate) fn row<R>(
     };
     let before = field.get(form);
     let id = ui.scope_id().with(("cam_my_default", field.word()));
-    let drawn = ui_kit::with_row_menu(ui, id, menu, |ui| add(ui, form));
+    let goes_by = crate::manufacture_auto::goes_by(form, field);
+    let drawn = ui_kit::with_row_menu(ui, id, menu, |ui| ui_kit::with_following(ui, goes_by, |ui| add(ui, form)));
     let after = field.get(form);
     if before != after {
         form.mine.typed.insert(field);
@@ -1283,20 +1290,26 @@ pub(crate) fn act(doc: &Document, form: &mut OperationForm, saved: &mut Saved) {
             }
             Ask::Back => {
                 saved.remove(&at);
-                let shop = shop_held(doc, form, field);
-                form.mine.filled.remove(&field);
-                let [clearance, retract] = &mut form.mine.above;
-                match field {
-                    F::Clearance => *clearance = None,
-                    F::Retract => *retract = None,
-                    _ => {}
-                }
-                fill_shop(form, field, shop);
-                follow_height(form, field);
+                shops_own(doc, form, field);
             }
         }
         form.mine.saved.clone_from(saved);
     }
+}
+
+/// Puts back what the box holds with no default of the person's.
+pub(crate) fn shops_own(doc: &Document, form: &mut OperationForm, field: Field) {
+    let shop = shop_held(doc, form, field);
+    form.mine.typed.remove(&field);
+    form.mine.filled.remove(&field);
+    let [clearance, retract] = &mut form.mine.above;
+    match field {
+        F::Clearance => *clearance = None,
+        F::Retract => *retract = None,
+        _ => {}
+    }
+    fill_shop(form, field, shop);
+    follow_height(form, field);
 }
 
 /// The shop's starting values with the person's own over them, for a setup form.

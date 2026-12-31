@@ -522,6 +522,10 @@ pub struct OperationCreateParams {
     /// tool and the design's parameters.
     #[serde(default)]
     pub formulas: Vec<FieldFormulaParam>,
+    /// The numbers in `kind` that the window worked out and nobody typed, by the names of `formulas`
+    /// and `rough_passes`: they follow the tool, the stock and the picks.
+    #[serde(default)]
+    pub auto: Vec<String>,
     /// The holes are every one of these diameters: the window adds those the picks in `kind` miss
     /// whenever the toolpath is opened. It changes no cut by itself.
     #[serde(default)]
@@ -630,6 +634,10 @@ pub struct OperationUpdateParams {
     /// altogether: kept where it still makes its number.
     #[serde(default)]
     pub formulas: Option<Vec<FieldFormulaParam>>,
+    /// The numbers in `kind` that nobody typed (see `cam.operation.create`), all of them. Left out:
+    /// those kept that this doesn't change.
+    #[serde(default)]
+    pub auto: Option<Vec<String>>,
     /// The holes are every one of these diameters (see `cam.operation.create`). No sizes: only what
     /// is picked. Left out: kept.
     #[serde(default)]

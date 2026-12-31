@@ -1684,6 +1684,7 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
         (None, other) => other,
     };
     op.trim_formulas();
+    op.trim_auto();
     op.same_size = op.same_size.take().and_then(solidcraft_cam_model::SameSize::usable);
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;

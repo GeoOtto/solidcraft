@@ -7073,10 +7073,11 @@ fn a_new_roughing_operation_leaves_stock_by_its_tool() {
     form.drive_defaults(doc);
     assert_eq!((form.radial_stock.as_str(), form.axial_stock.as_str()), ("0", "0.3 mm"));
 
-    // An operation opened to edit keeps what it was saved with.
+    // A typed amount of an operation opened to edit is the one it was saved with.
     let mut saved = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive);
     saved.tool = tool.id.clone();
     saved.editing = Some("op".into());
+    saved.filled = Filled::default();
     saved.drive_defaults(doc);
     assert_eq!(saved.radial_stock, shown(0.0));
 }

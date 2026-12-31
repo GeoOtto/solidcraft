@@ -17,6 +17,7 @@
 //!   carry the same JSON.
 #![forbid(unsafe_code)]
 
+pub mod auto;
 pub mod copies;
 pub mod edit;
 pub mod fixture;

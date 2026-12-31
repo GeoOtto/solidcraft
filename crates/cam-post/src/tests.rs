@@ -2127,6 +2127,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         free_feed: None,
         note: String::new(),
         formulas: Vec::new(),
+        auto: Vec::new(),
         same_size: None,
     }
 }

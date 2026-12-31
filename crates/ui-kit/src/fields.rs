@@ -1569,15 +1569,20 @@ fn editor_with(
     let worth = worth.filter(|_| cut.is_none() && (!word.is_empty() || unit.is_none()));
     let watched = !word.is_empty() || super::layout::has_own_unit(ui);
     let short = short.filter(|_| shortened);
+    let follows = super::layout::following(ui).is_some();
+    let ink = if follows { t.form_dim } else { t.form_ink };
     let mut without_unit = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
         let shown = short.as_deref().unwrap_or(text.as_str()).to_owned();
-        ui.painter().layout_no_wrap(shown, egui::FontId::monospace(t.font_label), t.form_ink)
+        ui.painter().layout_no_wrap(shown, egui::FontId::monospace(t.font_label), ink)
     };
     let after = reserve;
     let reserve = reserve + unit.as_ref().map_or(0.0, |unit| unit.size().x + before_unit);
     let mut edit = text_input(egui::TextEdit::singleline(value)).hint_text(hint).font(font).background_color(t.input_fill()).clip_text(true);
     if reserve > 0.0 || tight {
         edit = edit.margin(egui::Margin { left: inset, right: inset.saturating_add(reserve.round() as i8), top: 0, bottom: 0 });
+    }
+    if follows {
+        edit = edit.text_color(ink);
     }
     if shortened {
         edit = edit.layouter(&mut without_unit);

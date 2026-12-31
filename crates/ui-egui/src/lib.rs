@@ -216,6 +216,7 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 pub mod manufacture_actions;
+mod manufacture_auto;
 mod manufacture_boundary_form;
 mod manufacture_boundary_view;
 mod manufacture_casting_form;
