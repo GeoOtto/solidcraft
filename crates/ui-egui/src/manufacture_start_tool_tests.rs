@@ -46,7 +46,7 @@ fn the_best_tool_of_the_type_in_the_machine_comes_first() {
         match best(&p, &setup, &umc, &shop(), strategy) {
             Some(Picked::Job(id)) => Some((id, false)),
             Some(Picked::Shop(t)) => Some((t["id"].as_str().unwrap().to_string(), true)),
-            None => None,
+            Some(Picked::Edit(_)) | None => None,
         }
     };
     let library = |id: &str| Some((id.to_string(), true));
@@ -246,4 +246,62 @@ fn the_first_toolpath_after_the_start_waits_for_the_shops_folder() {
         assert_eq!(on(&mut h), if typed { "ball of ball" } else { "mill of ball, mill" });
         assert!(!form(&mut h).tool_to_start);
     }
+}
+
+/// Press the pencil of tool `id` in the open form's Tool list.
+fn pencil(h: &mut Harness, id: &str) {
+    let press = |h: &mut Harness, at: egui::Pos2| {
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        h.frame_with(vec![egui::Event::PointerMoved(at)]);
+        h.frame_with(vec![button(true)]);
+        h.frame_with(vec![button(false)]);
+        h.frames(4);
+    };
+    solidcraft_ui_registry::clear_handles();
+    h.frames(2);
+    let list = solidcraft_ui_registry::rect_of("cam:op-tool").expect("the Tool row");
+    press(h, list.center());
+    let at = solidcraft_ui_registry::rect_of(&format!("cam:op-tool-edit:{id}")).unwrap_or_else(|| panic!("a pencil on {id}"));
+    press(h, at.center());
+}
+
+/// A pencil in the Tool list: the shop's tool joins the job, the toolpath takes it, and its own form
+/// opens. Saved there, the panel is gone again and the boxes the tool filled follow it, while one
+/// the person typed in stays.
+#[test]
+fn a_pencil_edits_the_tool_and_goes_back_to_the_toolpath() {
+    let folder = Folder::new("pencil");
+    let mut h = folder.window(json!({"machine": "haas-umc-500"}));
+    start(&mut h, StrategyChoice::Contour);
+    assert_eq!(on(&mut h), "mill of mill");
+    pencil(&mut h, "drill");
+    assert_eq!(form(&mut h).tool, "drill");
+    assert!(job(&h).contains(&"drill".to_string()), "{:?}", job(&h));
+    let editing = |h: &Harness| h.app.manufacture_tools.as_ref().and_then(|w| w.form.as_ref()).and_then(|f| f.editing.clone());
+    assert_eq!(editing(&h).as_deref(), Some("drill"));
+    assert!(crate::manufacture_tools::panel_open(&h.app));
+    // Canceled: back, and nothing else.
+    h.app.manufacture_tools.as_mut().unwrap().form = None;
+    h.frames(3);
+    assert!(!crate::manufacture_tools::panel_open(&h.app));
+
+    pencil(&mut h, "mill");
+    assert_eq!(form(&mut h).tool, "mill");
+    assert_eq!(editing(&h).as_deref(), Some("mill"));
+    form(&mut h).stepdown = "1".into();
+    let (stepover, wider) = (form(&mut h).stepover.clone(), h.app.session.doc.manufacture.tool("mill").cloned().unwrap());
+    let mut wider = serde_json::to_value(wider).unwrap();
+    wider["diameter"] = json!(25.4);
+    h.app.run("cam.tools.add", json!({"tools": [wider]})).unwrap();
+    h.app.manufacture_tools.as_mut().unwrap().form = None;
+    h.frames(3);
+    assert!(!crate::manufacture_tools::panel_open(&h.app));
+    assert_eq!(form(&mut h).stepdown, "1");
+    let mm = |h: &mut Harness, text: &str| {
+        let doc = h.app.session.doc.clone();
+        form(h).eval(&doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap()
+    };
+    let now = form(&mut h).stepover.clone();
+    let (was, now) = (mm(&mut h, &stepover), mm(&mut h, &now));
+    assert!((now - 2.0 * was).abs() < 1e-3, "{was} then {now}");
 }

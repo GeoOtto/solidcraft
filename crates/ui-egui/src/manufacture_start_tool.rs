@@ -77,7 +77,7 @@ pub(crate) fn settle(app: &mut SolveApp, program: &serde_json::Value, form: &mut
                 form.tool_lent = app.session.doc.manufacture.tool(&form.tool).cloned();
             }
         }
-        Some(Picked::Job(_)) | None => {}
+        Some(Picked::Job(_) | Picked::Edit(_)) | None => {}
     }
 }
 

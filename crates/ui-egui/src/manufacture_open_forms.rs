@@ -82,6 +82,10 @@ impl OpenForms {
         self.waiting.iter().map(|o| &o.form)
     }
 
+    pub(crate) fn forms_mut(&mut self) -> impl Iterator<Item = &mut Form> {
+        self.waiting.iter_mut().map(|o| &mut o.form)
+    }
+
     pub(crate) fn any(&self) -> bool {
         !self.waiting.is_empty()
     }

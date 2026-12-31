@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam_op_tip_tool_edit": "Uses this tool and opens it, to change its sizes, speeds or holder. It changes in this job; the shop's library stays as it is.",
+    "ui.cam_op_tool_edit": "Edit this tool"
+  },
+  "ar": {
+    "ui.cam_op_tip_tool_edit": "يستخدم هذه الأداة ويفتحها لتغيير مقاساتها أو سرعاتها أو حاملها. تتغير في هذه المهمة فقط وتبقى مكتبة الورشة كما هي.",
+    "ui.cam_op_tool_edit": "تعديل هذه الأداة"
+  },
+  "de": {
+    "ui.cam_op_tip_tool_edit": "Nimmt dieses Werkzeug und öffnet es, um Maße, Schnittwerte oder Halter zu ändern. Es ändert sich in diesem Auftrag; die Bibliothek der Werkstatt bleibt, wie sie ist.",
+    "ui.cam_op_tool_edit": "Dieses Werkzeug bearbeiten"
+  },
+  "he": {
+    "ui.cam_op_tip_tool_edit": "משתמש בכלי הזה ופותח אותו לשינוי מידות, מהירויות או מחזיק. הוא משתנה בעבודה הזו; ספריית הסדנה נשארת כמו שהיא.",
+    "ui.cam_op_tool_edit": "עריכת הכלי הזה"
+  },
+  "ja": {
+    "ui.cam_op_tip_tool_edit": "この工具を使い、寸法、回転数と送り、ホルダーを変えられるように開きます。変わるのはこのジョブだけで、工場のライブラリは変わりません。",
+    "ui.cam_op_tool_edit": "この工具を編集"
+  },
+  "ko": {
+    "ui.cam_op_tip_tool_edit": "이 공구를 사용하고, 치수, 속도 또는 홀더를 바꿀 수 있게 엽니다. 이 작업에서만 바뀌고 공장 라이브러리는 그대로입니다.",
+    "ui.cam_op_tool_edit": "이 공구 편집"
+  },
+  "vi": {
+    "ui.cam_op_tip_tool_edit": "Dùng dao này và mở nó ra để đổi kích thước, tốc độ hoặc cán dao. Dao chỉ đổi trong công việc này; thư viện của xưởng giữ nguyên.",
+    "ui.cam_op_tool_edit": "Sửa dao này"
+  },
+  "zh": {
+    "ui.cam_op_tip_tool_edit": "使用此刀具并将其打开，以更改尺寸、转速进给或刀柄。只在本作业中更改；车间刀具库保持不变。",
+    "ui.cam_op_tool_edit": "编辑此刀具"
+  }
+}

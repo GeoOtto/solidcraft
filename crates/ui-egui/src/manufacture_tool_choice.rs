@@ -26,6 +26,8 @@ pub(crate) enum Picked {
     Job(String),
     /// A shop tool that is not in the job, linked to its library.
     Shop(Value),
+    /// One of those, to take and open in its own form.
+    Edit(Box<Picked>),
 }
 
 /// The row's list, as typed and shown.
@@ -146,7 +148,7 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                     state.find.clear();
                     state.focus = true;
                 }
-                let find = ui_kit::search_field(ui, egui::Id::unique("cam_op_tool_find"), &mut state.find, tr!("ui.cam_tools_find_hint"));
+                let find = ui_kit::menu_search(ui, egui::Id::unique("cam_op_tool_find"), &mut state.find, tr!("ui.cam_tools_find_hint"));
                 if state.focus {
                     // Measuring the list takes the keyboard from it.
                     if find.has_focus() && !ui.is_sizing_pass() {
@@ -167,13 +169,17 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                     ui_kit::text(ui, heading, ui_kit::Text::Note(id));
                     lines += rows.len();
                     for (tool, label, hover, what) in rows {
-                        let response = crate::manufacture_operation_form::tool_choice(ui, tool.id == form.tool, tool, label);
+                        let (response, pencil) = crate::manufacture_operation_form::tool_choice(ui, tool.id == form.tool, tool, label);
                         let clicked = response.clicked();
                         if let Some(words) = hover {
                             list::tip(response, &words);
                         }
                         first.get_or_insert_with(|| what.clone());
-                        if clicked {
+                        let edit = pencil.clicked();
+                        list::tip(pencil, tr!("ui.cam_op_tip_tool_edit"));
+                        if edit {
+                            picked = Some(Picked::Edit(Box::new(what)));
+                        } else if clicked {
                             picked = Some(what);
                         }
                     }

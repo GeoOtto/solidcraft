@@ -504,6 +504,15 @@ fn new_id(program: &Value, number: u32) -> String {
     (2..).map(|n| format!("tool-{number}-{n}")).find(|id| !taken(id)).unwrap_or(first)
 }
 
+/// A tool opened from a toolpath's form.
+#[derive(Clone, Debug)]
+pub(crate) struct BackToToolpath {
+    /// The tool as it was then.
+    tool: solidcraft_engine::doc::manufacture::model::Tool,
+    /// The panel was closed, and closes again.
+    close: bool,
+}
+
 /// The Tools panel's state.
 pub struct ToolsWindow {
     document: String,
@@ -529,6 +538,8 @@ pub struct ToolsWindow {
     pub drift: Option<(u64, std::collections::BTreeMap<String, Value>)>,
     /// The next `drift`, being read.
     pub(crate) drift_wait: Option<DriftWait>,
+    /// The toolpath form's pencil opened the tool: what its form goes back to.
+    pub(crate) back: Option<BackToToolpath>,
     /// The shared libraries' names, read with `drift`: a job tool can be saved into one.
     pub libraries: Vec<String>,
 }
@@ -548,6 +559,7 @@ impl ToolsWindow {
             error: None,
             drift: None,
             drift_wait: None,
+            back: None,
             libraries: Vec::new(),
         }
     }
@@ -636,6 +648,39 @@ pub fn edit(app: &mut crate::SolveApp, tool: &Value) {
         w.error = None;
         w.form = Some(Box::new(form));
     }
+}
+
+/// [`edit`] from a toolpath's form: saved or canceled, the panel goes back to how it was, and the
+/// toolpath has the tool as it is then.
+pub(crate) fn edit_for_toolpath(app: &mut crate::SolveApp, tool: solidcraft_engine::doc::manufacture::model::Tool) {
+    let close = !panel_open(app);
+    let Ok(value) = serde_json::to_value(&tool) else { return };
+    edit(app, &value);
+    if let Some(w) = app.manufacture_tools.as_mut()
+        && w.form.as_ref().is_some_and(|f| f.editing.as_deref() == Some(tool.id.as_str()))
+    {
+        w.back = Some(BackToToolpath { tool, close });
+    }
+}
+
+/// The tool's form that a toolpath's pencil opened is gone.
+fn back_to_toolpath(app: &mut crate::SolveApp, back: BackToToolpath) {
+    let doc = app.session.doc.clone();
+    if let (Some(now), Some(w)) = (doc.manufacture.tool(&back.tool.id), app.manufacture.as_mut())
+        && *now != back.tool
+    {
+        for form in w.form.iter_mut().chain(w.open_forms.forms_mut()) {
+            if let crate::manufacture_window::Form::Operation(f) = form
+                && f.tool == now.id
+            {
+                f.follow_tool(&doc, &back.tool, now);
+            }
+        }
+    }
+    if back.close {
+        close(app);
+    }
+    crate::panel_runtime::bring_to_front(app, "manufacture-form");
 }
 
 /// Whether the open tool form still shows what it opened with (a saved tool's values, or a new
@@ -1082,7 +1127,11 @@ fn panel_content_in_unit(app: &mut crate::SolveApp, ui: &mut egui::Ui) {
     let mut pass = prepare(app, &ctx, &mut w);
     body(app, ui, &mut w, &mut pass);
     let import = finish(app, &ctx, &mut w, pass);
+    let back = if w.form.is_none() { w.back.take() } else { None };
     app.manufacture_tools = Some(w);
+    if let Some(back) = back {
+        back_to_toolpath(app, back);
+    }
     if import {
         crate::manufacture_window::start(app, "cam.tools.import");
     }

@@ -2267,6 +2267,43 @@ impl OperationForm {
         self.speed_base = None;
     }
 
+    /// The form's tool was `was` and is `now`: a box still at what the tool gave it follows, one the
+    /// person or the toolpath gave another value stays.
+    pub(crate) fn follow_tool(&mut self, doc: &Document, was: &Tool, now: &Tool) {
+        let given = |tool: &Tool| {
+            let mut form = self.clone();
+            form.take_tool(doc, tool);
+            form
+        };
+        let (was, given) = (given(was), given(now));
+        let speeds = [SpeedBox::Rpm, SpeedBox::CuttingFeed, SpeedBox::PlungeFeed];
+        let preset = now.presets.first().map(|p| [p.spindle_rpm, p.cutting_feed, p.plunge_feed]);
+        let held = [
+            (&self.spindle_rpm, &was.spindle_rpm, &given.spindle_rpm),
+            (&self.cutting_feed, &was.cutting_feed, &given.cutting_feed),
+            (&self.plunge_feed, &was.plunge_feed, &given.plunge_feed),
+        ]
+        .map(|(mine, was, now)| mine == was && was != now);
+        for (follows, (at, value)) in held.into_iter().zip(speeds.into_iter().zip(preset.into_iter().flatten())) {
+            if follows {
+                self.put_speed(doc, at, value);
+            }
+        }
+        for (mine, was, now) in [
+            (&mut self.stepover, was.stepover, given.stepover),
+            (&mut self.stepdown, was.stepdown, given.stepdown),
+            (&mut self.lead_radius, was.lead_radius, given.lead_radius),
+            (&mut self.optimal_load, was.optimal_load, given.optimal_load),
+        ] {
+            if *mine == was {
+                *mine = now;
+            }
+        }
+        if self.coolant == was.coolant {
+            self.coolant = given.coolant;
+        }
+    }
+
     /// After a new toolpath's type is picked: its first type (`first`) starts on a tool as if its
     /// form had opened on it. Changed later, the tool stays unless the new type can't start on it.
     pub(crate) fn tool_for_type(&mut self, doc: &Document, program: &Value, first: bool) {
@@ -5225,6 +5262,32 @@ pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut 
     }
 }
 
+/// A pencil in the Tool list: the toolpath takes the tool, one of the shop's joining the job first,
+/// and the tool's own form opens beside it.
+fn edit_tool(app: &mut SolveApp, program: &Value, form: &mut OperationForm, picked: crate::manufacture_tool_choice::Picked) {
+    use crate::manufacture_tool_choice::Picked;
+    form.tool_to_start = false;
+    match picked {
+        Picked::Job(id) if id != form.tool => {
+            if let Some(tool) = program_of(program).tool(&id) {
+                form.take_tool(&app.session.doc, tool);
+            }
+        }
+        Picked::Shop(tool) => {
+            let id = tool["id"].as_str().unwrap_or_default().to_owned();
+            take_library_tool(app, program, form, tool);
+            // It couldn't go in the job: the form says why.
+            if form.tool != id {
+                return;
+            }
+        }
+        Picked::Job(_) | Picked::Edit(_) => {}
+    }
+    if let Some(tool) = app.session.doc.manufacture.tool(&form.tool).cloned() {
+        crate::manufacture_tools::edit_for_toolpath(app, tool);
+    }
+}
+
 /// The program's tools a strategy may use, split into those suited to it on `setup`'s machine and
 /// the rest, each in the program's order. A tool from another machine's library is not suited: it is
 /// in that machine, at that machine's length.
@@ -5242,22 +5305,26 @@ pub(crate) fn starting_tool<'a>(strategy: StrategyChoice, suited: &[&'a Tool], o
 }
 
 /// One tool in the op form's tool list: its type's drawing, then its label (George 2026-12-20:
-/// tool types get icons showing what they are).
-pub(crate) fn tool_choice(ui: &mut egui::Ui, selected: bool, tool: &Tool, label: String) -> egui::Response {
+/// tool types get icons showing what they are), and at its end a pencil that opens the tool's own
+/// form. The line and the pencil.
+pub(crate) fn tool_choice(ui: &mut egui::Ui, selected: bool, tool: &Tool, label: String) -> (egui::Response, egui::Response) {
     let t = solidcraft_theme::Tokens::get();
     // The list grows to its longest line: the library at the end tells two alike tools apart.
     let side = ui_kit::row_height();
     let long = ui.painter().layout_no_wrap(label.clone(), egui::FontId::proportional(t.font_label), t.form_ink).size().x.ceil();
-    ui.set_min_width((side + long + t.space_4 * 4.0).min(side * 24.0));
+    ui.set_min_width((2.0 * side + long + t.space_4 * 4.0).min(side * 24.0));
     let line = ui_kit::list_picker(ui, &format!("cam_op_tool_{}", tool.id), "", selected);
     let room = line.rect.shrink2(egui::vec2(t.space_4, 0.0));
     let icon = egui::Rect::from_min_size(room.min, egui::Vec2::splat(room.height()));
     solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(room.height() * 0.12), crate::manufacture_window::tool_kind_icon(tool.kind), 1.0);
-    let words = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_4, room.top()), room.max);
+    let pencil = egui::Rect::from_min_max(egui::pos2(room.right() - room.height(), room.top()), room.max);
+    let words = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_4, room.top()), egui::pos2(pencil.left() - t.space_4, room.bottom()));
     let ink = if selected { t.selected_ink } else { t.form_ink };
     ui_kit::paint_text(ui, words, &label, egui::FontId::proportional(t.font_label), ink, false);
     line.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &label));
-    line
+    let edit = ui.push_id(("cam_op_tool_edit", &tool.id), |ui| ui_kit::quiet_icon_button_at(ui, pencil, "edit", tr!("ui.cam_op_tool_edit"))).inner;
+    solidcraft_ui_registry::publish_target(&format!("cam:op-tool-edit:{}", tool.id), edit.rect);
+    (line, edit)
 }
 
 /// The tool list's label for `tool`: its number and code (`T29 BM .0625`), made from the tool
@@ -5558,6 +5625,7 @@ pub(crate) fn show(
             form.tool_to_start = false;
             take_library_tool(app, program, form, tool);
         }
+        Press::EditTool(picked) => edit_tool(app, program, form, picked),
         Press::SetupAxis => to_setup_axis(app, form),
         Press::Plane(change) => pick_plane(app, form, change),
         Press::Colour(colour) => pick_colour(app, form, colour),
@@ -8129,6 +8197,8 @@ enum Press {
     ToolSizes([f64; 2]),
     /// A tool from one of the shop's libraries, to bring into the job and use.
     LibraryTool(Value),
+    /// Take the tool, and open its own form.
+    EditTool(crate::manufacture_tool_choice::Picked),
     Strategy(StrategyChoice),
     /// Show the operation types to pick another.
     ChangeType,
@@ -8314,6 +8384,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         match crate::manufacture_tool_choice::row(ui, doc, p, form, strategy) {
             Some(crate::manufacture_tool_choice::Picked::Job(id)) => take(Press::Tool(id)),
             Some(crate::manufacture_tool_choice::Picked::Shop(tool)) => take(Press::LibraryTool(tool)),
+            Some(crate::manufacture_tool_choice::Picked::Edit(tool)) => take(Press::EditTool(*tool)),
             None => {}
         }
         if form.kept_kind.is_some() || !form.strategy.is_probe() {

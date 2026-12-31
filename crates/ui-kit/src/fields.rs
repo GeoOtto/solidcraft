@@ -2626,6 +2626,32 @@ pub fn expandable_cell_editor(ui: &mut Ui, id: egui::Id, value: &mut String, hin
 /// Search input with native accessibility and a stable caller ID. Tokens: cell_editor tokens.
 pub fn search_field(ui: &mut Ui, id: egui::Id, value: &mut String, hint: &str) -> Response {
     let t = Tokens::get();
+    let response = search_input(ui, id, value, hint);
+    solidcraft_theme::TabAccent::number_focus(ui, &response);
+    t.input_bevel(ui, &response);
+    response
+}
+
+/// The search box at the top of an open list, which has the keyboard from the start: as wide as the
+/// list's rows, with rounded corners and one thin quiet edge, typed in or not. Tokens: `search_field`
+/// tokens; `control_radius, border`.
+pub fn menu_search(ui: &mut Ui, id: egui::Id, value: &mut String, hint: &str) -> Response {
+    let t = Tokens::get();
+    let edge = egui::Stroke::new(1.0, t.border);
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        visuals.selection.stroke = edge;
+        for state in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active] {
+            state.bg_stroke = edge;
+            state.corner_radius = t.control_radius.into();
+        }
+        search_input(ui, id, value, hint)
+    })
+    .inner
+}
+
+fn search_input(ui: &mut Ui, id: egui::Id, value: &mut String, hint: &str) -> Response {
+    let t = Tokens::get();
     let catalog = super::layout::in_catalog(ui);
     let height = if catalog { t.space_16 + t.space_2 } else { t.control_height };
     let limit = if catalog { 128 } else { usize::MAX };
@@ -2652,8 +2678,6 @@ pub fn search_field(ui: &mut Ui, id: egui::Id, value: &mut String, hint: &str) -
     if response.has_focus() {
         super::settings_search::note_key_sink(ui.ctx());
     }
-    solidcraft_theme::TabAccent::number_focus(ui, &response);
-    t.input_bevel(ui, &response);
     response
 }
 
