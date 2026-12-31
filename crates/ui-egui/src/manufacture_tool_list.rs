@@ -155,7 +155,8 @@ fn column_label(column: ToolColumn) -> &'static str {
     }
 }
 
-/// The diameter column's heading with the unit every size in the list is in: "Dia. (in)".
+/// The diameter column's heading with the design's unit: "Dia. (in)". A size in the other unit
+/// says its own.
 pub(crate) fn diameter_heading(doc: &Document) -> String {
     format!("{} ({})", column_label(ToolColumn::Diameter), length_input::unit(doc))
 }
@@ -170,6 +171,18 @@ pub(crate) fn size_text(doc: &Document, v: &Value) -> String {
     } else {
         String::new()
     }
+}
+
+/// A tool's diameter in both units, its own first (`5mm [.1969]`); with `named`, a drill's
+/// fraction, letter or number before it.
+pub(crate) fn across_text(doc: &Document, t: &Value, named: bool) -> String {
+    use crate::manufacture_tool_dual as dual;
+    let mm = num(&t["diameter"]);
+    if mm <= 0.0 {
+        return String::new();
+    }
+    let made = dual::read(doc, kind_of(t), mm, t["description"].as_str().unwrap_or_default());
+    if named { dual::both(doc, &made, mm) } else { format!("{} {}", dual::across(doc, &made, mm), dual::other(&made, mm)) }
 }
 
 /// A tool's name in a list: what it is called in the library, else what it is.
@@ -279,7 +292,7 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
             ToolColumn::Holder => ui_kit::Column::new(column_label(*c), 0.5).flex().min_content_width(side * 3.0),
             // Room for the heading and its sort arrow.
             ToolColumn::Number => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 1.2),
-            ToolColumn::Diameter => ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 2.5),
+            ToolColumn::Diameter => ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 3.6),
             ToolColumn::FluteLength => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 3.1),
             _ => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 2.5),
         })
@@ -391,7 +404,7 @@ pub(super) fn strip(app: &crate::SolveApp, ui: &mut egui::Ui, w: &ToolsWindow, p
     let columns = [
         ui_kit::Column::new(column_label(ToolColumn::Number), 0.1).min_content_width(side * 1.2),
         ui_kit::Column::new(column_label(ToolColumn::Description), 1.0).flex().min_content_width(side * 3.0),
-        ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 2.2),
+        ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 3.6),
     ];
     egui::ScrollArea::vertical().id_salt("cam_tools_strip").max_height(room_for).auto_shrink([false, true]).show(ui, |ui| {
         ui_kit::table_fitted(ui, "cam_tools_strip", &columns, "", |ui, table| {
@@ -456,7 +469,8 @@ pub fn finds(doc: &Document, t: &Value, find: &str) -> bool {
     let size = size_text(doc, &t["diameter"]);
     // `.5` finds a tool shown as 0.5.
     let short = size.strip_prefix('0').unwrap_or(&size);
-    let words = format!("t{} {} {} {size} {short}", t["number"], name_of(t), kind_label(kind_of(t))).to_lowercase();
+    let both = across_text(doc, t, true).replace(['[', ']'], "");
+    let words = format!("t{} {} {} {size} {short} {both}", t["number"], name_of(t), kind_label(kind_of(t))).to_lowercase();
     find.split_whitespace().all(|w| words.contains(w))
 }
 
@@ -493,7 +507,7 @@ fn words(doc: &Document, t: &Value, kind: ToolKind, (used, shortest): (usize, Op
         ToolColumn::Number => format!("T{}", t["number"]),
         ToolColumn::Description => name_of(t),
         ToolColumn::Kind => kind_label(kind).to_string(),
-        ToolColumn::Diameter => size_text(doc, &t["diameter"]),
+        ToolColumn::Diameter => across_text(doc, t, false),
         ToolColumn::CornerRadius => size_text(doc, &t["corner_radius"]),
         ToolColumn::FluteLength => size_text(doc, &t["flute_length"]),
         ToolColumn::StickOut => size_text(doc, &t["body_length"]),
@@ -615,7 +629,7 @@ pub(crate) fn size_lines(doc: &Document, t: &Value, kind: ToolKind, shortest: Op
         .map(|d| {
             let len = |key: &str| size_text(doc, &t[key]);
             let (label, value) = match d {
-                ToolDim::Diameter => (tr!("ui.cam_tool_diameter"), len("diameter")),
+                ToolDim::Diameter => (tr!("ui.cam_tool_diameter"), across_text(doc, t, true)),
                 ToolDim::CornerRadius => (tr!("ui.cam_tools_corner_radius"), len("corner_radius")),
                 ToolDim::TipAngle => {
                     let angle =

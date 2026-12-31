@@ -151,6 +151,31 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
     let (suited, others) = tools_for(p, &form.setup, strategy);
     let current = suited.iter().chain(&others).find(|t| t.id == form.tool);
     let shown = current.map_or_else(|| crate::manufacture_operation_layout::no_tool_word(strategy).to_string(), |t| tool_label(doc, t));
+    // Both of its units read in a narrow panel too: the box starts nearer to its label there.
+    let beside = ui_kit::row_height() + solidcraft_theme::Tokens::get().space_8;
+    let room = ui_kit::ContentWidth::dropdown(ui, &[&shown]) + if current.is_some() { beside } else { 0.0 };
+    ui_kit::with_control_room(ui, room, |ui| tool_box(ui, doc, p, form, strategy, current.copied(), &shown, (&suited, &others)))
+}
+
+/// A tool's label without its size in the other unit, which stands in brackets.
+fn own_size(label: &str) -> String {
+    match label.split_once(" [").and_then(|(before, rest)| Some((before, rest.split_once(']')?.1))) {
+        Some((before, after)) => format!("{before}{after}"),
+        None => label.to_owned(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tool_box(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    p: &Manufacture,
+    form: &mut OperationForm,
+    strategy: StrategyChoice,
+    current: Option<&Tool>,
+    shown: &str,
+    (suited, others): (&[&Tool], &[&Tool]),
+) -> Option<Picked> {
     let machine = crate::manufacture_start_tool::machine_of(p, &form.setup);
     let (tools, reading) = (form.library.tools.clone(), form.library.reading());
     let cart = if strategy == StrategyChoice::Drill { form.shop.as_ref().map(|s| s.drill_cart.clone()).unwrap_or_default() } else { String::new() };
@@ -173,7 +198,10 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                 list::tip(pencil, tr!("ui.cam_op_tip_tool_edit"));
                 ui.set_max_width((room.width() - side - solidcraft_theme::Tokens::get().space_8).max(side));
             }
-            let combo = ui_kit::dropdown_menu_with_close_behavior(ui, "cam_op_tool", &shown, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            // Too narrow for both sizes: the tool's own one whole, never half a number.
+            let own = current.filter(|_| ui.available_width() < ui_kit::ContentWidth::dropdown(ui, &[shown])).map(|_| own_size(shown));
+            let words = own.as_deref().unwrap_or(shown);
+            let combo = ui_kit::dropdown_menu_with_close_behavior(ui, "cam_op_tool", words, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                 state.open = true;
                 if !was_open {
                     state.find.clear();
@@ -219,12 +247,12 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                 let shop = kept.unwrap_or_else(|| Found::look(&tools, &state.find, doc, p, machine, strategy, &cart));
                 // The same number and code more than once: each says what tells it apart.
                 let mut alike: BTreeMap<String, usize> = BTreeMap::new();
-                for t in suited.iter().chain(&others).copied().chain(shop.tools.iter().map(|(_, t)| &t.tool)) {
+                for t in suited.iter().chain(others).copied().chain(shop.tools.iter().map(|(_, t)| &t.tool)) {
                     *alike.entry(tool_label(doc, t)).or_default() += 1;
                 }
                 let its = |t: &Tool| is_code(doc, t, &state.find) || serde_json::to_value(t).is_ok_and(|v| list::finds(doc, &v, &state.find));
                 for (heading, id, tools) in
-                    [(tr!("ui.cam_op_tools_suited"), "cam_op_tools_suited", &suited), (tr!("ui.cam_op_tools_other"), "cam_op_tools_other", &others)]
+                    [(tr!("ui.cam_op_tools_suited"), "cam_op_tools_suited", suited), (tr!("ui.cam_op_tools_other"), "cam_op_tools_other", others)]
                 {
                     let mut shown: Vec<&Tool> = tools.iter().copied().filter(|t| its(t)).collect();
                     shown.sort_by_key(|t| !is_code(doc, t, &state.find));
@@ -281,13 +309,13 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                 state.focus = true;
             }
             solidcraft_ui_registry::publish_target("cam:op-tool", combo.rect);
-            combo
+            if own.is_some() { list::tip(combo, shown) } else { combo }
         })
     });
     form.tool_row = state;
     match picked {
         Some(Picked::Job(id)) if id == form.tool => None,
-        None if current.is_none() => starting_tool(strategy, &suited, &others).map(|t| Picked::Job(t.id.clone())),
+        None if current.is_none() => starting_tool(strategy, suited, others).map(|t| Picked::Job(t.id.clone())),
         other => other,
     }
 }

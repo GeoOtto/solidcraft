@@ -2853,7 +2853,7 @@ fn a_new_operation_is_named_by_its_tools_code_and_what_it_does_and_a_typed_name_
     // The tool list names the tool once, from the tool: number, kind and size.
     let ball: solidcraft_engine::doc::manufacture::model::Tool =
         serde_json::from_value(p["tools"].as_array().unwrap().iter().find(|t| t["id"] == "ball").cloned().unwrap()).unwrap();
-    assert_eq!(super::tool_label(&app.session.doc, &ball), format!("T{} BM .25", ball.number));
+    assert_eq!(super::tool_label(&app.session.doc, &ball), format!("T{} BM .25 [6.35]", ball.number));
 
     // In a millimetre design an inch tool keeps its inch size, and a name an older form made
     // with the size in mm is the form's and is made again.

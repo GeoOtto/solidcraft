@@ -50,6 +50,7 @@ use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level,
 use solidcraft_engine::cmd::manufacture_tap_holes as tap_holes;
 
 use crate::manufacture_chamfer_holes as chamfer_holes;
+use crate::manufacture_tool_dual as dual;
 use solidcraft_engine::cmd::manufacture_toolpath::{
     BorePasses, FLUTE_SLACK, PicksRead, ProbeFaces, begin_picks_fit, bore_passes, drill_depths, floor_over, flute_passes, probe_faces,
     toolpaths_made, walls_round_top,
@@ -5206,38 +5207,27 @@ fn stage_word(choice: StrategyChoice, leaves_stock: bool) -> Option<&'static str
 /// Every stage word a made name may end in.
 const STAGE_WORDS: [&str; 3] = ["RGH", "SF", "FN"];
 
-/// A tool size as a tool code writes it, in the tool's own unit whatever the design's unit
-/// (George, 2026-12-08): an inch tool to four places with no leading zero (`.5`, `.0625`), a
-/// metric tool in millimetres to three places, marked `mm` in an inch design (`16mm`, `R1.5`).
-fn code_length(doc: &Document, mm: f64, metric_tool: bool) -> String {
-    let trim = |v: f64, places: usize| {
-        let text = format!("{v:.places$}");
-        let text = text.trim_end_matches('0').trim_end_matches('.').to_string();
-        if text == "-0" || text.is_empty() { "0".to_string() } else { text }
-    };
-    if metric_tool {
-        let unit = if length_input::unit(doc) == "in" { "mm" } else { "" };
-        return format!("{}{unit}", trim(mm, 3));
-    }
-    let text = trim(mm / 25.4, 4);
-    match text.strip_prefix("0.") {
-        Some(rest) => format!(".{rest}"),
-        None => text,
-    }
-}
-
-/// Whether a diameter is a metric size: a whole tenth of a millimetre that is not also a whole
-/// thousandth of an inch (12.7 is .500, so inch).
-fn metric_size(mm: f64) -> bool {
-    let whole = |v: f64| (v - v.round()).abs() < 1e-6;
-    mm > 0.0 && whole(mm * 10.0) && !whole(mm / 25.4 * 1000.0)
-}
-
 /// The shop's short code for `tool`, made from the tool itself: its kind's letters and its size,
 /// with the corner radius on a bull nose (`EM .5 R.03`, `BM .0625`, `BH 1`, `DR .201`). The tool's
 /// description is left out: a size typed there by hand would name it twice (George, 2026-12-08).
 fn tool_code(doc: &Document, tool: &Tool) -> String {
-    let letters = match tool.kind {
+    let made = dual::of(doc, tool);
+    code_with(doc, tool, &made, &dual::across(doc, &made, tool.diameter))
+}
+
+/// [`tool_code`] with the size across written `across`, its corner radius as a tool made so has it.
+fn code_with(doc: &Document, tool: &Tool, made: &dual::Made, across: &str) -> String {
+    let mut code = format!("{} {across}", code_letters(tool.kind));
+    let radius = tool.corner_radius;
+    if radius > 0.0 && !matches!(tool.kind, ToolKind::BallEndMill) && radius < tool.diameter / 2.0 {
+        code.push_str(&format!(" R{}", dual::own(doc, made, radius).trim_end_matches("mm")));
+    }
+    code
+}
+
+/// The letters a tool code starts with.
+fn code_letters(kind: ToolKind) -> &'static str {
+    match kind {
         ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => "EM",
         ToolKind::BallEndMill => "BM",
         ToolKind::ChamferMill => "CM",
@@ -5257,20 +5247,7 @@ fn tool_code(doc: &Document, tool: &Tool) -> String {
         ToolKind::Tap => "TAP",
         ToolKind::Probe => "PR",
         ToolKind::Other => "T",
-    };
-    let metric = metric_size(tool.diameter) || (length_input::unit(doc) != "in" && !inch_size(tool.diameter));
-    let mut code = format!("{letters} {}", code_length(doc, tool.diameter, metric));
-    let radius = tool.corner_radius;
-    if radius > 0.0 && !matches!(tool.kind, ToolKind::BallEndMill) && radius < tool.diameter / 2.0 {
-        code.push_str(&format!(" R{}", code_length(doc, radius, metric).trim_end_matches("mm")));
     }
-    code
-}
-
-/// Whether a diameter is an inch size: a whole ten-thousandth of an inch.
-fn inch_size(mm: f64) -> bool {
-    let v = mm / 25.4 * 10_000.0;
-    mm > 0.0 && (v - v.round()).abs() < 1e-6
 }
 
 /// Whether `name` is one the form would make for `tool` and `choice` (numbered or not), or one an
@@ -5293,7 +5270,10 @@ fn made_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, name: 
     if let Some((lead, _)) = t.description.split_once('(') {
         codes.push(lead.trim().to_string());
     }
-    let letters = tool_code(doc, t).split(' ').next().unwrap_or_default().to_string();
+    // A size the library keeps in inches was named so until its own unit was read.
+    let inch = dual::Made::Inch(None);
+    codes.push(code_with(doc, t, &inch, &dual::own(doc, &inch, t.diameter)));
+    let letters = code_letters(t.kind);
     let size = length_input::shown(doc, t.diameter);
     codes.push(format!("{letters} {}", size.trim_end_matches(" mm").trim_end_matches(" in").trim_end_matches('"')));
     codes.push(format!("{letters} {}", code_length_in(doc, t.diameter)));
@@ -5303,7 +5283,7 @@ fn made_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, name: 
 /// A size as the first named forms wrote it: in the design's unit.
 fn code_length_in(doc: &Document, mm: f64) -> String {
     if length_input::unit(doc) == "in" {
-        code_length(doc, mm, false)
+        dual::own(doc, &dual::Made::Inch(None), mm)
     } else {
         let text = format!("{mm:.3}");
         text.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -5500,16 +5480,19 @@ pub(crate) fn tool_choice(ui: &mut egui::Ui, selected: bool, tool: &Tool, label:
 }
 
 /// The tool list's label for `tool`: its number and code (`T29 BM .0625`), made from the tool
-/// itself, never its description (George, 2026-12-08).
+/// itself, its size in both units (`T9 DR 5mm [.1969]`), never its description.
 pub(crate) fn tool_label(doc: &Document, tool: &Tool) -> String {
-    tr!("ui.cam_op_tool_choice", number = &tool.number.to_string(), code = &tool_code(doc, tool))
+    let made = dual::of(doc, tool);
+    let code = code_with(doc, tool, &made, &dual::both(doc, &made, tool.diameter));
+    tr!("ui.cam_op_tool_choice", number = &tool.number.to_string(), code = &code)
 }
 
 /// What tells `tool` from another with the same number and code: a tap's or thread mill's pitch,
 /// how long its flutes are and how far it sticks out (`20 TPI, flutes .75, out 2`).
 pub(crate) fn tool_apart(doc: &Document, tool: &Tool) -> String {
-    let metric = metric_size(tool.diameter) || (length_input::unit(doc) != "in" && !inch_size(tool.diameter));
-    let size = |mm: f64| code_length(doc, mm, metric);
+    let made = dual::of(doc, tool);
+    let metric = matches!(made, dual::Made::Metric(_));
+    let size = |mm: f64| dual::own(doc, &made, mm);
     let mut said = Vec::new();
     if let Some(pitch) = tool.thread_pitch.filter(|p| *p > 0.0) {
         let tpi = 25.4 / pitch;
@@ -5529,11 +5512,19 @@ pub(crate) fn tool_apart(doc: &Document, tool: &Tool) -> String {
 }
 
 /// Whether `find` is `tool`'s own code, or its start up to a space: `dr 1` is a 1 in drill, not a
-/// .125 one.
+/// .125 one. A size in the other unit and a drill's `#7` find it too.
 pub(crate) fn is_code(doc: &Document, tool: &Tool, find: &str) -> bool {
     let find = find.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let code = tool_code(doc, tool).to_lowercase();
-    !find.is_empty() && code.strip_prefix(&find).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    let made = dual::of(doc, tool);
+    let mut sizes = vec![dual::across(doc, &made, tool.diameter), dual::other(&made, tool.diameter).trim_matches(['[', ']']).to_owned()];
+    if let dual::Made::Inch(Some(name)) = &made {
+        sizes.push(name.clone());
+    }
+    let starts = |across: &String| {
+        let code = code_with(doc, tool, &made, across).to_lowercase();
+        code.strip_prefix(&find).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    };
+    !find.is_empty() && sizes.iter().any(starts)
 }
 
 /// A fresh press of Enter alone this frame, taken so nothing else acts on it too.

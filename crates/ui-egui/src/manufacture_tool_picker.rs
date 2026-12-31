@@ -658,7 +658,7 @@ fn rows(ui: &mut egui::Ui, doc: &Document, job: &[Value], shown: &[usize], p: &m
     let mut columns = vec![
         ui_kit::Column::new(tr!("ui.cam_tools_pick_column_add"), 0.1).icon_only().min_content_width(side * 0.8),
         ui_kit::Column::new(tr!("ui.cam_tools_column_name"), 1.0).flex().min_content_width(side * 3.0),
-        ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 1.9),
+        ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 3.6),
         ui_kit::Column::new(tr!("ui.cam_tools_column_stick_out"), 0.1).min_content_width(side * 1.9),
         ui_kit::Column::new(tr!("ui.cam_tools_pick_column_t"), 0.1).min_content_width(side * 2.2),
     ];
@@ -694,7 +694,7 @@ fn rows(ui: &mut egui::Ui, doc: &Document, job: &[Value], shown: &[usize], p: &m
                     let from = (*one == 0 && !narrow && !library.is_empty()).then_some((library, t.form_dim));
                     list::name_cell(ui, kind, &list::name_of(tool), was, from, false);
                 });
-                cells.cell(|ui| words(ui, &list::size_text(doc, &tool["diameter"]), t.form_ink));
+                cells.cell(|ui| words(ui, &list::across_text(doc, tool, false), t.form_ink));
                 if !narrow {
                     cells.cell(|ui| words(ui, &list::size_text(doc, &tool["body_length"]), t.form_ink));
                 }

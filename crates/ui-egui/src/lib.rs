@@ -309,6 +309,7 @@ mod manufacture_table_view;
 pub mod manufacture_templates;
 mod manufacture_tool_axis;
 mod manufacture_tool_choice;
+mod manufacture_tool_dual;
 mod manufacture_tool_figure;
 mod manufacture_tool_offsets;
 mod manufacture_tool_picker;

@@ -40,6 +40,7 @@ fn the_shops_tools_are_offered_with_the_setups_machine_first() {
 /// with a 1 in it before the 1 in ones (home PC, 2026-12-26).
 #[test]
 fn alike_tools_are_told_apart_and_a_code_typed_whole_comes_first() {
+    crate::i18n::install();
     let made = |id: &str, kind: &str, inches: f64, flute: f64, pitch: Option<f64>| {
         let mut t = tool(id, 3, kind);
         (t["diameter"], t["flute_length"]) = (json!(inches * 25.4), json!(flute * 25.4));
@@ -66,8 +67,27 @@ fn alike_tools_are_told_apart_and_a_code_typed_whole_comes_first() {
     let mut alike = BTreeMap::new();
     taps.iter().for_each(|t| *alike.entry(tool_label(&doc, t)).or_insert(0) += 1);
     let said: Vec<String> = taps.iter().map(|t| told_apart(&doc, t, &alike)).collect();
-    assert_eq!(said, ["T3 TAP .25  20 TPI, flutes .5, out 1.5", "T3 TAP .25  28 TPI, flutes .5, out 1.5"]);
-    assert_eq!(told_apart(&doc, &taps[0], &BTreeMap::new()), "T3 TAP .25", "alone it needs no more");
+    assert_eq!(said, ["T3 TAP .25 [6.35]  20 TPI, flutes .5, out 1.5", "T3 TAP .25 [6.35]  28 TPI, flutes .5, out 1.5"]);
+    assert_eq!(told_apart(&doc, &taps[0], &BTreeMap::new()), "T3 TAP .25 [6.35]", "alone it needs no more");
+}
+
+/// A 5 mm drill in a library kept in inches is listed as one, found by either size.
+#[test]
+fn a_metric_drill_is_listed_in_its_own_size_and_found_by_either() {
+    crate::i18n::install();
+    let mut five = tool("five", 9, "drill");
+    (five["diameter"], five["description"]) = (json!(0.1969 * 25.4), json!("DR 5mm (M6 tap)"));
+    let shop = Shelf::of("500", &[five]).tools;
+    let doc = Document { units: "in".into(), ..Document::default() };
+    assert_eq!(tool_label(&doc, &shop[0].tool), "T9 DR 5mm [.1969]");
+    // In a box too narrow for both.
+    for (label, own) in [("T9 DR 5mm [.1969]", "T9 DR 5mm"), ("T3 EM .5 [12.7] R.03", "T3 EM .5 R.03"), ("Pick a tool", "Pick a tool")] {
+        assert_eq!(own_size(label), own);
+    }
+    for find in ["5mm", ".1969", "dr 5mm", "DR .1969", "m6"] {
+        let found = Found::look(&shop, find, &doc, &Manufacture::default(), None, StrategyChoice::Drill, "");
+        assert_eq!(found.tools.len(), 1, "{find}");
+    }
 }
 
 /// The open list looks through the libraries again only when what it shows would change.
