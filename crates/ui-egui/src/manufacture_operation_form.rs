@@ -8235,7 +8235,7 @@ fn threaded_in_job(doc: &Document, pick: &String) -> bool {
 /// Whether the form's drill is too big for the hole of `row`: what its row says then, and the whole
 /// sentence for its hover. Not of a drilling that only chamfers.
 pub(crate) fn drill_too_big(doc: &Document, form: &OperationForm, row: &PickRow) -> Option<(String, String)> {
-    use solidcraft_cam_toolpath::drill::{DrillFit, drill_fit};
+    use solidcraft_engine::cmd::manufacture_toolpath::{DrillFit, drill_fit};
     if form.strategy != StrategyChoice::Drill || form.hole_chamfer || row.kind != RowKind::Hole {
         return None;
     }

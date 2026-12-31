@@ -35,6 +35,7 @@ use solidcraft_cam_sim::process::{OperationRun, ProcessEnds, ProcessOptions, Set
 use solidcraft_cam_surface::Stop;
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::bore_cone::{self, Cone};
+pub use solidcraft_cam_toolpath::drill::{DrillFit, drill_fit};
 pub use solidcraft_cam_toolpath::fit::ToolFit;
 use solidcraft_cam_toolpath::fit::{outline_length, tool_fit};
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};

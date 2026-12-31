@@ -10206,7 +10206,8 @@ fn a_drilling_goes_past_only_the_holes_open_below() {
     let is = |got: &[f64], want: [f64; 4]| {
         assert!(got.len() == 4 && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9), "{got:?}, not {want:?}");
     };
-    let past = |found: &[Finding]| found.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("past the floor"))).count();
+    let is_past = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("past the floor") || text.contains("deeper than the hole"));
+    let past = |found: &[Finding]| found.iter().filter(is_past).count();
     let (deep, found) = run(true, true, Vec::new());
     is(&deep, [point + 1.27, 0.0, 3.5, 0.0]);
     assert_eq!(past(&found), 0, "{found:?}");
