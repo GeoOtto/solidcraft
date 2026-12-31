@@ -23,6 +23,8 @@ use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_with
 use solidcraft_engine::cmd::manufacture_soft_jaws;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::{DesignPiece, FixtureUse, Setup, Stock};
+use solidcraft_engine::geom::Mesh;
+use solidcraft_kernel::api::Vec3;
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
@@ -453,6 +455,58 @@ pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8, NotDrawn) {
     (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), opacity(app), not_drawn(app))
 }
 
+/// A box's faces: each one's outward normal and its corners, counter-clockwise from outside.
+const BOX_FACES: [([f64; 3], [usize; 4]); 6] = [
+    ([-1.0, 0.0, 0.0], [0, 4, 6, 2]),
+    ([1.0, 0.0, 0.0], [1, 3, 7, 5]),
+    ([0.0, -1.0, 0.0], [0, 1, 5, 4]),
+    ([0.0, 1.0, 0.0], [2, 6, 7, 3]),
+    ([0.0, 0.0, -1.0], [0, 2, 3, 1]),
+    ([0.0, 0.0, 1.0], [4, 5, 7, 6]),
+];
+
+/// Corner `i` of the box from `lo` to `hi`: bit 0 its high X, bit 1 its high Y, bit 2 its high Z.
+fn box_corner(lo: &[f64; 3], hi: &[f64; 3], i: usize) -> [f64; 3] {
+    [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }]
+}
+
+/// `p` and the direction `v` by a matrix by columns.
+fn placed(to: &[[f64; 4]; 4], p: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|r| to[0][r] * p[0] + to[1][r] * p[1] + to[2][r] * p[2] + to[3][r])
+}
+
+fn turned(to: &[[f64; 4]; 4], v: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|r| to[0][r] * v[0] + to[1][r] * v[1] + to[2][r] * v[2])
+}
+
+/// What `meets` says of each of the fixtures drawn now, in design coordinates, told whether they
+/// are see-through.
+pub(crate) fn met<T>(app: &SolveApp, meets: &mut dyn FnMut(&Mesh, bool) -> Option<T>) -> Vec<T> {
+    if drawing().hidden.load(Ordering::Acquire) || crate::manufacture_fixture_library::model_alone(app) {
+        return Vec::new();
+    }
+    let Some(answer) = current(app) else { return Vec::new() };
+    let Ok(shown) = answer.as_ref() else { return Vec::new() };
+    let not = not_drawn(app);
+    let see_through = opacity(app) < 100;
+    let mut out = Vec::new();
+    for (k, (fixture, mesh)) in shown.meshes.iter().enumerate() {
+        let elsewhere = not.fixtures.contains(fixture) || not.jaws.contains(fixture) && shown.cut_jaws.contains(&k);
+        out.extend((!elsewhere).then(|| meets(mesh, see_through)).flatten());
+    }
+    for (_, lo, hi) in shown.boxes.iter().filter(|(fixture, ..)| !not.fixtures.contains(fixture)) {
+        let mut mesh = Mesh::default();
+        for (face, (first, (normal, corners))) in (0_u32..).zip((0_u32..).step_by(4).zip(BOX_FACES)) {
+            mesh.positions.extend(corners.map(|i| Vec3::from(placed(&shown.to_design, box_corner(lo, hi, i)))));
+            mesh.normals.extend([Vec3::from(turned(&shown.to_design, normal)); 4]);
+            mesh.push_triangle([first, first + 1, first + 2], face);
+            mesh.push_triangle([first, first + 2, first + 3], face);
+        }
+        out.extend(meets(&mesh, see_through));
+    }
+    out
+}
+
 /// The shown setup's fixtures into the model scene: their triangles shaded in the colors
 /// their model files give them (a muted grey where a file gives none), their
 /// own edges, and the parallels as boxes; all depth-tested, so the part hides what is behind it.
@@ -506,21 +560,12 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
         }
     }
     let to = &shown.to_design;
-    let place = |p: [f64; 3]| -> [f32; 3] { std::array::from_fn(|r| (to[0][r] * p[0] + to[1][r] * p[1] + to[2][r] * p[2] + to[3][r]) as f32) };
-    let turn = |v: [f64; 3]| -> [f32; 3] { std::array::from_fn(|r| (to[0][r] * v[0] + to[1][r] * v[1] + to[2][r] * v[2]) as f32) };
+    let place = |p: [f64; 3]| placed(to, p).map(|x| x as f32);
+    let turn = |v: [f64; 3]| turned(to, v).map(|x| x as f32);
     for (_, lo, hi) in shown.boxes.iter().filter(|(fixture, ..)| drawn(fixture)) {
-        let corner =
-            |i: usize| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }];
+        let corner = |i: usize| box_corner(lo, hi, i);
         if shaded {
-            // Each face: its outward normal and its corners, counter-clockwise from outside.
-            for (n, q) in [
-                ([-1.0, 0.0, 0.0], [0, 4, 6, 2]),
-                ([1.0, 0.0, 0.0], [1, 3, 7, 5]),
-                ([0.0, -1.0, 0.0], [0, 1, 5, 4]),
-                ([0.0, 1.0, 0.0], [2, 6, 7, 3]),
-                ([0.0, 0.0, -1.0], [0, 2, 3, 1]),
-                ([0.0, 0.0, 1.0], [4, 5, 7, 6]),
-            ] {
+            for (n, q) in BOX_FACES {
                 let n = turn(n);
                 for k in [q[0], q[1], q[2], q[0], q[2], q[3]] {
                     face(sc, place(corner(k)), n, fill);

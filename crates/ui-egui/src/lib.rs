@@ -293,6 +293,7 @@ mod manufacture_same_part;
 mod manufacture_same_size;
 mod manufacture_saved_toolpaths;
 mod manufacture_saw_cut_view;
+mod manufacture_section_pick;
 pub mod manufacture_setup;
 mod manufacture_setup_art;
 mod manufacture_setup_figure;

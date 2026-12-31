@@ -1159,12 +1159,13 @@ pub const SECTIONS: &[Section] = &[
     },
     Section { tab: "MANUFACTURE", panel: "PROBING", promoted: 2, ids: &["cam.operation.probe", "cam.operation.probe_geometry"] },
     // Part checks (George, 2026-12-09): the smallest inside radius, and what the tool reaches.
-    // Measure leads: it takes toolpath points and moves too (George, 2026-12-23).
+    // Measure leads: it takes toolpath points and moves too (George, 2026-12-23). Section Analysis
+    // takes the setup's fixtures and stock too (George, 2026-12-31).
     Section {
         tab: "MANUFACTURE",
         panel: "INSPECT",
-        promoted: 3,
-        ids: &["inspect.measure", "cam.inspect.min_radius", "cam.inspect.accessibility", "print.rows", "inspect.compare_revs"],
+        promoted: 4,
+        ids: &["inspect.measure", "inspect.section", "cam.inspect.min_radius", "cam.inspect.accessibility", "print.rows", "inspect.compare_revs"],
     },
     Section {
         tab: "MANUFACTURE",

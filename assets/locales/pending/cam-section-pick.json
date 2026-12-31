@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam.section.not_flat": "That face isn't flat: pick a flat face for the section's plane."
+  },
+  "ar": {
+    "ui.cam.section.not_flat": "هذا الوجه ليس مستويًا: اختر وجهًا مستويًا لمستوى المقطع."
+  },
+  "de": {
+    "ui.cam.section.not_flat": "Diese Fläche ist nicht eben: Wählen Sie eine ebene Fläche für die Schnittebene."
+  },
+  "he": {
+    "ui.cam.section.not_flat": "הפאה הזאת אינה שטוחה: בחרו פאה שטוחה למישור החתך."
+  },
+  "ja": {
+    "ui.cam.section.not_flat": "この面は平らではありません。断面の平面には平らな面を選んでください。"
+  },
+  "ko": {
+    "ui.cam.section.not_flat": "이 면은 평평하지 않습니다. 단면 평면으로 평평한 면을 선택하세요."
+  },
+  "vi": {
+    "ui.cam.section.not_flat": "Mặt này không phẳng: hãy chọn một mặt phẳng cho mặt phẳng cắt."
+  },
+  "zh": {
+    "ui.cam.section.not_flat": "该面不是平面：请为剖切平面选择一个平面。"
+  }
+}

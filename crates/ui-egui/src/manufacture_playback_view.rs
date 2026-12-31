@@ -981,6 +981,11 @@ pub(crate) fn at(ctx: &egui::Context) -> Option<f64> {
     state(ctx).lock().ok().filter(|st| st.on).map(|st| st.at)
 }
 
+/// The stock an open playback draws now, as cut so far.
+pub(crate) fn stock(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
+    shown(app, ctx)?.stock
+}
+
 /// The layer that draws an open playback on the graphics card, beside the model, or the picked
 /// toolpath's tool while none is open.
 pub(crate) fn layer(app: &mut SolveApp, ctx: &egui::Context) -> Option<crate::gpu::PlayLayer> {

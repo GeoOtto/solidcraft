@@ -13806,6 +13806,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     let probe_over = resp.hover_pos().filter(|_| inside && !navigating);
     crate::manufacture_probe_pick::view(app, ui, &painter, &proj, probe_click, probe_over);
     crate::manufacture_height_pick::view(app, ui.ctx(), &proj, probe_click);
+    crate::manufacture_section_pick::view(app, ui.ctx(), &proj, probe_click);
     crate::manufacture_window::zero_click(app, &proj, probe_click);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);

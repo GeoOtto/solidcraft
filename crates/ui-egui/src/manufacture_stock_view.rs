@@ -658,6 +658,11 @@ thread_local! {
 /// What an [`uncut`] stock is of: the session, its design's revision and the bodies.
 type UncutKey = (u64, u64, Vec<String>);
 
+/// Whether the stock is drawn solid, hiding what is behind it, and not as a tint.
+pub(crate) fn drawn_solid(app: &SolveApp) -> bool {
+    opacity(app) > TINT_MOST
+}
+
 /// The still stock to draw now: none with the Manufacture window closed, while the playback draws
 /// its own stock, as cut so far, or while an open setup form draws the stock being typed in. It
 /// stays until the playback's first one is there, so the view is never without.
