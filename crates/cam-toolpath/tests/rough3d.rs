@@ -12,7 +12,7 @@ use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
     BESIDE_FIXTURE_NOTE, BOTTOM_LEFT_NOTE, COARSE_NOTE, FARTHER_OUT_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LANE_NOTE, LevelDone, MAX_FLOOR_SKIN,
-    MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE,
+    MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, MAY_RUB_NOTE, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE,
     SPINDLE_STOCK_LEFT, STEERED_LEVELS_NOTE, STEERED_OFF_NOTE, Spread, UNDER_FIXTURE_NOTE, WALL_SKIN_NOTE, levels, rough, rough_outside,
     rough_spread,
 };
@@ -1475,6 +1475,97 @@ fn what_is_left_on_a_wall_over_the_flutes_keeps_the_tool_off_under_it() {
     // With nothing left over it, it goes in to the wall.
     let [_, bare] = nearest(0.0, 12.0);
     assert!(bare < 0.2, "a clean wall: {bare}");
+}
+
+/// What an earlier tool left in a pocket 40 square and 40 deep: a layer .49 thick on its walls down to 24.
+struct InPocket;
+
+impl Remaining for InPocket {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        let hole = square(20.0 - 0.49).outer.reversed();
+        Ok(match low {
+            z if z >= 40.0 => Vec::new(),
+            z if z >= 24.0 => vec![Region2 { holes: vec![hole], ..square(30.0) }],
+            _ => vec![square(30.0)],
+        })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(40.0)
+    }
+    fn wall_skin(&self) -> f64 {
+        0.5
+    }
+}
+
+/// `x0, y0` to `x1, y1`.
+fn block(a: [f64; 2], b: [f64; 2]) -> Region2 {
+    let v = |x: f64, y: f64| Vec2::new(x, y);
+    let (a, b, c, d) = (v(a[0], a[1]), v(b[0], a[1]), v(b[0], b[1]), v(a[0], b[1]));
+    let segs = vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }];
+    Region2 { outer: Loop2 { segs }, holes: vec![] }
+}
+
+/// What an earlier tool left in a channel 11.2 wide and 40 deep: a layer .49 thick on its walls down to 24.
+struct InChannel;
+
+impl Remaining for InChannel {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        Ok(match low {
+            z if z >= 40.0 => Vec::new(),
+            z if z >= 24.0 => vec![block([-30.0, -20.0], [-5.11, 20.0]), block([5.11, -20.0], [30.0, 20.0])],
+            _ => vec![block([-30.0, -20.0], [30.0, 20.0])],
+        })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(40.0)
+    }
+    fn wall_skin(&self) -> f64 {
+        0.5
+    }
+}
+
+/// Where the tool keeps off what stands over its flutes, more than that is left in a corner, and the note
+/// says how much. Where keeping off would leave most of a cut, it cuts, and a note says the shank may rub.
+#[test]
+fn a_note_says_what_is_left_in_a_corner_under_a_wall_skin_and_where_the_shank_may_rub() {
+    let tool = Tool { flute_length: 12.0, shoulder_length: 12.0, ..flat_tool(10.0) };
+    let s = Rough3d { top: 40.0, bottom: 16.0, retract_height: 45.0, clearance_height: 50.0, tolerance: 0.05, flutes: 12.0, ..settings() };
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let said = |part: &Part3d, area: Region2, left: &(dyn Remaining + Sync)| {
+        let outside = Outside { stock: left, standing: None, fixtures: None, past_boundary: true };
+        let got = rough_outside(&K, part, &stack, cutter, &[area], &s, &feeds(), Some(left), Stop::NEVER, None, None, Some(outside)).unwrap();
+        let of = |note: &str| -> Vec<f64> {
+            let notes = got.findings.iter().filter_map(|f| match &f.kind {
+                FindingKind::Note { text, lengths } if text == note => Some(lengths[0]),
+                _ => None,
+            });
+            notes.collect()
+        };
+        (of(WALL_SKIN_NOTE), of(MAY_RUB_NOTE), got.moves.len())
+    };
+    let wall = |a: [f64; 2], b: [f64; 2]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0], a[1], 0.0), Vec3::new(b[0], b[1], 40.0)));
+    let walls = [
+        wall([-30.0, -30.0], [-20.0, 30.0]),
+        wall([20.0, -30.0], [30.0, 30.0]),
+        wall([-20.0, -30.0], [20.0, -20.0]),
+        wall([-20.0, 20.0], [20.0, 30.0]),
+    ];
+    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    let records: Vec<_> = walls.iter().chain([&floor]).map(|b| b.record()).collect();
+    let pocket = Part3d::read(&records, &Frame::IDENTITY).unwrap_or_else(|e| panic!("{e}"));
+    let (left, rubs, moves) = said(&pocket, square(19.0), &InPocket);
+    assert!(moves > 0 && left.len() == 1 && rubs.is_empty(), "{left:?} {rubs:?}");
+    assert!(left[0] > 0.52 && left[0] < 0.7, "in a square corner of two layers .49 thick: {left:?}");
+
+    // In a channel 1.2 wider than the tool, a layer on both walls: off both of them, hardly anything is cut.
+    let sides = [wall([-30.0, -20.0], [-5.6, 20.0]), wall([5.6, -20.0], [30.0, 20.0])];
+    let records: Vec<_> = sides.iter().chain([&floor]).map(|b| b.record()).collect();
+    let channel = Part3d::read(&records, &Frame::IDENTITY).unwrap_or_else(|e| panic!("{e}"));
+    let (_, rubs, moves) = said(&channel, block([-3.0, -25.0], [3.0, 25.0]), &InChannel);
+    assert!(moves > 0 && rubs.len() == 1 && rubs[0] < 28.0, "said once, from the first level under it: {rubs:?}, {moves} moves");
+    let (boss, left) = (boss_on_plate(40.0), HalfWayDown { thick: 0.4, deep: 24.0 });
+    let (_, rubs, _) = said(&boss, square(40.0), &left);
+    assert!(rubs.is_empty(), "{rubs:?}");
 }
 
 /// The boss's stock read twice: the usual way, too coarse to tell a finished wall, and closer.

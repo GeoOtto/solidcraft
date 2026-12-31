@@ -638,6 +638,8 @@ pub const HOLDER_OVER_RIDGES_NOTE: &str =
 
 /// Said where what the holder meets could not be worked out.
 pub const HOLDER_NOT_CHECKED: &str = "The holder could not be checked against the stock still standing from height {} down: watch for it in Simulate";
+/// The note where the tool is not kept off what stands on a wall over its flutes ([`Job::skins_over`]).
+pub const MAY_RUB_NOTE: &str = "The shank may rub on stock left on the walls above its flutes, from height {} down: watch for it in Simulate";
 
 /// Said where the shank runs through what the tool's rounded corner leaves at the foot of the level
 /// above.
@@ -728,7 +730,7 @@ fn full_width_share(text: &str) -> Option<u32> {
     text.strip_prefix(crate::steer::FULL_WIDTH_NOTE)?.strip_suffix('%')?.parse().ok()
 }
 
-/// [`SLIVER_LEFT_NOTE`], [`COARSE_NOTE`], [`WALL_SKIN_NOTE`], [`STEERED_LEVELS_NOTE`],
+/// [`SLIVER_LEFT_NOTE`], [`COARSE_NOTE`], [`WALL_SKIN_NOTE`], [`MAY_RUB_NOTE`], [`STEERED_LEVELS_NOTE`],
 /// [`FARTHER_OUT_NOTE`] and [`STEERED_FAULT_NOTE`] once, for the most on any level, [`UNDER_FIXTURE_NOTE`] and
 /// [`BESIDE_FIXTURE_NOTE`] once for each fixture, over all the levels it is in the way of, and
 /// [`LEVEL_NOT_WORKED_OUT`] for the first level.
@@ -736,7 +738,8 @@ fn said_once(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     for f in found {
         let the_most = |t: &str| {
-            [LANE_NOTE, FARTHER_OUT_NOTE, SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, STEERED_LEVELS_NOTE, STEERED_FAULT_NOTE].contains(&t)
+            [LANE_NOTE, FARTHER_OUT_NOTE, SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, MAY_RUB_NOTE, STEERED_LEVELS_NOTE, STEERED_FAULT_NOTE]
+                .contains(&t)
         };
         let of_fixture = |t: &str| t.ends_with(UNDER_FIXTURE_NOTE) || t.ends_with(BESIDE_FIXTURE_NOTE);
         let one_line = |t: &str| the_most(t) || of_fixture(t);
@@ -1763,6 +1766,15 @@ struct SkinOff {
 /// less, the piece is cut whole, and the tool may rub on them.
 const SKIN_KEEPS: f64 = 0.5;
 
+/// Kept this far or farther (mm) off what a level would cut, by the skins over it, it is said.
+const SKIN_SAID: f64 = 0.5;
+
+/// How far the corners of `lost` are from `kept` at the most.
+fn farthest(lost: &[Region2], kept: &[Region2]) -> f64 {
+    let corners = lost.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|s| s.start());
+    corners.filter_map(|p| Some(crate::link::nearest_inside(kept, p)?.dist(p))).fold(0.0, f64::max)
+}
+
 /// A rest level's area ([`Job::rest_at`]).
 #[derive(Clone)]
 enum RestAt {
@@ -2077,25 +2089,27 @@ impl<K: Regions + Sync> Job<'_, K> {
 
     /// Where in `area` the tool's center may not be at `z` for the skin the levels above leave on a wall
     /// ([`Remaining::wall_skin`]) over the tool's flutes: cut to the wall itself under one, the shank rubbed
-    /// on it and every lift went through it at a rapid.
-    fn skins_over(&self, z: f64, area: &[Region2], stop: solidcraft_cam_surface::Stop<'_>) -> Result<Vec<Region2>, ToolpathError> {
+    /// on it and every lift went through it at a rapid. And whether the tool may still rub on one: where
+    /// keeping off it would leave most of a piece, or it can't be worked out ([`MAY_RUB_NOTE`]).
+    fn skins_over(&self, z: f64, area: &[Region2], stop: solidcraft_cam_surface::Stop<'_>) -> Result<(Vec<Region2>, bool), ToolpathError> {
         let flutes = self.s.flutes;
-        let (Some(r), low) = (self.remaining, z + flutes) else { return Ok(Vec::new()) };
+        let (Some(r), low) = (self.remaining, z + flutes) else { return Ok((Vec::new(), false)) };
         let zs = &self.ways.zs;
         if area.is_empty() || low >= r.top().unwrap_or(f64::NEG_INFINITY) || self.wall_skin(r) <= 0.0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
         let over = |j: usize| j.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(f64::INFINITY) > low + TOL_LINK;
-        let Some(last) = (0..zs.len()).rev().find(|&j| zs[j] > z + TOL_LINK && over(j)) else { return Ok(Vec::new()) };
-        let Some(SkinOff { off, .. }) = self.skins_off(r, last, flutes, stop) else { return Ok(Vec::new()) };
-        let mut off = off.to_vec();
+        let Some(last) = (0..zs.len()).rev().find(|&j| zs[j] > z + TOL_LINK && over(j)) else { return Ok((Vec::new(), false)) };
+        let Some(SkinOff { off, .. }) = self.skins_off(r, last, flutes, stop) else { return Ok((Vec::new(), true)) };
+        let (mut off, mut rubs) = (off.to_vec(), false);
         for piece in area {
             let one = std::slice::from_ref(piece);
             if area_of(&crate::remaining::combine(self.kernel, one, &off, BoolOp::Cut)?) < SKIN_KEEPS * area_of(one) {
                 off = crate::remaining::combine(self.kernel, &off, one, BoolOp::Cut)?;
+                rubs = true;
             }
         }
-        Ok(off)
+        Ok((off, rubs))
     }
 
     /// The wall skin a rest level leaves, of the stock its area is read from.
@@ -2680,11 +2694,14 @@ impl<K: Regions + Sync> Job<'_, K> {
                 };
                 // Refused, the level is left.
                 let kept = self.lumps_off(z).and_then(|lumps| {
-                    let skins = match self.skins_over(z, &area, surface_stop) {
+                    let (skins, rubs) = match self.skins_over(z, &area, surface_stop) {
                         Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
                         // Not worked out: cut to the wall, as without them.
-                        got => got.unwrap_or_default(),
+                        got => got.unwrap_or((Vec::new(), true)),
                     };
+                    if rubs {
+                        out.findings.push(Finding { at: [first[0], first[1], z], kind: FindingKind::note(MAY_RUB_NOTE, &[z]) });
+                    }
                     let all = self.joined(self.joined(hold_off.clone(), lumps.clone())?, skins.clone())?;
                     Ok(KeptOff { holder: hold_off, lumps, skins, all })
                 });
@@ -2712,6 +2729,12 @@ impl<K: Regions + Sync> Job<'_, K> {
                 area
             } else {
                 let Ok(kept) = crate::remaining::combine(kernel, &area, skins, BoolOp::Cut) else { continue };
+                // In a corner two skins keep the tool farther off than either is thick.
+                let most = crate::remaining::combine(kernel, &area, &kept, BoolOp::Cut).map_or(0.0, |lost| farthest(&lost, &kept));
+                if most > SKIN_SAID {
+                    let wall = self.remaining.map_or(0.0, |r| self.wall_skin(r));
+                    out.findings.push(Finding { at: [first[0], first[1], z], kind: FindingKind::note(WALL_SKIN_NOTE, &[most.max(wall)]) });
+                }
                 kept
             };
             let before = skinned.is_some().then(|| area.clone());
