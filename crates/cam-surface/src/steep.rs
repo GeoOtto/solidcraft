@@ -1168,6 +1168,52 @@ fn normals(lp: &[[f64; 2]]) -> Vec<[f64; 2]> {
         .collect()
 }
 
+/// A move of a pass as proved: where it goes on to, or the stretch left out and whether to name it.
+type Proved = Result<[f64; 3], ([f64; 3], [f64; 3], bool)>;
+
+/// Where a pass loses a stretch to name, longer than `between` along the pass, that none of the other
+/// passes (`theirs`) go over. Stretches lost one after the other are one, also over the start of a
+/// `closed` pass.
+fn gaps_left(steps: &[Proved], closed: bool, between: f64, theirs: &dyn Fn([f64; 2]) -> bool) -> Vec<[f64; 3]> {
+    let mut gaps: Vec<Vec<[f64; 3]>> = Vec::new();
+    let mut open = false;
+    for step in steps {
+        if let Err((a, b, true)) = step {
+            match gaps.last_mut() {
+                Some(way) if open => way.push(*b),
+                _ => gaps.push(vec![*a, *b]),
+            }
+        }
+        open = matches!(step, Err((_, _, true)));
+    }
+    if closed && open && gaps.len() > 1 && matches!(steps.first(), Some(Err((_, _, true)))) {
+        let start = gaps.remove(0);
+        if let Some(end) = gaps.last_mut() {
+            end.extend(start.into_iter().skip(1));
+        }
+    }
+    gaps.retain(|way| leaves_a_gap(way, between, theirs));
+    gaps.iter().filter_map(|way| way.first().copied()).collect()
+}
+
+/// Whether a lost stretch has more than `between` along it that none of the other passes go over.
+fn leaves_a_gap(way: &[[f64; 3]], between: f64, theirs: &dyn Fn([f64; 2]) -> bool) -> bool {
+    let mut run = 0.0;
+    for w in way.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = (b[0] - a[0]).det_hypot(b[1] - a[1]);
+        let n = (8.0 * len / between).ceil().clamp(1.0, 4096.0);
+        for i in 0..n as usize {
+            let t = (i as f64 + 0.5) / n;
+            run = if theirs([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]) { 0.0 } else { run + len / n };
+            if run > between * (1.0 + 1e-9) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Says how far apart in height the contours are, where there are any.
 #[allow(clippy::too_many_arguments)]
 fn steep_passes(
@@ -1363,9 +1409,34 @@ fn steep_passes(
         let z = *z;
         let Some(piece) = pieces.get(pi) else { return Ok(steps) };
         let (Some(&w0), Some(&w1)) = (piece.get(i), piece.get(i + 1)) else { return Ok(steps) };
-        let mut work = vec![(w0, w1, 0u32)];
-        while let Some((a, b, depth)) = work.pop() {
+        // The last point of the wall's pass from `a`, inside the region, towards `m`, outside it.
+        let last_in = |a: Pushed, m: Pushed| -> Result<Pushed, SurfaceError> {
+            let (mut last, mut out) = (a, m);
+            for _ in 0..MAX_SPLIT {
+                let (dx, dy) = (out.p[0] - last.p[0], out.p[1] - last.p[1]);
+                let len = dx.det_hypot(dy);
+                if len <= s.tolerance {
+                    break;
+                }
+                let at = [0.5 * (last.p[0] + out.p[0]), 0.5 * (last.p[1] + out.p[1])];
+                // The way off the wall, as at `a`.
+                let side = if dy * a.n[0] - dx * a.n[1] < 0.0 { -1.0 } else { 1.0 };
+                let n = [side * dy / len, -side * dx / len];
+                match push(part, &wide, at, n, z, 0.05 * len, reach, step, fits_tol, stop)? {
+                    Some(q) if inside(q) => last = Pushed { p: q, n },
+                    Some(q) => out = Pushed { p: q, n },
+                    None => break,
+                }
+            }
+            Ok(last)
+        };
+        let mut work = vec![(w0, w1, 0u32, false)];
+        while let Some((a, b, depth, outside)) = work.pop() {
             let (pa, pb) = ([a.p[0], a.p[1], z], [b.p[0], b.p[1], z]);
+            if outside {
+                steps.push(Err((pa, pb, false)));
+                continue;
+            }
             let len = (pb[0] - pa[0]).det_hypot(pb[1] - pa[1]);
             // Proved at the coarser resolution where the contact is upright, else at the
             // finer one a sloped contact needs.
@@ -1400,8 +1471,8 @@ fn steep_passes(
                     && sp.steep_at(m.p)
                     && inside(m.p)
                 {
-                    work.push((m, b, depth + 1));
-                    work.push((a, m, depth + 1));
+                    work.push((m, b, depth + 1, false));
+                    work.push((a, m, depth + 1, false));
                     continue;
                 }
                 steps.push(Ok(pb));
@@ -1412,8 +1483,25 @@ fn steep_passes(
                 && let Some(m) = mid()?
                 && inside(m.p)
             {
-                work.push((m, b, depth + 1));
-                work.push((a, m, depth + 1));
+                work.push((m, b, depth + 1, false));
+                work.push((a, m, depth + 1, false));
+                continue;
+            }
+            // Round an outside corner the wall's pass can swing out of the region between two points
+            // inside it: it goes to the region's edge and on from there, and nothing is named.
+            if held
+                && depth < MAX_SPLIT
+                && let Some(m) = mid()?
+                && !inside(m.p)
+            {
+                let (p, q) = (last_in(a, m)?, last_in(b, m)?);
+                if q.p != b.p {
+                    work.push((q, b, depth + 1, false));
+                }
+                work.push((p, q, depth, true));
+                if p.p != a.p {
+                    work.push((a, p, depth + 1, false));
+                }
                 continue;
             }
             // Not proved: the pass ends here, named, and starts again at `b`. Across a corner of
@@ -1428,6 +1516,11 @@ fn steep_passes(
     // the cores each (not one per level, which started the cores' threads afresh at every
     // height); then each level's pieces turned for the cut direction.
     let mut proved_levels: Vec<(Vec<Finding>, Vec<Vec<[f64; 3]>>)> = Vec::new();
+    // The tool cuts at both sides of a gap: no wider than the passes stand apart, it leaves no more in
+    // it than they do between them. Such a one comes where a level just meets a floor by a wall. What
+    // the shallow passes go over is theirs to cut, and to name.
+    let between = s.stepover.min(dz);
+    let theirs = part.touched_slopes().is_none_or(|[flattest, _]| flattest < s.slope);
     for (z, unsettled, pieces) in levels {
         stop.check()?;
         let mut found: Vec<Finding> = unsettled.into_iter().collect();
@@ -1435,13 +1528,14 @@ fn steep_passes(
         for piece in pieces {
             let Some(first) = piece.first() else { continue };
             let mut cur: Vec<[f64; 3]> = vec![[first.p[0], first.p[1], z]];
-            for step in stretches.by_ref().take(piece.len().saturating_sub(1)).flatten() {
+            let steps: Vec<Proved> = stretches.by_ref().take(piece.len().saturating_sub(1)).flatten().collect();
+            let closed = piece.len() > 2 && piece.last().is_some_and(|last| last.p == first.p);
+            let gaps = gaps_left(&steps, closed, between, &|p| theirs && sp.shallow_at(p));
+            found.extend(gaps.into_iter().map(|at| Finding { at, kind: FindingKind::Unreached }));
+            for step in steps {
                 match step {
                     Ok(pb) => cur.push(pb),
-                    Err((pa, pb, name)) => {
-                        if name {
-                            found.push(Finding { at: pa, kind: FindingKind::Unreached });
-                        }
+                    Err((_, pb, _)) => {
                         if cur.len() >= 2 {
                             proved.push(std::mem::take(&mut cur));
                         }
@@ -1728,12 +1822,26 @@ fn along(ring: &[[f64; 3]], at: &[f64], t: f64) -> [f64; 3] {
     [a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]), a[2] + u * (b[2] - a[2])]
 }
 
-/// How far, on the average, the points of `a` stand from the nearest point of `b`, seen from above.
-fn apart(a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return f64::INFINITY;
+/// Whether the points of `a` stand, on the average, within `near` of the nearest point of `b`, seen
+/// from above.
+fn beside(a: &[[f64; 3]], b: &[[f64; 3]], near: f64, stop: Stop) -> Result<bool, SurfaceError> {
+    let span = |pts: &[[f64; 3]], k: usize| pts.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |s, p| [s[0].min(p[k]), s[1].max(p[k])]);
+    // Boxes farther apart than that: no point of one is any nearer to the other.
+    for k in 0..2 {
+        let ([a0, a1], [b0, b1]) = (span(a, k), span(b, k));
+        if !(a0 <= b1 + near && b0 <= a1 + near) {
+            return Ok(false);
+        }
     }
-    a.iter().map(|p| b.iter().map(|q| (q[0] - p[0]).det_hypot(q[1] - p[1])).fold(f64::INFINITY, f64::min)).sum::<f64>() / a.len() as f64
+    let (mut all, most) = (0.0, near * a.len() as f64);
+    for p in a {
+        stop.check()?;
+        all += b.iter().map(|q| (q[0] - p[0]).det_hypot(q[1] - p[1])).fold(f64::INFINITY, f64::min);
+        if all > most {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// One lap from the closed contour `a` down to `b` (turned to start nearest `a`'s start): at
@@ -1786,7 +1894,18 @@ fn spiralled(
         }
         let rings: Vec<Vec<[f64; 3]>> = rings.iter().filter_map(|p| ring(p).map(<[[f64; 3]]>::to_vec)).collect();
         // Which contour here each run above goes down to: one within reach, claimed by no other.
-        let reach: Vec<Vec<usize>> = going.iter().map(|(_, _, a)| (0..rings.len()).filter(|&j| apart(a, &rings[j]) <= near).collect()).collect();
+        let reach: Vec<Vec<usize>> = solidcraft_cam_par::try_map(going.len(), |i| {
+            let stop = Stop::quiet(flag);
+            let mut within = Vec::new();
+            for (j, b) in rings.iter().enumerate() {
+                if let Some((_, _, a)) = going.get(i)
+                    && beside(a, b, near, stop)?
+                {
+                    within.push(j);
+                }
+            }
+            Ok(within)
+        })?;
         let claims = |j: usize| reach.iter().filter(|r| r.contains(&j)).count();
         let mut taken = vec![false; rings.len()];
         let mut next: Vec<(usize, Vec<[f64; 3]>, Vec<[f64; 3]>)> = Vec::new();
@@ -2174,7 +2293,7 @@ fn shallow_passes(
                     all.held.extend(f.held);
                 }
                 let held = parallel::held(part, &flutes, &all.held, &ps, stop)?;
-                Ok(Some((touching_pieces(part, stack, all, roll, cut_tan, trim_span, stop)?, held)))
+                Ok(Some((touching_pieces(part, stack, all, roll, cut_tan, trim_span, 0.5 * s.stepover, stop)?, held)))
             },
             &mut |started| stop.report(0.6 + 0.1 * started as f64 / total),
         )?;
@@ -2203,7 +2322,7 @@ fn shallow_passes(
             let Some(&(a, b)) = lines.get(i) else { return Ok(None) };
             let f = follow(part, stack, a, b, s.floor, s.tolerance, stop)?;
             let held = parallel::held(part, &flutes, &f.held, &ps, stop)?;
-            Ok(Some((touching_pieces(part, stack, f, roll, cut_tan, trim_span, stop)?, held)))
+            Ok(Some((touching_pieces(part, stack, f, roll, cut_tan, trim_span, 0.5 * s.stepover, stop)?, held)))
         },
         &mut |started| stop.report(0.7 + 0.2 * started as f64 / total),
     )?;
@@ -2257,21 +2376,25 @@ fn shallow_passes(
             if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).det_hypot(m[1] - c[1]) > 2.0 * s.stepover) {
                 let d = part.drop(stack, c[0], c[1], s.tolerance, stop)?;
                 let tip = [c[0], c[1], d.z.map_or(s.floor, |z| z.max(s.floor))];
-                // Above the top the passes stop on purpose (the person's heights): not a gap.
-                if tip[2] > s.top + s.tolerance {
+                // Above the top and down at the bottom the passes stop on purpose (the person's
+                // heights): not a gap.
+                if tip[2] > s.top + s.tolerance || d.z.is_none_or(|z| z <= s.floor) {
                     continue;
                 }
                 // Where the tool only rolls over a sharp outside edge it cuts nothing, so the
                 // passes leave it on purpose: not a gap.
                 let rolls = match roll {
-                    Some(r) if d.z.is_some() => r.rolls(part, stack, tip, stop)?,
+                    Some(r) if d.z.is_some() => {
+                        r.rolls(part, stack, tip, stop)?
+                            || r.cut_from_beside(part, stack, tip, &|p, less| all.near(p, reach - less, &|_| false).is_finite(), stop)?
+                    }
                     _ => false,
                 };
                 if rolls {
                     continue;
                 }
                 missed.push(c);
-                out.findings.push(Finding { at: tip, kind: FindingKind::Unreached });
+                out.findings.push(Finding { at: tip, kind: FindingKind::LeftUncut { why: GAP_LEFT.to_string(), lengths: Vec::new() } });
             }
         }
     }
@@ -2288,6 +2411,12 @@ const BARE: f64 = 1.45;
 
 /// Most gaps the band's coverage check names (each at least two stepovers from the others).
 const MAX_GAP_FINDINGS: usize = 50;
+
+/// Said where no pass runs within half a stepover of a shallow spot.
+pub const GAP_LEFT: &str = "The passes are too far apart here, so stock stays between them. A smaller stepover may take it off";
+
+/// A pass within 45 degrees of an edge runs along it (the cosine of its angle to straight across).
+const ALONG_EDGE: f64 = 0.707;
 
 /// Names the moves from `from` on, when there are any, with a section marker (for the post's
 /// comments, the setup sheet and the pictures), standing where the tool was.
@@ -2572,6 +2701,106 @@ impl Roll {
         Ok(self.meets(tip, &t).is_some_and(|m| m.edge && m.over <= 2.0 * self.tolerance))
     }
 
+    /// Whether a pass over `tip`, where the tool rolls over an edge, runs along that edge no further
+    /// than `beside` from a face: moved over by that much, either way (across a slot the face can be
+    /// on the far side), it cuts the face. Left out, the last pass on the face stands further than
+    /// that from the edge, and a ridge stays along it. A face the tool falls to, as past the foot of
+    /// the wall under the edge, is none of that edge's: the passes on it reach the wall themselves.
+    /// Nor is the edge itself a face, touched there with the tool over it by less than tells the two
+    /// apart: the pass over the face is then as near the edge as this one is to it.
+    fn finishes_edge(
+        &self,
+        part: &dyn Surface,
+        stack: &Stack,
+        tip: [f64; 3],
+        along: [[f64; 3]; 2],
+        beside: f64,
+        stop: Stop,
+    ) -> Result<bool, SurfaceError> {
+        let Some(q) = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?.at else { return Ok(false) };
+        let Some(e) = self.edge_run(part, stack, tip, q, stop)? else { return Ok(false) };
+        let run = [along[1][0] - along[0][0], along[1][1] - along[0][1]];
+        // Across the edge rather than along it: the passes beside it reach the edge themselves.
+        if (e[0] * run[0] + e[1] * run[1]).abs() <= ALONG_EDGE * run[0].det_hypot(run[1]) {
+            return Ok(false);
+        }
+        // Over by the touch's own slack more, or a pass a hair within reach of the face would go too.
+        let slack = self.slack();
+        for way in [beside, -beside, beside + slack, -beside - slack] {
+            let at = [tip[0] - way * e[1], tip[1] + way * e[0]];
+            let t = part.drop_touching(stack, at[0], at[1], self.touch_tol, stop)?;
+            // The face stands no lower than the pass is moved over; or, by the foot of a low step, the tool
+            // all but stands on the lower one already.
+            let near = |p: [f64; 3], z: f64| if way.abs() > beside { (p[2] - q[2]).abs() <= way.abs() } else { tip[2] - z <= beside };
+            if let Some(z) = t.drop.z
+                && t.at.is_some_and(|p| near(p, z) && (p[0] - q[0]).det_hypot(p[1] - q[1]) > slack)
+                && self.meets([at[0], at[1], z], &t).is_some_and(|m| !m.edge)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether what the tool touches from `tip` is cut from a place beside it: the tool stands just past
+    /// a sharp edge, by too little to read as a roll over it, or on a tight outside bend. There the touch
+    /// moves less than the tool does, and the ridge goes by the touches. `near`: whether a pass runs by a
+    /// place within the reach less so much.
+    fn cut_from_beside(
+        &self,
+        part: &dyn Surface,
+        stack: &Stack,
+        tip: [f64; 3],
+        near: &dyn Fn([f64; 2], f64) -> bool,
+        stop: Stop,
+    ) -> Result<bool, SurfaceError> {
+        let Some(q) = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?.at else { return Ok(false) };
+        let Some(e) = self.edge_run(part, stack, tip, q, stop)? else { return Ok(false) };
+        // As far as the tool can stand past an edge that still reads as a face.
+        let over = self.corner * (1.0 - self.cos * self.cos).max(0.0).sqrt();
+        for way in [over, -over] {
+            let at = [tip[0] - way * e[1], tip[1] + way * e[0]];
+            let Some(p) = part.drop_touching(stack, at[0], at[1], self.touch_tol, stop)?.at else { continue };
+            let moved = (p[0] - q[0]).det_hypot(p[1] - q[1]);
+            if near(at, (moved - self.slack()).max(0.0)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Which way the edge touched at `q` from `tip` runs, seen from above: moved a little any way, the tool
+    /// takes its touch along the edge only. (The way to the touch doesn't tell it: on an edge that climbs,
+    /// the touch lies ahead along it.) On a face it's the way the touch moves most.
+    fn edge_run(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], q: [f64; 3], stop: Stop) -> Result<Option<[f64; 2]>, SurfaceError> {
+        let step = 2.0 * self.slack();
+        let mut most: Option<(f64, [f64; 2])> = None;
+        for by in [[step, 0.0], [0.0, step]] {
+            // By a corner one way goes over to the other edge, far off: the way that stays on this one counts.
+            let mut least: Option<(f64, [f64; 2])> = None;
+            for by in [by, [-by[0], -by[1]]] {
+                let Some(p) = part.drop_touching(stack, tip[0] + by[0], tip[1] + by[1], self.touch_tol, stop)?.at else { continue };
+                let to = [p[0] - q[0], p[1] - q[1]];
+                let l = to[0].det_hypot(to[1]);
+                if least.is_none_or(|(m, _)| l < m) {
+                    least = Some((l, to));
+                }
+            }
+            if let Some((l, to)) = least
+                && l > 0.0
+                && most.is_none_or(|(m, _)| l > m)
+            {
+                most = Some((l, [to[0] / l, to[1] / l]));
+            }
+        }
+        Ok(most.map(|(_, e)| e))
+    }
+
+    /// How far the touch may stand from where the tool really touches (mm).
+    fn slack(&self) -> f64 {
+        (2.0 * self.corner * self.touch_tol).sqrt()
+    }
+
     /// What the tool, let down over `tip` to the touch `t`, rests on. `None`: it can't be told.
     fn meets(&self, tip: [f64; 3], t: &Touching) -> Option<Meets> {
         let (Some(z), Some(q), Some(nf)) = (t.drop.z, t.at, t.normal) else { return None };
@@ -2705,9 +2934,10 @@ fn steep_marks(points: &[[f64; 3]], cut_tan: f64, span: f64) -> Vec<bool> {
 /// contact-point boundary). Left out: stretches steeper than `cut_tan` (a climb up a wall; the
 /// steep contours cut walls), and points where the tool only rolls over a sharp edge (it cuts
 /// nothing there), keeping one rolling point beside each kept stretch so the edge itself is
-/// touched; a roll no longer than the tool is wide between two kept stretches stays in. The pieces left keep
-/// the followed points as they were, so every move in them stays
-/// proved; they are linked like any two passes.
+/// touched; a pass along an edge no further than `beside` past it stays too, as the last pass on
+/// the face is over that far from the edge; a roll no longer than the tool is wide between two kept
+/// stretches stays in. The pieces left keep the followed points as they were, so every move in them
+/// stays proved; they are linked like any two passes.
 #[allow(clippy::too_many_arguments)]
 fn touching_pieces(
     part: &dyn Surface,
@@ -2716,6 +2946,7 @@ fn touching_pieces(
     roll: Option<Roll>,
     cut_tan: f64,
     span: f64,
+    beside: f64,
     stop: Stop,
 ) -> Result<Vec<crate::path::Followed>, SurfaceError> {
     let pts = &f.points;
@@ -2729,7 +2960,8 @@ fn touching_pieces(
         for k in 0..n {
             let asked = |m: usize| !steep[m];
             if (k > 0 && asked(k - 1)) || (k + 1 < n && asked(k)) {
-                rolling[k] = r.rolls(part, stack, pts[k], stop)?;
+                let along = [k.checked_sub(1).unwrap_or(k), (k + 1).min(n - 1)].map(|m| pts[m]);
+                rolling[k] = r.rolls(part, stack, pts[k], stop)? && !r.finishes_edge(part, stack, pts[k], along, beside, stop)?;
             }
         }
     }
@@ -2744,7 +2976,7 @@ fn touching_pieces(
             let (a, b) = (pts[k], pts[k + 1]);
             let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
             cut = match roll {
-                Some(r) => !r.rolls(part, stack, mid, stop)?,
+                Some(r) => !r.rolls(part, stack, mid, stop)? || r.finishes_edge(part, stack, mid, [a, b], beside, stop)?,
                 None => false,
             };
         }
@@ -2978,6 +3210,124 @@ mod tests {
         }
         let rim = [[4.343, 10.0, 13.5], [4.343, 0.0, 13.5]];
         assert!(roll.rolls_on(&part, &stack, &rim, 1, Stop::NEVER).unwrap(), "the top rim");
+    }
+
+    /// Near a pocket's corner the edge the tool touches is told from the other one beside it.
+    #[test]
+    fn the_edge_touched_by_a_pockets_corner_runs_its_own_way() {
+        // Level at Z 0 but for a pocket from X 0 and Y 0 on.
+        let flat = |a: [f64; 2], b: [f64; 2]| {
+            let (p, q, r, s) = ([a[0], a[1], 0.0], [b[0], a[1], 0.0], [b[0], b[1], 0.0], [a[0], b[1], 0.0]);
+            [([p, q, r], 0usize), ([p, r, s], 0)]
+        };
+        let faces = flat([-40.0, -40.0], [40.0, 0.0]).into_iter().chain(flat([-40.0, 0.0], [0.0, 40.0]));
+        let part = crate::facets::Facets::new(faces, 1e-3).unwrap();
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 3.0, slope: 0.0, radius: 3.0, part: Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: vec![] };
+        let roll = Roll::of(&stack, 0.05).unwrap();
+        for (x, y, runs) in [(2.188, 2.0, [1.0, 0.0]), (2.0, 2.188, [0.0, 1.0]), (2.8, 2.0, [1.0, 0.0]), (9.0, 2.0, [1.0, 0.0])] {
+            let t = part.drop_touching(&stack, x, y, roll.touch_tol, Stop::NEVER).unwrap();
+            let e = roll.edge_run(&part, &stack, [x, y, t.drop.z.unwrap()], t.at.unwrap(), Stop::NEVER).unwrap().unwrap();
+            assert!((e[0] * runs[0] + e[1] * runs[1]).abs() > 0.99, "at {x} {y}: {e:?}");
+        }
+    }
+
+    /// The same with a fixture's keep-out beside the corner: a small step into it takes the touch over to the
+    /// fixture, and the step the other way tells which way the edge runs.
+    #[test]
+    fn the_edge_touched_by_a_corner_beside_a_fixture_runs_its_own_way() {
+        let flat = |a: [f64; 2], b: [f64; 2]| {
+            let (p, q, r, s) = ([a[0], a[1], 0.0], [b[0], a[1], 0.0], [b[0], b[1], 0.0], [a[0], b[1], 0.0]);
+            [([p, q, r], 0usize), ([p, r, s], 0)]
+        };
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 3.0, slope: 0.0, radius: 3.0, part: Part::Flutes };
+        let keep_off = 1.0;
+        let stack = Stack { pieces: vec![ball], groups: vec![vec![ball.grown(keep_off, 0.0)]] };
+        let roll = Roll::of(&stack, 0.05).unwrap();
+        // The tool stands clear of the fixture by a quarter of the step it is moved to find the way.
+        let step = 2.0 * roll.slack();
+        let reach = 3.0 + keep_off + 0.25 * step;
+        for (tip, along, runs) in [([2.8, 2.0], 0, [1.0, 0.0]), ([2.0, 2.8], 1, [0.0, 1.0])] {
+            // A tall jaw in the pocket, its face across the way the edge runs.
+            let wall = |s: f64, z: f64| if along == 0 { [tip[0] + reach, s, z] } else { [s, tip[1] + reach, z] };
+            let jaw = [([wall(0.5, -5.0), wall(20.0, -5.0), wall(20.0, 30.0)], 1usize), ([wall(0.5, -5.0), wall(20.0, 30.0), wall(0.5, 30.0)], 1)];
+            let faces = flat([-40.0, -40.0], [40.0, 0.0]).into_iter().chain(flat([-40.0, 0.0], [0.0, 40.0])).chain(jaw);
+            let part = crate::facets::Facets::new(faces, 1e-3).unwrap();
+            let at = |x: f64, y: f64| part.drop_touching(&stack, x, y, roll.touch_tol, Stop::NEVER).unwrap();
+            let t = at(tip[0], tip[1]);
+            assert!(t.drop.z.unwrap() < 0.0, "the tool stands on the pocket's edge");
+            let into = if along == 0 { at(tip[0] + step, tip[1]) } else { at(tip[0], tip[1] + step) };
+            assert!(into.drop.z.unwrap() > 20.0, "a step on, it stands on the jaw's keep-out");
+            let e = roll.edge_run(&part, &stack, [tip[0], tip[1], t.drop.z.unwrap()], t.at.unwrap(), Stop::NEVER).unwrap().unwrap();
+            assert!((e[0] * runs[0] + e[1] * runs[1]).abs() > 0.99, "at {tip:?}: {e:?}");
+        }
+    }
+
+    /// Wall the passes skip counts as a gap only where it is wider than they stand apart and the shallow
+    /// passes don't go over it.
+    #[test]
+    fn a_stretch_the_passes_skip_is_told_from_a_gap_they_leave_nothing_in() {
+        let none = |_: [f64; 2]| false;
+        let to = |x: f64, y: f64| [[0.0, 0.0, -3.0], [x, y, -3.0]];
+        assert!(!leaves_a_gap(&to(0.7, 0.0), 0.75, &none), "no wider than the passes stand apart");
+        assert!(leaves_a_gap(&to(0.8, 0.0), 0.75, &none), "wider, on a wall");
+        assert!(leaves_a_gap(&to(30.0, 40.0), 0.75, &none), "a whole wall");
+        assert!(!leaves_a_gap(&to(30.0, 40.0), 0.75, &|_| true), "all of it under the shallow passes");
+        // The shallow passes only reach into it: what is over between them still counts.
+        assert!(leaves_a_gap(&to(10.0, 0.0), 0.75, &|p| p[0] < 9.0), "1 over at the end");
+        assert!(leaves_a_gap(&to(10.0, 0.0), 0.75, &|p| (p[0] - 5.0).abs() < 4.0), "1 over at both ends");
+        assert!(!leaves_a_gap(&to(10.0, 0.0), 0.75, &|p| p[0] < 9.5), "half over at the end");
+    }
+
+    /// What is lost is measured along the pass, not from where it stops to where it goes on.
+    #[test]
+    fn a_ring_lost_whole_and_a_lost_finger_are_named() {
+        let none = |_: [f64; 2]| false;
+        let at = |x: f64, y: f64| [x, y, -3.0];
+        let lost = |a: [f64; 3], b: [f64; 3]| -> Proved { Err((a, b, true)) };
+        // A ring lost all the way round ends where it starts.
+        let ring = [at(0.0, 0.0), at(5.0, 0.0), at(5.0, 5.0), at(0.0, 5.0), at(0.0, 0.0)];
+        let whole: Vec<Proved> = ring.windows(2).map(|w| lost(w[0], w[1])).collect();
+        assert_eq!(gaps_left(&whole, true, 0.75, &none), [ring[0]]);
+        // A finger lost in and out: the pass goes on .1 beside where it stopped.
+        let finger = [Ok(at(4.0, 0.0)), lost(at(4.0, 0.0), at(4.0, 3.0)), lost(at(4.0, 3.0), at(4.1, 0.0)), Ok(at(9.0, 0.0))];
+        assert_eq!(gaps_left(&finger, false, 0.75, &none), [at(4.0, 0.0)]);
+        // Short ones to each side of a ring's start are one; with cut wall between them they are two.
+        let side = [lost(at(0.0, 0.0), at(0.5, 0.0)), Ok(at(5.0, 0.0)), Ok(at(0.0, 5.0)), lost(at(0.0, 0.5), at(0.0, 0.0))];
+        assert_eq!(gaps_left(&side, true, 0.75, &none), [at(0.0, 0.5)]);
+        assert!(gaps_left(&side, false, 0.75, &none).is_empty());
+        // What only leaves the boundary is not named.
+        assert!(gaps_left(&[Err((at(0.0, 0.0), at(9.0, 0.0), false))], false, 0.75, &none).is_empty());
+    }
+
+    #[test]
+    fn a_place_past_a_sharp_edge_is_cut_from_beside_and_one_on_a_face_is_not() {
+        // A face that falls to the edge at X 0 and climbs along it, over a deep drop.
+        let at = |x: f64, y: f64, z: f64| [x, y, z + 0.1 * y];
+        let side = [[-40.0, 4.0], [0.0, 0.0], [0.0, -20.0], [40.0, -20.0]];
+        let faces = side.windows(2).flat_map(|w| {
+            let (p, q, r, s) = (at(w[0][0], -40.0, w[0][1]), at(w[0][0], 40.0, w[0][1]), at(w[1][0], -40.0, w[1][1]), at(w[1][0], 40.0, w[1][1]));
+            [([p, r, q], 0usize), ([q, r, s], 0)]
+        });
+        let part = crate::facets::Facets::new(faces, 1e-3).unwrap();
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 6.0, slope: 0.0, radius: 6.0, part: Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: vec![] };
+        let roll = Roll::of(&stack, 0.005).unwrap();
+        // The touch, up the slope from the tip, comes to the edge when the tip is here.
+        let edge = 6.0 * 0.1 / (1.0f64 + 0.01 + 0.01).sqrt();
+        // One pass, `off` before the edge; whether the place at `x` is cut by it, .4 being its reach.
+        let cut = |x: f64, off: f64| {
+            let z = part.drop(&stack, x, 0.0, 1e-4, Stop::NEVER).unwrap().z.unwrap();
+            roll.cut_from_beside(&part, &stack, [x, 0.0, z], &|p, less| (p[0] - (edge - off)).abs() <= 0.4 - less, Stop::NEVER).unwrap()
+        };
+        assert!(cut(edge + 0.35, 0.3), "past the edge");
+        assert!(!cut(edge + 0.35, 0.9), "the face before the edge has no pass near enough");
+        assert!(!cut(-10.0, edge + 9.0), "out on the face");
+        let on = [edge + 0.55, 0.0, part.drop(&stack, edge + 0.55, 0.0, 1e-4, Stop::NEVER).unwrap().z.unwrap()];
+        let keeps = |along: [f64; 3], beside: f64| roll.finishes_edge(&part, &stack, on, [on, along], beside, Stop::NEVER).unwrap();
+        assert!(keeps([on[0], 1.0, on[2]], 0.6), "a pass along an edge that climbs");
+        assert!(!keeps([on[0], 1.0, on[2]], 0.4), "too far past it");
+        assert!(!keeps([on[0] + 1.0, 0.0, on[2]], 0.6), "a pass across it");
     }
 
     /// Only what lies between two passes comes back, joined to what was kept.

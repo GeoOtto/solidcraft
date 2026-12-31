@@ -82,6 +82,12 @@ fn add_op(s: &mut Session, setup: &str, kind: Value) -> String {
         .to_string()
 }
 
+/// A place named as having no pass near enough, or none the tool can make.
+fn is_gap(f: &solidcraft_doc::manufacture::model::Finding) -> bool {
+    matches!(&f.kind, FindingKind::Unreached)
+        || matches!(&f.kind, FindingKind::LeftUncut { why, .. } if why == solidcraft_cam_surface::steep::GAP_LEFT)
+}
+
 fn made(s: &Session, op_id: &str) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let st = s.world_state().unwrap();
     let mfg = &s.doc.manufacture;
@@ -124,7 +130,7 @@ fn adaptive_roughing_round_a_boss_clears_every_level_and_stays_a_radius_off() {
     for z in [18.5, 16.0, 13.5, 11.0] {
         assert!(t.moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid) && (m.to[2] - z).abs() < 1e-9), "nothing cut at {z}");
     }
-    assert!(t.findings.iter().all(|f| !matches!(f.kind, FindingKind::Unreached)), "{:?}", t.findings);
+    assert!(t.findings.iter().all(|f| !is_gap(f)), "{:?}", t.findings);
 }
 
 #[test]
@@ -369,7 +375,7 @@ fn steep_and_shallow_contours_the_boss_and_links_over_a_fixture_taller_than_the_
         }
     }
     assert!(contour > 8, "only {contour} contour moves");
-    assert!(t.findings.iter().all(|f| !matches!(f.kind, FindingKind::Unreached)), "{:?}", t.findings);
+    assert!(t.findings.iter().all(|f| !is_gap(f)), "{:?}", t.findings);
     let low = lowest_crossing(&t).expect("links");
     assert!(low < 40.0, "with no fixture the links cross at {low}");
 
@@ -1914,6 +1920,13 @@ fn a_finish_held_to_steep_or_to_flat_slopes_leaves_the_rest_alone() {
             assert!(if to < 90.0 { side == 0 } else { side > 0 || strategy == "parallel3d" }, "{what}");
         }
     }
+    // Slopes the part has none of cut nothing, and the reason names them.
+    let mut kind = steep_shallow();
+    (kind["slope_from"], kind["slope_to"]) = (json!(30f64.to_radians()), json!(60f64.to_radians()));
+    let op = add_op(&mut s, &setup, kind);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let mut why = t.findings.iter().filter_map(|f| if let FindingKind::NotMade { why, .. } = &f.kind { Some(why) } else { None });
+    assert!(why.any(|w| w.contains("from 30 to 60 degrees")), "{:?}", t.findings);
     // A range the wrong way round is refused.
     let mut kind = steep_shallow();
     kind["slope_from"] = json!(1.0);

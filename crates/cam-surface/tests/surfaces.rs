@@ -1599,7 +1599,7 @@ fn passes_on_a_picked_floor_stay_off_the_walls_round_it() {
     assert_eq!(high(&moves), 0, "{moves:?}");
     let lifts = moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] > 0.0).count();
     assert!(lifts <= 3, "{lifts} rapids up top");
-    // The whole floor the tool reaches is still passed over.
+    // The whole floor the tool reaches is passed over, right up to the walls along the passes.
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for m in moves.iter().filter(|m| m.kind == MoveKind::Linear) {
         for k in 0..2 {
@@ -1607,7 +1607,7 @@ fn passes_on_a_picked_floor_stay_off_the_walls_round_it() {
             hi[k] = hi[k].max(m.to[k]);
         }
     }
-    assert!(lo[0] < -7.9 && hi[0] > 7.9 && lo[1] < -5.0 && hi[1] > 5.0, "{lo:?} {hi:?}");
+    assert!(lo[0] < -7.9 && hi[0] > 7.9 && lo[1] < -5.97 && hi[1] > 5.97, "{lo:?} {hi:?}");
     for m in moves.iter().filter(|m| m.to[2] < -1e-6) {
         let clear = m.to[0].abs() <= 8.0 + TOL && m.to[1].abs() <= 6.0 + TOL && m.to[2] >= -5.0 - TOL;
         assert!(clear, "into a wall or the floor: {m:?}");
@@ -1820,4 +1820,45 @@ fn a_drawn_region_is_grown_outward_and_into_its_holes() {
         assert!((wide - half).abs() < 1.0, "{wide} against {half}");
     }
     assert!(area2(&grown[0]) > 0.0 && area2(&grown[1]) < 0.0);
+}
+
+/// On a round floor picked by itself every row ends farther out or in than the next. A pass between
+/// two rows is made only where the edge runs along them, by the circle's ends, and going both ways it
+/// is reached from the row it is beside, with no lift.
+#[test]
+fn a_round_floor_gets_no_lift_for_each_row_end() {
+    use solidcraft_cam_model::{CutDirection, MoveKind};
+    use solidcraft_cam_surface::parallel::{Parallel, parallel};
+    use solidcraft_cam_surface::picked::Picked;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -20.0), Vec3::new(40.0, 40.0, 0.0)));
+    let pocket = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, -5.0), Vec3::new(0.0, 0.0, 1.0), 25.0, 10.0));
+    let body = ok(solidcraft_kernel::boolean(&block, &pocket, BoolOp::Cut)).unwrap();
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let mut floor = whole.clone();
+    floor.patches.retain(|p| (p.bounds.min[2] + 5.0).abs() < 1e-6 && (p.bounds.max[2] + 5.0).abs() < 1e-6);
+    let stack = Stack::of(&tool(ToolKind::BallEndMill, 6.0, 3.0), 0.0).unwrap();
+    let region = solidcraft_cam_surface::silhouette::outline_of_picked(&floor, 3.02, true, Stop::NEVER).unwrap();
+    let faceted = facets_of(&body, 0.001, 0);
+    // The ways down with no pass between two rows were 11 both ways and 88 climbing, on 89 rows.
+    for (direction, most) in [(CutDirection::Both, 11), (CutDirection::Climb, 100)] {
+        let s = Parallel {
+            stepover: 0.5,
+            angle: 0.0,
+            floor: -20.0,
+            tolerance: TOL,
+            link_z: 10.0,
+            plunge_from: 2.0,
+            direction,
+            feed: 1000.0,
+            plunge_feed: 300.0,
+            smoothing: None,
+            low_links: false,
+        };
+        let moves = parallel(&Picked { whole: &faceted, picked: &floor }, &stack, &region, &s, Stop::NEVER).unwrap().moves;
+        let downs = moves.iter().filter(|m| m.kind == MoveKind::Linear && m.feed == 300.0).count();
+        assert!(downs <= most, "{direction:?}: {downs} ways down");
+        // The last pass by the circle's end is there: the tool's center can go to 22 on the floor.
+        let far = moves.iter().filter(|m| m.kind == MoveKind::Linear && m.to[2] < -4.9).map(|m| m.to[1]).fold(f64::MIN, f64::max);
+        assert!(far > 21.9, "{direction:?}: cut to {far}");
+    }
 }
