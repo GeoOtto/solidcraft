@@ -380,6 +380,22 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
         assert!(!crate::cmd::manufacture_fixture_solids::can_replace(&now, &copy), "{names:?} would lose jaws");
     }
     assert!(crate::cmd::manufacture_fixture_solids::can_replace(&copy, &copy));
+    // Nor does a longer opening; a shorter one, or anything else of the slide, does.
+    let slid = |change: fn(&mut Slide)| {
+        let mut def = base.clone();
+        change(def.slide.as_mut().unwrap());
+        def
+    };
+    for (now, is) in [
+        (slid(|s| s.open_max += 50.0), true),
+        (slid(|s| s.open_max -= 0.5), false),
+        (slid(|s| (s.open_max, s.model_opening) = (s.open_max + 50.0, s.model_opening + 1.0)), false),
+        (slid(|s| (s.open_max, s.centering) = (s.open_max + 50.0, !s.centering)), false),
+        (FixtureDef { slide: None, ..base.clone() }, false),
+    ] {
+        assert_eq!((same(&now, &base), but_bodies(&now, &base)), (is, is), "{:?}", now.slide);
+        assert!(!crate::cmd::manufacture_fixture_solids::can_replace(&now, &base), "{:?} would be taken back", now.slide);
+    }
     let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
     let mut edited = vise_def();
     edited.seat = Some(Seat { jaw_height: 30.0, ..edited.seat.unwrap() });

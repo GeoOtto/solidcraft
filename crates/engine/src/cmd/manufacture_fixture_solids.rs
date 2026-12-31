@@ -24,7 +24,7 @@ use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
 use solidcraft_doc::manufacture::model::{
     FixtureConfig, FixtureDef, FixtureUse, Frame, JAWS_IN_DOUBT, JawSet, LIBRARY_GONE, LIBRARY_NEWER, ModelRef, PieceRead, Setup, SetupFinding,
-    Stock, Wcs, ZeroPick, holding_use,
+    Slide, Stock, Wcs, ZeroPick, holding_use,
 };
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
@@ -380,6 +380,9 @@ fn library_now(folder: &Path) -> Option<solidcraft_doc::manufacture::model::Fixt
 /// Jaws added to it since change nothing either: the setup holds with the ones it copied, on Automatic
 /// too. Those must still be there, by name, as they were.
 ///
+/// Nor does a longer opening: where the jaws stand comes from the stock, and the most they open to is
+/// only ever a warning, which the copy's shorter one gives sooner. A shorter one is news.
+///
 /// Every field is named here, so a field added to [`FixtureDef`] must be put on one side.
 pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
     let copy = &*solidcraft_cam_fixture::pair::without_picks(copy);
@@ -391,7 +394,7 @@ pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
             source: _,
             model,
             parts,
-            slide,
+            slide: _,
             jaw_sets: _,
             seat,
             mounts,
@@ -403,18 +406,22 @@ pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
             datums,
             nickname: _,
         } = def.clone();
-        (id, kind, model, parts, slide, seat, mounts, min_grip, dovetail, datums)
+        (id, kind, model, parts, seat, mounts, min_grip, dovetail, datums)
     };
     let joints = library.stations.iter().zip(&copy.stations).all(|(a, b)| a == b);
     let jaws = copy.jaw_sets.iter().all(|j| library.jaw_sets.contains(j));
-    joints && jaws && held(library) == held(copy)
+    let slide = match (&library.slide, &copy.slide) {
+        (Some(now), Some(was)) => now.open_max >= was.open_max && Slide { open_max: was.open_max, ..*now } == *was,
+        (now, was) => now == was,
+    };
+    joints && jaws && slide && held(library) == held(copy)
 }
 
-/// [`same_fixture`] with no jaws added to the library's either: `copy` can take its place there
-/// without taking any out.
+/// [`same_fixture`] with no jaws added to the library's and no longer opening either: `copy` can take
+/// its place there without taking any of that back.
 pub(crate) fn can_replace(library: &FixtureDef, copy: &FixtureDef) -> bool {
     let own = copy.jaw_sets.iter().filter(|j| j.pair.is_none()).count();
-    library.jaw_sets.len() == own && same_fixture(library, copy)
+    library.jaw_sets.len() == own && library.slide == copy.slide && same_fixture(library, copy)
 }
 
 /// The last joint point of use `id` that something in the workholding stands on, counted from 1;
