@@ -2327,8 +2327,10 @@ fn along_walls<K: Regions>(
             }) {
                 from = round[i].point_at(t);
                 stop.check()?;
-                // With no clear floor there the way over is not looked for.
-                if level.clear_by(from, near).is_none() {
+                // With no clear floor there, and the tool not beside it already, the way over is not
+                // looked for.
+                let beside = at.is_some_and(|a| level.sq.at(level.sq.of(a)).dist(from) <= near);
+                if !beside && level.clear_by(from, near).is_none() {
                     continue;
                 }
                 way = level.over_to(*at, from, near)?;

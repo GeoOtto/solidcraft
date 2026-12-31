@@ -2645,12 +2645,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                             let beside =
                                 beside.get_or_insert_with(|| self.beside(o, bounds, z, retract, self.beside_reach(), beside_off).ok().flatten());
                             // Refused, the tool goes down into it as before.
-                            match beside
-                                .as_ref()
-                                .map(|b| self.step_from_outside(o, b, &mut step, &here, z, material.as_deref(), stop, &mut out.findings))
-                            {
-                                Some(Err(ToolpathError::Cancelled)) => return Err(ToolpathError::Cancelled.into()),
-                                Some(Err(_) | Ok(())) | None => {}
+                            if let Some(b) = beside.as_ref() {
+                                let joined = self.step_from_outside(o, b, &mut step, &here, z, material.as_deref(), stop, &mut out.findings);
+                                if matches!(joined, Err(ToolpathError::Cancelled)) {
+                                    return Err(ToolpathError::Cancelled.into());
+                                }
                             }
                         }
                         standing = step.standing;
