@@ -1052,6 +1052,8 @@ pub fn rough_outside<K: Regions + Sync>(
     if s.between == BetweenPasses::Quicker && !feet {
         crate::between::lift_where_quicker(&mut got.moves, &column, s.retract_height, feeds.plunge, link, stop)?;
     }
+    // The first level's ramp comes down from the operation's own top, which can be well over the stock.
+    crate::landing::ramps_from_stock(&mut got.moves, &column, feeds.plunge, stop)?;
     crate::landing::land_fast(&mut got.moves, &column, feeds.plunge, link, stop)?;
     // With no ramp set too: the tool comes down in the air or in a hole where it finds one, and a
     // place where it found none is said.

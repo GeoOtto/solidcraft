@@ -5165,6 +5165,38 @@ fn a_lane_is_no_deeper_than_a_step() {
     }
 }
 
+/// With its top set over the stock, the first ramp starts just over the stock and not up there; what it
+/// cuts is the same, and with the top at the stock nothing changes.
+#[test]
+fn the_first_ramp_starts_at_the_stock_whatever_the_top() {
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let stock = BoxStock { half: 45.0, top: 16.0 };
+    for (left, steered) in [(None, false), (Some(&stock as &dyn Remaining), false), (Some(&stock as &dyn Remaining), true)] {
+        let run = |top: f64| {
+            let s = Rough3d { steered, top, retract_height: 35.0, clearance_height: 40.0, ramp_angle: Some(3f64.to_radians()), ..settings() };
+            // A boundary somebody drew inside the stock: the only way down is a ramp.
+            let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: false };
+            rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), left, Stop::NEVER, None, None, Some(outside)).unwrap()
+        };
+        // Where the first ramp starts, and how low and how far it all cuts.
+        let starts = |got: &solidcraft_cam_toolpath::rough3d::Roughed| {
+            let k = got.moves.iter().position(|m| m.role == MoveRole::Ramp).expect("ramps");
+            got.moves[k - 1].to
+        };
+        let high = run(30.0);
+        let from = starts(&high);
+        assert!(from[2] >= 16.0 && from[2] < 16.0 + 1.5, "the first ramp starts at {from:?}, new passes {steered}");
+        assert!(verify(&part, &stack, None, &high.moves, None, 0.1, Stop::NEVER).is_ok());
+        let ends = |got: &solidcraft_cam_toolpath::rough3d::Roughed| {
+            got.moves.iter().filter(|m| m.role == MoveRole::Cut).map(|m| m.to[2]).fold(f64::INFINITY, f64::min)
+        };
+        assert!((ends(&high) - ends(&run(16.0))).abs() < 1e-9);
+        assert!(!high.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. })), "{:?}", high.findings);
+    }
+}
+
 /// Held to the part's own lower edge, stock wider than a tool beside the part is cut as without it
 /// down to where the part ends on its highest side. Under that only stock near the lower part is
 /// cut, and one line says that wider stock stays.
