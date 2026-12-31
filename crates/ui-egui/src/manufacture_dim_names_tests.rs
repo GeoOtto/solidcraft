@@ -48,7 +48,7 @@ fn of(s: &Session, refs: &[String]) -> Option<String> {
 fn a_toolpath_takes_the_number_of_what_it_makes_first() {
     let s = job(&[]);
     let hole = face(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
-    assert_eq!(of(&s, &[hole.clone()]).as_deref(), Some("1"), "its size, never where it is");
+    assert_eq!(of(&s, std::slice::from_ref(&hole)).as_deref(), Some("1"), "its size, never where it is");
     assert_eq!(of(&s, &[flat(&s, [1.0, 0.0, 0.0])]).as_deref(), Some("2"));
     assert_eq!(of(&s, &[flat(&s, UP)]).as_deref(), Some("3"));
     assert_eq!(of(&s, &[flat(&s, UP), flat(&s, [1.0, 0.0, 0.0])]).as_deref(), Some("2"), "how wide before how deep");
@@ -81,7 +81,7 @@ fn many_dims_are_not_all_listed() {
         rows.push(row);
     };
     more(&mut s, 50, 0.01);
-    assert_eq!(of(&s, &[side.clone()]).as_deref(), Some("2, 50"));
+    assert_eq!(of(&s, std::slice::from_ref(&side)).as_deref(), Some("2, 50"));
     more(&mut s, 51, 0.3);
     more(&mut s, 52, 0.3);
     assert_eq!(of(&s, &[side]).as_deref(), Some("50"));

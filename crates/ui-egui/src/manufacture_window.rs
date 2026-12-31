@@ -1794,7 +1794,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
 
 /// The picked operation: a Generate makes it before the others.
 fn picked_id(w: &ManufactureWindow) -> Option<String> {
-    match &w.pick {
+    match worked_on(w) {
         Some(Pick::Operation(id)) => Some(id.clone()),
         _ => None,
     }
@@ -2771,7 +2771,7 @@ fn new_picked(w: &ManufactureWindow) -> bool {
 
 /// What Simulate, Post and a new toolpath go by: what is picked, and beside a new setup, which has
 /// nothing in it yet, what was picked before it.
-fn worked_on(w: &ManufactureWindow) -> Option<&Pick> {
+pub(crate) fn worked_on(w: &ManufactureWindow) -> Option<&Pick> {
     w.pick.as_ref().or_else(|| w.aside.as_ref().filter(|_| new_picked(w)).and_then(|a| a.pick.as_ref()))
 }
 

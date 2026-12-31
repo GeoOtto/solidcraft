@@ -684,7 +684,7 @@ fn uncut(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
         return None;
     }
     let setups = &app.session.doc.manufacture.setups;
-    let setup = match app.manufacture.as_ref().and_then(|w| w.pick.as_ref()) {
+    let setup = match app.manufacture.as_ref().and_then(crate::manufacture_window::worked_on) {
         Some(Pick::Setup(id)) => setups.iter().find(|s| s.id == *id),
         // A toolpath with no path yet.
         Some(Pick::Operation(id)) => setups.iter().find(|s| s.operations.iter().any(|o| o.id == *id)),

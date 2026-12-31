@@ -15,8 +15,7 @@ pub(super) struct Back {
 }
 
 /// The boxes 0 is an everyday answer in.
-const ZERO: [Field; 8] =
-    [F::WallStock, F::FloorStock, F::FinishPasses, F::BreakThrough, F::Dwell, F::BlendExtension, F::FixtureClearance, F::FixtureFloor];
+const ZERO: [Field; 6] = [F::WallStock, F::FloorStock, F::FinishPasses, F::BreakThrough, F::Dwell, F::BlendExtension];
 
 /// The boxes worked out from the tool or the depth, which clearing puts back: no arrow of their own.
 const WORKED_OUT: [Field; 6] = [F::Stepdown, F::Stepover, F::OptimalLoad, F::RoughPasses, F::BorePitch, F::LeadRadius];

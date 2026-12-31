@@ -719,6 +719,7 @@ fn a_box_put_back_follows_again_and_a_zero_stays() {
     ask(&mut form, F::Clearance, Ask::Reset, &mut mine);
     assert_eq!((&form.clearance, &form.filled.clearance), (&high, &Some(high.clone())));
     assert!(reset::zero(doc, &form, F::Stepdown).is_none(), "a step of 0 is no step");
+    assert!(reset::zero(doc, &form, F::FixtureClearance).is_none(), "0 there lets the tool touch the vise");
 }
 
 /// By the mouse: nothing beside a box at its default but the 0, the arrow once it was changed, and

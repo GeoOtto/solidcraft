@@ -507,3 +507,37 @@ fn a_stock_that_is_also_a_part_stays_in_the_view() {
     h.frames(3);
     assert!(h.app.body_drawn("Blank") && h.app.body_drawn("Part"));
 }
+
+/// Beside a new setup, which has no stock yet, the stock stays the picked setup's, not the last one's.
+#[test]
+fn a_new_setup_leaves_the_stock_of_the_setup_picked_before_it() {
+    use crate::manufacture_window::TAB;
+    use serde_json::json;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 20, "width": 20, "height": 10, "corner": [0, 0, 0], "body_name": "Part"})).unwrap();
+    for (name, x) in [("One", 100.0), ("Two", 200.0)] {
+        h.app.run("solid.box", json!({"length": 30, "width": 30, "height": 12, "corner": [x, 0, 0], "body_name": name})).unwrap();
+    }
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let mut setup = |body: &str| {
+        let made = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock": {"kind": "body", "body": body}})).unwrap();
+        made["setup"].as_str().unwrap().to_string()
+    };
+    let (first, _) = (setup("One"), setup("Two"));
+    h.frames(3);
+    let left = |h: &Harness| still(&h.app, &h.ctx).expect("a stock").positions.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+    h.app.manufacture.as_mut().unwrap().pick = Some(crate::manufacture_window::Pick::Setup(first));
+    h.frames(2);
+    let picked = left(&h);
+    assert!(picked < 150.0, "{picked}");
+    h.app.start("cam.setup.create");
+    h.frames(3);
+    // Until the new one's own stock is there, or while it can't be made.
+    match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        Some(crate::manufacture_window::Form::Setup(f)) => f.preview = None,
+        _ => panic!("no setup form"),
+    }
+    assert!((left(&h) - picked).abs() < 1e-6, "still the first one's");
+}

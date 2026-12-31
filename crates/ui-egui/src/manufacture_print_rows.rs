@@ -1064,8 +1064,10 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
             if reading() {
                 return;
             }
-            app.run(COUNT_IN, json!({"plane": plane, "index": index, "text": text}));
-            run_ask(app, card, Ask::ReadIn { plane, units });
+            match app.run(COUNT_IN, json!({"plane": plane, "index": index, "text": text})) {
+                Ok(_) => run_ask(app, card, Ask::ReadIn { plane, units }),
+                Err(e) => app.set_status(e, true),
+            }
             return;
         }
         Ask::ReadIn { plane, units } => {
