@@ -1,0 +1,66 @@
+{
+  "en": {
+    "ui.cam_math_angle": "That comes to an angle, and this box takes a length, like 0.5.",
+    "ui.cam_math_name": "There is no size called {name} in this design.",
+    "ui.cam_math_name_tool": "There is no tool size or name called {name}. Try flute_length, diameter or stickout.",
+    "ui.cam_math_two_sizes": "That multiplies one length by another. Multiply by a plain number instead, like {example}.",
+    "ui.cam_math_unread": "That can't be worked out. Type a number, or math like {example}.",
+    "ui.cam_math_zero": "That divides by zero."
+  },
+  "ar": {
+    "ui.cam_math_angle": "الناتج زاوية، وهذا المربع يأخذ طولاً مثل 0.5.",
+    "ui.cam_math_name": "لا يوجد مقاس باسم {name} في هذا التصميم.",
+    "ui.cam_math_name_tool": "لا يوجد مقاس أداة أو اسم {name}. جرّب flute_length أو diameter أو stickout.",
+    "ui.cam_math_two_sizes": "هذا يضرب طولاً في طول. اضرب في رقم عادي بدلاً من ذلك، مثل {example}.",
+    "ui.cam_math_unread": "لا يمكن حساب ذلك. اكتب رقماً أو عملية مثل {example}.",
+    "ui.cam_math_zero": "هذا يقسم على صفر."
+  },
+  "de": {
+    "ui.cam_math_angle": "Das ergibt einen Winkel, hier gehört eine Länge hin, etwa 0.5.",
+    "ui.cam_math_name": "In dieser Konstruktion gibt es kein Maß namens {name}.",
+    "ui.cam_math_name_tool": "Es gibt kein Werkzeugmaß und keinen Namen {name}. Versuchen Sie flute_length, diameter oder stickout.",
+    "ui.cam_math_two_sizes": "Das multipliziert eine Länge mit einer Länge. Multiplizieren Sie mit einer einfachen Zahl, etwa {example}.",
+    "ui.cam_math_unread": "Das lässt sich nicht berechnen. Geben Sie eine Zahl oder eine Rechnung wie {example} ein.",
+    "ui.cam_math_zero": "Das teilt durch null."
+  },
+  "he": {
+    "ui.cam_math_angle": "התוצאה היא זווית, והתיבה הזו מקבלת אורך, כמו 0.5.",
+    "ui.cam_math_name": "אין בתכנון הזה מידה בשם {name}.",
+    "ui.cam_math_name_tool": "אין מידת כלי או שם {name}. נסו flute_length, diameter או stickout.",
+    "ui.cam_math_two_sizes": "זה מכפיל אורך באורך. הכפילו במספר רגיל, כמו {example}.",
+    "ui.cam_math_unread": "אי אפשר לחשב את זה. הקלידו מספר או חישוב כמו {example}.",
+    "ui.cam_math_zero": "זה מחלק באפס."
+  },
+  "ja": {
+    "ui.cam_math_angle": "結果が角度になります。ここには 0.5 のような長さを入れてください。",
+    "ui.cam_math_name": "この設計に {name} という寸法はありません。",
+    "ui.cam_math_name_tool": "{name} という工具寸法や名前はありません。flute_length、diameter、stickout を試してください。",
+    "ui.cam_math_two_sizes": "長さに長さを掛けています。{example} のように、ただの数を掛けてください。",
+    "ui.cam_math_unread": "計算できません。数値か、{example} のような式を入れてください。",
+    "ui.cam_math_zero": "0 で割っています。"
+  },
+  "ko": {
+    "ui.cam_math_angle": "결과가 각도입니다. 이 칸에는 0.5 같은 길이를 넣으세요.",
+    "ui.cam_math_name": "이 설계에 {name} 치수가 없습니다.",
+    "ui.cam_math_name_tool": "{name} 공구 치수나 이름이 없습니다. flute_length, diameter, stickout 을 써 보세요.",
+    "ui.cam_math_two_sizes": "길이에 길이를 곱하고 있습니다. {example} 처럼 단위 없는 숫자를 곱하세요.",
+    "ui.cam_math_unread": "계산할 수 없습니다. 숫자나 {example} 같은 계산식을 입력하세요.",
+    "ui.cam_math_zero": "0 으로 나누고 있습니다."
+  },
+  "vi": {
+    "ui.cam_math_angle": "Kết quả là một góc, còn ô này cần chiều dài, như 0.5.",
+    "ui.cam_math_name": "Bản thiết kế này không có kích thước tên {name}.",
+    "ui.cam_math_name_tool": "Không có kích thước dao hay tên {name}. Hãy thử flute_length, diameter hoặc stickout.",
+    "ui.cam_math_two_sizes": "Phép này nhân chiều dài với chiều dài. Hãy nhân với một số thường, như {example}.",
+    "ui.cam_math_unread": "Không tính được. Hãy nhập một số, hoặc phép tính như {example}.",
+    "ui.cam_math_zero": "Phép này chia cho không."
+  },
+  "zh": {
+    "ui.cam_math_angle": "结果是角度，而此框需要长度，例如 0.5。",
+    "ui.cam_math_name": "此设计中没有名为 {name} 的尺寸。",
+    "ui.cam_math_name_tool": "没有名为 {name} 的刀具尺寸或名称。请试试 flute_length、diameter 或 stickout。",
+    "ui.cam_math_two_sizes": "这是长度乘以长度。请改为乘以普通数字，例如 {example}。",
+    "ui.cam_math_unread": "无法计算。请输入数字，或类似 {example} 的算式。",
+    "ui.cam_math_zero": "这里除以了零。"
+  }
+}

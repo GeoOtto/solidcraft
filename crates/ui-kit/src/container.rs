@@ -730,6 +730,21 @@ impl Container {
         })
     }
 
+    /// What `add` draws over `response`, for as long as it is asked for, in a tooltip's look.
+    pub fn tooltip_over(response: &egui::Response, add: impl FnOnce(&mut egui::Ui)) {
+        let popup = egui::Popup::from_response(response)
+            .id(response.id.with("sc_tooltip_over"))
+            .kind(egui::PopupKind::Tooltip)
+            .align(egui::RectAlign::TOP_START)
+            .align_alternatives(&[egui::RectAlign::TOP_END, egui::RectAlign::RIGHT, egui::RectAlign::LEFT])
+            .gap(Tokens::get().space_4);
+        let slot = BackingSlot::reserve(&response.ctx, egui::LayerId::new(egui::Order::Tooltip, popup.get_id()));
+        popup.show(|ui| match slot {
+            Some(slot) => slot.body(ui, add),
+            None => add(ui),
+        });
+    }
+
     pub fn tooltip(response: &egui::Response, text: &str) {
         let ctx = &response.ctx;
         let parent = response.id;

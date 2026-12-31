@@ -119,7 +119,9 @@ pub(crate) fn no_definition(text: &str, label: &str) -> Result<(), String> {
 }
 
 pub(crate) fn eval(doc: &Document, text: &str, kind: Kind) -> solidcraft_engine::doc::Result<f64> {
-    doc.eval(&expression(doc, text, kind), kind)
+    let read = |text: &str| doc.eval(&expression(doc, text, kind), kind);
+    // A Manufacture form's box.
+    if UNIT.with(std::cell::Cell::get).is_some() { crate::manufacture_math::eval(doc, text, kind, false, &read) } else { read(text) }
 }
 
 /// Evaluate a value field where blank text means "not typed" (`None`), never handing `""` to

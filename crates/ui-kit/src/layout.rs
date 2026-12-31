@@ -397,6 +397,11 @@ pub(super) fn math_value<'a>(ui: &'a Ui, text: &str) -> Option<&'a str> {
     values.get(text).map(String::as_str)
 }
 
+/// Whether the row drawn here is in [`with_math_values`].
+pub(super) fn says_math(ui: &Ui) -> bool {
+    ui.stack().iter().any(|node| node.tags().contains(MATH_VALUES))
+}
+
 /// Whether the row drawn here is in [`with_own_unit`].
 pub(super) fn has_own_unit(ui: &Ui) -> bool {
     own_unit(ui).is_some()

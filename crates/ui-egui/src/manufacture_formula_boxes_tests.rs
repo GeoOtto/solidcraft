@@ -191,3 +191,97 @@ fn every_saved_number_opens_in_the_box_its_math_goes_in() {
     }
     assert!(seen.len() > 12, "{seen:?}");
 }
+
+/// `flute_length*` typed in front of the "0.9 in" a box had is nine tenths of the flutes: it cuts so,
+/// it is kept without the unit, and the box shows it so once it is left.
+#[test]
+fn a_unit_left_on_a_multiplied_number_is_read_as_a_plain_number() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, S::Face);
+    form.tool = "short".into();
+    form.bottom = "-2".into();
+    let read = |form: &OperationForm, text: &str| form.eval(&app.session.doc, text, Kind::Length).map(|mm| mm / 25.4);
+    for typed in ["flute_length*.9", "0.9*flute_length", "flute_length*0.9 in", "0.9 in * flute", "flute length*0.9\"", "diameter*2 - .1 in"] {
+        assert!((read(&form, typed).unwrap() - 0.9).abs() < 1e-9, "{typed}");
+    }
+    let said = read(&form, "flute_length*diameter").unwrap_err().to_string();
+    assert!(said.contains("flute_length*0.9"), "{said}");
+    let said = read(&form, "flut*2").unwrap_err().to_string();
+    assert!(said.contains("flut.") && said.contains("diameter"), "{said}");
+
+    form.stepdown = "flute_length*0.9 in".into();
+    let id = save(&mut app, &form);
+    assert!((stepdown_in(&app, &id) - 0.9).abs() < 1e-6);
+    let kept = op(&app, &id).formulas;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(!kept[0].text.contains("in"), "{kept:?}");
+    assert!(faults(&app.session.doc, &op(&app, &id)).is_empty());
+
+    let ctx = egui::Context::default();
+    let values = shown_values(&app, &ctx, &mut form);
+    assert_eq!(form.stepdown, "flute_length*0.9");
+    assert_eq!(values.get("flute_length*0.9").map(String::as_str), Some("0.9 in"));
+}
+
+/// Math too long for its box is read whole over it while it is typed in, with what it comes to.
+/// `SOLIDCRAFT_MATH_EVIDENCE` names a folder for a picture of it.
+#[test]
+fn long_math_shows_whole_while_it_is_typed_in() {
+    use crate::manufacture_window::{Form, form_content, open};
+    crate::i18n::install();
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, S::Adaptive3d);
+    form.tool = "short".into();
+    form.stepdown = "flute_length*0.9 - corner_radius".into();
+    app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+    let ctx = crate::fonts::test_context();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1400.0));
+    let mut textures = Default::default();
+    let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut frame = |app: &mut SolveApp, step: usize, events: Vec<egui::Event>| {
+        solidcraft_ui_registry::clear_handles();
+        let mut input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64 * 0.1), focused: true, events, ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(2.0);
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.painter().rect_filled(screen, 0.0, solidcraft_theme::Tokens::get().dialog_bg);
+            form_content(app, ui);
+        });
+        crate::ui_kit::test_textures_update(&mut textures, &out.textures_delta);
+        out.textures_delta.clear();
+        out
+    };
+    for step in 0..4 {
+        frame(&mut app, step, vec![]);
+    }
+    assert!(solidcraft_ui_registry::rect_of("kit:whole-math").is_none(), "not over a box nobody is in");
+    let mut found = None;
+    for step in 0..80 {
+        frame(&mut app, 4 + 2 * step, vec![tab(true), tab(false)]);
+        let out = frame(&mut app, 5 + 2 * step, vec![]);
+        if let Some(rect) = solidcraft_ui_registry::rect_of("kit:whole-math") {
+            found = Some((rect, out));
+            break;
+        }
+    }
+    let (rect, out) = found.expect("the box is reached with Tab");
+    assert!(screen.contains_rect(rect), "{rect:?}");
+    fn texts(shape: &egui::Shape, into: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => into.push(text.galley.text().trim().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, into)),
+            _ => {}
+        }
+    }
+    let mut words = Vec::new();
+    out.shapes.iter().for_each(|s| texts(&s.shape, &mut words));
+    assert!(words.iter().any(|w| w == "flute_length*0.9 - corner_radius"), "{words:?}");
+    assert!(words.iter().any(|w| w == "= 22.86 mm"), "{words:?}");
+    if let Some(dir) = std::env::var_os("SOLIDCRAFT_MATH_EVIDENCE").map(std::path::PathBuf::from) {
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = frame(&mut app, 200, vec![]);
+        crate::ui_kit::test_raster(&ctx, out.shapes, out.pixels_per_point, screen, &textures).save(dir.join("whole-math.png")).unwrap();
+    }
+}

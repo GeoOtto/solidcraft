@@ -74,7 +74,29 @@ fn box_of<'a>(f: &'a mut OperationForm, field: &str) -> Option<&'a mut String> {
 /// number. Math typed while the design was in another unit goes as it was saved until its box
 /// is changed.
 pub(crate) fn typed(doc: &Document, f: &mut OperationForm) -> Vec<FieldFormula> {
-    held(doc, f, &|_| true)
+    let mut all = held(doc, f, &|_| true);
+    for m in &mut all {
+        if let Some(text) = mended(doc, f, m) {
+            m.text = text;
+        }
+    }
+    all
+}
+
+/// The math `m` of a box as it is read, where that isn't as it was typed.
+fn mended(doc: &Document, f: &OperationForm, m: &FieldFormula) -> Option<String> {
+    let length = formula::kind_of(&m.field) == Some(FieldKind::Length) && m.unit == length_input::unit(doc);
+    length.then(|| crate::manufacture_operation_form::mended(doc, doc.manufacture.tool(&f.tool), &m.text, Kind::Length)).flatten()
+}
+
+/// Puts the math in the boxes as it is read, once no box is being typed in.
+fn tidy(doc: &Document, f: &mut OperationForm, math: &[FieldFormula]) {
+    for m in math {
+        let Some(text) = mended(doc, f, m) else { continue };
+        if let Some(shown) = box_of(f, &m.field).filter(|shown| **shown == m.text) {
+            *shown = text;
+        }
+    }
 }
 
 /// [`typed`], of the boxes whose math passes `wanted`.
@@ -129,9 +151,13 @@ struct ReadFor((u64, u64), String, Vec<FieldFormula>);
 /// changed, since it can read every parameter of the design.
 pub(crate) fn shown_values(app: &SolveApp, ctx: &egui::Context, f: &mut OperationForm) -> crate::ui_kit::MathValues {
     let doc = &app.session.doc;
-    let math = math_in(doc, f);
+    let mut math = math_in(doc, f);
     if math.is_empty() {
         return Arc::default();
+    }
+    if ctx.memory(|m| m.focused()).is_none() {
+        tidy(doc, f, &math);
+        math = math_in(doc, f);
     }
     let now = ReadFor((app.session.uid, app.session.work_revision()), f.tool.clone(), math);
     let id = egui::Id::unique("cam_op_math_values");
@@ -221,6 +247,8 @@ pub(crate) fn wrong_lines(doc: &Document, op: &Operation) -> Vec<String> {
         let saved = shown(&field, saved);
         Some(match fault {
             FormulaFault::NotWorkedOut(why) => {
+                let kind = if formula::kind_of(&field) == Some(FieldKind::Angle) { Kind::Angle } else { Kind::Length };
+                let why = crate::manufacture_math::plain(&why, kind, true);
                 tr!("ui.cam_op_math_fails", field = label(&field), math = &math, saved = &saved, reason = &why).to_string()
             }
             FormulaFault::Differs { comes_to } => {

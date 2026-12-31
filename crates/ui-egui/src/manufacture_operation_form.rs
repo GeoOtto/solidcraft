@@ -1240,10 +1240,20 @@ struct ExactSpeed {
 /// it reads as any other typed value. A name the design gave one of its own parameters is that
 /// parameter. The engine works saved math out with the same reader.
 pub(crate) fn eval_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, kind: ValueKind) -> solidcraft_engine::doc::Result<f64> {
+    crate::manufacture_math::eval(doc, text, kind, true, &|text| read_with_tool(doc, tool, text, kind))
+}
+
+/// [`eval_with_tool`] of `text` just as it is typed.
+fn read_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, kind: ValueKind) -> solidcraft_engine::doc::Result<f64> {
     match tool.filter(|_| solidcraft_cam_library::tool_words::names_tool(text)) {
         Some(tool) => solidcraft_engine::cmd::manufacture_formulas::eval_typed(doc, Some(tool), length_input::unit(doc), text, kind),
-        None => length_input::eval(doc, text, kind),
+        None => doc.eval(&length_input::expression(doc, text, kind), kind),
     }
+}
+
+/// Math typed with a unit on a number that a size is multiplied by, as it is read and saved: without it.
+pub(crate) fn mended(doc: &Document, tool: Option<&Tool>, text: &str, kind: ValueKind) -> Option<String> {
+    crate::manufacture_math::mended(doc, text, kind, &|text| read_with_tool(doc, tool, text, kind))
 }
 
 /// The sizes `tool` has, as the list under a box being typed in offers them. One whose name the

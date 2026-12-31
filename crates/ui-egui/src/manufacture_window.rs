@@ -1342,7 +1342,7 @@ pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
 /// "invalid parameters for `command`: " in front (George, 2026-12-07: errors in shop words,
 /// never command text).
 pub(crate) fn shop_error(error: &str) -> &str {
-    error.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(error, |(_, text)| text)
+    error.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(error, |(_, text)| text).trim_start_matches("expression: ")
 }
 
 /// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the

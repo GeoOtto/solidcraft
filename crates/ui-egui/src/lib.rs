@@ -255,6 +255,7 @@ mod manufacture_live;
 mod manufacture_making;
 pub mod manufacture_manual_form;
 pub mod manufacture_material;
+mod manufacture_math;
 pub mod manufacture_my_defaults;
 mod manufacture_nc_program;
 mod manufacture_on_machine;

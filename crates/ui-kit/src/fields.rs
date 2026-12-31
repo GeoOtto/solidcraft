@@ -1554,16 +1554,19 @@ fn editor_with(
         let words = ui.painter().layout_no_wrap(shown.to_owned(), font.clone(), t.form_ink).size().x;
         2.0 * f32::from(inset) + words + unit + reserve <= ui.available_width()
     };
-    let (shown, beside) = (if value.is_empty() { hint } else { value.as_str() }, before_unit + unit.size().x);
-    let whole = fits(shown, beside);
+    let (shown, beside_width) = (if value.is_empty() { hint } else { value.as_str() }, before_unit + unit.size().x);
+    let whole = fits(shown, beside_width);
     // Still too long beside its word ("0.393701 down"): what's past the fourth decimal goes too.
-    let rounded = short.as_deref().filter(|short| !fits(short, beside)).and_then(four_decimals).filter(|short| fits(short, beside));
+    let rounded = short.as_deref().filter(|short| !fits(short, beside_width)).and_then(four_decimals).filter(|short| fits(short, beside_width));
     let short = rounded.or(short);
-    let beside = whole || short.as_deref().is_some_and(|short| fits(short, beside));
+    let beside = whole || short.as_deref().is_some_and(|short| fits(short, beside_width));
     // Not even that: then the value alone, never cut off in the middle of its own unit.
     let shortened = !whole && short.is_some() && (beside || !fits(shown, 0.0));
     let unit = (beside && !named.is_empty()).then_some(unit);
-    let worth = worth.filter(|_| !word.is_empty() || unit.is_none());
+    // Math longer than the box can show is read over it, whole and with what it comes to.
+    let cut = (super::layout::says_math(ui) && !shortened && !value.is_empty() && !fits(value, if unit.is_some() { beside_width } else { 0.0 }))
+        .then(|| (value.clone(), worth.clone()));
+    let worth = worth.filter(|_| cut.is_none() && (!word.is_empty() || unit.is_none()));
     let watched = !word.is_empty() || super::layout::has_own_unit(ui);
     let short = short.filter(|_| shortened);
     let mut without_unit = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
@@ -1587,6 +1590,9 @@ fn editor_with(
     if let Some(unit) = unit {
         let at = egui::pos2(response.rect.right() - f32::from(inset) - after - unit.size().x, response.rect.center().y - unit.size().y / 2.0);
         ui.painter().galley(at, unit, t.form_dim);
+    }
+    if let Some((math, comes_to)) = cut {
+        whole_math(&response, &math, comes_to.as_deref());
     }
     if let Some(worth) = worth {
         response = response.on_hover_text(worth);
@@ -1622,6 +1628,27 @@ fn editor_with(
         super::note_value_focus(ui.ctx(), &response);
     }
     (!completed && response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)), response.changed(), response)
+}
+
+/// `math` whole over the box it is too long for, with what it comes to: all the time it is typed
+/// in, so the list of names keeps its place under the box, and else on hover.
+fn whole_math(response: &Response, math: &str, comes_to: Option<&str>) {
+    let t = Tokens::get();
+    let body = |ui: &mut Ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(math).monospace().size(t.font_label).color(t.form_ink));
+            if let Some(comes_to) = comes_to {
+                ui.label(egui::RichText::new(comes_to).size(t.font_label).color(t.form_dim));
+            }
+        });
+        solidcraft_ui_registry::publish_rect("kit:whole-math", ui.min_rect());
+    };
+    if response.has_focus() {
+        super::Container::tooltip_over(response, body);
+    } else {
+        response.clone().backing_on_hover_ui(body);
+    }
 }
 
 /// `number` to four decimals, when it has more and that isn't zero.
