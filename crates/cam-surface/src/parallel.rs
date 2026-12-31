@@ -113,9 +113,14 @@ fn left_of(a: (f64, f64), cuts: &[(f64, f64)]) -> Vec<(f64, f64)> {
 /// Halvings of the space between two rows in [`between_rows`].
 const HALVINGS: usize = 6;
 
+/// How long a stretch one row has and the next lacks must be for [`between_rows`], in stepovers. The
+/// ridge beside an edge at an angle to the rows grows with 1/sin of it: under 3 stepovers, an edge at
+/// more than 18 degrees, it is hardly taller than between any two rows, and not worth a pass.
+const LONG_GAP: f64 = 3.0;
+
 /// Where only places on the part are cut ([`crate::picked::only_some`]) and one of two rows has a
 /// stretch the other lacks (a wall runs along them there), the last place between the two that
-/// still touches along half of it: a pass each, with the row it comes after and the row whose
+/// still touches along half of it: a pass each, with the first of the two rows and the row whose
 /// stretch it is beside, its points going up the row. Without it up to a stepover beside the wall
 /// kept a taller ridge than the rest.
 /// `cut` is each row's place across and its stretches, `turned` the region, all with the rows
@@ -146,7 +151,7 @@ fn between_rows(
     for (after, pair) in cut.windows(2).enumerate() {
         let [a, b] = pair else { continue };
         for (beside, (from, on), (to, other)) in [(after, a, b), (after + 1, b, a)] {
-            let left = on.iter().flat_map(|&run| left_of(run, other)).filter(|(x0, x1)| x1 - x0 > s.stepover);
+            let left = on.iter().flat_map(|&run| left_of(run, other)).filter(|(x0, x1)| x1 - x0 > LONG_GAP * s.stepover);
             gaps.extend(left.map(|x| Gap { after, beside, from: *from, to: *to, x, on: 0.0, off: 1.0, best: Vec::new() }));
         }
     }
@@ -290,9 +295,9 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     let mut pass_starts = Vec::new();
     let mut last: Option<[f64; 3]> = None;
     // Only where the tool touches a face picked, if some were.
-    let mut followed: Vec<_> = followed.into_iter().flatten().collect();
+    let mut followed: Vec<_> = followed.into_iter().flatten().map(|(f, held)| (f, held, false)).collect();
     if crate::picked::only_some(part) {
-        let passes = followed.iter_mut().map(|(f, _)| std::mem::take(&mut f.points)).collect();
+        let passes = followed.iter_mut().map(|(f, ..)| std::mem::take(&mut f.points)).collect();
         let (runs, held_up) = crate::picked::only_picked_over(part, stack, passes, back([0.0, spacing]), s.floor, s.tolerance, stop)?;
         if let Some(h) = held_up {
             // Down to a whole thousandth of an inch, as lengths are shown: typed as read, it finishes.
@@ -301,7 +306,7 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
             out.findings.push(Finding { at: h.at, kind: FindingKind::LeftUncut { why: HELD_UP.to_string(), lengths } });
         }
         // A pass held up off the picked faces the whole way has no stretch left: said all the same.
-        for ((_, held), runs) in followed.iter_mut().zip(&runs) {
+        for ((_, held, _), runs) in followed.iter_mut().zip(&runs) {
             if runs.is_empty() {
                 out.findings.extend(held.take());
             }
@@ -314,35 +319,58 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
             }
         }
         let between = between_rows(part, stack, &turned, &cut, s, stop)?;
-        let kept = followed.into_iter().zip(runs).zip(on_row).flat_map(|(((f, held), runs), row)| {
+        let kept = followed.into_iter().zip(runs).zip(on_row).flat_map(|(((f, held, _), runs), row)| {
             // What was said of the pass is said once, with its first stretch.
             let mut said = Some((f, held));
             runs.into_iter().map(move |points| match said.take() {
-                Some((f, held)) => (row, (crate::path::Followed { points, ..f }, held)),
-                None => (row, (crate::path::Followed { points, ..Default::default() }, None)),
+                Some((f, held)) => (row, (crate::path::Followed { points, ..f }, held, false)),
+                None => (row, (crate::path::Followed { points, ..Default::default() }, None, false)),
             })
         });
-        // One between two rows is cut between them, the other way to the row it finishes beside.
+        // One between two rows is cut between them. Both ways, one on the side where the second row
+        // ends comes after that row, so it is always beside where the tool is.
+        let middle = |row: usize| {
+            let on = cut.iter().skip(row).take(2).flat_map(|(_, on)| on);
+            let (x0, x1) = on.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &(x0, x1)| (a.min(x0), b.max(x1)));
+            0.5 * (x0 + x1)
+        };
         let more = between.into_iter().map(|(row, beside, mut points)| {
-            let plus = match s.direction {
-                CutDirection::Climb => false,
-                CutDirection::Conventional => true,
-                CutDirection::Both => beside % 2 == 1,
+            let up = row % 2 == 0;
+            let at_the_first_ones_end = along(&points, &turn).is_none_or(|(x0, x1)| (0.5 * (x0 + x1) > middle(row)) == up);
+            let (after, plus) = match s.direction {
+                CutDirection::Climb => (row, false),
+                CutDirection::Conventional => (row, true),
+                CutDirection::Both => (if at_the_first_ones_end { row } else { row + 1 }, beside % 2 == 1),
             };
             if !plus {
                 points.reverse();
             }
-            (row, (crate::path::Followed { points, ..Default::default() }, None))
+            (after, (crate::path::Followed { points, ..Default::default() }, None, true))
         });
         let mut all: Vec<_> = kept.chain(more).collect();
         all.sort_by_key(|(row, _)| *row);
         followed = all.into_iter().map(|(_, f)| f).collect();
     }
-    for (f, held) in followed {
+    // How far the way back from one between two rows, or to one, may stay down.
+    let mut back_from = 0.0;
+    for (mut f, held, between) in followed {
         stop.check()?;
         let (Some(&first), Some(&end)) = (f.points.first(), f.points.last()) else { continue };
+        let apart = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).det_hypot(a[1] - b[1]);
+        let (mut first, mut end) = (first, end);
+        // Both ways, it starts at the end the tool is at.
+        if between
+            && s.direction == CutDirection::Both
+            && let Some(at) = last
+            && apart(at, end) < apart(at, first)
+        {
+            f.points.reverse();
+            (first, end) = (end, first);
+        }
+        let long = if between { apart(first, end) } else { 0.0 };
         pass_starts.push(out.moves.len());
-        link(part, stack, region, &mut out, last, first, link_z, s, stop)?;
+        link(part, stack, region, &mut out, last, first, (link_z, 2.0 * s.stepover + long.max(back_from)), s, stop)?;
+        back_from = long;
         pass_starts.push(out.moves.len());
         for &p in &f.points[1..] {
             out.moves.push(mv(MoveKind::Linear, p, s.feed));
@@ -402,7 +430,7 @@ pub(crate) fn inside(region: &[Vec<[f64; 2]>], a: [f64; 2], b: [f64; 2]) -> bool
 }
 
 /// From the last pass's end to the next pass's start: down along a proved-clear feed move when the
-/// two are close (both ways), else up, across above the part and down.
+/// two are close (both ways, within `down_to` across), else up, across above the part and down.
 #[allow(clippy::too_many_arguments)]
 fn link(
     part: &dyn Surface,
@@ -411,12 +439,12 @@ fn link(
     out: &mut Planned,
     last: Option<[f64; 3]>,
     to: [f64; 3],
-    link_z: f64,
+    (link_z, down_to): (f64, f64),
     s: &Parallel,
     stop: Stop,
 ) -> Result<(), SurfaceError> {
     if let Some(end) = last {
-        let near = (to[0] - end[0]).det_hypot(to[1] - end[1]) <= 2.0 * s.stepover;
+        let near = (to[0] - end[0]).det_hypot(to[1] - end[1]) <= down_to;
         if near
             && s.direction == CutDirection::Both
             && inside(region, [end[0], end[1]], [to[0], to[1]])
