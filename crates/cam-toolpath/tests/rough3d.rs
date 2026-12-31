@@ -11,9 +11,10 @@ use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    BOTTOM_LEFT_NOTE, COARSE_NOTE, FARTHER_OUT_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LANE_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN,
-    MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE, SPINDLE_STOCK_LEFT,
-    STEERED_LEVELS_NOTE, STEERED_OFF_NOTE, Spread, UNDER_FIXTURE_NOTE, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
+    BESIDE_FIXTURE_NOTE, BOTTOM_LEFT_NOTE, COARSE_NOTE, FARTHER_OUT_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LANE_NOTE, LevelDone, MAX_FLOOR_SKIN,
+    MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE,
+    SPINDLE_STOCK_LEFT, STEERED_LEVELS_NOTE, STEERED_OFF_NOTE, Spread, UNDER_FIXTURE_NOTE, WALL_SKIN_NOTE, levels, rough, rough_outside,
+    rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -2161,6 +2162,16 @@ fn stock_left_beside_low_jaws_is_cut_by_the_flat_above_them() {
     }
     let over_jaws = (0..n * n).filter(|k| mid(k / n).abs() > 23.0).map(|k| left[k]).fold(0.0, f64::max);
     assert!(over_jaws < 10.3, "stock up to {over_jaws} left beside the jaws: {:?}", got.findings);
+    // The strip under the jaws' top stays, and one line says why, over the levels it stays at.
+    let beside: Vec<_> = got
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text.ends_with(BESIDE_FIXTURE_NOTE) => Some((text.as_str(), lengths.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(&beside[..], [(t, z)] if t.starts_with("vise") && z[0] > z[1] && z[0] < 10.0), "{beside:?}");
 }
 
 /// A toe clamp on a ledge between two levels: the ledge's own level and the finer steps up to it keep

@@ -365,6 +365,15 @@ pub const UNDER_FIXTURE_NOTE: &str = " is in the way of all there is to cut from
 /// [`UNDER_FIXTURE_NOTE`] where it is one level alone.
 const UNDER_FIXTURE_ONE: &str = " is in the way of all there is to cut at height {}";
 
+/// The note, after the fixture's name, for stock left beside it because the tool keeps its clearance.
+pub const BESIDE_FIXTURE_NOTE: &str = " keeps the tool off some of the stock, which is left there from height {} to {}";
+
+/// [`BESIDE_FIXTURE_NOTE`] where it is one level alone.
+const BESIDE_FIXTURE_ONE: &str = " keeps the tool off some of the stock, which is left there at height {}";
+
+/// Once, at the first level that couldn't be worked out, with what stopped it.
+pub const LEVEL_NOT_WORKED_OUT: &str = "The program could not work out the level at height {}, so it is left. What stopped it: ";
+
 /// The note beside the red finding where a flat floor is left high.
 pub const FLOOR_HIGH_NOTE: &str = "Up to {} of stock is left on the flat floor at height {}";
 
@@ -717,19 +726,25 @@ fn full_width_share(text: &str) -> Option<u32> {
 }
 
 /// [`SLIVER_LEFT_NOTE`], [`COARSE_NOTE`], [`WALL_SKIN_NOTE`], [`STEERED_LEVELS_NOTE`],
-/// [`FARTHER_OUT_NOTE`] and [`STEERED_FAULT_NOTE`] once, for the most on any level, and [`UNDER_FIXTURE_NOTE`] once for each
-/// fixture, over all the levels it is in the way of.
+/// [`FARTHER_OUT_NOTE`] and [`STEERED_FAULT_NOTE`] once, for the most on any level, [`UNDER_FIXTURE_NOTE`] and
+/// [`BESIDE_FIXTURE_NOTE`] once for each fixture, over all the levels it is in the way of, and
+/// [`LEVEL_NOT_WORKED_OUT`] for the first level.
 fn said_once(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     for f in found {
         let the_most = |t: &str| {
             [LANE_NOTE, FARTHER_OUT_NOTE, SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, STEERED_LEVELS_NOTE, STEERED_FAULT_NOTE].contains(&t)
         };
-        let one_line = |t: &str| the_most(t) || t.ends_with(UNDER_FIXTURE_NOTE);
+        let of_fixture = |t: &str| t.ends_with(UNDER_FIXTURE_NOTE) || t.ends_with(BESIDE_FIXTURE_NOTE);
+        let one_line = |t: &str| the_most(t) || of_fixture(t);
         let FindingKind::Note { text, lengths } = &f.kind else {
             out.push(f);
             continue;
         };
+        let unmade = |t: &str| t.starts_with(LEVEL_NOT_WORKED_OUT);
+        if unmade(text) && out.iter().any(|k| matches!(&k.kind, FindingKind::Note { text, .. } if unmade(text))) {
+            continue;
+        }
         // Slowed in a narrow gap: the slowest feed of any level.
         if let Some(share) = full_width_share(text) {
             let same = |k: &Finding| match &k.kind {
@@ -765,11 +780,13 @@ fn said_once(found: Vec<Finding>) -> Vec<Finding> {
     }
     for f in &mut out {
         if let FindingKind::Note { text, lengths } = &mut f.kind
-            && let Some(name) = text.strip_suffix(UNDER_FIXTURE_NOTE)
+            && let Some((name, one)) = [(UNDER_FIXTURE_NOTE, UNDER_FIXTURE_ONE), (BESIDE_FIXTURE_NOTE, BESIDE_FIXTURE_ONE)]
+                .into_iter()
+                .find_map(|(all, one)| Some((text.strip_suffix(all)?, one)))
             && let [high, low] = lengths.as_slice()
             && high - low < TOL_LINK
         {
-            f.kind = FindingKind::note(format!("{name}{UNDER_FIXTURE_ONE}"), &[*high]);
+            f.kind = FindingKind::note(format!("{name}{one}"), &[*high]);
         }
     }
     out
@@ -2353,7 +2370,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             // One level that can't be worked out is left and named; the others are still cut.
             Err(Rough3dError::Toolpath(why)) if why.at_one_spot() => {
                 log::warn!("3D adaptive: the level at {z:.4} mm is left: {why}");
-                Ok(self.level_left(z, seed.is_some()))
+                Ok(self.level_left(z, seed.is_some(), &why))
             }
             made => made,
         };
@@ -2366,13 +2383,15 @@ impl<K: Regions + Sync> Job<'_, K> {
 
     /// The level at `z` left uncut, named where the boundary starts. A step-up level is only a finer
     /// pass, left as one no outline could clear.
-    fn level_left(&self, z: f64, step_up: bool) -> LevelOut {
+    fn level_left(&self, z: f64, step_up: bool, why: &ToolpathError) -> LevelOut {
         let first = self.boundary.iter().flat_map(Region2::loops).flat_map(|l| &l.segs).next().map(Seg2::start);
         let at = first.map_or([0.0, 0.0, z], |p| [p.x, p.y, z]);
         if step_up {
             return LevelOut { done: true, missed: Some(at), ..LevelOut::default() };
         }
-        LevelOut { findings: vec![Finding { at, kind: FindingKind::Unreached }], ..LevelOut::default() }
+        let why = why.to_string().replace(['{', '}'], "");
+        let said = FindingKind::note(format!("{LEVEL_NOT_WORKED_OUT}{why}"), &[z]);
+        LevelOut { findings: [FindingKind::Unreached, said].map(|kind| Finding { at, kind }).into(), ..LevelOut::default() }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2611,6 +2630,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             // From outside: the air beside the stock (and any fixture), joined to the area where it
             // touches it. Anything the kernel refuses here leaves the helix entry, as before.
             let full = area.clone();
+            let mut beside_fixture: Vec<Finding> = Vec::new();
             let mut fixtures_off = false;
             let mut standing = Vec::new();
             // A clamp may stand on a ledge between two levels: its own level keeps off it, and so does
@@ -2717,9 +2737,19 @@ impl<K: Regions + Sync> Job<'_, K> {
                 out.done = true;
                 out.quiet = Some(Quiet::UnderFixture);
                 if let Some(f) = outside.and_then(|o| o.fixtures) {
-                    out.findings.extend(self.in_the_way(f, &full, z, retract));
+                    out.findings.extend(self.in_the_way(f, &full, z, retract, UNDER_FIXTURE_NOTE));
                 }
                 break;
+            }
+            // Some of it kept off a fixture: said where that leaves stock standing. What can't be
+            // worked out says nothing, as nothing is cut there either way.
+            if fixtures_off
+                && let Some(f) = outside.and_then(|o| o.fixtures)
+                && let Ok(lost) = crate::remaining::combine(kernel, &full, &area, BoolOp::Cut)
+                && !lost.is_empty()
+                && let Ok(Some(_)) = self.left_of(z, from, &lost, &area, s.tolerance)
+            {
+                beside_fixture = self.in_the_way(f, &lost, z, retract, BESIDE_FIXTURE_NOTE);
             }
             sums.lap(&mut t, if seed.is_some() { "step-up band" } else { "air beside the stock" });
             // A coarser outline tried after a failed one starts the clearing's share over, and so do
@@ -2779,6 +2809,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             };
             match made {
                 Ok(Cleared { moves, findings, mut uncut, unreached }) => {
+                    out.findings.append(&mut beside_fixture);
                     if let Some(note) = by_todays {
                         out.findings.push(Finding { at: [first[0], first[1], z], kind: FindingKind::note(note, &[z]) });
                     }
@@ -3863,7 +3894,7 @@ impl<K: Regions + Sync> Job<'_, K> {
 
     /// A line for each fixture that keeps the tool off some of `area` with its tip at `z`. What can't
     /// be worked out names nothing: the level is still counted as under a fixture.
-    fn in_the_way(&self, f: &dyn crate::fixtures::Fixtures, area: &[Region2], z: f64, retract: f64) -> Vec<Finding> {
+    fn in_the_way(&self, f: &dyn crate::fixtures::Fixtures, area: &[Region2], z: f64, retract: f64, why: &str) -> Vec<Finding> {
         let avoid = avoid_of(f);
         let Some(top) = f.top().filter(|t| t.is_finite()) else { return Vec::new() };
         let mut named: std::collections::BTreeMap<String, [f64; 3]> = std::collections::BTreeMap::new();
@@ -3882,7 +3913,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             }
         }
         // A name's own braces would be read as places for lengths.
-        let line = |name: String| FindingKind::note(format!("{}{UNDER_FIXTURE_NOTE}", name.replace(['{', '}'], "")), &[z, z]);
+        let line = |name: String| FindingKind::note(format!("{}{why}", name.replace(['{', '}'], "")), &[z, z]);
         named.into_iter().map(|(name, at)| Finding { at, kind: line(name) }).collect()
     }
 
@@ -4363,11 +4394,13 @@ mod tests {
             let outside = Outside { stock: &Bar, standing: None, fixtures: None, past_boundary: true };
             let got = rough_with(&kernel, &part, &stack, cutter, &area, &s, &feeds(), None, stop, None, None, Some(outside), &Kept::alone()).unwrap();
             LEVEL_REFUSED.set(None);
-            let cut = [16.0, 12.0, 8.0].map(|z| got.moves.iter().filter(|m| m.role == solidcraft_cam_model::MoveRole::Cut && (m.to[2] - z).abs() < 1e-6).count() > 5);
+            let cut = [16.0, 12.0, 8.0]
+                .map(|z| got.moves.iter().filter(|m| m.role == solidcraft_cam_model::MoveRole::Cut && (m.to[2] - z).abs() < 1e-6).count() > 5);
             let red: Vec<f64> = got.findings.iter().filter(|f| f.kind == FindingKind::Unreached).map(|f| f.at[2]).collect();
-            (cut, red)
+            let why = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with(LEVEL_NOT_WORKED_OUT));
+            (cut, red, got.findings.iter().filter(why).count())
         };
-        assert_eq!(made(None), ([true; 3], vec![]));
-        assert_eq!(made(Some(12.0)), ([true, false, true], vec![12.0]));
+        assert_eq!(made(None), ([true; 3], vec![], 0));
+        assert_eq!(made(Some(12.0)), ([true, false, true], vec![12.0], 1));
     }
 }
