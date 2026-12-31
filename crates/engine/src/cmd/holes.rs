@@ -170,6 +170,17 @@ fn component(v: Vec3, k: usize) -> f64 {
 }
 
 pub(crate) fn holes(s: &mut Session, p: &Value) -> Result<Value> {
+    holes_of(s, p, true)
+}
+
+/// The holes of `body` as [`holes`] lists them, for a caller that goes by their sizes and places
+/// only: how square each stands to the face it starts on is left out, half the time on a plate
+/// with many holes.
+pub(super) fn sizes(s: &mut Session, body: &str) -> Result<Value> {
+    holes_of(s, &serde_json::json!({ "body": body }), false)
+}
+
+fn holes_of(s: &mut Session, p: &Value, squareness: bool) -> Result<Value> {
     let cmd = "inspect.holes";
     let tolerance = match p.get("angle_tolerance_deg") {
         None | Some(Value::Null) => DEFAULT_ANGLE_TOLERANCE_DEG,
@@ -209,7 +220,7 @@ pub(crate) fn holes(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         }
         let threads = body_threads.get(b.name.as_str()).map_or(&[][..], Vec::as_slice);
-        match body_holes(&s.doc, b, threads, tolerance) {
+        match body_holes(&s.doc, b, threads, squareness.then_some(tolerance)) {
             Ok(v) => found.extend(v),
             Err(reason) => unchecked.push(Unchecked { body: b.name.clone(), reason }),
         }
@@ -243,8 +254,9 @@ pub(crate) fn holes(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(Holes { holes, groups, angle_tolerance_deg: tolerance, unchecked }).map_err(|e| crate::EngineError::Other(e.to_string()))
 }
 
-/// The holes of one body, in coordinate order; the reason when the kernel can't read it.
-fn body_holes(doc: &Document, b: &ModelBody, threads: &[(&ThreadInfo, bool)], tolerance: f64) -> std::result::Result<Vec<Found>, String> {
+/// The holes of one body, in coordinate order; the reason when the kernel can't read it. Without a
+/// `tolerance` how square they stand is not measured.
+fn body_holes(doc: &Document, b: &ModelBody, threads: &[(&ThreadInfo, bool)], tolerance: Option<f64>) -> std::result::Result<Vec<Found>, String> {
     let options = Options { touching: 0.05, axis_tolerance: 0.1, slots: false, diameters: Vec::new() };
     let read = solidcraft_feature_holes::hole_stacks_route::hole_stacks(&[&b.body], &options).map_err(|e| e.to_string())?;
     // One body makes no stack: every bore is a lone one.
@@ -260,7 +272,9 @@ fn body_holes(doc: &Document, b: &ModelBody, threads: &[(&ThreadInfo, bool)], to
     let faces = BodyFaces::of(&b.body);
     let runs: Vec<Run> = coaxial_groups(&bores).iter().filter_map(|members| Run::of(&bores, members)).collect();
     let classes = EndClasses::of(&b.body, &faces, &runs);
-    let mut found: Vec<Found> = runs.iter().filter_map(|run| one_hole(doc, b, &faces, run, &classes, threads, tolerance, &mut sources)).collect();
+    let walls = wall_faces(b, &runs);
+    let mut found: Vec<Found> =
+        runs.iter().zip(walls).filter_map(|(run, wall)| one_hole(doc, b, &faces, run, wall, &classes, threads, tolerance, &mut sources)).collect();
     found.sort_by(|a, c| {
         let (p, q) = (a.hole.center, c.hole.center);
         p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1])).then(p[2].total_cmp(&q[2]))
@@ -506,12 +520,13 @@ fn one_hole(
     b: &ModelBody,
     faces: &BodyFaces,
     laid: &Run,
+    wall: Option<usize>,
     classes: &EndClasses,
     threads: &[(&ThreadInfo, bool)],
-    tolerance: f64,
+    tolerance: Option<f64>,
     sources: &mut Sources,
 ) -> Option<Found> {
-    let Run { first, narrowest, crest, ref segments, lo, hi, r_lo, r_hi } = *laid;
+    let Run { first, narrowest, ref segments, lo, hi, r_lo, r_hi, .. } = *laid;
     let axis = first.axis;
     let dmin = narrowest.d;
     let [(end_lo, _, _), (end_hi, _, _)] = laid.ends();
@@ -542,8 +557,8 @@ fn one_hole(
     let widest = [entry_r, countersink.as_ref().map_or(0.0, |c| c.diameter * 0.5), counterbore.as_ref().map_or(0.0, |c| c.diameter * 0.5)]
         .into_iter()
         .fold(0.0, f64::max);
-    let deviation = host_deviation(b, faces, entry, into, widest);
-    let (source_feature, thread) = match source_of(doc, b, narrowest, crest, sources) {
+    let deviation = tolerance.and_then(|_| host_deviation(b, faces, entry, into, widest));
+    let (source_feature, thread) = match wall.and_then(|face| source_of(doc, b, face, sources)) {
         // A copy a body mirror made keeps the hole's face names, so it traces to the Hole
         // feature, but its thread turns the other way: the hand is the evaluated thread's, the
         // one of the feature's own size on the hole's axis (not a thread on a wider step of it).
@@ -569,7 +584,7 @@ fn one_hole(
         countersink,
         source_feature,
         normal_deviation_deg: deviation.map(|d| (d * 1e4).round() / 1e4 + 0.0),
-        off_normal: deviation.is_some_and(|d| d > tolerance),
+        off_normal: deviation.zip(tolerance).is_some_and(|(d, most)| d > most),
     };
     let key = format!(
         "{}|{}|{}|{:?}|{:?}|{:?}",
@@ -740,15 +755,18 @@ struct Sources {
     values: Option<BTreeMap<String, solidcraft_doc::expr::Value>>,
 }
 
-/// The feature the narrowest bore's wall traces to by its face name, and its thread when that is
-/// a hole feature that taps it.
-fn source_of(doc: &Document, b: &ModelBody, bore: &Bore, crest: Option<usize>, sources: &mut Sources) -> Option<(SourceFeature, Option<HoleThread>)> {
-    let face = if let Some(face) = crest {
-        face
-    } else {
-        let probe = bore.at + bore.axis * (bore.depth * 0.5) + bore.axis.any_perp() * (bore.d * 0.5);
-        b.body.face_and_dist_at(probe, ON_FACE_MM)?.1
-    };
+/// The face of the narrowest bore's wall for each of `runs`: a surviving thread crest, else the
+/// face halfway down it. The kernel is asked for all of them at once.
+fn wall_faces(b: &ModelBody, runs: &[Run]) -> Vec<Option<usize>> {
+    let halfway = |bore: &Bore| bore.at + bore.axis * (bore.depth * 0.5) + bore.axis.any_perp() * (bore.d * 0.5);
+    let probes: Vec<Vec3> = runs.iter().filter(|r| r.crest.is_none()).map(|r| halfway(r.narrowest)).collect();
+    let mut found = b.body.faces_and_dists_at(&probes, ON_FACE_MM).into_iter();
+    runs.iter().map(|r| r.crest.or_else(|| found.next().flatten().map(|(_, face)| face))).collect()
+}
+
+/// The feature a bore's wall `face` traces to by its name, and its thread when that is a hole
+/// feature that taps it.
+fn source_of(doc: &Document, b: &ModelBody, face: usize, sources: &mut Sources) -> Option<(SourceFeature, Option<HoleThread>)> {
     let names = sources.names.get_or_insert_with(|| solidcraft_doc::naming::face_names(b));
     let name = FaceName::parse(names.get(face)?).ok()?;
     let id = name.made_by().or_else(|| name.feature())?.0;
@@ -982,7 +1000,7 @@ mod backing_face_tests {
         let st = s.world_state().unwrap();
         let (mut old, mut new) = (0, 0);
         for b in &st.bodies {
-            let found = body_holes(&s.doc, b, &[], DEFAULT_ANGLE_TOLERANCE_DEG).unwrap();
+            let found = body_holes(&s.doc, b, &[], Some(DEFAULT_ANGLE_TOLERANCE_DEG)).unwrap();
             let faces = BodyFaces::of(&b.body);
             for (entry, into, r) in probes(b, &found) {
                 calls();
@@ -994,6 +1012,97 @@ mod backing_face_tests {
             }
         }
         (old, new)
+    }
+
+    /// A plate with a blind, a through, a stepped, a countersunk, a tapped and a leaning hole, one
+    /// whose thread is cut, and one a slot splits the wall of.
+    fn every_kind() -> Session {
+        let at = |x: f64, y: f64| json!([x, y, 20]);
+        session(&[
+            ("solid.box", json!({"length": 120, "width": 80, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Plate"})),
+            ("solid.hole", json!({"position": at(15.0, 15.0), "diameter": 6, "name": "Through"})),
+            ("solid.hole", json!({"position": at(40.0, 15.0), "diameter": 6, "depth": 9, "name": "Blind"})),
+            (
+                "solid.hole",
+                json!({"position": at(65.0, 15.0), "diameter": 5, "type": "counterbore", "cb_diameter": 10, "cb_depth": 4, "name": "Stepped"}),
+            ),
+            (
+                "solid.hole",
+                json!({"position": at(95.0, 15.0), "diameter": 5, "type": "countersink", "cs_diameter": 10, "cs_angle": "90 deg", "name": "Sunk"}),
+            ),
+            ("solid.hole", json!({"position": at(15.0, 45.0), "thread": "M8", "depth": 14, "thread_depth": 10, "name": "Tapped"})),
+            ("solid.hole", json!({"position": at(40.0, 45.0), "thread": "M6x1", "modeled": true, "depth": 8, "name": "Cut thread"})),
+            (
+                "solid.hole",
+                json!({"position": at(65.0, 45.0), "diameter": 4, "direction": [0.25881904510252074, 0.0, -0.9659258262890683], "name": "Leaning"}),
+            ),
+            ("solid.hole", json!({"position": at(95.0, 45.0), "diameter": 12, "name": "Split"})),
+            ("solid.box", json!({"length": 4, "width": 30, "height": 20, "corner": [93, 30, 0], "operation": "cut"})),
+        ])
+    }
+
+    /// The list by sizes only is the same list, hole for hole and in its order, but for how square
+    /// each stands, which it measures nothing for.
+    #[test]
+    fn the_list_by_sizes_is_the_whole_list_without_the_squareness() {
+        for (mut s, least) in [(counterbores(3), 9), (every_kind(), 8)] {
+            let mut whole = holes(&mut s, &json!({"body": "Plate"})).unwrap();
+            calls();
+            let sizes = sizes(&mut s, "Plate").unwrap();
+            assert_eq!(calls(), 0);
+            let leaning = |of: &Value| of["holes"].as_array().unwrap().iter().filter(|h| h["off_normal"] == true).count();
+            assert_eq!((leaning(&whole), leaning(&sizes)), (usize::from(least == 8), 0));
+            for h in whole["holes"].as_array_mut().unwrap() {
+                h.as_object_mut().unwrap().remove("normal_deviation_deg");
+                h["off_normal"] = json!(false);
+            }
+            assert!(sizes["holes"].as_array().unwrap().len() >= least, "{sizes}");
+            assert_eq!(sizes, whole);
+        }
+    }
+
+    /// The wall found for each hole, asked for all at once, is the one found hole by hole before.
+    #[test]
+    fn each_holes_wall_is_the_one_found_hole_by_hole() {
+        for s in [counterbores(3), every_kind()] {
+            let st = s.world_state().unwrap();
+            let b = &st.bodies[0];
+            let options = Options { touching: 0.05, axis_tolerance: 0.1, slots: false, diameters: Vec::new() };
+            let read = solidcraft_feature_holes::hole_stacks_route::hole_stacks(&[&b.body], &options).unwrap();
+            let bores: Vec<Bore> = read.lone.iter().map(|l| Bore { at: l.at, axis: l.axis, d: l.d, depth: l.depth, crest: None }).collect();
+            let runs: Vec<Run> = coaxial_groups(&bores).iter().filter_map(|members| Run::of(&bores, members)).collect();
+            let before = |r: &Run| {
+                let bore = r.narrowest;
+                let probe = bore.at + bore.axis * (bore.depth * 0.5) + bore.axis.any_perp() * (bore.d * 0.5);
+                b.body.face_and_dist_at(probe, ON_FACE_MM).map(|(_, face)| face)
+            };
+            assert!(runs.len() >= 7, "{}", runs.len());
+            assert_eq!(wall_faces(b, &runs), runs.iter().map(before).collect::<Vec<_>>());
+        }
+    }
+
+    /// Many points at once give each point's own answer, to the bit: on a wall, at a rim two faces
+    /// share, near a face, and off the part.
+    #[test]
+    fn many_points_at_once_find_the_faces_they_find_one_by_one() {
+        let s = counterbores(3);
+        let st = s.world_state().unwrap();
+        let body = &st.bodies[0].body;
+        let mut points = Vec::new();
+        for (i, j) in (0..3).flat_map(|i| (0..3).map(move |j| (f64::from(i) * 12.0 + 10.0, f64::from(j) * 12.0 + 10.0))) {
+            points.extend([[i + 2.0, j, 3.0], [i + 4.0, j, 8.0], [i + 4.0, j, 6.0], [i, j, 3.0], [i + 5.5, j, 8.004]].map(Vec3::from));
+        }
+        points.push(Vec3::new(500.0, 0.0, 0.0));
+        let bits = |found: Option<(f64, usize)>| found.map(|(d, f)| (d.to_bits(), f));
+        for tol in [ON_FACE_MM, 1.0] {
+            let one_by_one: Vec<_> = points.iter().map(|p| bits(body.face_and_dist_at(*p, tol))).collect();
+            let at_once: Vec<_> = body.faces_and_dists_at(&points, tol).into_iter().map(bits).collect();
+            assert_eq!(at_once, one_by_one, "within {tol}");
+            assert!(one_by_one.iter().any(Option::is_some) && one_by_one.iter().any(Option::is_none));
+        }
+        // One that can't be asked about takes none of the others' answers.
+        let bad = [points[0], Vec3::new(f64::NAN, 0.0, 0.0), points[1]];
+        assert_eq!(body.faces_and_dists_at(&bad, ON_FACE_MM), bad.map(|p| body.face_and_dist_at(p, ON_FACE_MM)).to_vec());
     }
 
     #[test]

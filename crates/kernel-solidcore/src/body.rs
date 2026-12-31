@@ -2620,6 +2620,40 @@ impl Body {
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
+    /// [`Body::face_and_dist_at`] of each of `points`, in their order, the same answers: the body
+    /// is taken once for many points, where one by one it is taken again for each.
+    pub fn faces_and_dists_at(&self, points: &[Vec3], tol: f64) -> Vec<Option<(f64, usize)>> {
+        // A row is kept for every face, so only so many points at once.
+        const AT_ONCE: usize = 256;
+        let one_by_one = |points: &[Vec3]| points.iter().map(|p| self.face_and_dist_at(*p, tol)).collect::<Vec<_>>();
+        if self.held_body().is_some() || points.len() < 2 {
+            return one_by_one(points);
+        }
+        let Some(form) = self.ops_body() else { return vec![None; points.len()] };
+        let (ops, order) = &*form;
+        let mut out = Vec::with_capacity(points.len());
+        for some in points.chunks(AT_ONCE) {
+            let at: Vec<[f64; 3]> = some.iter().map(|p| [p.x, p.y, p.z]).collect();
+            // A point that is not finite, or one the kernel fails at, takes none of the others' answers.
+            let Ok(rows) = ops.face_distances_within(order, &at, tol) else {
+                out.extend(one_by_one(some));
+                continue;
+            };
+            let mut nearest: Vec<Option<(f64, usize)>> = vec![None; some.len()];
+            for (f, row) in rows.iter().enumerate() {
+                for (best, d) in nearest.iter_mut().zip(row) {
+                    if let Some(d) = d.filter(|d| *d <= tol)
+                        && best.is_none_or(|(least, _)| d.total_cmp(&least).is_lt())
+                    {
+                        *best = Some((d, f));
+                    }
+                }
+            }
+            out.extend(nearest);
+        }
+        out
+    }
+
     /// Each face's box, in face order ([`solidcore_ops::Body::face_boxes`]): a point further
     /// than `r` from a face's box is further than `r` from the face by [`crate::point_closest`].
     /// `None` for a mesh body, or one the kernel can't take or box.

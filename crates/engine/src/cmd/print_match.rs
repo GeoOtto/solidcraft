@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use solidcraft_kernel::{FaceSurface, affine};
 
 use super::CommandSpec;
@@ -166,7 +166,7 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     let mut hole_points: Vec<HolePoint> = Vec::new();
     for name in &body_names {
         go_on()?;
-        let found = super::holes::holes(s, &json!({"body": name}))?;
+        let found = super::holes::sizes(s, name)?;
         let holes = found["holes"].as_array().cloned().unwrap_or_default();
         for h in &holes {
             if let (Ok(at), Ok(axis)) =
