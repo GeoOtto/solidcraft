@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, FixtureUse, JawMix, JointMiss, LEAST_GRIP, Machine, Move, MoveKind, NcTime, NotTimed, Operation,
+    Compensation, Coolant, Finding, FindingKind, FixtureUse, JawMix, JointMiss, LEAST_GRIP, Level, Machine, Move, MoveKind, NcTime, NotTimed, Operation,
     OperationKind, ProbeAxis, ProbeCycle, ProbeKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy, Tool, ToolKind, Toolpath, Vec3, WorkOffset,
 };
 use solidcraft_math::prelude::*;
@@ -1178,10 +1178,11 @@ pub fn work_offset_code(offset: WorkOffset) -> Option<String> {
     })
 }
 
-/// The findings the setup sheet names: all but why an imported toolpath can't be edited, which is no
-/// use to the person at the machine.
+/// The findings the setup sheet names: all but what is normal for a toolpath, which is no use to the
+/// person at the machine. Passes the programmer trimmed away are: they change what is left to cut.
 fn for_the_sheet(toolpath: &Toolpath) -> impl Iterator<Item = &Finding> {
-    toolpath.findings.iter().filter(|f| !solidcraft_cam_model::says_why_locked(f))
+    let on_paper = |k: &FindingKind| k.level() != Level::Quiet || matches!(k, FindingKind::EditLeftUncut { .. });
+    toolpath.findings.iter().filter(move |f| on_paper(&f.kind))
 }
 
 /// A finding in shop words. Every kind is shown, an unknown one as a plain warning, and a point

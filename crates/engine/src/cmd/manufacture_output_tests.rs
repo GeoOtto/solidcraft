@@ -2395,6 +2395,20 @@ fn a_drill_into_a_fixture_that_is_only_a_surface_is_a_hit() {
 }
 
 #[test]
+fn the_setup_sheet_has_where_to_probe_and_not_what_only_the_programmer_looks_up() {
+    let lines = [
+        "G54 X must be probed between 1.0 and 2.0",
+        "Pocket 1 was made against the part, so its cuts are not checked against it again",
+        "Checked on the machine with G54 at X 1.0, Y 2.0, Z 3.0 (typed in the setup): the check holds only if the offset is set there",
+        "the Mill's coolant nozzles, and anything else hung beside its spindle, are not checked",
+        "G54 X must be probed between 1.0 and 2.0",
+        "the size of the Mill's spindle and head is a guess, not measured",
+    ]
+    .map(String::from);
+    assert_eq!(for_the_paper(&lines), [lines[0].clone(), lines[2].clone(), lines[3].clone()]);
+}
+
+#[test]
 fn a_toolpath_made_without_an_unchecked_fixture_is_said_in_red() {
     use solidcraft_doc::manufacture::model::{Finding, FindingKind};
     let (s, setup, op) = session_with_setup("OP20");

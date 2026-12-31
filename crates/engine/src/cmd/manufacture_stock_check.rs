@@ -799,6 +799,9 @@ pub(crate) fn no_spindle(m: &Manufacture, setup: &Setup) -> Option<String> {
     none.then(|| format!("the {} has no spindle shape, so its spindle is not checked", machine.name))
 }
 
+/// What the check never looks at, after the machine's name.
+pub(crate) const NOZZLES: &str = "'s coolant nozzles";
+
 /// Says where the machine's spindle was not checked against the stock, and what its size rests on:
 /// nothing where it stays over the stock (`low` names the toolpaths in which it does not, `turned`
 /// those of them on a tilted tool). Whether that size is a guess.
@@ -838,7 +841,7 @@ fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], turned: &[String
                     turned.join(", ")
                 ));
             }
-            out.details.push(format!("the {}'s coolant nozzles, and anything else hung beside its spindle, are not checked", machine.name));
+            out.details.push(format!("the {}{NOZZLES}, and anything else hung beside its spindle, are not checked", machine.name));
             guess
         }
     }

@@ -996,6 +996,8 @@ fn findings_are_listed_in_shop_words() {
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::CoreLeft { diameter: 25.4, loose: false } },
         // Only for the person at the screen: neither listed nor counted.
         Finding { at: [0.0; 3], kind: FindingKind::note(format!("{}no such key", solidcraft_cam_model::LOCKED_WHY), &[]) },
+        // What is normal for a toolpath stays off the paper.
+        Finding { at: [0.0; 3], kind: FindingKind::note("Retract raised to {}, over the stock left", &[30.0]) },
     ];
     // A kind from a newer build, on a 3+2 toolpath whose plane at Z 10 has its Z along -Y (so
     // its Y is +Z): the plane point (0, 3, -4) is WCS (0, 4, 13).

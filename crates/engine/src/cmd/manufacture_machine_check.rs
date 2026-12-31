@@ -120,7 +120,7 @@ pub(crate) fn check_programs(
     if offsets.is_some() {
         for (o, p) in &known {
             out.details.push(format!(
-                "Checked on the machine with {} at X {}, Y {}, Z {} ({}): the check holds only if the offset is set there",
+                "{CHECKED_WITH}{} at X {}, Y {}, Z {} ({}): the check holds only if the offset is set there",
                 offset_name(*o),
                 length_words(p.at[0], units),
                 length_words(p.at[1], units),
@@ -172,6 +172,10 @@ pub(crate) fn check_programs(
     out
 }
 
+/// Where an offset has to be probed, after its axis; and how the line of where the check put one starts.
+pub(crate) const PROBE_BETWEEN: &str = " must be probed between ";
+pub(crate) const CHECKED_WITH: &str = "Checked on the machine with ";
+
 /// Puts what one run of the check found in words. `by_range`: a red line sends the reader to the
 /// ranges, so each is said whatever its width.
 fn say(out: &mut MachineLines, report: PostedReport, by_range: bool, of: &str, machine: &Machine, motions: &[NcMotion], units: SheetUnits) {
@@ -190,7 +194,7 @@ fn say(out: &mut MachineLines, report: PostedReport, by_range: bool, of: &str, m
                 if w.fits() {
                     let said = if by_range || w.highest - w.lowest < TIGHT_RANGE { &mut out.notes } else { &mut out.details };
                     said.push(format!(
-                        "{of}{offset} {} must be probed between {} and {}",
+                        "{of}{offset} {}{PROBE_BETWEEN}{} and {}",
                         w.axis,
                         length_words(w.lowest, units),
                         length_words(w.highest, units)

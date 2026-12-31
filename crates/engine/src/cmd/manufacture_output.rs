@@ -326,6 +326,23 @@ pub const MAX_PART_HITS: usize = 50;
 /// How the setup sheet's line about a stock size worked out by Simulate ends.
 const MEASURE_IT: &str = ": measure it";
 
+/// Of what the check on the machine and the stock check say, the lines the one at the machine needs
+/// on the setup sheet: where each offset has to be, and what nobody checked beside the spindle.
+fn for_the_paper(lines: &[String]) -> Vec<String> {
+    let needed = |l: &&String| {
+        l.contains(super::manufacture_machine_check::PROBE_BETWEEN)
+            || l.starts_with(super::manufacture_machine_check::CHECKED_WITH)
+            || l.contains(super::manufacture_stock_check::NOZZLES)
+    };
+    let mut out: Vec<String> = Vec::new();
+    for line in lines.iter().filter(needed) {
+        if !out.contains(line) {
+            out.push(line.clone());
+        }
+    }
+    out
+}
+
 /// What the part check found on a setup's toolpaths.
 #[derive(Default)]
 struct PartIssues {
@@ -2128,6 +2145,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), units, Some(&pictures), on_machine.time);
     // For whoever measures the stock at the machine: said on the sheet, nothing to do here.
     let (measure, built_warnings): (Vec<String>, Vec<String>) = built.warnings.iter().cloned().partition(|w| w.ends_with(MEASURE_IT));
+    built.warnings.extend(for_the_paper(&[warnings.as_slice(), details.as_slice()].concat()));
     details.extend(measure);
     warnings.extend(built_warnings);
     // A picture left out is said on the sheet too, where the operator looks for it.
