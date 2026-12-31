@@ -64,10 +64,10 @@ fn ok_makes_the_setups_new_setup_would_make() {
     let mut a = app(TWO_OPS);
     let list = opened(&mut a);
     make(&mut a, list);
-    assert_eq!(names(&a), ["P-1_OP50-1A", "P-1_OP60-1A"]);
+    assert_eq!(names(&a), ["P-1_OP50", "P-1_OP60"]);
     // The same two made one at a time with New Setup's own form.
     let mut b = app(&[]);
-    for (name, op) in [("P-1_OP50-1A", "50"), ("P-1_OP60-1A", "60")] {
+    for (name, op) in [("P-1_OP50", "50"), ("P-1_OP60", "60")] {
         manufacture_window::start(&mut b, "cam.setup.create");
         let params = manufacture_window::in_shop_unit(&mut b, |b| {
             let mut form = manufacture_window::open_setup_form(b).expect("New Setup is open");
@@ -94,12 +94,12 @@ fn an_unchecked_first_row_moves_the_first_stock_to_the_next() {
     let one = stock_column(&mut app, &mut list);
     assert_eq!((one[0].0.as_str(), &one[1]), ("", &both[0]));
     make(&mut app, list);
-    assert_eq!(names(&app), ["P-1_OP60-1A"]);
+    assert_eq!(names(&app), ["P-1_OP60"]);
     assert!(!matches!(app.session.doc.manufacture.setups[0].stock, solidcraft_engine::doc::manufacture::model::Stock::FromSetup { .. }));
     // The op left out comes before a setup now, so it is listed but can't be checked.
     let list = opened(&mut app);
     assert!(list.picks().is_empty());
-    assert!(row_note(&list.shown["rows"][0]).unwrap().contains("P-1_OP60-1A"));
+    assert!(row_note(&list.shown["rows"][0]).unwrap().contains("P-1_OP60"));
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn a_job_changed_while_the_list_is_open_shows_the_new_list_and_makes_nothing() {
     assert!(list.changed);
     assert_eq!(list.rows.iter().map(|r| r.make).collect::<Vec<_>>(), [true, false, true], "a row still there keeps what was set");
     make(&mut app, list);
-    assert_eq!(names(&app), ["P-1_OP50-1A", "P-1_OP70-1A"]);
+    assert_eq!(names(&app), ["P-1_OP50", "P-1_OP70"]);
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn an_op_with_a_letter_waits_unchecked_and_follows_only_its_own_piece() {
     assert!(!shown[2].0.contains("50.a") && shown[3].0.contains("OP 50.a"), "{shown:?}");
     list.rows[3].make = false;
     make(&mut app, list);
-    assert_eq!(names(&app), ["P-1_OP50-1A", "P-1.a_OP50-1A", "P-1_OP60-1A"]);
+    assert_eq!(names(&app), ["P-1_OP50", "P-1.a_OP50", "P-1_OP60"]);
     // The piece has a setup now, so its next op is checked and starts from that one.
     let mut list = opened(&mut app);
     assert!(list.rows[0].make && list.piece.is_none());

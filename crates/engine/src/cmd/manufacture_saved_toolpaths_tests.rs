@@ -289,7 +289,7 @@ fn a_toolpath_held_in_a_vise_nobody_can_read_is_not_taken() {
 
 /// A plate with a line drawn over its top face and a clamp beside it, and the line's Scribe:
 /// the setup and the operation.
-fn scribed(name: &str) -> (Session, String, String) {
+pub(in crate::cmd) fn scribed(name: &str) -> (Session, String, String) {
     let dir = std::env::temp_dir().join(format!("mm_saved_toolpaths_{name}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("Plate.step");

@@ -252,6 +252,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         Running {
             setup: "s".into(),
             command: "cam.post".into(),
+            program: None,
             stop: Arc::new(AtomicBool::new(false)),
             done: rx,
             step: Arc::default(),
@@ -274,6 +275,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         running: Some(Running {
             setup: "s".into(),
             command: "cam.simulate".into(),
+            program: None,
             stop: Arc::new(AtomicBool::new(false)),
             done: rx,
             step: Arc::default(),
@@ -294,6 +296,7 @@ fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, Str
         Running {
             setup: "s".into(),
             command: command.into(),
+            program: None,
             stop: Arc::new(AtomicBool::new(false)),
             done: rx,
             step: Arc::default(),
@@ -301,6 +304,19 @@ fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, Str
         },
         tx,
     )
+}
+
+/// The background check of `setup`, as it is now, ends with `answer`.
+pub(crate) fn check_says(h: &mut crate::scenario::Harness, setup: &str, answer: Result<Value, String>) {
+    let ctx = egui::Context::default();
+    check_tick(&mut h.app, &ctx, Some(setup), true);
+    let (mut run, tx) = waiting("cam.simulate");
+    run.setup = setup.into();
+    let (revision, toolpaths) = (revision(&h.app, setup), all_toolpaths(&h.app, Some(setup)).0);
+    run.files.store(fixture_files_of(revision.0), Ordering::Release);
+    let every = h.app.preferences.cam_check_every_operation;
+    h.app.manufacture_actions.check.running = Some(Started { run, revision, toolpaths, every });
+    tx.send(answer).unwrap();
 }
 
 #[test]
@@ -349,8 +365,8 @@ fn buttons(app: &mut SolveApp, setup: Option<&str>) -> Vec<(String, bool)> {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-        super::buttons(app, ui, setup);
-        show(app, ui, setup);
+        super::buttons(app, ui, setup, None);
+        show(app, ui, setup, None);
     });
     out.textures_delta.clear();
     let Some(update) = out.platform_output.accesskit_update else { return Vec::new() };
@@ -942,7 +958,7 @@ fn a_post_with_many_problems_leaves_one_red_line_and_lists_each_hit_once() {
     assert_eq!((lines[0].text.as_str(), lines[0].at), (worst, Some([1.0, 2.0, 3.0])), "the operation's line shows its worst hit's place");
     // Nothing of the list is drawn in the panel: only the count.
     let mut h = crate::scenario::Harness::new();
-    h.app.manufacture_actions.last = Some(o);
+    (h.app.manufacture_actions.last, h.app.manufacture_actions.last_in) = (Some(o), h.app.session.uid);
     let found = found_lines(&h.app, "s");
     assert_eq!(found.len(), 51);
     assert!(found_lines(&h.app, "other").is_empty());

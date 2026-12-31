@@ -107,7 +107,15 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
         return Err(PostError::SeveralPrograms(runs.len()));
     }
     let (corrections, held) = tool_corrections(job);
-    let (text, mut warnings) = with_checks_only(job, &held, |job| post_one(job, None, &Carry::default()))?;
+    let (text, mut warnings) = with_checks_only(job, &held, |job| {
+        if job.part_file.is_none() {
+            return post_one(job, None, &Carry::default());
+        }
+        match post_programs_with(job, post_one)?.pop() {
+            Some(p) => Ok((p.text, p.warnings)),
+            None => post_one(job, None, &Carry::default()),
+        }
+    })?;
     warnings.extend(corrections);
     Ok((text, warnings))
 }
@@ -215,6 +223,13 @@ fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>)
         let Some(tool) = job.tools.iter().find(|t| t.id == id) else { continue };
         let (t, d) = (format!("T{}", tool.number), tool.diameter_offset);
         let mut warn = |text: String| out.push(crate::PostWarning::about(&tp.operation, text));
+        if job.part_file.is_some() && !all.iter().take(i).any(|(_, b)| b.tool == id) {
+            warn(format!(
+                "doesn't correct {t}: the cut it measures isn't in this program, and a correction made since would be made twice. The size is only checked"
+            ));
+            held.push(tp.operation.clone());
+            continue;
+        }
         // The cuts the correction is for: the walls the tool cuts after the probe, or any cut of
         // it when none is known to be a wall.
         let later = |walls: bool| -> Vec<(FollowsD, &str)> {
@@ -334,6 +349,7 @@ fn with_checks_only<T>(job: &PostJob<'_>, held: &[String], post: impl FnOnce(&Po
         kinematics: job.kinematics,
         options: job.options.clone(),
         program_names: job.program_names.clone(),
+        part_file: job.part_file,
     })
 }
 
@@ -345,7 +361,7 @@ const STOCK_LEFT_SAME: f64 = 1.0e-3;
 /// each in its control's words.
 pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Program>, PostError> {
     let runs = runs(job)?;
-    if runs.len() <= 1 && job.program_names.is_empty() {
+    if runs.len() <= 1 && job.program_names.is_empty() && (runs.is_empty() || job.part_file.is_none()) {
         let hand = runs.first().and_then(|r| r.hand_loaded);
         let (text, warnings) = post_one(job, None, &Carry::default())?;
         return Ok(vec![crate::Program {
@@ -387,11 +403,14 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
                 // An angle probe set to rotate in an earlier program of this setup: its angle is
                 // still in the variable, and this program's operations turn by it too.
                 let c_turns = c_square_to_z(job.machine) && work_offset(s.setup.wcs.offset).is_ok_and(|w| offset_register_words(&w).is_some());
-                if let Some(tol) = s.toolpaths.get(..*from).and_then(|before| still_rotated(before, c_turns)) {
+                let before = s.toolpaths.get(..*from).unwrap_or_default();
+                // The same goes for one left out of a part file, unless it measures the angle itself.
+                let left_out = job.part_file.filter(|_| !s.toolpaths.iter().any(turns_by_angle)).map_or(&[][..], |p| p.left_out);
+                if let Some(tol) = still_rotated(left_out.iter().chain(before), c_turns) {
                     carry.turned.push((setups.len(), tol));
                 }
                 // An angle probe that turned the offset's C in an earlier program: still turned.
-                if c_square_to_z(job.machine) && s.toolpaths.get(..*from).is_some_and(|before| before.iter().any(turns_c)) {
+                if c_square_to_z(job.machine) && left_out.iter().chain(before).any(turns_c) {
                     carry.turned_c.push(setups.len());
                 }
                 // The setup goes on in a later program: its angle is kept for it.
@@ -414,8 +433,19 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
             setups,
             kinematics: job.kinematics,
             options: job.options.clone(),
+            // Said once, at the top of the first.
+            part_file: job.part_file.filter(|_| i == 0),
         };
-        let (text, warnings) = post_one(&sub, if run.hand_loaded.is_some() { Some(in_spindle) } else { None }, &carry)?;
+        let (text, mut warnings) = post_one(&sub, if run.hand_loaded.is_some() { Some(in_spindle) } else { None }, &carry)?;
+        // Only the first program's stop is told: the others wait for the same angle.
+        if i == 0
+            && let Some(part) = job.part_file
+            && text.contains(ANGLE_FIRST)
+        {
+            for tp in part.left_out.iter().filter(|tp| turns_by_angle(tp)) {
+                warnings.push(crate::PostWarning::about(&tp.operation, ANGLE_LEFT_OUT));
+            }
+        }
         if run.hand_loaded.is_none() {
             in_spindle = last_tool(job, run).or(in_spindle);
         }
@@ -1032,6 +1062,9 @@ impl<'a> Haas<'a> {
         if job.options.write_machine_name {
             self.w.comment(&job.machine.name);
         }
+        for line in crate::part_file_lines(job) {
+            self.w.long_comment(&line);
+        }
         // Before the tool list, where the operator reads first: a tool on another tool's offsets.
         // The tools the program runs, and those whose diameter offset a probe corrects (`T`).
         let corrected = job.setups.iter().flat_map(|s| s.toolpaths).zip(order.iter()).filter(|(_, slot)| slot.is_ok()).flat_map(|(tp, _)| &tp.moves);
@@ -1172,7 +1205,7 @@ impl<'a> Haas<'a> {
                 && self.carry.turned_c.contains(&si)
                 && let Some(register) = runs.first().and_then(|(offset, _)| offset_register_words(offset))
             {
-                self.w.block(&[format!("IF[{C_VAR}EQ#0]#3000=1(PROBE THE ANGLE FIRST)")]);
+                self.w.block(&[format!("IF[{C_VAR}EQ#0]#3000=1{ANGLE_FIRST}")]);
                 self.c_register = Some(register);
             }
             let base = index;
@@ -1256,7 +1289,7 @@ impl<'a> Haas<'a> {
             words.extend(offset.iter().cloned());
             self.w.block(&words);
             if std::mem::take(&mut self.check_vacant) {
-                self.w.block(&[format!("IF[{ANGLE_VAR}EQ#0]#3000=1(PROBE THE ANGLE FIRST)")]);
+                self.w.block(&[format!("IF[{ANGLE_VAR}EQ#0]#3000=1{ANGLE_FIRST}")]);
             }
             if let Some(tol) = self.turn_tolerance {
                 self.w.block(&[format!("IF[ABS[{ANGLE_VAR}]GT{}]#3000=2(ANGLE OUT OF TOLERANCE)", num(tol, 3))]);
@@ -3144,6 +3177,11 @@ fn turns_c(tp: &Toolpath) -> bool {
     tp.moves.iter().any(|m| matches!(&m.kind, MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } if angle.apply == AngleUse::TurnC))
 }
 
+/// Whether the toolpath measures an angle that the ones after it turn by, either way.
+fn turns_by_angle(tp: &Toolpath) -> bool {
+    tp.moves.iter().any(|m| matches!(&m.kind, MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } if angle.apply != AngleUse::CheckOnly))
+}
+
 /// Which of X and Y a probe cycle that sets the work offset sets.
 fn sets_xy(cycle: &ProbeCycle) -> [bool; 2] {
     match cycle {
@@ -3154,6 +3192,12 @@ fn sets_xy(cycle: &ProbeCycle) -> [bool; 2] {
         ProbeCycle::Angle { .. } => [false, false],
     }
 }
+
+/// The alarm of a program that needs an angle measured in one before it.
+const ANGLE_FIRST: &str = "(PROBE THE ANGLE FIRST)";
+
+/// An angle probe that a part file goes without: a run that finished has cleared its angle.
+pub(crate) const ANGLE_LEFT_OUT: &str = "measures the part's angle and isn't in this program, so the program stops before it cuts with PROBE THE ANGLE FIRST: tick it, if the edge it touches is still there";
 
 /// A probe that sets the work offset after the angle in the same probing operation: it measures
 /// before the table turns.
@@ -3241,9 +3285,9 @@ fn rotate_tolerance(tp: &Toolpath) -> Option<f64> {
 
 /// The tolerance of the angle that still turns the program (`G68`) after `before`, if one does:
 /// the last angle probe set to rotate, unless a later one turned C (`c_turns`: here it can).
-fn still_rotated(before: &[Toolpath], c_turns: bool) -> Option<f64> {
+fn still_rotated<'t>(before: impl Iterator<Item = &'t Toolpath>, c_turns: bool) -> Option<f64> {
     let mut last = None;
-    for m in before.iter().flat_map(|tp| &tp.moves) {
+    for m in before.flat_map(|tp| &tp.moves) {
         if let MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } = &m.kind {
             match angle.apply {
                 AngleUse::Rotate => last = Some(angle.tolerance_deg),

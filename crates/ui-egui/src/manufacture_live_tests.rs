@@ -387,7 +387,7 @@ fn save_in_a_new_form_keeps_its_toolpath(choice: crate::manufacture_operation_fo
 }
 
 /// Frames until `done`.
-fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool) {
+pub(crate) fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool) {
     for _ in 0..3000 {
         h.frame();
         if done(h) {

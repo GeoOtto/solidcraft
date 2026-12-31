@@ -35,7 +35,7 @@ fn name_setups_shows_its_card_only_when_there_is_something_to_name_from() {
     app.session.cam_job = job(&["--part", "P-1", "--machine", "OP50=VM-05"]);
     assert!(start(&mut app, NAME_SETUPS));
     let shown = app.manufacture_job.names.clone().expect("card");
-    assert_eq!(shown["renames"][0]["to"], "P-1_OP50-1A");
+    assert_eq!(shown["renames"][0]["to"], "P-1_OP50");
     assert_eq!(app.session.doc.manufacture.setups[0].name, "Setup1", "nothing renamed before OK");
 }
 

@@ -320,4 +320,4 @@ impl TakeUp {
 
 #[cfg(test)]
 #[path = "manufacture_saved_toolpaths_tests.rs"]
-mod tests;
+pub(super) mod tests;

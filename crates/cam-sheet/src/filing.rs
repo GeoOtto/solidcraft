@@ -17,8 +17,9 @@ pub const ARCHIVE_FOLDER: &str = "Archive G-code";
 pub const MAX_NAME_LEN: usize = 120;
 
 /// A program name read by the shop standard: `<part>_OP<op><stage><rev><try>`, for example
-/// `1234-501.a_OP50-2B` or `00ABC-4321-0004_OP50-1AR3`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `1234-501.a_OP50-2B` or `00ABC-4321-0004_OP50R3`. Stage 1 and revision A are implied where a name
+/// doesn't say them: `OP50` and `OP50-1A` are one program ([`Self::is`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProgramName {
     /// The customer's part number as they write it, with their subitem style; a fixture
     /// program's `-FX50` mark stays part of it.
@@ -33,6 +34,36 @@ pub struct ProgramName {
     /// A try's mark: what is being tried (R rough, S semi-finish, F finish, D drill, T other) and
     /// its number. A try must not run production.
     pub try_mark: Option<(char, u32)>,
+    /// What the name spells out though it is implied.
+    pub spelled: Spelled,
+}
+
+/// Which of the implied `-1` and `A` a name was written with: a file keeps the name it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spelled {
+    pub stage: bool,
+    pub rev: bool,
+}
+
+impl ProgramName {
+    /// The stage it is, said or implied.
+    pub fn stage_number(&self) -> u32 {
+        self.stage.unwrap_or(1)
+    }
+
+    /// The revision it is, said or implied.
+    pub fn revision(&self) -> &str {
+        if self.rev.is_empty() { "A" } else { &self.rev }
+    }
+
+    /// Whether both name one program, whichever way each is written.
+    pub fn is(&self, other: &Self) -> bool {
+        self.part.eq_ignore_ascii_case(&other.part)
+            && self.op == other.op
+            && self.stage_number() == other.stage_number()
+            && self.revision() == other.revision()
+            && self.try_mark == other.try_mark
+    }
 }
 
 impl fmt::Display for ProgramName {
@@ -41,10 +72,15 @@ impl fmt::Display for ProgramName {
             write!(f, "{}_", self.part)?;
         }
         write!(f, "OP{}", self.op)?;
-        if let Some(s) = self.stage {
-            write!(f, "-{s}")?;
+        // After an op with a letter (`40.B`) the ending would read as more of it.
+        let ending = self.revision() != "A" || self.spelled.rev || self.try_mark.is_some();
+        let (stage, spelled) = (self.stage_number(), self.spelled.stage || self.op.contains('.') && ending);
+        if stage != 1 || spelled {
+            write!(f, "-{stage}")?;
         }
-        write!(f, "{}", self.rev)?;
+        if self.revision() != "A" || self.spelled.rev {
+            write!(f, "{}", self.revision())?;
+        }
         if let Some((c, n)) = self.try_mark {
             write!(f, "{c}{n}")?;
         }
@@ -82,13 +118,11 @@ pub fn parse_program_name(text: &str) -> ParsedName {
     if part.is_empty() {
         warnings.push(format!("OP{op} has no part number in front of it"));
     }
-    if stage.is_none() {
-        warnings.push(format!("OP{op} has no stage (-1, -2, or -0 for the probe program)"));
-    }
     if let Some((c, n)) = try_mark {
         warnings.push(format!("this is a try ({c}{n}): it must not run production"));
     }
-    ParsedName { name: Some(ProgramName { part, op, stage, rev, try_mark }), warnings }
+    let spelled = Spelled { stage: stage.is_some(), rev: !rev.is_empty() };
+    ParsedName { name: Some(ProgramName { part, op, stage, rev, try_mark, spelled }), warnings }
 }
 
 /// The last `OP` (any case) not preceded by a letter or digit and followed, after at most one

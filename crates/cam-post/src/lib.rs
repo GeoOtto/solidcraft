@@ -34,7 +34,7 @@ mod tests;
 pub use kinematics::RotaryKinematics;
 pub use solidcraft_cam_model::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 
-use solidcraft_cam_model::{Machine, Setup, Tool, Toolpath};
+use solidcraft_cam_model::{Machine, ManualAction, MoveKind, Setup, Tool, Toolpath};
 
 /// Everything one program is made from.
 pub struct PostJob<'a> {
@@ -54,6 +54,28 @@ pub struct PostJob<'a> {
     /// per piece that [`plan_programs`] lists. Empty: the first takes `program_number` and
     /// `comment`, and any more the numbers after it.
     pub program_names: Vec<(u32, String)>,
+    /// Set when this is not the whole of the setup but some of its toolpaths.
+    pub part_file: Option<PartFile<'a>>,
+}
+
+/// What a program with only some of a setup's toolpaths has to know of the rest. It is a whole
+/// program all the same: it starts from the machine's own zero and states every code itself.
+#[derive(Clone, Copy, Debug)]
+pub struct PartFile<'a> {
+    /// The programs that have to run before it, in order, as the operator knows them.
+    pub run_first: &'a [String],
+    /// The setup's toolpaths that aren't in it and stand above its last one, in the setup's order.
+    pub left_out: &'a [Toolpath],
+}
+
+/// The lines at the top of a part file: what has to run before it, and any lines typed by hand
+/// that it goes without, which nothing here can judge.
+pub(crate) fn part_file_lines(job: &PostJob<'_>) -> Vec<String> {
+    let Some(part) = &job.part_file else { return Vec::new() };
+    let typed =
+        part.left_out.iter().filter(|tp| tp.moves.iter().any(|m| matches!(&m.kind, MoveKind::Manual { action: ManualAction::PassThrough { .. } })));
+    let first = part.run_first.iter().map(|name| format!("RUN {name} FIRST"));
+    first.chain(typed.map(|tp| format!("TYPED LINES NOT IN HERE: {}", op_name(&job.setups, &tp.operation)))).collect()
 }
 
 /// The name an operation is shown by in the program (its comment, the left-out lines): the

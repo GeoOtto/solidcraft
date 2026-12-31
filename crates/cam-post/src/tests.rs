@@ -255,6 +255,7 @@ fn run_warned(
         kinematics: kin,
         options,
         program_names: Vec::new(),
+        part_file: None,
     })
 }
 
@@ -343,6 +344,7 @@ fn a_tool_on_several_work_offsets_lists_its_lowest_z_in_each() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let text = post(&job(vec![
         PostSetup { setup: &one, toolpaths: &a },
@@ -519,6 +521,7 @@ fn a_hand_loaded_tools_program_after_an_upright_arc_starts_in_g17() {
             kinematics: None,
             options: PostOptions::default(),
             program_names: Vec::new(),
+            part_file: None,
         };
         let programs = post_programs(&job).unwrap_or_default();
         assert_eq!(programs.len(), 3, "{post}");
@@ -1318,6 +1321,7 @@ fn a_hand_loaded_tools_program_takes_the_angle_back_off_c() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let programs = post_programs(&job).unwrap_or_default();
     assert_eq!(programs.len(), 2);
@@ -1406,6 +1410,7 @@ fn a_later_program_does_not_rotate_by_an_angle_c_took_over() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let programs = post_programs(&job).unwrap_or_default();
     assert_eq!(programs.len(), 2);
@@ -1457,6 +1462,7 @@ fn rotation_stops_at_the_next_setup_and_leaves_out_engraving_and_warns_when_the_
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
     let has =
@@ -1493,6 +1499,7 @@ fn a_hand_loaded_tools_program_still_turns_by_the_angle_measured_before_it() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let programs = post_programs(&job).unwrap_or_default();
     assert_eq!(programs.len(), 2);
@@ -1636,6 +1643,7 @@ fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
             setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
             kinematics: None,
             options: PostOptions::default(),
+            part_file: None,
         };
         let programs = crate::haas::post_programs(&job).unwrap();
         assert!(programs.iter().flat_map(|p| p.warnings.iter()).all(|w| !w.left_out), "nothing left out");
@@ -2203,6 +2211,7 @@ fn a_split_job_stages_the_probe_only_at_the_end_of_its_last_program() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     })
     .unwrap_or_else(|e| panic!("post failed: {e}"));
     assert_eq!(programs.len(), 3);
@@ -2233,6 +2242,7 @@ fn a_hand_loaded_tool_gets_a_program_of_its_own_in_machining_order() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     }) {
         Ok(p) => p,
         Err(e) => panic!("post failed: {e}"),
@@ -2298,6 +2308,7 @@ M30
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     assert_eq!(post_programs(&job), Err(PostError::ProgramNumber(100_000)));
 }
@@ -2330,6 +2341,7 @@ fn a_setup_the_control_cannot_run_is_left_out_and_another_machines_setup_warns()
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
     assert!(
@@ -2867,6 +2879,7 @@ fn a_caller_can_number_and_name_each_program_of_a_split_job() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: names,
+        part_file: None,
     };
     let pieces = plan_programs(&job(Vec::new())).unwrap_or_default();
     assert_eq!(
@@ -3239,6 +3252,7 @@ fn walking_a_whole_program_the_table_never_turns_braked_and_a_fast_tool_change_n
         kinematics: None,
         options: PostOptions { fast_tool_change: true, ..PostOptions::default() },
         program_names: Vec::new(),
+        part_file: None,
     })
     .unwrap_or_else(|e| panic!("{e}"));
     let hand = programs.iter().find(|p| p.hand_loaded_tool == Some(9)).map(|p| p.text.as_str()).unwrap_or_default();
@@ -3568,6 +3582,7 @@ fn a_manual_entry_goes_in_the_program_of_the_operation_before_it() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let pieces = plan_programs(&job).unwrap_or_default();
     assert_eq!(pieces.iter().map(|p| p.tools.clone()).collect::<Vec<_>>(), [vec![1], vec![9], vec![2]]);
@@ -3607,6 +3622,7 @@ fn a_broken_manual_stop_is_left_out_and_says_the_program_does_not_stop() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let (nc, warnings) = crate::haas::post_with_warnings(&job).unwrap();
     let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
@@ -3632,6 +3648,7 @@ fn mazak_job_text(paths: &[Toolpath]) -> (String, Vec<crate::PostWarning>) {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     crate::mazak::post_with_warnings(&job).unwrap()
 }
@@ -3728,6 +3745,7 @@ fn a_tool_break_check_with_no_tool_is_left_out_and_the_rest_posts() {
             kinematics: None,
             options: PostOptions::default(),
             program_names: Vec::new(),
+            part_file: None,
         };
         let (nc, warnings) = crate::haas::post_with_warnings(&job).unwrap();
         let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
@@ -3861,6 +3879,7 @@ fn post_warnings_read_as_comments_and_a_clean_program_has_none() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
     assert!(text.contains("G01") && warnings.is_empty(), "{text}\n{warnings:?}");
@@ -3966,6 +3985,7 @@ fn an_operation_with_no_moves_makes_no_program_of_its_own() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let programs = crate::post_programs(&job).unwrap();
     assert_eq!(programs.len(), 2, "{programs:?}");
@@ -3995,6 +4015,7 @@ fn an_operation_with_a_missing_tool_makes_no_program_of_its_own() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let programs = crate::post_programs(&job).unwrap();
     assert_eq!(programs.len(), 2, "{programs:?}");
@@ -4474,4 +4495,107 @@ fn the_first_cut_of_every_toolpath_has_its_feed() {
     // The lines of one toolpath still name a feed only where it changes.
     let long = path("Long", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0), line(p(2.0, 0.0, 1.0), 10.0)]);
     assert_block(&run(&vf2(), &[cut("Face", "em"), long]), &["G01 X1. F10.", "X2."]);
+}
+
+/// Posts `paths`, some of a setup's toolpaths, on `machine`: `left_out` are the setup's others.
+fn part_file(machine: &Machine, t: &[Tool], paths: &[Toolpath], run_first: &[&str], left_out: &[Toolpath]) -> Vec<crate::Program> {
+    let s = setup(54);
+    let run_first: Vec<String> = run_first.iter().map(|n| n.to_string()).collect();
+    let job = PostJob {
+        program_number: 5001,
+        comment: "SAMPLE_OP50T1".into(),
+        machine,
+        tools: t,
+        setups: vec![PostSetup { setup: &s, toolpaths: paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+        part_file: Some(crate::PartFile { run_first: &run_first, left_out }),
+    };
+    post_programs(&job).unwrap_or_default()
+}
+
+/// A program with some of a setup's toolpaths is a whole program: the same text as one of only
+/// those, with what has to run before it at the top.
+#[test]
+fn a_part_file_names_what_runs_first_and_changes_no_code() {
+    let typed = manual_nc("Blow off", solidcraft_cam_model::ManualAction::PassThrough { lines: vec!["M08".into()] });
+    let paths = [face("Face B")];
+    let part = part_file(&vf2(), &probe_tools(), &paths, &["sample_OP50R1", "Slot"], &[face("Face A"), typed]);
+    let whole = part_file(&vf2(), &probe_tools(), &paths, &[], &[]);
+    assert_eq!((part.len(), whole.len()), (1, 1));
+    let said = ["(RUN SAMPLE_OP50R1 FIRST)", "(RUN SLOT FIRST)", "(TYPED LINES NOT IN HERE: BLOW OFF)"];
+    let at = |l: &str| part[0].text.lines().position(|x| x == l).unwrap_or(usize::MAX);
+    assert!(at(said[0]) < at(said[1]) && at(said[1]) < at(said[2]) && at(said[2]) < 8, "{}", part[0].text);
+    let without: Vec<&str> = part[0].text.lines().filter(|l| !said.contains(l)).collect();
+    assert_eq!(without, whole[0].text.lines().collect::<Vec<_>>());
+    assert!(part[0].warnings.is_empty(), "{:?}", part[0].warnings);
+}
+
+/// Cuts that turn by the part's measured angle never run in a part file without one: it stops
+/// before the first of them, and takes the angle off at its end like the whole program.
+#[test]
+fn a_part_file_without_the_angle_probe_stops_until_the_angle_is_there() {
+    use solidcraft_cam_model::AngleUse;
+    let t = probe_tools();
+    let post = |m: &Machine, probe: AngleUse| {
+        let p = part_file(m, &t, &[face("Face B")], &["SAMPLE_OP50R1"], &[angle_probe("Probe angle", 2.0, probe), face("Face A")]);
+        p.into_iter().next().unwrap()
+    };
+    let turned = post(&vf2(), AngleUse::Rotate);
+    let at = |text: &str, l: &str| text.lines().position(|x| x == l).unwrap_or_else(|| panic!("no {l}: {text}"));
+    let stop = at(&turned.text, "IF[#520EQ#0]#3000=1(PROBE THE ANGLE FIRST)");
+    assert!(stop < at(&turned.text, "G68 X0. Y0. R#520") && at(&turned.text, "G69") < at(&turned.text, "#520=#0"), "{}", turned.text);
+    let first_cut = turned.text.lines().position(|l| l.contains("G43")).unwrap();
+    assert!(stop < first_cut, "{}", turned.text);
+    assert!(turned.warnings.iter().any(|w| w.operation.as_deref() == Some("Probe angle") && w.text.contains("tick it")), "{:?}", turned.warnings);
+    let on_c = post(&umc(), AngleUse::TurnC);
+    let stop = at(&on_c.text, "IF[#521EQ#0]#3000=1(PROBE THE ANGLE FIRST)");
+    assert!(stop < on_c.text.lines().position(|l| l.contains("G43")).unwrap(), "{}", on_c.text);
+    assert_block(&on_c.text, &["G10 L2 P1 G91 C-#521", "G90", "#521=#0"]);
+    // One that measures the angle itself needs none left by another program.
+    let own = part_file(
+        &vf2(),
+        &t,
+        &[angle_probe("Again", 2.0, AngleUse::Rotate), face("Face B")],
+        &[],
+        &[angle_probe("Probe angle", 2.0, AngleUse::Rotate)],
+    );
+    assert!(!own[0].text.contains("PROBE THE ANGLE FIRST") && own[0].text.contains("G68 X0. Y0. R#520"), "{}", own[0].text);
+    assert!(!own[0].warnings.iter().any(|w| w.text.contains("tick it")), "{:?}", own[0].warnings);
+}
+
+/// A tool loaded by hand cuts a part file in two like any other: what runs first is said at the
+/// top of the first, and both know of the angle.
+#[test]
+fn a_part_file_with_a_hand_loaded_tool_is_two_programs() {
+    let mut t = probe_tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let by_hand = path("Big face", "big", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let left = [angle_probe("Probe angle", 2.0, solidcraft_cam_model::AngleUse::Rotate)];
+    for (paths, hand) in [([by_hand.clone(), face("Face B")], [Some(9), None]), ([face("Face B"), by_hand], [None, Some(9)])] {
+        let p = part_file(&vf2(), &t, &paths, &["SAMPLE_OP50R1"], &left);
+        assert_eq!(p.iter().map(|p| p.hand_loaded_tool).collect::<Vec<_>>(), hand);
+        assert_eq!(p.iter().map(|p| p.text.matches("(RUN SAMPLE_OP50R1 FIRST)").count()).collect::<Vec<_>>(), [1, 0]);
+        assert!(p.iter().all(|p| p.text.contains("(PROBE THE ANGLE FIRST)")), "{p:?}");
+        assert!(!p[0].text.contains("#520=#0") && p[1].text.contains("#520=#0"), "{p:?}");
+    }
+}
+
+/// The size a probe measures off a cut in another program may be corrected already.
+#[test]
+fn a_part_file_that_starts_at_a_tool_correction_only_checks_the_size() {
+    use solidcraft_cam_model::{ProbeCycle, ProbeUpdate};
+    let at = p(2.0, 1.0, -0.25);
+    let update = ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.127 };
+    let check = probe_path("Check", vec![rapid(p(2.0, 1.0, 1.0)), guarded(at), probe_updating(at, ProbeCycle::Bore { diameter: 0.75 * IN }, update)]);
+    let cycle = |paths: &[Toolpath], left: &[Toolpath]| {
+        let p = part_file(&vf2(), &probe_tools(), paths, &[], left).remove(0);
+        let line = p.text.lines().find(|l| l.contains("P9814")).unwrap().to_string();
+        (line, p.warnings.iter().any(|w| w.text.contains("only checked")), p.text.contains("#3006=1(SIZE OUT OF TOLERANCE)"))
+    };
+    let (line, said, stops) = cycle(&[check.clone(), face("Finish")], &[face("Rough")]);
+    assert!(!line.contains(" T1.") && line.contains(" H0.005") && said && stops, "{line}");
 }

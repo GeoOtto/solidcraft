@@ -92,11 +92,11 @@ pub struct SetupNames {
     pub left_alone: Vec<(String, String)>,
 }
 
-/// The name a setup starts with for op `op` of `part`: `<part>_OP<op>-1A`, the letter of an op like
+/// The name a setup starts with for op `op` of `part`: `<part>_OP<op>`, the letter of an op like
 /// OP50.a on the part ([`part_with_letter`]). `None` when the part already ends in a piece's letter.
 pub fn setup_name(part: &str, op: u32, letter: Option<&str>) -> Option<String> {
     let part = letter.map_or_else(|| Some(part.to_string()), |l| part_with_letter(part, l))?;
-    Some(format!("{part}_OP{op}-1A"))
+    Some(format!("{part}_OP{op}"))
 }
 
 /// Names the setups (in setup order) from the job's ops: the ops the Work Order plans a machine

@@ -1051,6 +1051,7 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let m = manufacture(s);
     let gone = m.setups.remove(i);
+    m.nc_programs.retain(|p| p.setup != gone.id);
     // A setup whose stock it made keeps its own box and tenon; only the link goes.
     for x in m.setups.iter_mut().filter(|x| x.made_by.as_deref() == Some(gone.id.as_str())) {
         x.made_by = None;
@@ -1304,7 +1305,10 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     }
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
-    manufacture(s).setups[si].operations.insert(at, op);
+    let m = manufacture(s);
+    let into = m.setups[si].id.clone();
+    m.keep_posted_toolpaths(&into);
+    m.setups[si].operations.insert(at, op);
     Ok(json!({ "operation": id }))
 }
 
@@ -1525,6 +1529,10 @@ fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let moving: Vec<String> = moving.into_iter().map(str::to_owned).collect();
     let m = manufacture(s);
+    if arriving > 0 {
+        let into = m.setups[to].id.clone();
+        m.keep_posted_toolpaths(&into);
+    }
     for setup in m.setups.iter_mut() {
         setup.operations.retain(|o| !moving.contains(&o.id));
     }

@@ -7,7 +7,7 @@
 //!   newest design, the models and the `G-Code` folder. It only lists folders and compares names
 //!   (`solidcraft_cam_sheet::open`); the typed number is never joined into a path.
 //! - `cam.setups.name.preview` and `cam.setups.name` name the setups from the job's ops
-//!   (`<part>_OP<op>-1A`): the preview is shown for OK, and the rename takes only what it showed.
+//!   (`<part>_OP<op>`): the preview is shown for OK, and the rename takes only what it showed.
 //! - `cam.setups.from_job.preview` and `cam.setups.from_job` make the setups the job's ops still
 //!   need, by the same names: shown first, then made in one step, each from what the one before
 //!   it leaves.
@@ -237,6 +237,31 @@ fn find_part(_s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+}
+
+/// The `G-Code` folder of `part` (its folder) when it has one.
+pub(super) fn programs_in(part: &Path) -> Option<String> {
+    let programs = part.join(G_CODE);
+    programs.is_dir().then(|| programs.to_string_lossy().into_owned())
+}
+
+/// The `G-Code` folder of the part whose `CAM_Data` folder `design` lies in.
+fn programs_beside(design: &str) -> Option<String> {
+    let folder = Path::new(design).parent()?;
+    folder.file_name().filter(|n| n.to_string_lossy().eq_ignore_ascii_case(CAM_DATA))?;
+    programs_in(folder.parent()?)
+}
+
+impl Session {
+    /// A design opened by itself from a part's `CAM_Data` folder posts to that part's `G-Code`
+    /// folder, as one opened for its job does; saved on into another part's from `was`, to that
+    /// part's. A job that was given, or a folder that was, stays.
+    pub(crate) fn follow_part_folder(&mut self, was: Option<&str>) {
+        let given = solidcraft_cam_sheet::JobContext { sheet_folder: None, ..self.cam_job.clone() };
+        if given.is_empty() && self.cam_job.sheet_folder == was.and_then(programs_beside) {
+            self.cam_job.sheet_folder = self.path.as_deref().and_then(programs_beside);
+        }
+    }
 }
 
 fn setups_now(m: &Manufacture) -> Vec<SetupNow> {
