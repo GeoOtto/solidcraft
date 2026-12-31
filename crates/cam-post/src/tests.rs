@@ -938,6 +938,38 @@ fn a_surface_z_probe_turns_the_probe_on_moves_protected_measures_into_the_setups
 }
 
 #[test]
+fn a_top_and_then_the_middle_of_a_rectangle_set_z_x_and_y_in_one_toolpath() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // The top at Z0, then a 3 in by 2 in block measured 0.25 in down: each cycle writes into G54.
+    let web = |axis, width: f64| probe_at(p(0.0, 0.0, 0.2), ProbeCycle::Web { axis, width: width * IN, z: -0.25 * IN });
+    let moves = vec![
+        rapid(p(0.0, 0.0, 1.0)),
+        guarded(p(0.0, 0.0, 0.2)),
+        probe_at(p(0.0, 0.0, 0.2), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+        guarded(p(0.0, 0.0, 1.0)),
+        guarded(p(0.0, 0.0, 0.2)),
+        web(ProbeAxis::X, 3.0),
+        guarded(p(0.0, 0.0, 1.0)),
+        guarded(p(0.0, 0.0, 0.2)),
+        web(ProbeAxis::Y, 2.0),
+        guarded(p(0.0, 0.0, 1.0)),
+    ];
+    let text = post_probe(54, probe_path("Probe top and center", moves), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(
+        &text,
+        &[
+            "G65 P9811 Z0. Q0.4 S1.",
+            "G65 P9810 X0. Y0. Z1. F40.",
+            "G65 P9810 X0. Y0. Z0.2 F40.",
+            "G65 P9812 X3. Z-0.25 Q0.4 R0.2 S1.",
+            "G65 P9810 X0. Y0. Z1. F40.",
+            "G65 P9810 X0. Y0. Z0.2 F40.",
+            "G65 P9812 Y2. Z-0.25 Q0.4 R0.2 S1.",
+        ],
+    );
+}
+
+#[test]
 fn webs_pockets_bosses_and_bores_post_their_cycles_and_an_extended_offset_is_s154() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
     // G154 P3 -> S154.03 (p. 3-2). A web 2 in wide measured 0.25 in down, a 1 in pocket, a 0.75 in

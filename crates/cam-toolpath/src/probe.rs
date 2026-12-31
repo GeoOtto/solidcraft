@@ -31,6 +31,7 @@
 //!   (plan; manual p. 3-3 gives R).
 //! - **A Z surface** starts with the tip `R` above the face, over a point of the face at least `r`
 //!   inside its edges.
+//! - **A top picked beside walls** is a Z surface of its own, before the cycles of the walls.
 //! - **A web or boss** starts on its centre line, `R` above the highest top measured; the cycle
 //!   goes out, drops to the measuring height and comes in (manual pp. 7-5, 7-9).
 //! - **An angle** (one wall square to X or Y) starts like a side surface, level with the middle
@@ -218,12 +219,15 @@ pub struct ProbeTarget {
 /// The probing that measures `features` together, by their shapes alone: one wall or several facing
 /// one way are surfaces, two square to one axis a web or a pocket by the way they face, two square
 /// to each other a corner, and three or four a rectangle. An angle is measured on a wall a surface
-/// is measured on too, so it is never the answer. `None` where no one type measures them all.
+/// is measured on too, so it is never the answer. A top beside other faces is touched before them
+/// ([`top_first`]), so they alone say the type. `None` where no one type measures them all.
 #[must_use]
 pub fn kind_for(features: &[ProbeFeature]) -> Option<ProbeKind> {
-    if features.iter().all(|f| matches!(f, ProbeFeature::Top { .. })) {
+    if features.iter().all(is_top) {
         return (!features.is_empty()).then_some(ProbeKind::SurfaceZ);
     }
+    let rest = without_tops(features);
+    let features = rest.as_slice();
     for (inside, kind) in [(true, ProbeKind::Bore), (false, ProbeKind::Boss)] {
         if features.iter().all(|f| matches!(f, ProbeFeature::Cylinder { internal, .. } if *internal == inside)) {
             return Some(kind);
@@ -254,11 +258,28 @@ pub fn kind_for(features: &[ProbeFeature]) -> Option<ProbeKind> {
     }
 }
 
+/// Every type that measures `features` as they are, the one they say first ([`kind_for`]): a lone
+/// wall is a surface or an angle. Empty where no one type measures them all.
+#[must_use]
+pub fn kinds_for(features: &[ProbeFeature]) -> Vec<ProbeKind> {
+    let angle = match (kind_for(features), features) {
+        (Some(ProbeKind::SurfaceX), [_]) => Some(ProbeKind::AngleX),
+        (Some(ProbeKind::SurfaceY), [_]) => Some(ProbeKind::AngleY),
+        _ => None,
+    };
+    kind_for(features).into_iter().chain(angle).collect()
+}
+
 /// Whether `kind` measures `features`, or would with more of them picked: a type chosen by hand is
 /// kept while it does.
 #[must_use]
 pub fn takes(kind: ProbeKind, features: &[ProbeFeature]) -> bool {
     use ProbeKind as K;
+    if top_first(kind) && features.iter().any(is_top) {
+        // A top alone says a Z surface; with a wall beside it, the walls say.
+        let rest = without_tops(features);
+        return !rest.is_empty() && takes(kind, &rest);
+    }
     let (xs, ys) = (walls(features, ProbeAxis::X), walls(features, ProbeAxis::Y));
     let flat = xs.len() + ys.len() == features.len();
     let pair = |w: &[Side], away: bool| match w {
@@ -279,6 +300,21 @@ pub fn takes(kind: ProbeKind, features: &[ProbeFeature]) -> bool {
             flat && xs.len() <= 1 && ys.len() <= 1 && (features.len() < 2 || kind_for(features).is_none_or(|k| k == kind))
         }
     }
+}
+
+/// Whether a probing of this type touches a top picked beside its walls first, and sets Z from it
+/// before X and Y in the same toolpath. Not a Z surface, which is only tops, nor an angle, which sets no X or Y.
+#[must_use]
+pub fn top_first(kind: ProbeKind) -> bool {
+    !matches!(kind, ProbeKind::SurfaceZ | ProbeKind::AngleX | ProbeKind::AngleY)
+}
+
+fn is_top(feature: &ProbeFeature) -> bool {
+    matches!(feature, ProbeFeature::Top { .. })
+}
+
+fn without_tops(features: &[ProbeFeature]) -> Vec<ProbeFeature> {
+    features.iter().filter(|f| !is_top(f)).cloned().collect()
 }
 
 /// A flat wall square to X or Y, for [`kind_for`]: its plane, the way it faces, and its middle
@@ -479,8 +515,23 @@ pub fn point_inside<K: Regions>(kernel: &K, outline: &[Region2], r: f64) -> Resu
     Ok(room.first().and_then(|r| r.outer.segs.first()).and_then(seg_start))
 }
 
-/// The cycles `settings` asks for, on `targets`.
+/// The cycles `settings` asks for, on `targets`: a top picked beside the walls of another type first,
+/// so Z is right before the probe goes down beside them.
 fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f64) -> Result<Vec<Step>, ToolpathError> {
+    let (tops, rest): (Vec<ProbeTarget>, Vec<ProbeTarget>) = targets.iter().cloned().partition(|t| is_top(&t.feature));
+    if !top_first(settings.probe) || tops.is_empty() || rest.is_empty() {
+        return plan_kind(kernel, settings, targets, r);
+    }
+    if settings.update != ProbeUpdate::WorkOffset {
+        return Err(ToolpathError::Probe("a size is measured on the walls alone: take the top out of the picks".into()));
+    }
+    let mut steps = plan_kind(kernel, &Probe { probe: ProbeKind::SurfaceZ, ..settings.clone() }, &tops, r)?;
+    steps.extend(plan_kind(kernel, settings, &rest, r)?);
+    Ok(steps)
+}
+
+/// The cycles of [`plan`] for one type, on the faces it measures.
+fn plan_kind<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f64) -> Result<Vec<Step>, ToolpathError> {
     let rc = settings.clearance;
     let stock = settings.on_stock();
     let depth = |top: f64, bottom: f64, internal: bool, bore: bool| level(settings.depth, Wall { top, bottom, internal, bore, stock }, r);
@@ -1144,6 +1195,10 @@ pub fn probe<K: Regions>(
     }
     let targets = as_left(settings, targets);
     let mut steps = plan(kernel, settings, &targets, r)?;
+    // A top left out is said as the Z surface it is, not as the walls' type.
+    let cycle_of = |names: &str| {
+        if targets.iter().any(|t| t.name == names && is_top(&t.feature)) { ProbeKind::SurfaceZ } else { settings.probe }
+    };
     let around = Surroundings::new(kernel, obstacles);
     for step in &mut steps {
         if let Step::Cycle(p) = step {
@@ -1169,7 +1224,7 @@ pub fn probe<K: Regions>(
         let p = match step {
             Step::Cycle(p) => p,
             Step::LeftOut { at, names, why } => {
-                findings.push(Finding { at, kind: FindingKind::ProbeCycleLeftOut { cycle: settings.probe, feature: names, why } });
+                findings.push(Finding { at, kind: FindingKind::ProbeCycleLeftOut { cycle: cycle_of(&names), feature: names, why } });
                 continue;
             }
         };
@@ -1187,8 +1242,9 @@ pub fn probe<K: Regions>(
         let over = [p.start[0], p.start[1], safe];
         let past = checked_past(&p.cycle, q);
         let expanded = p.cycle.expanded(p.start, r, past, rc, feed).map_err(ToolpathError::Probe)?;
-        let mut left_out =
-            |why| findings.push(Finding { at: p.at, kind: FindingKind::ProbeCycleLeftOut { cycle: settings.probe, feature: p.names.clone(), why } });
+        let mut left_out = |why| {
+            findings.push(Finding { at: p.at, kind: FindingKind::ProbeCycleLeftOut { cycle: cycle_of(&p.names), feature: p.names.clone(), why } })
+        };
         // What stands under a wall touched near its foot makes the wall too short for the ball.
         if let Some(l) = p.level.filter(|l| l.room) {
             let under = Surroundings { below: l.bottom + CLEAR, ..Surroundings::new(kernel, obstacles) };
