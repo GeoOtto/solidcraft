@@ -152,6 +152,8 @@ pub fn can_paste(app: &SolveApp) -> bool {
     }
     if app.session.active_sketch.is_some() {
         can_paste_sketch(app)
+    } else if app.copied_toolpaths.is_some() {
+        app.manufacture.is_some()
     } else if app.linked_design_clipboard.is_some() {
         // A copied design is what pastes, and never into itself.
         !design_copied_here(app)
@@ -276,11 +278,21 @@ fn replace_clipboard(app: &mut SolveApp) {
     app.own_clipboard_stamp = app.clipboard_stamp;
     app.foreign_copy = None;
     app.foreign_sketch_clip = None;
+    app.copied_toolpaths = None;
     app.copied_ink.clear();
     app.copied_bodies.clear();
     app.copied_placements.clear();
     app.cut = CutSet::default();
     app.linked_design_clipboard = None;
+}
+
+/// Toolpaths were copied: they are what Paste pastes now. `said` goes to the status bar, and is all
+/// that other programs are given: the text holds the part's sizes.
+pub(crate) fn toolpaths_copied(app: &mut SolveApp, text: std::sync::Arc<str>, said: String) {
+    clear_clipboard(app);
+    app.copied_toolpaths = Some(text);
+    leave_text(app, said.clone());
+    app.set_status(said, false);
 }
 
 /// Leave what was cut where it is (Esc, or another copy): another design has nothing of it to paste
@@ -346,6 +358,10 @@ pub fn copy(app: &mut SolveApp) -> bool {
     let features = crate::timeline::selected_feature_ids(app);
     let bodies = body_selection(app);
     let placements = placement_selection(app);
+    // Toolpaths picked in the Manufacture tree, and nothing of the design.
+    if features.is_empty() && bodies.is_empty() && placements.is_empty() && crate::manufacture_copy::copy_key(app) {
+        return true;
+    }
     // Components picked (in the browser): instances or copies of them paste.
     if features.is_empty() && !placements.is_empty() {
         // The last copy is what Paste pastes: what was copied before gives way.
@@ -605,6 +621,9 @@ pub fn paste_into(app: &mut SolveApp, at: Option<Pos2>, new_copy: bool, into: Op
     }
     if !app.copied_ink.is_empty() && into.is_none() {
         return crate::brush_3d::paste_strokes(app, at, false);
+    }
+    if app.copied_toolpaths.is_some() && into.is_none() {
+        return crate::manufacture_copy::paste_key(app);
     }
     let into = into.unwrap_or_else(|| {
         let active = app.session.active_component;

@@ -119,6 +119,7 @@ impl FindingKind {
             // and every gap is seen. Under George's rule (2026-12-08) they still post.
             | Self::ImportGap { .. }
             | Self::ImportNotCompared
+            | Self::Pasted { .. }
             | Self::ImportOriginalActive { .. }
             | Self::ImportCutsDeeper { .. }
             | Self::ImportLeavesMore { .. }

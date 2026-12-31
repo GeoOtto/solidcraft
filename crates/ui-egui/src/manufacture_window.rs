@@ -1401,7 +1401,11 @@ pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
 /// "invalid parameters for `command`: " in front (George, 2026-12-07: errors in shop words,
 /// never command text).
 pub(crate) fn shop_error(error: &str) -> &str {
-    error.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(error, |(_, text)| text).trim_start_matches("expression: ")
+    error
+        .strip_prefix("invalid parameters for `")
+        .and_then(|rest| rest.split_once("`: "))
+        .map_or(error, |(_, text)| text)
+        .trim_start_matches("expression: ")
 }
 
 /// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
@@ -1878,7 +1882,10 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
     match result {
         Ok(v) => {
             w.error = None;
-            w.note = kept_feeds(&app.session.doc, &v).or_else(|| crate::manufacture_templates::not_kept(&v)).or_else(|| not_in_design(&v));
+            w.note = kept_feeds(&app.session.doc, &v)
+                .or_else(|| crate::manufacture_templates::not_kept(&v))
+                .or_else(|| not_in_design(&v))
+                .or_else(|| crate::manufacture_copy::notes(&v));
             w.open_forms.keep(&app.session.doc);
             w.form = match by {
                 AskedBy::Form => None,
@@ -2251,6 +2258,13 @@ pub(crate) enum RowAction {
         after: Option<String>,
     },
     SaveTemplate(String),
+    /// Copy these toolpaths.
+    Copy(Vec<String>),
+    /// Paste the copied toolpaths into the setup, under the operation when one is given.
+    Paste {
+        setup: String,
+        after: Option<String>,
+    },
     /// Ask whether to delete a setup that a later one goes on from.
     DeleteVersion(crate::manufacture_versions::DeleteVersion),
     Run(&'static str, Value),
@@ -2548,6 +2562,8 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             }
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
+        RowAction::Copy(ops) => w.error = crate::manufacture_copy::copy(app, &ops).err(),
+        RowAction::Paste { setup, after } => crate::manufacture_copy::paste(app, w, &setup, after.as_deref()),
         RowAction::PostProgram { program, post_as } => {
             match crate::manufacture_nc_program::first_asked(app, "", Some(&program), Some(&program), post_as) {
                 Some((form, why)) => {
@@ -2924,7 +2940,9 @@ fn program_view(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut 
         solidcraft_ui_registry::publish_handle("cam:under", under.center());
         sweep_from |= space.drag_started_by(egui::PointerButton::Primary);
     }
-    drag_operations(ui, &setups, &drops, w, run);
+    if let Some(copied) = drag_operations(ui, &setups, &drops, w, run) {
+        crate::manufacture_copy::drop_copies(app, w, &copied);
+    }
     let top = drops.first().map(|d| d.0.left_top());
     if let (true, Some(top), Some(from)) = (sweep_from, top, ui.input(|i| i.pointer.press_origin())) {
         let adding = ui.input(|i| i.modifiers.command || i.modifiers.shift);
@@ -3142,7 +3160,10 @@ fn setup_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, si: usize, 
     }
     if let Some(a) = row_menu(&row, || {
         let machines = machine_choices(app);
-        setup_menu(&id, &app.session.doc.manufacture, machines)
+        let mut menu = setup_menu(&id, &app.session.doc.manufacture, machines);
+        // After Edit, New Toolpath and Manual NC.
+        menu.insert(3, crate::manufacture_copy::paste_item(app, &id, None));
+        menu
     }) {
         out.asked = Some(a);
     }
@@ -3276,7 +3297,10 @@ fn toolpath_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, (si, oi)
     // A drag that starts on the name moves the operation; beside it, or with Ctrl or Shift
     // held, it picks every operation it crosses.
     let started = row.drag_started_by(egui::PointerButton::Primary);
-    let picks = started && (ui.input(|i| i.modifiers.command || i.modifiers.shift) || !on_name(ui.input(|i| i.pointer.press_origin())));
+    // On the name of a picked one Ctrl copies them, as it does held at the drop.
+    let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+    let adds = shift || (ctrl && !picked_operations(w).contains(&oid));
+    let picks = started && (adds || !on_name(ui.input(|i| i.pointer.press_origin())));
     if picks {
         out.sweep_from = true;
     } else if started {
@@ -3295,6 +3319,10 @@ fn toolpath_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, (si, oi)
             let only = RowAction::PostPart { setup: id.clone(), part: crate::manufacture_post_rest::Part::Only(together.clone()) };
             // After Generate and Simulate.
             menu.insert(2, (crate::manufacture_post_rest::only_item(app, ui.ctx(), &id, &together), SeveralAction::Row(only)));
+            // Under the last of them in this setup, before Delete.
+            let last = ops.iter().rfind(|o| together.iter().any(|t| t == *o)).copied();
+            let clip = [crate::manufacture_copy::copy_item(&together), crate::manufacture_copy::paste_item(app, &id, last)];
+            menu.splice(menu.len().saturating_sub(1)..menu.len().saturating_sub(1), clip.map(|(item, a)| (item, SeveralAction::Row(a))));
             menu
         }) {
             Some(SeveralAction::Row(a)) => out.asked = Some(a),
@@ -3318,6 +3346,9 @@ fn toolpath_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, (si, oi)
             let from = crate::manufacture_post_rest::Part::From(oid.clone());
             menu.insert(4, (item, RowAction::PostPart { setup: id.clone(), part: from }));
         }
+        // Beside Duplicate, which is both at once.
+        let at = menu.iter().position(|(item, _)| item.id == "cam:duplicate").unwrap_or(menu.len());
+        menu.splice(at..at, [crate::manufacture_copy::copy_item(one), crate::manufacture_copy::paste_item(app, &id, Some(&oid))]);
         menu
     }) {
         out.asked = Some(a);
@@ -3402,7 +3433,10 @@ fn side_by_side(
     // The menu of the machine clicked in last: right-clicked, its column lights up.
     if let Some(a) = row_menu(&drawn.row, || {
         let machines = machine_choices(app);
-        setup_menu(&id, &app.session.doc.manufacture, machines)
+        let mut menu = setup_menu(&id, &app.session.doc.manufacture, machines);
+        // After Edit, New Toolpath and Manual NC.
+        menu.insert(3, crate::manufacture_copy::paste_item(app, &id, None));
+        menu
     }) {
         out.asked = Some(a);
     }
@@ -3526,7 +3560,7 @@ fn pick_operation(w: &mut ManufactureWindow, id: &str, how: PickHow, order: &[&s
 }
 
 /// The picked operations: `pick` first, then the others.
-fn picked_operations(w: &ManufactureWindow) -> Vec<String> {
+pub(crate) fn picked_operations(w: &ManufactureWindow) -> Vec<String> {
     let first = match &w.pick {
         Some(Pick::Operation(id)) => Some(id.clone()),
         _ => None,
@@ -3593,30 +3627,43 @@ fn sweep_operations(ui: &mut egui::Ui, top: Option<egui::Pos2>, rows: &[(String,
 }
 
 /// While operations are dragged: a line where they would land; on release, one
-/// `cam.operation.move` for all of them (one undo step). Esc cancels.
-fn drag_operations(ui: &mut egui::Ui, setups: &[Value], drops: &[DropRow], w: &mut ManufactureWindow, run: &mut Option<(&'static str, Value)>) {
-    let Some(moving) = w.drag.clone() else { return };
+/// `cam.operation.move` for all of them (one undo step), or with Ctrl held where copies of them go.
+/// Esc cancels.
+fn drag_operations(
+    ui: &mut egui::Ui,
+    setups: &[Value],
+    drops: &[DropRow],
+    w: &mut ManufactureWindow,
+    run: &mut Option<(&'static str, Value)>,
+) -> Option<crate::manufacture_copy::Dropped> {
+    let moving = w.drag.clone()?;
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         w.drag = None;
-        return;
+        return None;
     }
     let pointer = ui.input(|i| i.pointer.interact_pos());
+    let copies = ui.input(|i| i.modifiers.command);
+    ui.ctx().set_cursor_icon(if copies { egui::CursorIcon::Copy } else { egui::CursorIcon::Grabbing });
     // Not from one machine's version of an op to another's: that would take it off the first machine.
     let op_of = |s: &Value| text(if s["copy_of"].is_string() { &s["copy_of"] } else { &s["id"] }).to_string();
     let has = |s: &Value| s["operations"].as_array().into_iter().flatten().any(|o| moving.iter().any(|m| o["id"] == m.as_str()));
     let other_machine = |to: &Value| setups.iter().any(|from| has(from) && from["id"] != to["id"] && op_of(from) == op_of(to));
-    let target = pointer.and_then(|p| drop_slot(drops, p)).filter(|(si, ..)| setups.get(*si).is_some_and(|to| !other_machine(to)));
+    let target = pointer.and_then(|p| drop_slot(drops, p)).filter(|(si, ..)| setups.get(*si).is_some_and(|to| copies || !other_machine(to)));
     if let Some((_, _, line)) = target {
         ui.painter().line_segment(line, egui::Stroke::new(2.0, solidcraft_theme::Tokens::get().accent));
     }
     if !ui.input(|i| i.pointer.any_released()) {
         ui.ctx().request_repaint();
-        return;
+        return None;
     }
     w.drag = None;
-    let (Some((si, slot, _)), Some(first)) = (target, moving.first()) else { return };
-    let Some(setup) = setups.get(si) else { return };
+    let ((si, slot, _), first) = (target?, moving.first()?);
+    let setup = setups.get(si)?;
     let ops: Vec<&str> = setup["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
+    if copies {
+        let before = ops.get(slot).map(|o| (*o).to_string());
+        return Some(crate::manufacture_copy::Dropped { operations: moving, setup: text(&setup["id"]).into(), before });
+    }
     let before = drop_before(&ops, slot, &moving);
     // Dropped where they already are: nothing to do.
     let staying = moving.iter().all(|m| ops.contains(&m.as_str()));
@@ -3624,13 +3671,14 @@ fn drag_operations(ui: &mut egui::Ui, setups: &[Value], drops: &[DropRow], w: &m
     let after = place.map(|p| ops[p..].iter().find(|o| !moving.iter().any(|m| m == *o)).map(|o| (*o).to_string()));
     let together = place.is_some_and(|p| ops.get(p..p + moving.len()).is_some_and(|run| run.iter().zip(&moving).all(|(a, b)| a == b)));
     if staying && together && after == Some(before.clone()) {
-        return;
+        return None;
     }
     let mut params = json!({"operation": first, "also": moving[1..], "setup": text(&setup["id"])});
     if let Some(b) = before {
         params["before"] = json!(b);
     }
     *run = Some(("cam.operation.move", params));
+    None
 }
 
 /// The bodies something selected stands for: its own body, or every body of a component's

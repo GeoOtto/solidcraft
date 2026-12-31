@@ -227,6 +227,7 @@ mod manufacture_clear_heights;
 mod manufacture_comp;
 mod manufacture_contour_outline;
 mod manufacture_contour_tabs;
+mod manufacture_copy;
 mod manufacture_cut_figure;
 mod manufacture_dim_names;
 mod manufacture_engrave_view;
@@ -1326,6 +1327,8 @@ pub struct SolveApp {
     pub last_command: Option<(String, String)>,
     /// Bodies copied with Copy (by name), pasted into the active component by Paste.
     pub copied_bodies: Vec<String>,
+    /// Toolpaths copied last, as `cam.operation.copy` wrote them.
+    pub(crate) copied_toolpaths: Option<std::sync::Arc<str>>,
     pub(crate) copied_ink: Vec<solidcraft_engine::schema::sketch_3d::CopiedInk>,
     /// Text a copy left for the system clipboard, written on the next frame (so a paste event
     /// follows: the window system sends one only while the clipboard holds text).
@@ -1827,6 +1830,7 @@ impl SolveApp {
             apply_gate: None,
             last_command: None,
             copied_bodies: Vec::new(),
+            copied_toolpaths: None,
             copied_ink: Vec::new(),
             clipboard_text: None,
             copied_placements: Vec::new(),

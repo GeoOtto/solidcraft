@@ -379,6 +379,7 @@ mod manufacture_over_stock;
 mod manufacture_own_model;
 mod manufacture_packed;
 pub mod manufacture_part_check;
+pub mod manufacture_paste;
 pub mod manufacture_pick;
 mod manufacture_picked_top;
 mod manufacture_pictures;
@@ -1153,6 +1154,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture_materials::COMMANDS.iter());
     v.extend(manufacture_next_part::COMMANDS.iter());
     v.extend(manufacture_machine_copy::COMMANDS.iter());
+    v.extend(manufacture_paste::COMMANDS.iter());
     v.extend(manufacture_plane::COMMANDS.iter());
     v.extend(manufacture_saw_cut::COMMANDS.iter());
     v.extend(manufacture_shop_defaults::COMMANDS.iter());

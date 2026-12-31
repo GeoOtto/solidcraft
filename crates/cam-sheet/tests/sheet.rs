@@ -78,6 +78,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         imported: None,
         copy_of: None,
         speed_up_light_cuts: true,
+        pasted: None,
         both_ways: false,
         free_feed: None,
         note: String::new(),

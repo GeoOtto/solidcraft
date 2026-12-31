@@ -977,7 +977,7 @@ fn zero_move(from: &Wcs, to: &Wcs) -> Result<Vec3, String> {
 
 /// Whether two work coordinate systems have the same axes (to 1e-9: an axis read back from a
 /// picked face may differ in the last digits).
-fn same_axes(a: &Wcs, b: &Wcs) -> bool {
+pub fn same_axes(a: &Wcs, b: &Wcs) -> bool {
     let same = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(p, q)| (p - q).abs() <= 1e-9);
     same(a.x_axis, b.x_axis) && same(a.z_axis, b.z_axis)
 }

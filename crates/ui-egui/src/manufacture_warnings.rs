@@ -282,6 +282,7 @@ fn has_place(kind: &FindingKind) -> bool {
             | FindingKind::LockedHolderUnproved { .. }
             | FindingKind::ImportGap { .. }
             | FindingKind::ImportNotCompared
+            | FindingKind::Pasted { .. }
             | FindingKind::ImportOriginalActive { .. }
             | FindingKind::ImportCompareCoarse { .. }
             | FindingKind::ManualPassThrough { .. }

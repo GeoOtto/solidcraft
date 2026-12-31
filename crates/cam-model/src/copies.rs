@@ -91,6 +91,7 @@ fn same_cut(a: &Operation, b: &Operation) -> bool {
         feeds_filled: _,
         imported,
         copy_of: _,
+        pasted: _,
     } = a;
     // Each version has its own original of an imported toolpath, and its own comparison with that.
     let from = |i: &Option<ImportedFrom>| i.as_ref().map(|i| (i.source.clone(), i.gaps.clone()));

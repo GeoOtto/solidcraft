@@ -602,6 +602,9 @@ pub struct OperationUpdateParams {
     /// their red findings go. Only lines it holds can be taken off; none can be added.
     #[serde(default)]
     pub clear_import_gaps: Vec<String>,
+    /// A person opened this pasted operation and saved it: what the paste left to look at is settled.
+    #[serde(default)]
+    pub looked_at: bool,
     /// How far this operation keeps off the setup's fixtures; `{"set": null}` follows the setup
     /// again. Left out: kept.
     #[serde(default)]
@@ -861,6 +864,58 @@ pub struct FollowedZero {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct OperationId {
     pub operation: String,
+}
+
+/// Copy operations, with their tools, as text.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OperationCopyParams {
+    /// The operations' ids, in any order: they are copied in the program's.
+    pub operations: Vec<String>,
+}
+
+/// The result of `cam.operation.copy`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OperationsCopied {
+    /// The text `cam.operation.paste` takes.
+    pub text: String,
+    /// How many operations it holds.
+    pub count: usize,
+}
+
+/// Paste copied operations into a setup.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OperationPasteParams {
+    /// What `cam.operation.copy` gave.
+    pub text: String,
+    /// The setup's id.
+    pub setup: String,
+    /// The id of the operation of that setup they go under; the end by default.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// The id of the one they go over instead.
+    #[serde(default)]
+    pub before: Option<String>,
+}
+
+/// The result of `cam.operation.paste`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OperationsPasted {
+    /// The new operations' ids, in the program's order.
+    pub operations: Vec<String>,
+    /// What is worth knowing about them, a line each. What has to be looked at is not here but red
+    /// on each toolpath.
+    pub notes: Vec<String>,
+}
+
+/// The result of `cam.operation.move`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OperationMoved {
+    pub operation: String,
+    /// What is worth knowing after a move to a setup turned another way, a line each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// The result of `cam.setup.delete`.

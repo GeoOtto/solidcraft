@@ -1386,6 +1386,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             },
         ),
         FindingKind::ImportGap { text } => ("import_gap", format!("Not carried over from the imported job: {text}")),
+        FindingKind::Pasted { check } => ("pasted", check.words(&|mm| length(mm, units, true))),
         FindingKind::ImportNotCompared => {
             ("import_not_compared", "Rebuilt from an imported job, not yet compared with its original toolpath".to_string())
         }

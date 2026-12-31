@@ -633,6 +633,7 @@ fn rebuilt_op(
         fixtures_ignored: Vec::new(),
         model: None,
         speed_up_light_cuts: true,
+        pasted: None,
         free_feed: None,
         note: String::new(),
         formulas: Vec::new(),

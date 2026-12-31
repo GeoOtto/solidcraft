@@ -269,7 +269,16 @@ impl ManualForm {
         let kind = self.kind(doc)?;
         let name = self.name.trim();
         Ok(match &self.editing {
-            Some(id) => ("cam.operation.update", json!({"operation": id, "kind": kind, "name": name})),
+            Some(id) => {
+                let mut p = json!({"operation": id, "kind": kind, "name": name});
+                let m = &doc.manufacture;
+                let op = m.find_operation(id).and_then(|(si, oi)| m.setups.get(si)?.operations.get(oi));
+                // Pasted from elsewhere: saving it is having read its lines.
+                if op.is_some_and(|o| o.pasted.is_some()) {
+                    p["looked_at"] = json!(true);
+                }
+                ("cam.operation.update", p)
+            }
             None => {
                 let mut p = json!({"setup": self.setup, "kind": kind, "name": name});
                 if let Some(b) = &self.before {
@@ -398,7 +407,8 @@ fn is_hand_loaded(program: &Value, id: &str) -> bool {
 /// Whether `name` is one the engine gives an entry made without a name: "Manual NC", or
 /// "Manual NC 2" when there are several (`cam.operation.manual_nc`).
 fn is_engine_name(name: &str) -> bool {
-    name.strip_prefix("Manual NC").is_some_and(|rest| rest.is_empty() || rest.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+    name.strip_prefix("Manual NC")
+        .is_some_and(|rest| rest.is_empty() || rest.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
 }
 
 #[cfg(test)]

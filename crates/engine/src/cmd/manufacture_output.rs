@@ -1002,6 +1002,7 @@ fn finding_holds_of(
                     format!("{op} is an imported toolpath whose holder is not proved clear ({reason})")
                 }
                 FindingKind::ImportGap { text } => format!("{op} was rebuilt from an imported job without this: {text}"),
+                FindingKind::Pasted { check } => format!("{op} was pasted. {}", check.words(&|mm| length_in(mm, units))),
                 FindingKind::ImportNotCompared => {
                     format!("{op} was rebuilt from an imported job and is not yet compared with its original toolpath")
                 }

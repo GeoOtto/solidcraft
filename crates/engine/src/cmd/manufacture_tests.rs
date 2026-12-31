@@ -998,7 +998,7 @@ fn moving_zero_keeps_the_operations_where_they_were_and_a_turn_goes_through_with
 
 /// An operation dragged to a setup with another zero keeps cutting the same place on the part
 /// (Bench Ben on #220): a face 0 to -1 under a top-of-stock zero, moved to a setup zeroed on the
-/// stock bottom, runs 20 mm up, not into the table; a setup turned another way refuses it.
+/// stock bottom, runs 20 mm up, not into the table.
 #[test]
 fn an_operation_moved_to_a_setup_with_another_zero_stays_where_it_was_on_the_part() {
     let mut s = session_with_part();
@@ -1009,8 +1009,12 @@ fn an_operation_moved_to_a_setup_with_another_zero_stays_where_it_was_on_the_par
     let flipped = json!({"z_axis": [0, 0, -1], "x_axis": [1, 0, 0], "origin_at": {"at": "stock", "x": "min", "y": "min", "z": "max"}});
     let turned = run(&mut s, "cam.setup.create", json!({"wcs": flipped}))["setup"].as_str().unwrap().to_string();
     let op = run(&mut s, "cam.operation.create", json!({"setup": top, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string();
-    let e = s.execute("cam.operation.move", &json!({"operation": op, "setup": turned})).unwrap_err().to_string();
-    assert!(e.contains("make the toolpath in that setup"), "{e}");
+    // Dragged into one that is turned over it goes there, its typed heights red until it is saved.
+    run(&mut s, "cam.operation.move", json!({"operation": op, "setup": turned}));
+    let there = program(&mut s)["setups"][2]["operations"][0].clone();
+    assert_eq!(there["pasted"]["heights"].as_array().map(Vec::len), Some(4), "{there}");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(program(&mut s)["setups"][0]["operations"][0]["pasted"].is_null(), "one undo puts it back");
     run(&mut s, "cam.operation.move", json!({"operation": op, "setup": bottom}));
     let p = program(&mut s);
     let passes = &p["setups"][1]["operations"][0]["kind"]["passes"];

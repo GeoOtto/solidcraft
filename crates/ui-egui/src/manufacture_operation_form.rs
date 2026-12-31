@@ -4783,6 +4783,9 @@ impl OperationForm {
             Some(op) => {
                 if let Some(o) = p.as_object_mut() {
                     o.insert("operation".into(), json!(op));
+                    if self.as_saved.as_ref().is_some_and(|s| s.op["pasted"].is_object()) {
+                        o.insert("looked_at".into(), json!(true));
+                    }
                 }
                 Ok(("cam.operation.update", p))
             }

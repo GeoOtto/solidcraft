@@ -21,7 +21,7 @@ use crate::SolveApp;
 use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Proj;
 use solidcraft_engine::cmd::manufacture_toolpath::{CutTime, DisplayPath, ShownFinding, ShownRole, ShownToolpath, shown_toolpaths};
-use solidcraft_engine::doc::manufacture::model::{FindingKind, Level, SkipReason};
+use solidcraft_engine::doc::manufacture::model::{FindingKind, Level, PasteCheck, SkipReason};
 use solidcraft_theme::Tokens;
 
 /// Points drawn on the processor for all toolpaths in one frame at most; past it the rest waits
@@ -837,6 +837,19 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::ManualPassThrough { lines, moves: false } => tr!("ui.cam.finding.manual_pass_through", lines = &lines.to_string()).to_string(),
         FindingKind::ImportGap { text } => tr!("ui.cam.finding.import_gap", text = text).to_string(),
         FindingKind::ImportNotCompared => tr!("ui.cam.finding.import_not_compared").to_string(),
+        FindingKind::Pasted { check } => match check {
+            PasteCheck::Picks { missing, of } if missing == of => tr!("ui.cam.finding.pasted_picks_all").to_string(),
+            PasteCheck::Picks { missing, of } => tr!("ui.cam.finding.pasted_picks", missing = &missing.to_string(), of = &of.to_string()).to_string(),
+            PasteCheck::Heights { typed, stands } => {
+                let heights = PasteCheck::heights(typed, &|mm| write(mm));
+                match stands {
+                    Some(z) => tr!("ui.cam.finding.pasted_heights_low", heights = &heights, top = &write(*z)).to_string(),
+                    None => tr!("ui.cam.finding.pasted_heights", heights = &heights).to_string(),
+                }
+            }
+            PasteCheck::Places => tr!("ui.cam.finding.pasted_places").to_string(),
+            PasteCheck::TypedLines => tr!("ui.cam.finding.pasted_lines").to_string(),
+        },
         FindingKind::ImportOriginalActive { original } => tr!("ui.cam.finding.import_original_active", original = original).to_string(),
         FindingKind::DeepFirstCut { over, depth } => tr!("ui.cam.finding.deep_first_cut", depth = &write(*depth), over = &write(*over)).to_string(),
         FindingKind::ImportCutsDeeper { by, cell, at_least: false } => {

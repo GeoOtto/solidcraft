@@ -322,7 +322,7 @@ fn axis_value(machine: &Machine, axis: char, value: f64, units: SheetUnits) -> S
 }
 
 /// The offset as the program writes it.
-fn offset_name(o: WorkOffset) -> String {
+pub(super) fn offset_name(o: WorkOffset) -> String {
     match o {
         WorkOffset::Standard { number } => format!("G{number}"),
         WorkOffset::Extended { p } => format!("G154 P{p}"),

@@ -96,6 +96,10 @@ pub struct Operation {
     /// so the two can be compared. A copy of a copy names the first one. `None`: not such a copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_of: Option<String>,
+    /// What a paste left to look at ([`crate::Pasted`]); saving the toolpath's form clears it. `None`:
+    /// nothing, and every older file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasted: Option<crate::Pasted>,
 }
 
 /// Bodies a toolpath machines besides, or in place of, its setup's part: a fillet body at the foot

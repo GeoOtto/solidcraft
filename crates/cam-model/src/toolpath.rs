@@ -349,6 +349,8 @@ pub enum FindingKind {
     /// A rebuilt operation not yet compared with the source program's own toolpath: until it is,
     /// nothing says it cuts what the source cut. Shown red; it still posts.
     ImportNotCompared,
+    /// Something of a pasted operation has to be looked at ([`crate::Pasted`]). Shown red; it still posts.
+    Pasted { check: crate::PasteCheck },
     /// A rebuilt operation and the source's original toolpath (`original`, its name) are both
     /// unsuppressed in one setup, so both would cut. Shown red; it still posts.
     ImportOriginalActive { original: String },

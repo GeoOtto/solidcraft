@@ -1719,6 +1719,9 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     if let Some(i) = &op.imported {
         check_imported(i)?;
     }
+    if op.pasted.as_ref().is_some_and(|p| !p.is_sound()) {
+        return Err("`pasted` holds what no paste leaves".to_string());
+    }
     match &op.kind {
         OperationKind::ThreeAxis(Strategy::Locked(l))
         | OperationKind::Positional { strategy: Strategy::Locked(l), .. }

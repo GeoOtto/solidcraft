@@ -6188,6 +6188,7 @@ pub(crate) fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) 
         compensation: Default::default(),
         feeds_filled: Vec::new(),
         speed_up_light_cuts: true,
+        pasted: None,
         both_ways: false,
         free_feed: None,
         note: String::new(),
@@ -6741,6 +6742,7 @@ fn what_it_cuts(op: &Operation) -> Operation {
     op.feeds_source = Default::default();
     op.feeds_filled.clear();
     op.copy_of = None;
+    op.pasted = None;
     op
 }
 
@@ -8376,6 +8378,7 @@ fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
 /// with it: a moved zero, a casting stock's change that no longer works, an original that is
 /// also on.
 fn with_findings_now(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let toolpath = super::manufacture_paste::with_paste_findings(s, op_id, toolpath);
     with_original_finding(s, op_id, with_angle_order_finding(s, op_id, with_stock_findings(s, op_id, with_zero_finding(s, op_id, toolpath))))
 }
 

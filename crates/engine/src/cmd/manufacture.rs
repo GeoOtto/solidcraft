@@ -74,7 +74,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("edit")
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; feeds_folder_as_read?; fill?: [field] (take from the shop's table again); leave_on?: [{operation, walls?: mm, floors?: mm}] (as cam.operation.create); model?: {set: {bodies: [body], in_place?} | null} (as cam.operation.create) → operation: id"),
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); looked_at?: bool (a pasted one was opened and is right here: its red lines go); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; feeds_folder_as_read?; fill?: [field] (take from the shop's table again); leave_on?: [{operation, walls?: mm, floors?: mm}] (as cam.operation.create); model?: {set: {bodies: [body], in_place?} | null} (as cam.operation.create) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Toolpath", crate::checked!("cam.operation.delete", operation_delete))
         .icon("delete")
         .contract(&OP_DELETE)
@@ -88,8 +88,8 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.move", "Move Toolpath", crate::checked!("cam.operation.move", operation_move))
         .icon("move")
         .contract(&OP_MOVE)
-        .output(output_schema_for::<OperationId>)
-        .params("operation: id; setup?: id (its own by default); before?: operation id (the end by default) → operation: id"),
+        .output(output_schema_for::<OperationMoved>)
+        .params("operation: id; setup?: id (its own by default); before?: operation id (the end by default) → operation: id, notes?: [text] (moved to a setup turned another way)"),
     CommandSpec::new("cam.tools.add", "Add Tools", crate::checked!("cam.tools.add", tools_add))
         .icon("cam_tool")
         .contract(&TOOLS_ADD)
@@ -1661,6 +1661,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         fixtures_ignored: r.fixtures_ignored,
         model: r.model.and_then(own_model),
         speed_up_light_cuts: r.speed_up_light_cuts.unwrap_or(true),
+        pasted: None,
         both_ways: r.both_ways.unwrap_or(false),
         free_feed: r.free_feed.filter(|f| *f != 0.0),
         note: r.note.as_deref().map_or_else(String::new, |n| n.trim().to_string()),
@@ -1834,6 +1835,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = r.same_size {
         op.same_size = Some(given_same_size(v));
     }
+    if r.looked_at {
+        op.pasted = None;
+    }
     if !r.clear_import_gaps.is_empty() {
         let imported =
             op.imported.as_mut().ok_or_else(|| bad(CMD, "this toolpath was not rebuilt from an imported job, so it has no import gaps"))?;
@@ -1968,7 +1972,7 @@ fn operation_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// A copied probe that corrects a tool only checks the size: measuring the same cut again would move
 /// the tool's offset a second time by the same error (Verify Vera, 2026-12-25).
-fn correct_no_tool_twice(kind: &mut OperationKind) {
+pub(super) fn correct_no_tool_twice(kind: &mut OperationKind) {
     let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return };
     if let model::Strategy::Probe(probe) = strategy
         && matches!(probe.update, ProbeUpdate::ToolOffset { .. })
@@ -1979,7 +1983,7 @@ fn correct_no_tool_twice(kind: &mut OperationKind) {
 
 /// A copy's name: the first one's with the next number no other has, as a form numbers its own
 /// (`EM .5 Face`, then `EM .5 Face 1`). A name too long to take one keeps as it is.
-fn copy_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(super) fn copy_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     let base = match name.rsplit_once(' ') {
         Some((base, n)) if n.len() < 4 && n.parse::<u32>().is_ok() && taken(base) => base,
         _ => name,
@@ -2021,14 +2025,23 @@ fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "too many toolpaths in that setup"));
     }
     // Each operation moved to another setup keeps cutting the same place on the part: its stored
-    // heights and points follow the other setup's zero, or the move is refused (Bench Ben).
-    let mut taken = Vec::with_capacity(moving.len());
+    // heights and points follow the other setup's zero (Bench Ben). In one turned another way there is
+    // no same place: it is what pasting it there would be, red where it has to be looked at.
+    let (mut taken, mut notes) = (Vec::with_capacity(moving.len()), Vec::new());
     for id in &moving {
         let (from, i) = find_operation(CMD, s, id)?;
         let mut op = s.doc.manufacture.setups[from].operations[i].clone();
         if from != to {
             let setups = &s.doc.manufacture.setups;
-            model::setup::carry_operation(&mut op, &setups[from].wcs, &setups[to].wcs).map_err(|e| bad(CMD, e))?;
+            let stored = matches!(op.kind, OperationKind::ThreeAxis(model::Strategy::Locked(_)) | OperationKind::MultiAxis(_));
+            if stored || model::setup::same_axes(&setups[from].wcs, &setups[to].wcs) {
+                model::setup::carry_operation(&mut op, &setups[from].wcs, &setups[to].wcs).map_err(|e| bad(CMD, e))?;
+            } else {
+                super::manufacture_paste::turned_into(s, &mut op, &setups[from], &setups[to], &mut notes);
+            }
+        }
+        if from != to {
+            super::manufacture_paste::moved_notes(&s.doc.manufacture, &op, from, to, &mut notes);
         }
         taken.push(op);
     }
@@ -2052,7 +2065,7 @@ fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
         }
         ops.insert(at + k, op);
     }
-    Ok(json!({ "operation": r.operation }))
+    serde_json::to_value(OperationMoved { operation: r.operation, notes }).map_err(|e| bad(CMD, e.to_string()))
 }
 
 /// Largest tool library file read, bytes.
