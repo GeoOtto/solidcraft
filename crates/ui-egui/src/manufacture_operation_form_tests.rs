@@ -1412,6 +1412,7 @@ fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
     assert_eq!(added["number"], 4, "T3 is the job's end mill, so the next free number");
     assert_eq!((&added["length_offset"], &added["diameter_offset"]), (&json!(4), &json!(4)), "H and D go with the T number");
     assert_eq!(form.tool, "lib-dr8");
+    assert_eq!(form.note.as_deref(), Some("T3 is taken in this job, so this tool is T4."));
     assert_eq!(added["source"]["library"], "K", "linked to its library, as one added in the Tools panel");
     assert!(offered(&app, &form).is_empty(), "now a job tool");
 }
@@ -6101,6 +6102,13 @@ fn a_library_tool_put_at_another_t_number_posts_its_own_h() {
     take_library_tool(&mut app, &p, &mut form, library("picked", 3, 3));
     let p = program(&mut app);
     take_library_tool(&mut app, &p, &mut form, library("picked-own-h", 34, 3));
+    // Its own number free: nothing to say.
+    let mut seventh = library("seventh", 7, 7);
+    seventh["number"] = json!(7);
+    form.note = None;
+    let p = program(&mut app);
+    take_library_tool(&mut app, &p, &mut form, seventh);
+    assert_eq!((form.tool.as_str(), &form.note), ("seventh", &None));
     // What follows its T number has no mark; what was set apart keeps its number and is marked.
     let p = program(&mut app);
     let apart = |id: &str| crate::manufacture_tool_offsets::apart(p["tools"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap());

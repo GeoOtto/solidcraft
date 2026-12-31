@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam_op_tool_number_taken": "T{wanted} is taken in this job, so this tool is T{number}."
+  },
+  "ar": {
+    "ui.cam_op_tool_number_taken": "الرقم T{wanted} مستخدم في هذه المهمة، لذا أصبحت هذه الأداة T{number}."
+  },
+  "de": {
+    "ui.cam_op_tool_number_taken": "T{wanted} ist in diesem Auftrag belegt, daher ist dieses Werkzeug T{number}."
+  },
+  "he": {
+    "ui.cam_op_tool_number_taken": "T{wanted} תפוס בעבודה הזאת, ולכן הכלי הזה הוא T{number}."
+  },
+  "ja": {
+    "ui.cam_op_tool_number_taken": "T{wanted} はこのジョブで使われているため、この工具は T{number} になります。"
+  },
+  "ko": {
+    "ui.cam_op_tool_number_taken": "T{wanted}은(는) 이 작업에서 이미 쓰이므로 이 공구는 T{number}입니다."
+  },
+  "vi": {
+    "ui.cam_op_tool_number_taken": "T{wanted} đã được dùng trong công việc này, nên dao này là T{number}."
+  },
+  "zh": {
+    "ui.cam_op_tool_number_taken": "T{wanted} 在此作业中已被占用，因此这把刀具为 T{number}。"
+  }
+}

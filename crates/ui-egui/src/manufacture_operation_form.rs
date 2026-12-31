@@ -5258,11 +5258,16 @@ fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> Op
 pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut OperationForm, mut tool: Value) {
     let wanted = tool["number"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1);
     let was = tool.clone();
-    crate::manufacture_tool_offsets::set_number(&mut tool, &was, crate::manufacture_tools::free_number(program, wanted));
+    let number = crate::manufacture_tools::free_number(program, wanted);
+    crate::manufacture_tool_offsets::set_number(&mut tool, &was, number);
     match app.run("cam.tools.add", json!({"tools": [tool.clone()]})) {
         Ok(_) => {
             if let Ok(t) = serde_json::from_value::<Tool>(tool) {
                 form.take_tool(&app.session.doc, &t);
+                if number != wanted {
+                    let (wanted, number) = (wanted.to_string(), number.to_string());
+                    form.note = Some(tr!("ui.cam_op_tool_number_taken", wanted = &wanted, number = &number).to_string());
+                }
             }
         }
         Err(e) => form.note = Some(e),

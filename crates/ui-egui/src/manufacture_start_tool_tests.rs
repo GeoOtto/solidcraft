@@ -351,7 +351,8 @@ fn a_new_drilling_takes_the_drill_of_the_holes_picked() {
     assert_eq!(tool, "small");
     assert!(note.is_some_and(|n| n.contains('6')), "it says there is none");
     // The shop's drill cart, between the job and the machine. Its T3 is the job's own T3.
-    assert_eq!(picked(false, "Drill Cart", &near(6.0)), ("cart-6".into(), None));
+    let taken = "T3 is taken in this job, so this tool is T4.";
+    assert_eq!(picked(false, "Drill Cart", &near(6.0)), ("cart-6".into(), Some(taken.into())));
     assert_eq!(picked(false, "Drill Cart", &near(12.7)).0, "cart-half", "before the machine's");
 }
 
