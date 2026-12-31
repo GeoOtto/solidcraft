@@ -2429,11 +2429,17 @@ impl<K: Regions + Sync> Job<'_, K> {
             let _ = self.swept(r, j, stop());
         });
         self.sums.lap(&mut t, "skins on walls: what the levels sweep");
+        if flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return;
+        }
         on_all(last + 1, &|j| {
             let _ = self.skins_own(r, j, self.s.flutes, stop());
         });
         let _ = self.skins_off(r, last, self.s.flutes, stop());
         self.sums.lap(&mut t, "skins on walls: what they leave");
+        if flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return;
+        }
         on_all(zs.len(), &|j| {
             let _ = self.cramped(r, j, stop());
         });

@@ -6552,6 +6552,7 @@ fn findings_of<K: Regions>(
         let mut found: Vec<Option<&Sample>> = vec![None; corners.len()];
         for (sm, zone) in samples.iter().zip(&zones) {
             if let Some(worst) = zone.and_then(|i| found.get_mut(i))
+                && sm.angle.is_finite()
                 && worst.is_none_or(|w| sm.angle > w.angle)
             {
                 *worst = Some(sm);
