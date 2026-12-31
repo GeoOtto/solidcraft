@@ -514,6 +514,7 @@ pub(crate) fn generate_3d_with(
                 floors,
                 body_over: tool.stepdown_over_foot(),
                 foot_cut: tool.stepdown_cutting_foot(),
+                flutes: Some(tool.flute_length).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(f64::INFINITY),
                 lane: chosen.is_none(),
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the

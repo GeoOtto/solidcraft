@@ -3416,7 +3416,7 @@ fn settled<K: Regions>(
             }
         };
         if let Some(c) = c {
-            next = c;
+            next = beside_the_front(c, &front.0);
             changed = true;
         }
     }
@@ -3468,6 +3468,19 @@ fn settled<K: Regions>(
         Err(ToolpathError::Kernel(_)) => Ok((front, 0.0, None, false)),
         Err(e) => Err(e),
     }
+}
+
+/// The pieces of `closed`, a `front` closed by a round, that hold some of it. In the middle of what is
+/// still standing the round can leave a crumb where three of its circles nearly meet, far from any
+/// floor cut: cut as a lap of its own, the tool went straight down into the stock for it. The fronts
+/// after this one get to it.
+fn beside_the_front(closed: Vec<Region2>, front: &[Region2]) -> Vec<Region2> {
+    if closed.len() < 2 {
+        return closed;
+    }
+    let held: std::collections::HashSet<usize> =
+        front.iter().filter_map(|f| f.outer.segs.first()).filter_map(|s| crate::rough3d::piece_at(&closed, s.start())).collect();
+    closed.into_iter().enumerate().filter(|(i, _)| held.contains(i)).map(|(_, c)| c).collect()
 }
 
 /// [`settled`]'s answer: the front, how much farther than its width it may reach from the last
@@ -4575,6 +4588,14 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, r: f64, stop: Stop) -> Res
                 if touch || ends {
                     of[j].push(i);
                 }
+            }
+            // A crumb of a part beside none of them as sampled: after the one nearest it, not before
+            // any floor by it is cut, where the tool went straight down into the stock for it.
+            if of[j].is_empty() {
+                let from = b.outer.segs.first().map(|s| s.start());
+                let off =
+                    |i: &usize| from.and_then(|p| Some(crate::link::nearest_inside(&bands[k - 1][*i..=*i], p)?.dist(p))).unwrap_or(f64::INFINITY);
+                of[j].extend((0..bands[k - 1].len()).min_by(|a, b| off(a).total_cmp(&off(b))));
             }
         }
         needs.push(of);
@@ -6870,5 +6891,24 @@ mod tests {
         assert_eq!(entry(&strip, 1.0, &[3.0, 1.5], Stop::NEVER).unwrap().1, 1.5);
         let narrow = Region2 { outer: rect(0.0, 0.0, 200.0, 2.0), holes: vec![] };
         assert!(matches!(entry(&narrow, 1.0, &[3.0, 1.5], Stop::NEVER), Err(ToolpathError::NoEntry { .. })));
+    }
+
+    /// Three spots of cut floor round a place, each a hair nearer it than the round: no circle of the round
+    /// goes over the middle, nor to it from any of the spots. That is no floor to cut before the rest.
+    #[test]
+    fn a_crumb_the_round_leaves_far_from_the_front_is_no_part_of_it() {
+        let round = 3.0;
+        let spots: Vec<Region2> = [60.0f64, 180.0, 300.0]
+            .map(|a| Region2 { outer: Loop2::circle(Vec2::from_angle(a.to_radians()) * round, 0.02 * round), holes: vec![] })
+            .to_vec();
+        let middle = |of: &[Region2]| of.iter().any(|g| g.outer.contains(Vec2::new(0.0, 0.0)));
+        let closed = crate::close::closed(&spots, round).expect("an exact closing");
+        assert!(closed.len() == 4 && middle(&closed), "{} pieces", closed.len());
+        assert_eq!(beside_the_front(closed, &spots).len(), 3);
+        let piece = [Region2 { outer: rect(-20.0, -20.0, 40.0, 40.0), holes: vec![] }];
+        let mut walls = ThinWalls { half: 0.0, least: 1.0, room: None, sides: None, piece_closed: None };
+        let kernel = solidcraft_kernel::backend::Solidcore;
+        let ((next, _), ..) = settled(&kernel, (spots.clone(), Vec::new()), &[], &piece, &mut walls, round, Stop::NEVER).unwrap();
+        assert!(next.len() == 3 && !middle(&next), "{} pieces", next.len());
     }
 }
