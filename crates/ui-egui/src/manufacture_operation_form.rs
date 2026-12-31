@@ -10625,12 +10625,20 @@ fn draw_probe_depth(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm
         // tall wall is given.
         if form.probe_depth.is_empty() {
             let ball = p.tools.iter().find(|t| t.id == form.tool).map_or(0.0, |t| t.diameter);
-            form.probe_depth = length_input::shown(doc, form.probe_depth_made.unwrap_or(ball + WALL_MARGIN));
+            form.probe_depth = form.probe_depth_made.map_or_else(|| typed_depth_start(doc, ball), |made| limit_text(doc, made, true));
         }
         tip(ui, tr!("ui.cam_op_tip_probe_depth_value"), |ui| {
             ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_depth_value"), &mut form.probe_depth)
         });
     }
+}
+
+/// Where a typed depth starts, for a ball `ball` across, mm: what a tall wall is given, in inches
+/// up to the next .010 in.
+pub(crate) fn typed_depth_start(doc: &Document, ball: f64) -> String {
+    let deep = ball + WALL_MARGIN;
+    let step = 0.254;
+    length_input::shown(doc, if length_input::unit(doc) == "in" { (deep / step - 1e-6).ceil() * step } else { deep })
 }
 
 /// How far past the surface the probe goes, and its feed.

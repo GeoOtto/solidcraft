@@ -3560,7 +3560,7 @@ fn probe_geometry_keeps_its_rare_rows_on_closed_lines() {
         (f.probe_depth, f.probe_depth_made) = (String::new(), Some(6.0757));
     }
     h.settle();
-    assert_eq!(form(&mut h), crate::length_input::shown(&h.app.session.doc, 6.0757));
+    assert_eq!(form(&mut h), crate::manufacture_operation_form::limit_text(&h.app.session.doc, 6.0757, true));
     super::open_lines(&h.ctx);
     h.settle();
     for row in rare {
@@ -8318,4 +8318,15 @@ fn a_note_to_the_operator_is_kept_and_changes_no_toolpath() {
     let (id, params) = form.command(&app.session.doc).unwrap();
     app.run(id, params).unwrap();
     assert_eq!(saved(&app), "");
+}
+
+#[test]
+fn a_typed_probe_depth_starts_at_a_round_number_in_inches() {
+    let (mut app, _) = job();
+    for (unit, depth, made) in [("mm", "7 mm", "7 mm"), ("in", "0.28 in", "0.2756 in")] {
+        run(&mut app, "document.units", json!({"units": unit}));
+        assert_eq!(crate::manufacture_operation_form::typed_depth_start(&app.session.doc, 6.0), depth, "{unit}");
+        // From the depth Automatic made, 7 mm here, it is no longer than anyone would type.
+        assert_eq!(crate::manufacture_operation_form::limit_text(&app.session.doc, 7.0, true), made, "{unit}");
+    }
 }

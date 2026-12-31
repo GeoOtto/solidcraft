@@ -1228,7 +1228,7 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
     let at = revision(app, setup);
     let (toolpaths, _) = all_toolpaths(app, Some(setup));
     let every = app.preferences.cam_check_every_operation;
-    let params = json!({ "setup": setup, "check_every_operation": every });
+    let params = output_params(app, setup);
     app.manufacture_actions.check.running = None;
     app.manufacture_actions.check.asked = true;
     match spawn(app, setup, "cam.simulate", &params, true) {
@@ -1653,10 +1653,8 @@ fn post_to(
     only_now: Option<&'static str>,
     machine: Option<post_where::ToMachine>,
 ) {
-    let mut params = json!({
-        "setup": program.setup, "program": program.id,
-        "check_every_operation": app.preferences.cam_check_every_operation, "skip_checks": true,
-    });
+    let mut params = output_params(app, &program.setup);
+    (params["program"], params["skip_checks"]) = (json!(program.id), json!(true));
     if let Some([found, rubs]) = found_for_post(app, &program.setup) {
         (params["found"], params["rubs"]) = (json!(found), json!(rubs));
     }
@@ -1700,6 +1698,16 @@ fn keep_posted(app: &mut SolveApp) {
             Err(e) => log::warn!("what was posted is not kept with its program: {e}"),
         }
     }
+}
+
+/// What Simulate and Post are both told: the setup, and what Preferences says of the check and of
+/// dimensions in both units (the switch the model's own dimensions use).
+fn output_params(app: &SolveApp, setup: &str) -> Value {
+    json!({
+        "setup": setup,
+        "check_every_operation": app.preferences.cam_check_every_operation,
+        "dual_units": app.preferences.dimension_dual_units
+    })
 }
 
 /// The red lines the background check found on `setup` as it is now, and its yellow ones of the shank,

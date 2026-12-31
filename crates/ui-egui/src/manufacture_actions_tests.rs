@@ -1328,3 +1328,13 @@ pub(crate) fn check_says(h: &mut crate::scenario::Harness, setup: &str, answer: 
     h.app.manufacture_actions.check.running = Some(Started { run, revision, toolpaths, every, beside: false });
     tx.send(answer).unwrap();
 }
+
+/// The Preferences switch for dimensions in both units reaches the setup sheet through Post, on
+/// from the start and off when it is turned off.
+#[test]
+fn post_is_told_the_both_units_switch() {
+    let mut h = crate::scenario::Harness::new();
+    assert_eq!(output_params(&h.app, "s"), json!({"setup": "s", "check_every_operation": false, "dual_units": true}));
+    h.app.preferences.dimension_dual_units = false;
+    assert_eq!(output_params(&h.app, "s")["dual_units"], json!(false));
+}
