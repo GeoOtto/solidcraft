@@ -1490,8 +1490,7 @@ fn spindle_rings(machine: &Machine, tool: &Tool, deep: f64) -> Spindle {
     }
     if no_holder(tool) || !face.is_finite() {
         return Spindle::Unknown(
-            "The spindle was not checked: the tool has no holder to say how far up the spindle is. Add its holder, or watch for it in Simulate"
-                .into(),
+            super::manufacture_said_once::BARE_MADE.into(),
         );
     }
     match spindle_of(machine) {

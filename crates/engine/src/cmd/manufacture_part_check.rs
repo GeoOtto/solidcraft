@@ -1070,7 +1070,7 @@ fn check_inner(
                 // Without one the spindle was taken to start at the tool's stick-out, lower than it
                 // can be: clear there it is clear, and else how low it comes isn't known.
                 if !found.is_empty() {
-                    failed.push("its tool has no holder, so how low the spindle comes is not known".into());
+                    failed.push(super::manufacture_said_once::BARE_WHY.into());
                     found.clear();
                 }
             } else if !found.is_empty() && !shape.boxes.is_empty() {

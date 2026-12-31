@@ -543,7 +543,7 @@ fn part_issues(
     }
     if let Some(why) = super::manufacture_stock_check::no_spindle(&s.doc.manufacture, setup).filter(|_| !check.spindle_low.is_empty()) {
         let names: Vec<String> = check.spindle_low.iter().map(|op| name_of(op)).collect();
-        warnings.push(format!("{why}, and a fixture near the tool stands higher than it comes in {}", names.join(", ")));
+        warnings.push(format!("{why}{}{}", super::manufacture_said_once::LOW_BY_FIXTURE, names.join(", ")));
     }
     if !check.on_exact_faces.is_empty() {
         warnings.push(slow_check_line(&check.on_exact_faces));
@@ -968,6 +968,10 @@ fn finding_holds_of(
 ) -> Vec<(Option<String>, String)> {
     let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
     let fixture_of = |id: &str| setup.workholding.iter().find(|w| w.def.id == id).map_or_else(|| id.to_string(), |w| w.def.name.clone());
+    // The toolpaths made without a fixture for one reason: one line names them all.
+    let without = |kind: &FindingKind| -> Vec<String> {
+        toolpaths.iter().filter(|(_, t)| t.findings.iter().any(|f| f.kind == *kind)).map(|(id, _)| name_of(id)).collect()
+    };
     let mut out = Vec::new();
     for (id, t) in toolpaths {
         for f in t.findings.iter().filter(|f| f.kind.holds_post() && take(&f.kind)) {
@@ -980,7 +984,9 @@ fn finding_holds_of(
                     format!("{op} keeps off {} where it is drawn, but {reason}", fixture_of(fixture))
                 }
                 FindingKind::FixtureUnchecked { fixture, reason } => {
-                    format!("{op} was made without fixture {} ({reason}), so it is not checked against it", fixture_of(fixture))
+                    let ops = without(&f.kind);
+                    let (were, are) = if ops.len() > 1 { ("were", "they are") } else { ("was", "it is") };
+                    format!("{} {were} made without fixture {} ({reason}), so {are} not checked against it", ops.join(", "), fixture_of(fixture))
                 }
                 FindingKind::HeightUnresolved { height, why } => {
                     format!("{op}'s {height} height could not be worked out ({why}), so it was made from its last heights")
@@ -1470,16 +1476,25 @@ fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
 /// What the stock check found, as `cam.simulate` answers it, for the window to show while the part
 /// is still being checked: that check took ten minutes more on a big casting, and the holder going
 /// into the stock was not said until it ended (George, 2026-12-24). `None` when it found nothing.
-fn stock_found(cmd: &str, setup: &Setup, stock: &StockCheck, hits: &[SimulationIssue], left_out: &[String], units: SheetUnits) -> Option<Value> {
+fn stock_found(
+    cmd: &str,
+    (m, setup): (&Manufacture, &Setup),
+    stock: &StockCheck,
+    hits: &[SimulationIssue],
+    left_out: &[String],
+    units: SheetUnits,
+) -> Option<Value> {
     if hits.is_empty() && stock.unchecked.is_empty() {
         return None;
     }
+    let mut unchecked = stock.unchecked.clone();
+    super::manufacture_said_once::tools_without_holders(m, setup, &mut unchecked);
     let found = SimulateResult {
         setup: setup.id.clone(),
         issues: hits.iter().chain(stock.issues.iter().filter(|i| !super::manufacture_stock_check::holds(&i.kind))).cloned().collect(),
-        alerts: alerts_of(&[], hits, &stock.unchecked, left_out, &[]),
+        alerts: alerts_of(&[], hits, &unchecked, left_out, &[]),
         rubs: rubs_of(hits),
-        unchecked: stock.unchecked.clone(),
+        unchecked,
         unchecked_whole: true,
         ..SimulateResult::default()
     };
@@ -1519,7 +1534,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock_hits = worst_first(stock.holding().cloned().collect());
     clock.lap("stock check, in all");
     if !(w.cancel)()
-        && let Some(found) = stock_found(CMD, &setup, &stock, &stock_hits, &left_out, units)
+        && let Some(found) = stock_found(CMD, (&s.doc.manufacture, &setup), &stock, &stock_hits, &left_out, units)
     {
         (w.progress)(OutputStep::Found(Box::new(found)));
     }
@@ -1561,6 +1576,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.unchecked_whole = whole;
     out.stick_outs = stick_outs;
     out.unchecked.splice(0..0, unchecked);
+    super::manufacture_said_once::tools_without_holders(&s.doc.manufacture, &setup, &mut out.unchecked);
     // After the check's own hits and before what was not checked, each in the words Post has for it.
     let said = once_each(made.iter().map(|h| h.message.clone()).chain(left_out).collect(), units);
     out.rubs = rubs_of(&stock_hits);
@@ -1573,6 +1589,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.issues = worst_first(hit);
     out.issues.extend(other);
     out.warnings.extend(notes);
+    super::manufacture_said_once::no_spindle_shape(&mut out.warnings);
     out.warnings.extend(drilling.notes);
     out.warnings.extend(details);
     out.warnings.extend(turning);
@@ -1996,9 +2013,11 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         unchecked.push(line);
     }
+    super::manufacture_said_once::tools_without_holders(&s.doc.manufacture, &setup, &mut unchecked);
     warnings.extend(jaw_lines(&setup, units));
     warnings.extend(super::manufacture_own_model::in_place_lines(&setup, &shared));
     warnings.splice(0..0, part_notes.into_iter().chain(stock_notes).chain(on_machine.notes).chain(drilling.notes));
+    super::manufacture_said_once::no_spindle_shape(&mut warnings);
     // That it is a try is read first, before any of them.
     warnings.splice(0..0, try_mark.map(tries::try_line));
     let all_alerts = |part_hits: &[SimulationIssue], stock_hits: &[SimulationIssue], unchecked: &[String]| {

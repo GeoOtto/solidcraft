@@ -1812,7 +1812,7 @@ fn a_shank_that_only_rubs_stock_is_yellow_and_one_driven_in_is_red() {
     // whole check.
     let found = stock_of(&s, &su, vec![beside("em6", 5.0, 0.381)]);
     let hits = worst_first(holding(&found).into_iter().cloned().collect());
-    let said = stock_found("cam.simulate", &su, &found, &hits, &[], DisplayUnits::Millimetres.into()).unwrap();
+    let said = stock_found("cam.simulate", (&s.doc.manufacture, &su), &found, &hits, &[], DisplayUnits::Millimetres.into()).unwrap();
     assert_eq!(
         (&said["issues"][0]["kind"], &said["unchecked_whole"], &said["checked"]),
         (&json!("shank_rubs_stock"), &json!(true), &json!(false)),
@@ -2406,6 +2406,17 @@ fn a_toolpath_made_without_an_unchecked_fixture_is_said_in_red() {
     let found = finding_holds(&su, &[(op.clone(), Arc::new(t))], DisplayUnits::Millimetres);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("clamp-1") && found[0].contains("its model is missing"), "{found:?}");
+    // Several toolpaths made without it are one line that names them.
+    let mut two = su.clone();
+    let mut second = two.operations[0].clone();
+    (second.id, second.name) = ("second".into(), "Second".into());
+    two.operations.push(second);
+    let both = [op.as_str(), "second"].map(|id| {
+        let findings = vec![Finding { at: [0.0; 3], kind: FindingKind::FixtureUnchecked { fixture: "clamp-1".into(), reason: "its model is missing".into() } }];
+        (id.to_string(), Arc::new(Toolpath { findings, ..hand_path(id) }))
+    });
+    let found = finding_holds(&two, &both, DisplayUnits::Millimetres);
+    assert!(found.len() == 1 && found[0].contains(&format!("{}, Second were made without fixture clamp-1", two.operations[0].name)), "{found:?}");
     // One kept off all the same, whose place only is in doubt, is not one the toolpath was made without.
     let mut doubted = hand_path(&op);
     let reason = format!("{}Jaw 1, so where it is drawn is wrong", model::STOCK_STANDS_IN);

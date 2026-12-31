@@ -635,9 +635,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             out.stick_outs.push((op.clone(), super::manufacture_stick_out::Found { shortest, hits: report.events.iter().any(holder) }));
         }
         if bare && report.events.iter().any(of_spindle) {
-            out.unchecked.push(format!(
-                "{name}: its tool has no holder, so how low the machine's spindle comes is not known, and it is not checked against the stock"
-            ));
+            out.unchecked.push(format!("{name}{}", super::manufacture_said_once::BARE_STOCK));
         }
         let found_at_rapid = |op: &str, e: &cam_sim::SimEvent| {
             let (_, hits) = at_rapids.hits.iter().find(|(o, _)| o == op)?;
@@ -807,7 +805,7 @@ pub(crate) fn no_spindle(m: &Manufacture, setup: &Setup) -> Option<String> {
 fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], turned: &[String], out: &mut StockCheck) -> bool {
     if let Some(why) = no_spindle(m, setup) {
         if !low.is_empty() {
-            out.notes.push(format!("{why}, and it comes lower than the top of the stock in {}", low.join(", ")));
+            out.notes.push(format!("{why}{}{}", super::manufacture_said_once::LOW_IN_STOCK, low.join(", ")));
         }
         return false;
     }
@@ -816,7 +814,9 @@ fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], turned: &[String
     // A fixture may stand higher than the stock: a machine picked whose spindle can't be checked
     // against it is said all the same.
     if let Some(Err(why)) = machine.filter(|_| fixtures).map(spindle_of) {
-        out.unchecked.push(format!("{why}, so it is not checked against the fixtures"));
+        let stock = if low.is_empty() { String::new() } else { format!(" or the stock, and it comes lower than its top in {}", low.join(", ")) };
+        out.unchecked.push(format!("{why}, so it is not checked against the fixtures{stock}"));
+        return false;
     }
     if low.is_empty() {
         return false;
