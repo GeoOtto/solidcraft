@@ -208,6 +208,11 @@ pub struct ClearHeights {
     /// find out). The part's top where none of it is left over the part.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stock_top: Option<f64>,
+    /// The highest the stock the operations before it left stands inside what is picked (`picks`), clear of
+    /// its walls: where a pocket there really starts. Left out where nothing picked closes, nothing was
+    /// cut before it, or that stock can't be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picked_top: Option<f64>,
     /// The highest fixture the operation ignores, when it stands over the retract's own height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ignored: Option<Highest>,

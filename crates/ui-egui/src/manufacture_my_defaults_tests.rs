@@ -450,6 +450,7 @@ fn the_heights_are_kept_over_the_top() {
         part_top: None,
         stock_top: None,
         ignored: None,
+        picked_top: None,
         unread: vec![],
         guessed: vec![],
     });

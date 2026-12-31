@@ -16,7 +16,7 @@ use super::manufacture_ceiling::{part_top, raw_stock_top};
 use super::manufacture_fixture_keepout::{FixtureKeepout, Library, SAME_FRAME, fixture_keepout, wcs_to_work_plane};
 use super::manufacture_height_levels::{HeightLevelsNow, height_levels};
 use super::manufacture_heights::span_of;
-use super::manufacture_toolpath::{Frame, fixture_stock_box, stock_left_top};
+use super::manufacture_toolpath::{Frame, fixture_stock_box, stock_left_top, stock_left_with};
 use crate::Session;
 use crate::schema::manufacture_toolpath::{ClearHeights, Highest, NotRead, StandsHighest, StockRead};
 
@@ -29,7 +29,8 @@ pub type WorkPlane = ([f64; 3], [f64; 3], [f64; 3]);
 /// What stands highest over operation `before` of setup `setup_id` (`None`: one after all of its
 /// operations), cut in `work_plane` or the WCS, that ignores the fixtures `ignored`. Reads the
 /// fixture library and may simulate the operations before it, so a window asks it on a thread of
-/// its own. It makes no toolpath: while an operation before it has no current one the raw stock
+/// its own. `picks` are the faces and edges it cuts inside of (`ClearHeights::picked_top`), or with
+/// `bored` the walls it bores, that far (mm) outside of them: 0 in a hole, the tool round a boss. It makes no toolpath: while an operation before it has no current one the raw stock
 /// stands for what is left (`StockRead::RawForNow`); ask again when
 /// [`super::manufacture_toolpath::toolpaths_made`] moves.
 ///
@@ -41,6 +42,8 @@ pub fn clear_heights(
     before: Option<&str>,
     work_plane: Option<WorkPlane>,
     ignored: &[String],
+    picks: &[String],
+    bored: Option<f64>,
     stop: Option<&AtomicBool>,
 ) -> Result<ClearHeights, String> {
     let stopped = || stop.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
@@ -117,6 +120,28 @@ pub fn clear_heights(
         },
     };
 
+    let walls = bored.map_or_else(Vec::new, |_| super::manufacture_picked_top::bored_walls(&st, setup, &frame, picks));
+    let own_top = walls.iter().map(|w| w.top).reduce(f64::max);
+    let loops = if first || bored.is_some() { Vec::new() } else { super::manufacture_picked_top::loops(&st, setup, &frame, picks) };
+    let picked_top = if loops.is_empty() && (first || walls.is_empty()) {
+        None
+    } else {
+        let read = |left: &super::manufacture_surface::StockLeft<'_>| match bored {
+            Some(outside) => super::manufacture_picked_top::top_over(left, &walls, outside),
+            None => Some(super::manufacture_picked_top::top_inside(left, &loops, &stopped)),
+        };
+        stock_left_with(s, &st, si, oi, work_plane, stop, read).ok().flatten().flatten()
+    };
+    if stopped() {
+        return Err("stopped".into());
+    }
+    let level = |(top, skin): (f64, f64)| super::manufacture_picked_top::level_near(&st, setup, &frame, top, skin);
+    let picked_top = match own_top {
+        // Nothing left over the holes: their own top. Not known what is: under the raw stock's.
+        Some(own) => Some(picked_top.map_or(raw, |stands| stands.map(level)).map_or(own, |z| z.max(own))),
+        None => picked_top.flatten().map(level),
+    };
+
     let thing = |by: StandsHighest, top: Option<f64>| top.map(|top| Highest { top, by, fixture: None, fixture_name: None, at_least: None });
     // The bodies the operation machines in place of the part, or beside it, are gone over as well.
     let machined = span_of(&st, &super::manufacture_own_model::machined_by(&st, setup, before), &frame).map(|(_, hi)| hi);
@@ -125,7 +150,7 @@ pub fn clear_heights(
     let retract = highest([thing(StandsHighest::Part, part_or_model), thing(StandsHighest::Stock, left), kept_off]);
     let over_retract = |f: &Highest| retract.as_ref().is_none_or(|r| f.top > r.top + SAME);
     let ignored = kept.ignored.as_deref().and_then(|k| highest_fixture(setup, k)).filter(over_retract);
-    Ok(ClearHeights { clearance, retract, stock, part_top: part, stock_top, ignored, unread, guessed })
+    Ok(ClearHeights { clearance, retract, stock, part_top: part, stock_top, picked_top, ignored, unread, guessed })
 }
 
 /// What [`clear_heights`] is asked.
@@ -135,6 +160,10 @@ pub struct ClearAsk {
     pub before: Option<String>,
     pub work_plane: Option<WorkPlane>,
     pub fixtures_ignored: Vec<String>,
+    /// The faces and edges it cuts inside of, as an operation stores them.
+    pub picks: Vec<String>,
+    /// The picks are walls to bore, this far (mm) outside of them ([`clear_heights`]).
+    pub bored: Option<f64>,
 }
 
 /// [`clear_heights`] with its own copy of the design, for a thread beside the window.
@@ -161,7 +190,7 @@ impl ClearJob {
     /// As [`clear_heights`].
     pub fn run(&self, stop: &AtomicBool) -> Result<ClearHeights, String> {
         let a = &self.ask;
-        clear_heights(&self.session, &a.setup, a.before.as_deref(), a.work_plane, &a.fixtures_ignored, Some(stop))
+        clear_heights(&self.session, &a.setup, a.before.as_deref(), a.work_plane, &a.fixtures_ignored, &a.picks, a.bored, Some(stop))
     }
 }
 

@@ -1231,11 +1231,11 @@ fn two_edges_of_one_loop_cut_as_one_edge_does() {
 fn one_operations_stop_stops_it_alone() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
-    let a = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
-    // Ramped in, so it doesn't go by the stock the other leaves.
-    let mut ramped = passes(20.0, 16.0);
-    ramped["ramp_angle"] = json!(0.05);
-    let b = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": ramped}));
+    // The one that is made comes first, so it doesn't go by the stock the other leaves.
+    let mut pocket = |bottom: f64| {
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, bottom)}))
+    };
+    let (b, a) = (pocket(16.0), pocket(15.0));
     let stops = [AtomicBool::new(true), AtomicBool::new(false)];
     let done = begin_generate_operations(&s, &[a.clone(), b.clone()]).unwrap().run_each(&stops, &|_, _| {});
     assert_eq!(done.stopped, vec![a.clone()]);
@@ -1328,13 +1328,11 @@ fn two_threads_asking_for_one_toolpath_at_once_make_it_once() {
 fn a_new_clearance_on_the_setup_makes_only_the_toolpaths_that_follow_it_again() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
-    // Ramped in: one that comes straight down goes by the stock the ones before it left.
+    // The one with its own comes first: each goes by the stock the ones before it left.
     let mut pocket = |bottom: f64| {
-        let mut p = passes(20.0, bottom);
-        p["ramp_angle"] = json!(0.05);
-        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}))
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, bottom)}))
     };
-    let (follows, own) = (pocket(15.0), pocket(16.0));
+    let (own, follows) = (pocket(16.0), pocket(15.0));
     // One with its own that starts from the holes drills before it left, which follow the setup's.
     run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0)]}));
     let hole = hole_face(&s);

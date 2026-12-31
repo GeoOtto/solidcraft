@@ -94,6 +94,11 @@ pub(crate) fn opens(op: &Operation) -> bool {
     !op.suppressed && !closed
 }
 
+/// Whether `op` takes stock away.
+fn cuts(op: &Operation) -> bool {
+    !op.suppressed && !matches!(op.kind.strategy(), Some(Strategy::Probe(..) | Strategy::ManualNc(..)))
+}
+
 /// Whether operation `(si, oi)` must read the stock left before it to know its moves clear it:
 /// it goes straight down into a pocket after something that may have opened a way in ([`opens`]), or
 /// raw stock could stand within a tenth of an inch of its retract, or that far over its top (its
@@ -113,6 +118,19 @@ pub(crate) fn reads_stock(mfg: &Manufacture, si: usize, oi: usize) -> bool {
         && passes.ramp_angle.is_none()
         && setup.operations.iter().take(oi).any(opens)
     {
+        return true;
+    }
+    // One that goes down on a slope starts over the stock really there, which a toolpath before it may
+    // have taken down.
+    let slopes = match strategy {
+        Strategy::Bore { .. } => true,
+        Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. } => passes.ramp_angle.is_some(),
+        _ => false,
+    };
+    if slopes && setup.operations.iter().take(oi).any(cuts) {
         return true;
     }
     match &setup.stock {
@@ -145,6 +163,11 @@ impl Standing<'_> {
     /// Whether the stock left could be read (else the raw stock stands for it everywhere).
     fn read(&self) -> bool {
         !matches!(self.tops, StockTops::Raw(_))
+    }
+
+    /// Whether no stock stands higher than `at` under the tool there, or anywhere within `beside` of it.
+    pub(crate) fn open_at(&self, at: [f64; 3], beside: f64) -> bool {
+        at[2] >= self.raw_top || self.tops.near_whole(at[0], at[1], self.radius + beside).is_some_and(|top| top.is_none_or(|z| z <= at[2]))
     }
 
     /// The highest stock under a rapid from `a` to `b` over the tool's whole disc, and where.

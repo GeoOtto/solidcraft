@@ -569,7 +569,7 @@ fn clearance_goes_over_a_joined_vise_where_the_part_took_it() {
     let id = setup(&s).id.clone();
     run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": [u]}));
     let top = |s: &Session| {
-        let c = clear_heights(s, &id, None, None, &[], None).unwrap();
+        let c = clear_heights(s, &id, None, None, &[], &[], None, None).unwrap();
         assert!(c.unread.is_empty(), "{:?}", c.unread);
         let highest = c.clearance.unwrap();
         assert_eq!(highest.by, StandsHighest::Fixture);

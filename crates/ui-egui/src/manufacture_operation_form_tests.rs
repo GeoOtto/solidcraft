@@ -7297,6 +7297,103 @@ fn a_pocket_or_adaptive_on_the_parts_top_starts_at_the_stocks_top() {
     near(inch(&app, &form.top), part);
 }
 
+/// A pocket's or 2D adaptive's picks far under the part's top: after a toolpath took the stock down there
+/// it starts at that stock. Before, for a typed top and for flutes too short to reach up beside what is
+/// left on the walls, as it did.
+#[test]
+fn a_pocket_or_adaptive_low_on_the_part_starts_at_the_stock_there() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.box", json!({"length": 22, "width": 30, "height": 20, "corner": [18, 0, 12], "operation": "cut", "targets": ["Part"]}));
+    run(&mut app, "solid.box", json!({"length": 14, "width": 14, "height": 20, "corner": [22, 8, 8], "operation": "cut", "targets": ["Part"]}));
+    let st = app.session.world_state().unwrap();
+    let floor = faces(&app)
+        .into_iter()
+        .find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - 8.0).abs() < 1e-3))
+        .unwrap()
+        .0;
+    let floor = refs_from_selection(&wcs(&app, &st, &setup), &[floor], Geometry::Floors).refs;
+    let top = |app: &mut SolveApp, strategy, typed: Option<&str>| {
+        let p = program(app);
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+        form.geometry = floor.clone();
+        measure(app, &mut form);
+        if let Some(t) = typed {
+            form.top = t.into();
+        }
+        read_clear(app, None, &mut form);
+        form.drive_defaults(&app.session.doc);
+        // Picks taken away: as it would start with none.
+        let shown = form.top.clone();
+        form.geometry.clear();
+        measure(app, &mut form);
+        read_clear(app, None, &mut form);
+        form.drive_defaults(&app.session.doc);
+        (shown, form.top)
+    };
+    let both = [StrategyChoice::Pocket, StrategyChoice::Adaptive];
+    for strategy in both {
+        assert_eq!(top(&mut app, strategy, None).0, "20 mm", "nothing cut yet");
+    }
+    let prog = program(&mut app);
+    let mut p = OperationForm::new(&app.session.doc, &prog, &setup, StrategyChoice::Face);
+    measure(&mut app, &mut p);
+    p.bottom = "12 mm".into();
+    p.drive_defaults(&app.session.doc);
+    let (id, params) = p.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    run(&mut app, "cam.operation.generate", json!({"operation": op}));
+    for strategy in both {
+        assert_eq!(top(&mut app, strategy, None), ("12 mm".into(), "20 mm".into()));
+        assert_eq!(top(&mut app, strategy, Some("15 mm")).0, "15 mm");
+    }
+    for t in &mut std::sync::Arc::make_mut(&mut app.session.doc_mut().manufacture).tools {
+        t.flute_length = 6.0;
+    }
+    for strategy in both {
+        assert_eq!(top(&mut app, strategy, None).0, "20 mm");
+    }
+}
+
+/// A bore's Top starts .050 in over the stock standing over the picked hole, and over the hole itself once
+/// that is cut away; a typed one stays, and a cleared one goes back.
+#[test]
+fn a_bore_starts_just_over_its_hole() {
+    let (mut app, setup) = job();
+    let st = app.session.world_state().unwrap();
+    let wall = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Cylinder { .. }))).unwrap().0;
+    let wall = refs_from_selection(&wcs(&app, &st, &setup), &[wall], Geometry::Holes).refs;
+    assert_eq!(wall.len(), 1);
+    let shown = |app: &SolveApp, mm: f64| length_input::shown(&app.session.doc, mm);
+    let top = |app: &mut SolveApp, typed: &str| {
+        let p = program(app);
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Bore);
+        form.geometry = wall.clone();
+        measure(app, &mut form);
+        if !typed.is_empty() {
+            form.top = typed.into();
+        }
+        read_clear(app, None, &mut form);
+        form.drive_defaults(&app.session.doc);
+        let first = form.top.clone();
+        form.top.clear();
+        form.drive_defaults(&app.session.doc);
+        (first, form.top)
+    };
+    // The raw stock is 1 mm over the part's 20.
+    let over = shown(&app, 21.0 + 1.27);
+    assert_eq!(top(&mut app, ""), (over.clone(), over.clone()));
+    assert_eq!(top(&mut app, "25 mm"), ("25 mm".into(), over));
+    let prog = program(&mut app);
+    let mut p = OperationForm::new(&app.session.doc, &prog, &setup, StrategyChoice::Face);
+    measure(&mut app, &mut p);
+    p.bottom = "20 mm".into();
+    p.drive_defaults(&app.session.doc);
+    let (id, params) = p.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    run(&mut app, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(top(&mut app, "").0, shown(&app, 20.0 + 1.27));
+}
+
 /// On stock left by another setup a face, and a 3D toolpath, start at that stock's top: the face
 /// went in at the finished height in one pass, under an inch of raw stock.
 #[test]

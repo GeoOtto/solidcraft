@@ -2426,7 +2426,7 @@ pub(crate) fn open_under_by(
 }
 
 /// A cylindrical face along the tool axis as a hole: its axis, top and depth in `frame`.
-fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<(Hole, f64), String> {
+pub(super) fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<(Hole, f64), String> {
     let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, face) else {
         return Err(format!("`{reference}` is not a cylindrical hole wall"));
     };
@@ -7339,6 +7339,19 @@ pub(crate) fn stock_left_top(
     work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
     stop: Option<&std::sync::atomic::AtomicBool>,
 ) -> std::result::Result<Option<Option<(f64, f64)>>, String> {
+    stock_left_with(s, st, si, oi, work_plane, stop, |left| Remaining::top(left).map(|top| (top, left.floor_skin())))
+}
+
+/// [`stock_left_top`], with what `read` makes of that stock.
+pub(super) fn stock_left_with<R>(
+    s: &Session,
+    st: &ModelState,
+    si: usize,
+    oi: usize,
+    work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+    read: impl FnOnce(&super::manufacture_surface::StockLeft<'_>) -> R,
+) -> std::result::Result<Option<R>, String> {
     let mfg = &s.doc.manufacture;
     let setup = mfg.setups.get(si).ok_or("the setup is not in the program")?;
     let chain = stock_chain(mfg, si);
@@ -7346,7 +7359,7 @@ pub(crate) fn stock_left_top(
     let ends = stock_of(s, st, &chain, &setup.id, &made, &skipped, None, stop.map_or(Stop::NEVER, Stop::on))?;
     let stock = ends.after_setup(&setup.id).ok_or("the simulation did not reach this setup")?;
     let left = super::manufacture_surface::StockLeft::new(stock, setup, work_plane)?;
-    Ok(Some(Remaining::top(&left).map(|top| (top, left.floor_skin()))))
+    Ok(Some(read(&left)))
 }
 
 /// A toolpath to simulate, its tool and its operation's id.
@@ -9064,12 +9077,16 @@ fn strategy_toolpath(
                     && let Ok((_, hi)) = solidcraft_cam_toolpath::face::stock_extent(&cut_setup.stock, work_plane.as_ref())
                 {
                     use super::manufacture_over_stock::{deep_first_cut, lift};
+                    use solidcraft_cam_toolpath::ramp_start::ramps_from_stock;
                     let floor = geometry.threads.iter().map(|t| t.top).reduce(f64::min).map_or(links.floor, |t| links.floor.max(t));
                     let over = standing_stock(left.as_ref(), 0.5 * tool.diameter.max(0.0), &raw.moves, hi[2], cut_before);
                     let deep = super::manufacture_heights::passes_of(&op.kind).and_then(|p| deep_first_cut(p, &raw.moves, &over));
                     let lifted = lift(&mut raw.moves, &over, floor, feeds.plunge);
                     heights_said = deep.is_some() || lifted.is_some();
                     raw.findings.extend(deep.into_iter().chain(lifted));
+                    let radius = 0.5 * tool.diameter.max(0.0);
+                    ramps_from_stock(&mut raw.moves, radius, feeds.plunge, &|_, at, beside| over.open_at(at, beside), quit)
+                        .map_err(|_| STOPPED.to_string())?;
                 }
                 raw.findings.extend(straight_into_stock(strategy, tool, left.as_ref(), (cut_setup, oi, work_plane), &raw.moves, quit)?);
                 if let Some(tops) = tops
@@ -10913,7 +10930,7 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
     let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&super::manufacture::outline_of_stock(s, &setup)) };
     let clear = r.clear.then(|| {
         let plane = r.work_plane.map(|w| (w.origin, w.x_axis, w.z_axis));
-        super::manufacture_clear_top::clear_heights(s, &r.setup, r.before.as_deref(), plane, &r.fixtures_ignored, None)
+        super::manufacture_clear_top::clear_heights(s, &r.setup, r.before.as_deref(), plane, &r.fixtures_ignored, &r.refs, None, None)
     });
     let clear = clear.transpose().map_err(|e| bad(CMD, e))?;
     Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom, clear }))

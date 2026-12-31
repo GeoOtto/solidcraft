@@ -680,6 +680,8 @@ pub struct OperationForm {
     pub(crate) bottoms: Option<PickedBottoms>,
     /// The top as last measured, as its box shows it.
     measured_top: Option<String>,
+    /// The lowest point of the picks, mm.
+    picked_lowest: Option<f64>,
     /// The part's bottom as last measured: a cleared bottom goes back to it with nothing picked.
     part_bottom: Option<String>,
     pub stepdown: String,
@@ -1139,6 +1141,9 @@ struct Followers {
     held: [Option<String>; 27],
 }
 
+/// How far over a hole's top a bore starts when nobody typed it (mm, .050 in).
+const BORE_ABOVE: f64 = 1.27;
+
 /// What the picked flat faces say of where a pocket or 2D adaptive starts, mm in the form's frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PickedFlats {
@@ -1406,6 +1411,7 @@ impl OperationForm {
             bottom: len(bottom),
             bottoms: None,
             measured_top: None,
+            picked_lowest: None,
             part_bottom: None,
             stepdown: len(1.0),
             stepover: len(1.0),
@@ -2791,6 +2797,11 @@ impl OperationForm {
         self.take_clear(doc, typing);
         if let Some(top) = self.top_by_stock(doc) {
             drive(&mut self.top, &mut self.filled.top, shown(top), typing);
+        } else if matches!(self.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Bore)
+            && let Some(t) = &self.measured_top
+        {
+            // The picks no longer say where the stock stands.
+            drive(&mut self.top, &mut self.filled.top, t.clone(), typing);
         }
         if self.strategy == StrategyChoice::Contour {
             let top = self.eval(doc, &self.top, ValueKind::Length);
@@ -3145,6 +3156,33 @@ impl OperationForm {
         Some(stock.max(picked))
     }
 
+    /// Where a pocket or 2D adaptive starts whose picks lie under the part's top, once a toolpath before
+    /// it took the stock down there: at that stock, not at the top of a boss beside it. Only where one
+    /// pass of the tool's flutes reaches as high as it would have started, so nothing left on a wall is
+    /// met by the shank.
+    fn stock_in_picks(&self, doc: &Document) -> Option<f64> {
+        if !self.starts_in_picks() {
+            return None;
+        }
+        let answer = self.clear.answer()?;
+        let (inside, part) = (answer.picked_top?, answer.part_top?);
+        let flutes = doc.manufacture.tool(&self.tool)?.flute_length;
+        let lowest = self.picked_lowest?;
+        (inside > lowest + SAME_LEVEL && inside < part - SAME_LEVEL && part - lowest <= flutes).then_some(inside)
+    }
+
+    /// Where a bore starts: [`BORE_ABOVE`] over the highest of the picked holes or bosses, or over the
+    /// stock still standing there, so it neither turns down through air nor dives into metal.
+    fn bore_top(&self) -> Option<f64> {
+        let bores = self.strategy == StrategyChoice::Bore && !self.geometry.is_empty();
+        bores.then(|| self.clear.answer()?.picked_top).flatten().map(|top| top + BORE_ABOVE)
+    }
+
+    /// Whether [`Self::stock_in_picks`] may say where it starts, once it is read.
+    fn starts_in_picks(&self) -> bool {
+        matches!(self.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Bore) && !self.geometry.is_empty()
+    }
+
     /// Where a face or a 3D toolpath starts on stock with no size of its own (a body, or what
     /// another setup left): the top of that stock as it stands at the toolpath, so no first pass
     /// goes in under stock nobody was told of.
@@ -3159,7 +3197,7 @@ impl OperationForm {
 
     /// The Top box where the stock decides it.
     fn top_by_stock(&self, doc: &Document) -> Option<f64> {
-        self.stock_over_picks().or_else(|| self.unsized_stock_top(doc))
+        self.stock_over_picks().or_else(|| self.bore_top()).or_else(|| self.stock_in_picks(doc)).or_else(|| self.unsized_stock_top(doc))
     }
 
     /// Whether the drill's point goes out through the bottom of every picked hole without meeting
@@ -3263,6 +3301,7 @@ impl OperationForm {
             _ => (self.stock_over_picks().or(z("part_top")), lowest),
         };
         self.measured_top = top.map(len);
+        self.picked_lowest = lowest;
         self.part_bottom = z("part_bottom").map(len);
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
@@ -3305,8 +3344,8 @@ impl OperationForm {
             return Some(std::time::Duration::from_millis(200));
         }
         let filled = |text: &str, by_form: &Option<String>| by_form.as_deref() == Some(text);
-        let ours =
-            self.rapids_filled_in() || ((self.stock_over_picks().is_some() || self.on_unsized_stock(doc)) && filled(&self.top, &self.filled.top));
+        let ours = self.rapids_filled_in()
+            || ((self.stock_over_picks().is_some() || self.starts_in_picks() || self.on_unsized_stock(doc)) && filled(&self.top, &self.filled.top));
         self.clear.wait().filter(|_| (ours || self.heights_from.waits()) && self.strategy.has_passes())
     }
 
@@ -5259,6 +5298,14 @@ pub(crate) fn read_clear(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut
         before: form.editing.clone(),
         work_plane: form.plane().copied(),
         fixtures_ignored: saved.map(|o| o.fixtures_ignored.clone()).unwrap_or_default(),
+        picks: match form.strategy {
+            StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Bore => form.geometry.clone(),
+            _ => Vec::new(),
+        },
+        bored: (form.strategy == StrategyChoice::Bore).then(|| {
+            let round_a_boss = app.session.doc.manufacture.tool(&form.tool).filter(|_| !form.internal);
+            round_a_boss.map_or(0.0, |t| t.diameter)
+        }),
     };
     if form.clear.read_once(app, ctx, ask) {
         form.take_clear(&app.session.doc, true);
