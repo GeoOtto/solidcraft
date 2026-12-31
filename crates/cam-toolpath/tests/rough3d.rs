@@ -875,6 +875,69 @@ fn no_thread_of_stock_is_left_standing_in_the_middle() {
     }
 }
 
+/// How many corners of `turn` degrees or more the passes at one height have, from cut to cut.
+fn sharp_corners(moves: &[solidcraft_cam_model::Move], turn: f64) -> usize {
+    let (mut sharp, mut at, mut going) = (0, None::<[f64; 3]>, None::<Vec2>);
+    for m in moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+        let from = at.replace(m.to);
+        let Some(from) = from.filter(|f| m.role == MoveRole::Cut && (f[2] - m.to[2]).abs() < 1e-6) else {
+            going = None;
+            continue;
+        };
+        let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]));
+        let (starts, ends) = match m.kind {
+            MoveKind::Arc { center, ccw, .. } => {
+                let way = |p: Vec2| {
+                    let out = p - Vec2::new(center[0], center[1]);
+                    if ccw { Vec2::new(-out.y, out.x) } else { Vec2::new(out.y, -out.x) }
+                };
+                (way(a), way(b))
+            }
+            _ => (b - a, b - a),
+        };
+        let (Some(starts), Some(ends)) = (starts.normalized(), ends.normalized()) else { continue };
+        if going.is_some_and(|g| g.dot(starts) <= turn.to_radians().det_cos()) {
+            sharp += 1;
+        }
+        going = Some(ends);
+    }
+    sharp
+}
+
+/// Laps closing in on the middle of a long plate, cut both ways: their corners get rounder lap by lap.
+/// Once the strip left was narrower than that rounding, the laps after went on as square boxes, whose
+/// corners stood out past the round ones.
+#[test]
+fn laps_stay_round_to_the_middle_of_a_long_plate() {
+    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-28.0, -50.0, -5.0), Vec3::new(28.0, 50.0, -1.0)));
+    let part = facets_of(&[&floor], 0.01);
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let stock = WideStock { half: 28.0 };
+    let s = Rough3d { bottom: 12.0, ae: 0.8, ramp_angle: None, style: FrontStyle::Sharp, ..settings() };
+    let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+    let feeds = Feeds { both_ways: true, ..feeds() };
+    let got = rough_outside(&K, &part, &stack, cutter, &[sides(33.0, 55.0)], &s, &feeds, None, Stop::NEVER, None, None, Some(outside)).unwrap();
+    assert_eq!(sharp_corners(&got.moves, 45.0), 0);
+    // And the strip in the middle is cut: some pass runs within the tool's radius of all of it.
+    let cuts = level_cuts(&got.moves);
+    for y in (-46..=46).map(f64::from) {
+        for x in [-4.0, -2.0, 0.0, 2.0, 4.0] {
+            let p = Vec2::new(x, y);
+            let near = cuts.iter().map(|(a, b)| off_line(p, *a, *b)).fold(f64::INFINITY, f64::min);
+            assert!(near <= 5.0, "at {x}, {y} the nearest pass is {near} away");
+        }
+    }
+}
+
+/// How far `p` is from the straight line between `a` and `b`, seen from above.
+fn off_line(p: Vec2, a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (a, b) = (Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1]));
+    let along = b - a;
+    let t = if along.dot(along) > 0.0 { ((p - a).dot(along) / along.dot(along)).clamp(0.0, 1.0) } else { 0.0 };
+    p.dist(a + along * t)
+}
+
 /// A step 4 wide down one whole side of an 80 square block, each side in turn: the tool comes down
 /// where the first pass starts, not at the far end of the air beside it to feed all the way back at
 /// every level (2026-12-24).
