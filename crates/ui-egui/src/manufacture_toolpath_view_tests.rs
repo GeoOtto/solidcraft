@@ -414,3 +414,29 @@ fn on_a_graphics_card_the_moves_are_kept_in_the_model_scene() {
     prepare(&h.app, &h.ctx);
     assert_eq!(scene_key(&h.app), key, "the same toolpaths, the same look: the scene is kept");
 }
+
+/// A job opened again with live updates off has the toolpaths its file kept, with nobody asking.
+#[test]
+fn a_job_opened_with_live_updates_off_has_the_toolpaths_it_was_saved_with() {
+    use solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath;
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    let dir = std::env::temp_dir().join(format!("mm_opened_with_toolpaths_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("job.sc");
+    h.app.run("file.save", json!({"path": file})).unwrap();
+    h.app.run("doc.open", json!({"path": file})).unwrap();
+    assert_eq!(operations_without_toolpath(&h.app.session), std::slice::from_ref(&op));
+    crate::manufacture_window::open(&mut h.app);
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.live_on = false;
+    }
+    let from = std::time::Instant::now();
+    while !operations_without_toolpath(&h.app.session).is_empty() && from.elapsed().as_secs() < 60 {
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let shown = shown_toolpaths(&h.app.session);
+    assert!(shown.len() == 1 && shown[0].operation == op, "{}", shown.len());
+    let _ = std::fs::remove_dir_all(dir);
+}

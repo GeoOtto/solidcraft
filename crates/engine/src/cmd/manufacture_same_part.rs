@@ -58,6 +58,7 @@ type Carry = [Option<usize>; 3];
 /// reads, named when it was made. Names follow the design's features, so the same metal made
 /// another way can have them elsewhere, and making the toolpath again would then cut there
 /// (Verify Vera, 2026-12-25).
+#[derive(Default)]
 pub(super) struct Picks {
     /// Every text the operations and setups hold, whatever it is: a pick is "<body>::<name>" in
     /// one text (a geometry reference), or the name alone beside its body's (a zero's or a
@@ -143,6 +144,18 @@ impl Picks {
         let named = setups.iter().flat_map(|su| su.part_bodies.iter().chain(&su.fixture_bodies)).cloned().chain(own).chain(round);
         let gone = named.filter(|n| st.body(n).is_none()).collect();
         Picks { texts: found.into_iter().collect(), on, gone }
+    }
+
+    /// What each of them named as one number, the same from one run of the app to the next: the
+    /// texts that name something and which face, edge or corner of which body it is.
+    pub(super) fn print(&self) -> String {
+        let mut out = String::new();
+        for on in &self.on {
+            let named = self.texts.iter().zip(&on.named).filter(|(_, c)| **c != [None; 3]);
+            named.for_each(|(t, c)| out.push_str(&format!("{:?}{t:?}{c:?}", on.body)));
+        }
+        out.push_str(&format!("{:?}", self.gone));
+        super::manufacture_shape_print::text_print(out.as_bytes())
     }
 
     /// Whether each of them names what it did, on bodies that are the same part as then. Where a
