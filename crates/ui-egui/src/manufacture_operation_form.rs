@@ -3423,9 +3423,10 @@ impl OperationForm {
             Some(faces) => faces.kinds().into_iter().chain(now.filter(|k| faces.fit(*k))).collect(),
             None if self.probe_on.whole_stock() => {
                 let round = matches!(stock, Some(Stock::Cylinder { .. } | Stock::Tube { .. }));
-                // A saved one that goes by walls of the part.
-                let kept = self.probe_on.by_part_walls();
-                whole_stock_kinds(round).iter().copied().chain(now.filter(|_| kept)).collect()
+                // A saved one stays as it is: by walls of the part, or on a bar that isn't what its
+                // typed stock says, one lying down or cut by an earlier setup.
+                let kept = |k: &ProbeKind| self.probe_on.by_part_walls() || k.found_on_stock();
+                whole_stock_kinds(round).iter().copied().chain(now.filter(kept)).collect()
             }
             // Not read yet, or it can't be: what it is stays as it is.
             None => now.into_iter().collect(),

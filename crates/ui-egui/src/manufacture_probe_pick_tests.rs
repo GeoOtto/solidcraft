@@ -229,3 +229,18 @@ fn measure_lists_what_the_stock_picked_can_be_and_the_top_with_the_center() {
     let form = open(&app).unwrap().0;
     assert!(form.stock_alone() && PROBE_KINDS[form.probe_kind] == ProbeKind::SurfaceZ);
 }
+
+/// A saved web on a round bar, one lying down, keeps its type when its form opens.
+#[test]
+fn a_web_saved_on_a_round_bar_stays_a_web() {
+    use crate::manufacture_operation_form::PROBE_KINDS;
+    let mut app = on_the_fixture();
+    picks_mut(&mut app).unwrap().choose(STOCK);
+    let round = solidcraft_engine::doc::manufacture::model::Stock::Cylinder { center: [0.0; 3], radius: 20.0, z_min: 0.0, z_max: 50.0 };
+    let at = |k: ProbeKind| PROBE_KINDS.iter().position(|p| *p == k).unwrap();
+    let form = form_mut(&mut app).unwrap();
+    for (kind, stays) in [(ProbeKind::WebX, true), (ProbeKind::RectBoss, true), (ProbeKind::SurfaceX, false)] {
+        form.probe_kind = at(kind);
+        assert_eq!(form.kinds_offered(Some(&round)).contains(&at(kind)), stays, "{kind:?}");
+    }
+}
