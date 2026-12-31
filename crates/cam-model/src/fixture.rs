@@ -366,8 +366,9 @@ pub struct FixtureConfig {
     /// the jaws as they are drawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<JawCut>,
-    /// Jaws taken off, turned end for end on their own bolts and put back, for a part wider than
-    /// the vise opens (George, 2026-12-24). `None`: both as they are drawn.
+    /// Jaws taken off, turned end for end on their own bolts or moved to the outside of what they
+    /// are bolted to, for a part wider than the vise opens (George, 2026-12-24 and 2026-12-30).
+    /// `None`: both as they are drawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reversed: Option<ReversedJaws>,
 }
@@ -398,11 +399,13 @@ pub struct JawsTurned {
     pub moving: Option<JawTurn>,
 }
 
-/// One jaw turned half round about the upright line in the middle of its bolts, so it goes back on
-/// the same bolts. mm, in the fixture model's frame.
+/// One jaw turned half round about an upright line: the one in the middle of its bolts, so it goes
+/// back on the same bolts, or, on a vise whose jaws are bolted on from the side, the middle of what
+/// it is bolted to, so it goes on the outside of that. mm, in the fixture model's frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JawTurn {
-    /// The bodies that turn: the jaw, not the nut it is bolted to.
+    /// The bodies that turn: the jaw, and the screws that hold it from the side; not the nut it is
+    /// bolted to.
     pub bodies: Vec<String>,
     /// A point on the line it turns about, which runs along the seat's Z.
     pub about: Vec3,
@@ -410,6 +413,10 @@ pub struct JawTurn {
     pub back: f64,
     /// How much higher the stock has to sit in it than in the jaw as drawn, 0 and up.
     pub rise: f64,
+    /// For a jaw moved to the outside: how thick it is. It is out of the way between what the jaws
+    /// are bolted to, so they close that much nearer than `back` says. `None`: turned end for end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<f64>,
 }
 
 impl ReversedJaws {

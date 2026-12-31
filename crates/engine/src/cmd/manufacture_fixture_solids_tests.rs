@@ -908,7 +908,7 @@ fn reversed_jaws_are_read_off_the_model_and_stand_turned_in_every_check() {
     let drawn = crate::cmd::manufacture_pick::preview(&s, &asked(&workholding)).unwrap();
     // The grip face 30 in front of the bolts, the raised back 10 in front of them the other way:
     // each jaw stands 40 further back turned.
-    assert_eq!(drawn.wide_reversed, vec![("vise".to_string(), 280.0)], "{:?}", drawn.open_too_far);
+    assert_eq!(drawn.wide_reversed, vec![("vise".to_string(), [true, true], 280.0)], "{:?}", drawn.open_too_far);
     workholding["config"]["reversed"] = json!({"fixed": true, "moving": true});
     let drawn = crate::cmd::manufacture_pick::preview(&s, &asked(&workholding)).unwrap();
     assert!(drawn.open_too_far.is_empty() && drawn.reversed.is_empty(), "{drawn:?}");
@@ -931,6 +931,76 @@ fn reversed_jaws_are_read_off_the_model_and_stand_turned_in_every_check() {
     let mid = [(min[0] + max[0]) / 2.0, min[1] + 1.0, min[2] + 1.0];
     assert!(obstacles[0].1.signed_distance(Vec3::new(mid[0], mid[1], mid[2])).unwrap() > 0.0, "the stock's corner is clear");
     assert!(obstacles[0].1.signed_distance(Vec3::new(mid[0], min[1] - 10.0, mid[2])).unwrap() < 0.0, "the raised part is behind it");
+}
+
+/// A vise like a Kurt, written into `dir`: each jaw 20 thick and 40 high, bolted on from the side to
+/// a block 34 high, 60 deep behind the fixed jaw and 100 behind the moving one, its two bolt holes
+/// right through. The definition's jaws are the jaw and the block.
+fn side_bolted_vise(dir: &std::path::Path) -> FixtureDef {
+    let mut s = Session::default();
+    let boxes = [
+        ("Body", [-60, -100, 0], [120, 300, 50]),
+        ("Fixed", [-60, -20, 50], [120, 20, 40]),
+        ("Fixed block", [-60, -80, 50], [120, 60, 34]),
+        ("Moving", [-60, 50, 50], [120, 20, 40]),
+        ("Moving block", [-60, 70, 50], [120, 100, 34]),
+    ];
+    for (name, corner, size) in boxes {
+        let p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name});
+        run(&mut s, "solid.box", p);
+    }
+    for (names, y, long) in [(["Fixed", "Fixed block"], -90, 100), (["Moving", "Moving block"], 40, 140)] {
+        for x in [-30, 30] {
+            let p = json!({"radius": 4, "height": long, "base": [x, y, 70], "axis": [0, 1, 0], "operation": "cut", "targets": names});
+            run(&mut s, "solid.cylinder", p);
+        }
+    }
+    let path = dir.join("vise.step");
+    run(&mut s, "file.export", json!({"path": path.to_string_lossy()}));
+    let mut def = vise(&alone(&path));
+    for (part, block) in def.parts.iter_mut().filter(|p| p.role != PartRole::Base).zip(["Fixed block", "Moving block"]) {
+        part.bodies.push(block.into());
+    }
+    def
+}
+
+/// George, 2026-12-30: a Kurt's jaws go from the inside to the outside, and "just one may be moved".
+#[test]
+fn a_jaw_bolted_on_from_the_side_goes_to_the_outside_in_every_check() {
+    let dir = folder();
+    let def = side_bolted_vise(dir.path());
+    let mut s = Session { cam_fixture_folder: Some(dir.path().to_string_lossy().into_owned()), ..Session::default() };
+    run(&mut s, "solid.box", json!({"length": 60, "width": 310, "height": 30, "body_name": "Part"}));
+    let mut workholding = serde_json::to_value(FixtureUse {
+        id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None,
+    })
+    .unwrap();
+    let asked = |w: &Value| json!({"stock_around": {"side": 0, "top": 0, "bottom": 0}, "workholding": [w]});
+    // 310 is past the 200 it opens as made. The moving jaw outside adds its block,
+    // 100, and the 20 it takes up on the inside: 320, so the fixed jaw can stay.
+    let drawn = crate::cmd::manufacture_pick::preview(&s, &asked(&workholding)).unwrap();
+    assert_eq!(drawn.wide_reversed, vec![("vise".to_string(), [false, true], 320.0)], "{:?}", drawn.open_too_far);
+
+    for (fixed, moving) in [(false, true), (true, true)] {
+        workholding["config"]["reversed"] = json!({"fixed": fixed, "moving": moving});
+        let drawn = crate::cmd::manufacture_pick::preview(&s, &asked(&workholding)).unwrap();
+        assert!(drawn.open_too_far.is_empty() && drawn.reversed.is_empty(), "{:?} {:?}", drawn.open_too_far, drawn.reversed);
+        run(&mut s, "cam.setup.create", asked(&workholding));
+        let st = crate::cmd::manufacture_stock_joint::follow(&s, s.doc.manufacture.setups.last().unwrap()).into_owned();
+        let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+        assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+        let Stock::Box { min, max, .. } = st.stock else { panic!("a box") };
+        let bounds = |name: &str| solids.solids.iter().find(|b| b.body == name).unwrap().solid.exact_bounds().unwrap();
+        // The stock sits on the blocks, 34 up from the bed, and the jaws hold 6 of it.
+        let (jaw, block) = (bounds("Moving"), bounds("Moving block"));
+        assert!((jaw.min.y - max[1]).abs() < 1e-6 && (jaw.max.y - (max[1] + 20.0)).abs() < 1e-6, "{jaw:?}");
+        assert!((jaw.max.z - (min[2] + 6.0)).abs() < 1e-6 && (block.max.z - min[2]).abs() < 1e-6, "{jaw:?} {block:?}");
+        assert!((block.max.y - max[1]).abs() < 1e-6 && (block.min.y - (max[1] - 100.0)).abs() < 1e-6, "{block:?}");
+        let (jaw, block) = (bounds("Fixed"), bounds("Fixed block"));
+        assert!((jaw.max.y - min[1]).abs() < 1e-6 && (jaw.min.y - (min[1] - 20.0)).abs() < 1e-6, "{jaw:?}");
+        let near = if fixed { min[1] + 60.0 } else { min[1] - 20.0 };
+        assert!((block.max.y - near).abs() < 1e-6, "{block:?}");
+    }
 }
 
 #[test]

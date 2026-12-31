@@ -1,8 +1,10 @@
 //! Jaws turned end for end: taken off, turned half round on their own bolts and put back, for a
-//! part wider than the vise opens (George, 2026-12-24). Both jaws or either one.
+//! part wider than the vise opens (George, 2026-12-24). Both jaws or either one. On a vise whose
+//! jaws are bolted on from the side, as a Kurt's are, a jaw goes to the outside of what it is
+//! bolted to instead (George, 2026-12-30): also a half turn, about the middle of that.
 //!
-//! [`turn_of`] reads off one jaw's flat faces and upright holes how it turns: the line in the
-//! middle of its bolts and pins, its old back that now faces the stock, and how high that is.
+//! [`turn_of`] reads off one jaw's flat faces and holes how it turns: the line in the middle of its
+//! bolts and pins, its old back that now faces the stock, and how high that is.
 //! [`as_turned`] then gives the fixture as it stands with its jaws turned: its seat, and an
 //! opening counted between the faces that hold now, so every reader goes on as before.
 
@@ -19,6 +21,8 @@ use crate::place::rigid;
 pub const HOLE_TOL: f64 = 0.1;
 /// How far under the top of the jaws a face must reach to be one that grips, mm.
 const REACH: f64 = 0.1;
+/// How far from a flat face a bolt hole may start and still come out at it, mm: a broken edge.
+const MOUTH: f64 = 2.0;
 /// Two faces whose tops are this near are equally high, mm.
 const LEVEL: f64 = 0.05;
 
@@ -97,13 +101,16 @@ fn bolt_middle(body: &JawBody, up: Vec3) -> Option<Vec3> {
     holes.iter().all(partner).then_some(middle)
 }
 
-/// How a jaw of `bodies` (the jaw, its nut, whatever moves with it) turns end for end. `seat` is
-/// where the stock sits in this jaw version, `out` the way the jaw faces the stock, along the slide.
+/// How a jaw of `bodies` (the jaw, its nut, whatever moves with it) turns end for end, or goes to
+/// the outside of what it is bolted to: another of `bodies`, or for a jaw version of its own one of
+/// `on`, the fixture's. `seat` is where the stock sits in this jaw version, `out` the way the jaw
+/// faces the stock, along the slide.
 ///
 /// # Errors
 /// The model doesn't show it: no flat face grips the stock, the jaw has no bolts from below or they
-/// don't line up after a half turn, or nothing flat on its back would grip.
-pub fn turn_of(bodies: &[JawBody], seat: &Seat, out: [f64; 3]) -> Result<JawTurn, String> {
+/// don't line up after a half turn, there are no bolt holes on the outside for it either, or
+/// nothing flat on its back would grip.
+pub fn turn_of(bodies: &[JawBody], on: &[JawBody], seat: &Seat, out: [f64; 3]) -> Result<JawTurn, String> {
     let frame = rigid(&seat.frame, "seat").map_err(|e| e.0)?;
     let (up, out) = (frame.z, v(out));
     if (out.len() - 1.0).abs() > crate::place::FRAME_TOL || out.dot(up).abs() > crate::place::FRAME_TOL {
@@ -115,14 +122,100 @@ pub fn turn_of(bodies: &[JawBody], seat: &Seat, out: [f64; 3]) -> Result<JawTurn
     let top = front.iter().map(|(_, w)| w.high.min(band.1)).fold(f64::NEG_INFINITY, f64::max);
     let foremost = front.into_iter().filter(|(_, w)| w.high.min(band.1) >= top - LEVEL).max_by(|a, b| a.1.at.total_cmp(&b.1.at));
     let (jaw, grip) = foremost.ok_or("no flat face of the jaw grips the stock")?;
-    let about = bolt_middle(jaw, up).ok_or_else(|| format!("{:?} has no bolt holes that line up again after a half turn", jaw.name))?;
+    let Some(about) = bolt_middle(jaw, up) else {
+        let others: Vec<&JawBody> = bodies.iter().filter(|b| !std::ptr::eq(*b, jaw)).chain(on).collect();
+        return to_outside(jaw, &grip, &others, up, out, band);
+    };
     let back = wall(jaw, -out, up, band).ok_or_else(|| format!("the back of {:?} has no flat face to grip with", jaw.name))?;
     let line = about.dot(out);
     // The back stands `back.at` along the other way: turned, that far along `out` from the line.
     let turned = line + (back.at + line);
     // The stock's square corner goes down to where the wall starts, never into what is under it.
     let rise = if back.low > grip.low + REACH { (back.low - floor).max(0.0) } else { 0.0 };
-    Ok(JawTurn { bodies: vec![jaw.name.clone()], about: [about.x, about.y, about.z], back: grip.at - turned, rise })
+    Ok(JawTurn { bodies: vec![jaw.name.clone()], about: [about.x, about.y, about.z], back: grip.at - turned, rise, outside: None })
+}
+
+/// The bolts through `jaw` that run along `out` and come out at its back, at `back` along `out`:
+/// where each is as the stock sees it, and how far its widest round reaches from there.
+fn side_bolts(jaw: &JawBody, out: Vec3, back: f64) -> Vec<(Vec3, f64)> {
+    let mut bolts: Vec<(Vec3, f64, bool)> = Vec::new();
+    for h in &jaw.holes {
+        let (Some(at), Some((low, _))) = (seen_along(h, out), span(&h.corners, out)) else { continue };
+        let wide = h.corners.iter().map(|c| (across(v(*c), out) - at).len()).fold(0.0, f64::max);
+        let through = low <= back + MOUTH;
+        match bolts.iter_mut().find(|(b, ..)| (*b - at).len() <= HOLE_TOL) {
+            Some(b) => (b.1, b.2) = (b.1.max(wide), b.2 || through),
+            None => bolts.push((at, wide, through)),
+        }
+    }
+    bolts.into_iter().filter(|(.., through)| *through).map(|(at, wide, _)| (at, wide)).collect()
+}
+
+/// `p` less what it is along `out`.
+fn across(p: Vec3, out: Vec3) -> Vec3 {
+    p - out * p.dot(out)
+}
+
+/// Where the hole `h` is, looking along `out`; `None` when it runs another way.
+fn seen_along(h: &JawHole, out: Vec3) -> Option<Vec3> {
+    let axis = v(h.axis.axis);
+    (axis.cross(out).len() <= axis.len() * SQUARE_TOL_DEG / 90.0).then(|| across(v(h.axis.origin), out))
+}
+
+/// How `jaw`, gripping with `grip`, goes from the inside to the outside of the one of `others` it is
+/// bolted to from the side: its back stays against it, on the same bolts' holes over there, and
+/// holds the stock by what stands above it. The stock then sits on top of that body.
+fn to_outside(jaw: &JawBody, grip: &Wall, others: &[&JawBody], up: Vec3, out: Vec3, band: (f64, f64)) -> Result<JawTurn, String> {
+    let none = || format!("{:?} has no bolt holes that line up again after a half turn, nor any on the outside of what it is bolted to", jaw.name);
+    let back = wall(jaw, -out, up, band).ok_or_else(none)?;
+    let inside = -back.at;
+    let bolts = side_bolts(jaw, out, inside);
+    if bolts.len() < 2 {
+        return Err(none());
+    }
+    // Turned to face back, the jaw's holes must meet the same bolts.
+    let middle = bolts.iter().fold(Vec3::ZERO, |sum, (b, _)| sum + *b) / bolts.len() as f64;
+    let mirrored = |b: Vec3| b - (across(b - middle, up)) * 2.0;
+    if !bolts.iter().all(|(b, _)| bolts.iter().any(|(o, _)| (mirrored(*b) - *o).len() <= HOLE_TOL)) {
+        return Err(none());
+    }
+    let near_one = 1.0 - (SQUARE_TOL_DEG / 90.0) * (SQUARE_TOL_DEG / 90.0);
+    let faces =
+        |b: &JawBody, way: Vec3| -> Vec<f64> { b.flats.iter().filter(|f| v(f.normal).dot(way) >= near_one).map(|f| v(f.point).dot(out)).collect() };
+    let comes_out = |b: &JawBody, at: f64| {
+        bolts.iter().all(|(bolt, _)| {
+            b.holes.iter().any(|h| {
+                seen_along(h, out).is_some_and(|p| (p - *bolt).len() <= HOLE_TOL)
+                    && span(&h.corners, out).is_some_and(|(low, _)| low >= at - REACH && low <= at + MOUTH)
+            })
+        })
+    };
+    let holder = others.iter().find_map(|b| {
+        let holds = faces(b, out).iter().any(|at| (at - inside).abs() <= HOLE_TOL);
+        let outer = faces(b, -out).into_iter().filter(|at| *at < inside - REACH && comes_out(b, *at)).fold(f64::INFINITY, f64::min);
+        (holds && outer.is_finite()).then_some((*b, outer))
+    });
+    let (holder, outer) = holder.ok_or_else(none)?;
+    let corners: Vec<[f64; 3]> = holder.flats.iter().flat_map(|f| f.corners.iter().copied()).collect();
+    let (_, top) = span(&corners, up).ok_or_else(none)?;
+    if back.high.min(band.1) <= top.max(back.low) + REACH {
+        return Err(format!("{:?} doesn't stand above what it is bolted to, so on the outside it holds nothing", jaw.name));
+    }
+    // Its screws go with it: they lie in its bolt holes and reach into it.
+    let screw = |b: &&&JawBody| {
+        let corners: Vec<[f64; 3]> = b.flats.iter().flat_map(|f| f.corners.iter().copied()).collect();
+        let reaches = span(&corners, out).is_some_and(|(low, high)| high > inside + REACH && low < grip.at);
+        reaches && bolts.iter().any(|(at, wide)| corners.iter().all(|c| (across(v(*c), out) - *at).len() <= wide + REACH))
+    };
+    let screws = others.iter().filter(screw).map(|b| b.name.clone());
+    let about = across(middle, up) + out * ((inside + outer) / 2.0);
+    Ok(JawTurn {
+        bodies: std::iter::once(jaw.name.clone()).chain(screws).collect(),
+        about: [about.x, about.y, about.z],
+        back: grip.at - outer,
+        rise: (top.max(back.low) - band.0).max(0.0),
+        outside: Some(grip.at - inside),
+    })
 }
 
 /// The half turn about the line along `up` through `about`.
@@ -139,7 +232,7 @@ fn turns<'a>(u: &'a FixtureUse, set: Option<&JawSet>) -> [Option<&'a JawTurn>; 2
 
 /// Whether the numbers of a turn can be used.
 pub(crate) fn usable(t: &JawTurn) -> bool {
-    let lengths = [t.back, t.rise];
+    let lengths = [t.back, t.rise, t.outside.unwrap_or(0.0)];
     t.about.iter().chain(&lengths).all(|x| x.is_finite() && x.abs() <= crate::MAX_LENGTH) && t.rise >= 0.0
 }
 
@@ -258,10 +351,11 @@ pub fn looks_away(outward: [f64; 3], here: [f64; 3], across: [f64; 3]) -> bool {
     out.dot(way) < -0.5 * out.length() * way.length()
 }
 
-/// The least the jaws close to: 0 as they are made, more once turned.
+/// The least the jaws close to: 0 as they are made, more once turned. A jaw on the outside leaves
+/// its own thickness free on the inside.
 #[must_use]
 pub fn least_opening(u: &FixtureUse, set: Option<&JawSet>) -> f64 {
-    let back = turns(u, set).into_iter().flatten().filter(|t| usable(t)).map(|t| t.back).sum::<f64>();
+    let back = turns(u, set).into_iter().flatten().filter(|t| usable(t)).map(|t| t.back - t.outside.unwrap_or(0.0)).sum::<f64>();
     if moved(u, set).is_some() { back.max(0.0) } else { 0.0 }
 }
 
@@ -277,14 +371,18 @@ pub fn sides(def: &FixtureDef, turn: QuarterTurn) -> Option<[&'static str; 2]> {
 }
 
 /// Which jaws of `u` are turned end for end, for the setup sheet: "both jaws reversed" or "-Y jaw
-/// reversed". `None` when they are all as made.
+/// reversed", or of a vise whose jaws go to the outside "both jaws on the outside". `None` when they
+/// are all as made.
 #[must_use]
 pub fn words(u: &FixtureUse, set: Option<&JawSet>) -> Option<String> {
-    let [fixed, moving] = turns(u, set).map(|t| t.is_some());
+    let [fixed, moving] = turns(u, set);
     moved(u, set)?;
-    if fixed && moving {
-        return Some("both jaws reversed".into());
-    }
+    let how = |t: Option<&JawTurn>| if t.is_some_and(|t| t.outside.is_some()) { "on the outside" } else { "reversed" };
     let [a, b] = sides(&u.def, u.config.turn)?;
-    Some(format!("{} jaw reversed", if fixed { a } else { b }))
+    Some(match (fixed, moving) {
+        (Some(_), Some(_)) if how(fixed) == how(moving) => format!("both jaws {}", how(fixed)),
+        (Some(_), Some(_)) => format!("{a} jaw {}, {b} jaw {}", how(fixed), how(moving)),
+        (Some(_), None) => format!("{a} jaw {}", how(fixed)),
+        _ => format!("{b} jaw {}", how(moving)),
+    })
 }

@@ -676,9 +676,11 @@ fn stock_too_wide_for_the_jaws_is_told_how_far_they_open_reversed() {
     let id = f.uses[0].use_id().to_string();
     let found = [SetupFinding::OpeningOutOfRange { fixture: id.clone(), needed: 254.0, max: 200.0 }];
     let plain = open_too_far(&doc, &f, &found, &[]);
-    let wide = open_too_far(&doc, &f, &found, &[(id, 279.4)]);
+    let wide = open_too_far(&doc, &f, &found, &[(id.clone(), [true, true], 279.4)]);
+    let one = open_too_far(&doc, &f, &found, &[(id, [false, true], 279.4)]);
     assert!(plain.len() == 1 && !plain[0].contains("11"), "{plain:?}");
     assert!(wide.len() == 1 && wide[0].starts_with(&plain[0]) && wide[0].contains("11"), "{wide:?}");
+    assert!(one.len() == 1 && one[0].contains("11") && one[0].contains(" jaw reversed") && !one[0].contains("both"), "{one:?}");
 }
 
 /// George, 2026-12-24: after the flip the jaws stayed as wide as the bar, with the part

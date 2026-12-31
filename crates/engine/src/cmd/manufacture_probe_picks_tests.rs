@@ -520,7 +520,7 @@ fn a_probing_on_the_back_of_a_reversed_jaw_says_so() {
     let s = job(blank(), Some(on_parallels()), dir.path());
     let inside = |s: &Session| clicked(s, ProbeOn::Fixture, [30.0, 25.0, -20.0], [0.0, -1.0, 0.0]);
     let was = inside(&s);
-    let turn = |body: &str, y: f64| Some(JawTurn { bodies: vec![body.into()], about: [0.0, y, 0.0], back: 0.0, rise: 0.0 });
+    let turn = |body: &str, y: f64| Some(JawTurn { bodies: vec![body.into()], about: [0.0, y, 0.0], back: 0.0, rise: 0.0, outside: None });
     let turns = vec![JawsTurned { set: None, fixed: turn("Fixed", -10.0), moving: turn("Moving", 60.0) }];
     for (fixed, back) in [(true, true), (false, false)] {
         let config = FixtureConfig { reversed: Some(ReversedJaws { fixed, moving: true, turns: turns.clone() }), ..on_parallels() };

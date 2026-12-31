@@ -252,7 +252,7 @@ fn a_body_added_to_a_jaw_slides_with_it_once_saved_and_one_taken_off_is_off_ever
 
 #[test]
 fn jaws_the_setup_turned_round_go_in_as_the_library_has_them() {
-    let turn = |body: &str, y: f64| Some(JawTurn { bodies: vec![body.into()], about: [0.0, y, 50.0], back: 0.0, rise: 0.0 });
+    let turn = |body: &str, y: f64| Some(JawTurn { bodies: vec![body.into()], about: [0.0, y, 50.0], back: 0.0, rise: 0.0, outside: None });
     let both =
         ReversedJaws { fixed: true, moving: true, turns: vec![JawsTurned { set: None, fixed: turn("Fixed", -10.0), moving: turn("Moving", 60.0) }] };
     let (dir, mut s, def) = job();

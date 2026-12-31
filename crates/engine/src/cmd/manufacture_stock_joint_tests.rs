@@ -445,7 +445,7 @@ fn the_sheet_lists_the_vise_round_a_body_stock() {
     let s = job();
     let mut su = setup(&s).clone();
     su.stock = Stock::Body { body: "Part".into(), also: vec![], tenon: None };
-    let turn = |body: &str, y: f64| Some(JawTurn { bodies: vec![body.into()], about: [0.0, y, 0.0], back: 0.0, rise: 0.0 });
+    let turn = |body: &str, y: f64| Some(JawTurn { bodies: vec![body.into()], about: [0.0, y, 0.0], back: 0.0, rise: 0.0, outside: None });
     let turns = vec![JawsTurned { set: None, fixed: turn("Fixed", -10.0), moving: turn("Moving", 60.0) }];
     let config = FixtureConfig { reversed: Some(ReversedJaws { fixed: true, moving: true, turns }), ..plain() };
     su.workholding = vec![FixtureUse {

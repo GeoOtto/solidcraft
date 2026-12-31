@@ -1744,7 +1744,7 @@ pub(crate) fn jaws_above(doc: &Document, f: &WorkholdingFields, above: &[JawsAbo
 
 /// Vises that would have to open further than they can to hold the stock, or whose typed opening
 /// is not on it, in the setup as last drawn.
-pub(crate) fn open_too_far(doc: &Document, f: &WorkholdingFields, vises: &[SetupFinding], reversed: &[(String, f64)]) -> Vec<String> {
+pub(crate) fn open_too_far(doc: &Document, f: &WorkholdingFields, vises: &[SetupFinding], reversed: &[(String, [bool; 2], f64)]) -> Vec<String> {
     let line = |v: &SetupFinding| {
         let shown = |mm: f64| crate::manufacture_window::tenths(doc, mm);
         let named = |id: &String| Some(f.uses.iter().find(|u| u.use_id() == id)?.def.name.as_str());
@@ -1760,7 +1760,15 @@ pub(crate) fn open_too_far(doc: &Document, f: &WorkholdingFields, vises: &[Setup
         let SetupFinding::OpeningOutOfRange { fixture, needed, max } = v else { return None };
         let u = f.uses.iter().find(|u| u.use_id() == fixture)?;
         let said = tr!("ui.cam.fix_open_too_far", name = u.def.name.as_str(), needed = &shown(*needed), most = &shown(*max)).to_string();
-        let wide = reversed.iter().find(|(id, _)| id == fixture).map(|(_, wide)| tr!("ui.cam.fix_open_reversed", wide = &shown(*wide)).to_string());
+        let wide = reversed.iter().find(|(id, ..)| id == fixture).and_then(|(_, which, wide)| {
+            let wide = shown(*wide);
+            if *which == [true, true] {
+                return Some(tr!("ui.cam.fix_open_reversed", wide = &wide).to_string());
+            }
+            let turn = TURNS.get(u.turn).copied().unwrap_or_default();
+            let [fixed, moving] = solidcraft_engine::cmd::manufacture_reversed_jaws::sides(&u.def, turn)?;
+            Some(tr!("ui.cam.fix_open_reversed_one", side = if which[0] { fixed } else { moving }, wide = &wide).to_string())
+        });
         Some([Some(said), wide].into_iter().flatten().collect::<Vec<_>>().join(" "))
     };
     vises.iter().filter_map(line).collect()

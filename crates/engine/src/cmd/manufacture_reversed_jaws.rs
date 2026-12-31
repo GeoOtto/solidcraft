@@ -1,5 +1,5 @@
 //! Jaws turned end for end in a setup ([`solidcraft_cam_fixture::reversed`]): how each jaw goes
-//! back on its bolts, read off the vise's own model, so the fixture library needs no numbers for it.
+//! back on its bolts, or on the outside of what it is bolted to, read off the vise's own model, so the fixture library needs no numbers for it.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use solidcraft_cam_fixture::edit::{FlatFace, HoleAxis};
 use solidcraft_cam_fixture::place::rigid;
 use solidcraft_cam_fixture::reversed::{self, JawBody, JawHole};
-use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse, JawSet, JawsTurned, PartRole, ReversedJaws, SetupFinding};
+use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse, JawGrip, JawSet, JawsTurned, PartRole, ReversedJaws, SetupFinding};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
@@ -28,8 +28,8 @@ fn at(p: Vec3) -> [f64; 3] {
 }
 
 /// One body of a model as [`reversed::turn_of`] reads it, moved by `to`: its flat faces, and its
-/// holes and studs that run along `up`.
-fn jaw_body(name: &str, body: &solidcraft_kernel::Body, to: &Rigid3, up: Vec3) -> JawBody {
+/// holes and studs that run along `up` or along the slide.
+fn jaw_body(name: &str, body: &solidcraft_kernel::Body, to: &Rigid3, along: [Vec3; 2]) -> JawBody {
     let mut out = JawBody { name: name.to_string(), flats: Vec::new(), holes: Vec::new() };
     let corners = |f: usize| face_corners(body, f).into_iter().map(|c| at(to.point(Vec3::new(c[0], c[1], c[2])))).collect();
     for f in 0..body.face_count() {
@@ -39,7 +39,7 @@ fn jaw_body(name: &str, body: &solidcraft_kernel::Body, to: &Rigid3, up: Vec3) -
             }
             Some(FaceSurface::Cylinder { origin, axis, .. }) => {
                 let axis = to.vector(axis.vec());
-                if axis.cross(up).len() < 0.01 && is_hole(body, f) {
+                if along.iter().any(|d| axis.cross(*d).len() < 0.01) && is_hole(body, f) {
                     out.holes.push(JawHole { axis: HoleAxis { origin: at(to.point(origin)), axis: at(axis) }, corners: corners(f) });
                 }
             }
@@ -66,18 +66,34 @@ fn version(folder: &Path, def: &FixtureDef, set: Option<&JawSet>) -> Option<Jaws
         Some((read_model_for_picture(folder, model.unwrap_or(&def.model))?, to))
     };
     let sides = [read(false)?, read(true)?];
+    let along = [up, Vec3::new(slide.axis[0], slide.axis[1], slide.axis[2])];
+    let of_parts = |role: PartRole| def.parts.iter().filter(move |p| p.role == role).flat_map(|p| &p.bodies).collect::<Vec<_>>();
+    // What a version's jaws bolt onto is the vise's own. One with teeth or a lip has them on one
+    // side only: on the outside they would face away from the stock.
+    let own = match set {
+        Some(s) if s.grips == JawGrip::Plain && s.grip_inset.unwrap_or(0.0) == 0.0 => Some(read_model_for_picture(folder, &def.model)?),
+        _ => None,
+    };
     let jaw = |moving: bool| {
         let (imported, to) = &sides[usize::from(moving)];
-        let of_parts = |role: PartRole| def.parts.iter().filter(move |p| p.role == role).flat_map(|p| &p.bodies).collect::<Vec<_>>();
         let names: Vec<&String> = match (set, moving) {
             (Some(s), false) if !own_jaw(s, moving) => s.fixed_bodies.iter().collect(),
             (Some(s), true) if !own_jaw(s, moving) => s.moving_bodies.iter().collect(),
             (_, false) => of_parts(PartRole::FixedJaw),
             (_, true) => of_parts(PartRole::MovingJaw),
         };
+        let on: Vec<JawBody> = own
+            .iter()
+            .flat_map(|own| {
+                let role = if moving { PartRole::MovingJaw } else { PartRole::FixedJaw };
+                let stays = |n: &&String| !names.contains(n) && set.is_none_or(|s| !s.replaces.contains(n));
+                let found = of_parts(role).into_iter().filter(stays).filter_map(|n| own.bodies.iter().find(|b| &b.name == n));
+                found.map(|b| jaw_body(&b.name, &b.body, &Rigid3::IDENTITY, along)).collect::<Vec<_>>()
+            })
+            .collect();
         let found = names.into_iter().filter_map(|n| imported.bodies.iter().find(|b| &b.name == n));
-        let bodies: Vec<JawBody> = found.map(|b| jaw_body(&b.name, &b.body, to, up)).collect();
-        reversed::turn_of(&bodies, &seat, if moving { slide.axis.map(|a| -a) } else { slide.axis }).ok()
+        let bodies: Vec<JawBody> = found.map(|b| jaw_body(&b.name, &b.body, to, along)).collect();
+        reversed::turn_of(&bodies, &on, &seat, if moving { slide.axis.map(|a| -a) } else { slide.axis }).ok()
     };
     let (fixed, moving) = (jaw(false), jaw(true));
     Some(JawsTurned { set: set.map(|s| s.name.clone()), fixed, moving })
@@ -119,18 +135,24 @@ pub(super) fn measure(s: &Session, workholding: &mut [FixtureUse]) {
     }
 }
 
-/// How wide `u`, which `found` says must open too far for its stock, opens with both its jaws
-/// reversed, when that is wide enough: what the setup form offers.
-pub(super) fn wide_enough(s: &Session, u: &FixtureUse, fitted: Option<&str>, found: &SetupFinding) -> Option<f64> {
+/// Which jaws of `u` (the fixed one, the moving one) to reverse so that it holds the stock `found`
+/// says it must open too far for, and how wide it opens then: what the setup form offers. Jaws that
+/// turn end for end go both; of ones that go to the outside one is enough when it opens so far, and
+/// the fixed one, which a zero may stand on, stays if it can.
+pub(super) fn wide_enough(s: &Session, u: &FixtureUse, fitted: Option<&str>, found: &SetupFinding) -> Option<([bool; 2], f64)> {
     let SetupFinding::OpeningOutOfRange { needed, .. } = found else { return None };
     if u.config.reversed.is_some() || u.config.cut.is_some() {
         return None;
     }
     let turns = turns_of(Path::new(s.cam_fixture_folder.as_deref().unwrap_or_default()), &u.def)?;
-    let mut both = u.clone();
-    both.config.reversed = Some(ReversedJaws { fixed: true, moving: true, turns });
     let set = u.def.jaw_sets.iter().find(|j| Some(j.name.as_str()) == fitted);
-    let whole = reversed::not_turned(&both, set).is_none();
-    let most = reversed::as_turned(&both, set).def.slide.filter(|_| whole)?.open_max;
-    (most >= *needed).then_some(most)
+    let outside = turns.iter().find(|t| t.set.as_deref() == fitted)?.moving.as_ref().is_some_and(|t| t.outside.is_some());
+    let ways: &[[bool; 2]] = if outside { &[[false, true], [true, false], [true, true]] } else { &[[true, true]] };
+    ways.iter().find_map(|&[fixed, moving]| {
+        let mut turned = u.clone();
+        turned.config.reversed = Some(ReversedJaws { fixed, moving, turns: turns.clone() });
+        let whole = reversed::not_turned(&turned, set).is_none();
+        let most = reversed::as_turned(&turned, set).def.slide.filter(|_| whole)?.open_max;
+        (most >= *needed && reversed::least_opening(&turned, set) <= *needed).then_some(([fixed, moving], most))
+    })
 }
