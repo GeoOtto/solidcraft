@@ -11,10 +11,13 @@
     "ui.cam.finding.pasted_heights": "{heights} typed in another setup. Check them and save it.",
     "ui.cam.finding.pasted_heights_low": "{heights} typed in another setup, and the stock or vise stands up to {top} here. Raise Clearance and Retract over it and save it.",
     "ui.cam.finding.pasted_lines": "Typed lines copied from another setup. Read them and save it.",
-    "ui.cam.finding.pasted_picks": "{missing} of its {of} picks are on a part this setup doesn't cut. Pick again and save it.",
-    "ui.cam.finding.pasted_picks_all": "Its picks are on a part this setup doesn't cut. Pick again and save it.",
+    "ui.cam.finding.pasted_picks": "{missing} of its {of} picks are not on the part this setup cuts. Pick again and save it.",
+    "ui.cam.finding.pasted_picks_all": "Its picks are not on the part this setup cuts. Pick again and save it.",
     "ui.cam.finding.pasted_places": "Its place was set from another setup's zero. Check where it cuts and save it.",
     "ui.cam.paste": "Paste",
+    "ui.cam.paste_look_stop": "Stop",
+    "ui.cam.paste_looking": "Finding the picks on this part",
+    "ui.cam.paste_no_look": "Couldn't look for the picks on this part. Paste again.",
     "ui.cam.paste_where": "Pick the setup to paste the toolpaths into, in the Manufacture panel."
   }
 }

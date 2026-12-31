@@ -1,5 +1,6 @@
 //! Copy and paste of toolpaths, as text the clipboard can hold: `cam.operation.copy` writes it and
-//! `cam.operation.paste` makes new toolpaths from it, in the same design. What was made of a copied
+//! `cam.operation.paste` makes new toolpaths from it, in the same design or another open one, where
+//! the picks are found by their shape ([`super::manufacture_paste_picks`]). What was made of a copied
 //! toolpath (its moves, its hand edits, its check) never comes along, so a pasted one can't show old
 //! lines or read as checked.
 //!
@@ -20,6 +21,7 @@ use solidcraft_doc::manufacture::{
 };
 
 use super::CommandSpec;
+use super::manufacture_paste_picks::{Found, PickLook, Shapes, add_shapes, are_sound, holes_of_size, settle};
 use super::manufacture::{copy_name, correct_no_tool_twice, from_wcs, manufacture, new_id, setup_index, to_wcs};
 use crate::params::bad;
 use crate::schema::manufacture::{OperationCopyParams, OperationPasteParams, OperationsCopied, OperationsPasted};
@@ -40,7 +42,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("paste")
         .contract(&PASTE)
         .output(output_schema_for::<OperationsPasted>)
-        .params("text: from cam.operation.copy, of this design as it is open now; setup: id; after? or before?: operation id (the end by default) → operations: [id of each new toolpath, in their order], notes: [what to know about them]. One undo. Nothing is generated"),
+        .params("text: from cam.operation.copy, setup: id; after? or before?: operation id (the end by default); found?: {revision, picks} (another design's: where its picks are here, looked for otherwise) → operations: [id of each new toolpath, in their order], notes: [what to know about them]. One undo. Nothing is generated"),
 ];
 
 /// The first words of the text, for whoever has to know it without reading it all.
@@ -62,6 +64,8 @@ struct Copied {
     version: u32,
     /// Which open design it is of: only there do its names mean the same faces.
     design: String,
+    /// What the picks are, for another design.
+    picks: Shapes,
     setups: Vec<From>,
     tools: Vec<Tool>,
     toolpaths: Vec<One>,
@@ -136,7 +140,8 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(id) = r.operations.iter().find(|id| m.find_operation(id).is_none()) {
         return Err(bad(CMD, format!("no operation {id:?}")));
     }
-    let mut out = Copied { format: FORMAT.into(), version: VERSION, design: design(s), setups: Vec::new(), tools: Vec::new(), toolpaths: Vec::new() };
+    let mut out = Copied { format: FORMAT.into(), version: VERSION, design: design(s), picks: Shapes::new(), setups: Vec::new(), tools: Vec::new(), toolpaths: Vec::new() };
+    let st = s.world_state()?;
     // In the program's order, however they were clicked.
     for setup in &m.setups {
         let own: Vec<&Operation> = setup.operations.iter().filter(|o| r.operations.contains(&o.id)).collect();
@@ -150,6 +155,9 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
                     out.tools.push(tool.clone());
                 }
             }
+            let mut bodies = setup.part_bodies.clone();
+            bodies.extend(op.model.iter().flat_map(|m| m.bodies.iter().cloned()));
+            add_shapes(&st, &bodies, op, &mut out.picks);
             let edited = !op.edits.is_empty();
             out.toolpaths.push(One { setup: out.setups.len() - 1, operation: Operation { edits: Vec::new(), ..op.clone() }, edited });
         }
@@ -182,7 +190,8 @@ fn read(text: &str) -> std::result::Result<Copied, String> {
         return Err("these toolpaths were copied in another version of the program: open both designs in the same one".into());
     }
     let copied: Copied = serde_json::from_str(text).map_err(|_| "these toolpaths can't be read: copy them again")?;
-    if copied.toolpaths.is_empty() || copied.toolpaths.iter().any(|o| o.setup >= copied.setups.len()) {
+    let whole = !copied.toolpaths.is_empty() && copied.toolpaths.iter().all(|o| o.setup < copied.setups.len()) && are_sound(&copied.picks);
+    if !whole {
         return Err("these toolpaths can't be read: copy them again".into());
     }
     Ok(copied)
@@ -304,13 +313,31 @@ fn note(notes: &mut Vec<String>, line: String) {
     }
 }
 
+/// The look for the picks of the toolpaths in `text` on the part of `setup`, for a thread of its own;
+/// `None` when they are of this design, or there is nothing to look for.
+///
+/// # Errors
+/// Why the text can't be pasted here, in words.
+pub fn look(s: &Session, text: &str, setup: &str) -> std::result::Result<Option<PickLook>, String> {
+    let copied = read(text)?;
+    if copied.design == design(s) || copied.picks.is_empty() {
+        return Ok(None);
+    }
+    let setup = s.doc.manufacture.setup(setup).ok_or("the setup is gone")?;
+    let state = s.world_state().map_err(|e| e.to_string())?;
+    Ok(Some(PickLook { state, bodies: machined_of(s, setup), shapes: copied.picks }))
+}
+
+/// The bodies picks are looked for on.
+fn machined_of(s: &Session, setup: &Setup) -> Vec<String> {
+    if setup.part_bodies.is_empty() { super::manufacture::body_names(s).unwrap_or_default() } else { setup.part_bodies.clone() }
+}
+
 fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.paste";
     let r: OperationPasteParams = crate::schema::read(CMD, p)?;
     let copied = read(&r.text).map_err(|why| bad(CMD, why))?;
-    if copied.design != design(s) {
-        return Err(bad(CMD, "these toolpaths were copied from another design, which can't be pasted here yet"));
-    }
+    let another_design = copied.design != design(s);
     let si = setup_index(CMD, s, &r.setup)?;
     let Some(setup) = s.doc.manufacture.setups.get(si).cloned() else { return Err(bad(CMD, format!("no setup {:?}", r.setup))) };
     let place = |id: &str| setup.operations.iter().position(|o| o.id == id).ok_or_else(|| bad(CMD, format!("no operation {id:?} in this setup")));
@@ -324,6 +351,12 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "too many toolpaths in this setup"));
     }
     let top = tops(s, &setup.id);
+    let st = s.world_state()?;
+    let found = match r.found {
+        _ if !another_design => Found::new(),
+        Some(given) if given.revision == s.revision => given.picks,
+        _ => PickLook { state: st.clone(), bodies: machined_of(s, &setup), shapes: copied.picks }.run(&|| false).unwrap_or_default(),
+    };
     let mut notes = Vec::new();
     // The tools first: everything is worked out before anything is changed.
     let mut added: Vec<Tool> = Vec::new();
@@ -363,7 +396,8 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     for one in copied.toolpaths {
         let Some(from) = copied.setups.get(one.setup) else { continue };
         let mut op = one.operation;
-        let elsewhere = from.id != setup.id;
+        // A design saved under another name keeps its setups' ids.
+        let elsewhere = another_design || from.id != setup.id;
         if elsewhere && matches!(op.kind, OperationKind::ThreeAxis(Strategy::Locked(_)) | OperationKind::MultiAxis(_)) {
             return Err(bad(CMD, format!("{:?} is an imported toolpath, whose moves only fit the setup they were made for", op.name)));
         }
@@ -383,9 +417,24 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             note(&mut notes, trims_left(&op));
         }
         let mut look = op.pasted.take().unwrap_or_default();
-        if elsewhere {
-            into_another(s, &setup, from, top, &mut op, &mut look, &mut notes);
+        let mut not_here = Vec::new();
+        if another_design {
+            let had = holes_of(&mut op.kind).map_or(0, |h| h.len());
+            look = Pasted::default();
+            let settled = settle(&mut op, &found).map_err(|_| bad(CMD, format!("{:?} can't be pasted into another design", op.name)))?;
+            (look.missing, look.picks, look.no_picks) = (settled.missing, settled.of, settled.emptied);
+            not_here = settled.heights;
+            all_of_size(s, &st, &setup, (&mut op, had), &mut look, &mut notes);
+            if look.missing == 0 {
+                look.picks = 0;
+            }
         }
+        if elsewhere {
+            into_another(s, &setup, from, top, (&mut op, &mut look), another_design, &mut notes);
+        }
+        // Typed there now, whatever the zero is.
+        not_here.retain(|(name, _)| !look.heights.iter().any(|(n, _)| n == name));
+        look.heights.extend(not_here);
         op.pasted = (look != Pasted::default()).then_some(look);
         mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
         let tool = s.doc.manufacture.tool(&op.tool).or_else(|| added.iter().find(|t| t.id == op.tool));
@@ -396,6 +445,11 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         made.push(op);
     }
     let operations: Vec<String> = made.iter().map(|o| o.id.clone()).collect();
+    if another_design {
+        for op in &mut made {
+            math_left(s, &added, op, &mut notes);
+        }
+    }
     let m = manufacture(s);
     m.keep_posted_toolpaths(&setup.id);
     m.tools.extend(added);
@@ -403,6 +457,54 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         into.operations.splice(at..at, made);
     }
     serde_json::to_value(OperationsPasted { operations, notes }).map_err(|e| bad(CMD, e.to_string()))
+}
+
+/// The holes `kind` picks, where picking them by size means every hole of that size.
+fn holes_of(kind: &mut OperationKind) -> Option<&mut Vec<String>> {
+    let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return None };
+    match strategy {
+        Strategy::Drill { holes, .. } | Strategy::Bore { holes, .. } | Strategy::ThreadMill { holes, internal: true, .. } => Some(holes),
+        _ => None,
+    }
+}
+
+/// Holes picked by size take this part's holes of the size: that is what the setting means. `had`: how
+/// many it picked where it was copied; those that aren't here are not missed then.
+fn all_of_size(
+    s: &Session,
+    st: &solidcraft_doc::ModelState,
+    setup: &Setup,
+    (op, had): (&mut Operation, usize),
+    look: &mut Pasted,
+    notes: &mut Vec<String>,
+) {
+    let Some(sizes) = op.same_size.clone() else { return };
+    let plane = super::manufacture_heights::plane_of(op);
+    let Some(holes) = holes_of(&mut op.kind) else { return };
+    let here: Vec<String> = holes_of_size(s, st, setup, plane.as_ref(), &sizes).into_iter().filter(|h| !sizes.left_out.contains(h)).collect();
+    if here.is_empty() {
+        return;
+    }
+    let gone = u32::try_from(had.saturating_sub(holes.len())).unwrap_or(u32::MAX);
+    (look.missing, look.picks) = (look.missing.saturating_sub(gone), look.picks.saturating_sub(gone));
+    look.no_picks &= look.missing > 0;
+    note(notes, format!("{}: {} {} of its size here", op.name, here.len(), if here.len() == 1 { "hole" } else { "holes" }));
+    *holes = here;
+}
+
+/// Leaves out the math of `op` that doesn't come to its numbers in this design: a value it names isn't
+/// here, or is another. The numbers stay as they were.
+fn math_left(s: &Session, added: &[Tool], op: &mut Operation, notes: &mut Vec<String>) {
+    if op.formulas.is_empty() {
+        return;
+    }
+    let mut doc = s.doc.clone();
+    Arc::make_mut(&mut Arc::make_mut(&mut doc).manufacture).tools.extend(added.iter().cloned());
+    let wrong: Vec<String> = super::manufacture_formulas::faults(&doc, op).into_iter().map(|(field, ..)| field).collect();
+    if !wrong.is_empty() {
+        op.formulas.retain(|f| !wrong.contains(&f.field));
+        note(notes, format!("{}: math that doesn't work in this design was left out, its numbers are as they were", op.name));
+    }
 }
 
 fn trims_left(op: &Operation) -> String {
@@ -417,19 +519,20 @@ pub(super) fn turned_into(s: &Session, op: &mut Operation, from: &Setup, to: &Se
         op.edits.clear();
         note(notes, trims_left(op));
     }
-    into_another(s, to, &From::of(s, from), tops(s, &to.id), op, &mut look, notes);
+    into_another(s, to, &From::of(s, from), tops(s, &to.id), (op, &mut look), false, notes);
     op.pasted = (look != Pasted::default()).then_some(look);
 }
 
-/// Settles `op`, copied out of the setup `from`, for `setup`, another one of the same design: what it
-/// needs looked at goes in `look`, what is only worth knowing in `notes`.
+/// Settles `op`, copied out of the setup `from`, for `setup`, another one: what it
+/// needs looked at goes in `look`, what is only worth knowing in `notes`. `settled`: it came from
+/// another design, and its picks are settled already ([`settle`]).
 fn into_another(
     s: &Session,
     setup: &Setup,
     from: &From,
     (top, stands): (Option<f64>, Option<f64>),
-    op: &mut Operation,
-    look: &mut Pasted,
+    (op, look): (&mut Operation, &mut Pasted),
+    settled: bool,
     notes: &mut Vec<String>,
 ) {
     let zero = same_zero(&from.wcs, &setup.wcs);
@@ -444,20 +547,15 @@ fn into_another(
         look.heights = typed_heights(op);
         let low = |(name, z): &(String, f64)| ["Clearance", "Retract"].contains(&name.as_str()) && stands.is_some_and(|top| *z < top);
         look.stands = stands.filter(|_| look.heights.iter().any(low));
-        look.places |= !zero && typed_places(&op.kind);
     }
-    let mut machined = setup.part_bodies.clone();
-    machined.extend(op.model.iter().flat_map(|m| m.bodies.iter().cloned()));
-    if machined.is_empty() {
-        machined = super::manufacture::body_names(s).unwrap_or_default();
-    }
-    (look.missing, look.picks) = picks_elsewhere(&op.kind, &machined);
-    if look.missing == 0 {
-        look.picks = 0;
+    // A place in X and Y says nothing of another part, wherever its zero is.
+    look.places |= (settled || !zero) && typed_places(&op.kind);
+    if !settled {
+        picks_of_the_design(s, setup, op, look);
     }
     look.typed_lines |= matches!(op.kind.strategy(), Some(Strategy::ManualNc(m)) if matches!(m.action, ManualAction::PassThrough { .. }));
     let ignored = op.fixtures_ignored.len();
-    op.fixtures_ignored.retain(|f| setup.fixture_bodies.contains(f));
+    op.fixtures_ignored.retain(|f| !settled && setup.fixture_bodies.contains(f));
     if op.fixtures_ignored.len() < ignored {
         note(notes, format!("{} keeps off this setup's fixtures: the ones it ignored are not here", op.name));
     }
@@ -465,6 +563,16 @@ fn into_another(
         note(notes, "The two setups' materials are not the same: check the speeds and feeds".into());
     }
     sets_zero(op, setup, notes);
+}
+
+/// Counts the picks of `op` that are on bodies `setup` doesn't machine, by name: they are of this design.
+fn picks_of_the_design(s: &Session, setup: &Setup, op: &Operation, look: &mut Pasted) {
+    let mut machined = machined_of(s, setup);
+    machined.extend(op.model.iter().flat_map(|m| m.bodies.iter().cloned()));
+    (look.missing, look.picks) = picks_elsewhere(&op.kind, &machined);
+    if look.missing == 0 {
+        look.picks = 0;
+    }
 }
 
 /// Says that `op`, a probe that sets the zero, sets `setup`'s now.
@@ -509,6 +617,15 @@ fn typed_places(kind: &OperationKind) -> bool {
         | Strategy::SteepShallow3d { boundary, .. } => matches!(boundary, Boundary3d::Region { .. }),
         _ => false,
     }
+}
+
+/// Why no toolpath is made of a pasted one with none of its picks here: with nothing picked, some
+/// cut the whole part.
+pub(super) fn waits_for_picks(s: &Session, op_id: &str) -> Option<String> {
+    let mfg = &s.doc.manufacture;
+    let (si, oi) = mfg.find_operation(op_id)?;
+    let look = mfg.setups.get(si)?.operations.get(oi)?.pasted.as_ref().filter(|p| p.no_picks)?;
+    Some(model::PasteCheck::Picks { missing: look.missing, of: look.picks }.words(&|_| String::new()))
 }
 
 /// `toolpath` with what a paste left to look at in its operation ([`model::Pasted`]) in red. Asked

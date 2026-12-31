@@ -128,3 +128,58 @@ fn toolpaths_dropped_with_ctrl_held_are_copied_there_and_the_clipboard_is_left()
     assert_eq!((now.len(), &now[1..]), (3, ops.as_slice()));
     assert!(h.app.copied_toolpaths.is_none());
 }
+
+/// Another design: the same box, by another name and after another body, with a setup.
+fn other_design() -> (Harness, String) {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [500, 0, 0]})).unwrap();
+    h.app.run("solid.box", json!({"length": 100, "width": 80, "height": 25, "operation": "new", "body_name": "Widget"})).unwrap();
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Widget"]})).unwrap();
+    crate::manufacture_window::open(&mut h.app);
+    h.frames(2);
+    (h, setup["setup"].as_str().unwrap().to_string())
+}
+
+/// Frames until the picks are looked for.
+fn looked(h: &mut Harness) {
+    for _ in 0..500 {
+        h.frames(1);
+        if h.app.manufacture.as_ref().unwrap().looking.is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("still looking");
+}
+
+#[test]
+fn a_paste_into_another_design_looks_for_the_picks_beside_and_then_goes_in() {
+    let (mut a, setups, _) = job();
+    let body = a.app.session.world_state().unwrap().bodies[0].name.clone();
+    let passes = json!({"top": 25.4, "bottom": 25.0, "stepdown": 1.0, "stepover": 6.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 45.0, "retract_height": 35.0, "ramp_angle": null, "lead_radius": 0.0});
+    let kind = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [format!("{body}::F1:+z")], "passes": passes});
+    let p = json!({"setup": setups[0], "tool": "em", "kind": kind, "spindle_rpm": 5000.0, "cutting_feed": 500.0, "plunge_feed": 200.0});
+    let op = a.app.run("cam.operation.create", p).unwrap()["operation"].as_str().unwrap().to_string();
+    pick(&mut a, &[&op]);
+    assert!(crate::edit_clipboard::copy(&mut a.app));
+
+    let (mut b, setup) = other_design();
+    b.app.copied_toolpaths = a.app.copied_toolpaths.clone();
+    b.app.manufacture.as_mut().unwrap().pick = Some(Pick::Setup(setup));
+    assert!(crate::edit_clipboard::paste(&mut b.app, None));
+    assert!(b.app.manufacture.as_ref().unwrap().looking.is_some());
+    assert!(listed(&b, 0).is_empty(), "nothing goes in before the look is done");
+    looked(&mut b);
+    assert_eq!(b.app.manufacture.as_ref().unwrap().error, None);
+    let made = &b.app.session.doc.manufacture.setups[0].operations[0];
+    let kind = serde_json::to_value(&made.kind).unwrap();
+    assert_eq!(kind["faces"], json!(["Widget::F2:+z"]));
+
+    // Stopped, nothing goes in.
+    assert!(crate::edit_clipboard::paste(&mut b.app, None));
+    b.app.manufacture.as_mut().unwrap().looking = None;
+    b.frames(3);
+    assert_eq!(listed(&b, 0).len(), 1);
+}

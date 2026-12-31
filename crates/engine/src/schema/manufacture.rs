@@ -897,6 +897,20 @@ pub struct OperationPasteParams {
     /// The id of the one they go over instead.
     #[serde(default)]
     pub before: Option<String>,
+    /// Copied in another design: where its picks are in this one, when that was looked for before.
+    /// Left out, it is looked for now.
+    #[serde(default)]
+    pub found: Option<PicksFound>,
+}
+
+/// Where the picks of toolpaths copied in another design are in this one.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PicksFound {
+    /// The design's revision that was looked at: at any other they are looked for again.
+    pub revision: u64,
+    /// By the pick's name there, its name here; null: not on this part.
+    pub picks: std::collections::BTreeMap<String, Option<String>>,
 }
 
 /// The result of `cam.operation.paste`.

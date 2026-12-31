@@ -221,16 +221,16 @@ fn what_is_not_this_designs_toolpaths_is_refused_whole_and_never_repeated() {
     v["version"] = json!(2);
     let newer = v.to_string();
     v["version"] = json!(1);
-    v["design"] = json!("another");
-    let other = v.to_string();
-    v["design"] = serde_json::from_str::<Value>(&text).unwrap()["design"].clone();
+    v["picks"] = json!({"Part::F1": {"pick": "edge", "along": [[0.0, 0.0, 0.0]]}});
+    let short = v.to_string();
+    v["picks"] = json!({});
     v["toolpaths"][0]["setup"] = json!(9);
     let broken = v.to_string();
     for (text, says) in [
         ("SECRET 1.234", "holds no toolpaths"),
         ("", "holds no toolpaths"),
         (newer.as_str(), "another version"),
-        (other.as_str(), "another design"),
+        (short.as_str(), "copy them again"),
         (broken.as_str(), "copy them again"),
     ] {
         let e = why(&mut s, "cam.operation.paste", json!({"text": text, "setup": first}));

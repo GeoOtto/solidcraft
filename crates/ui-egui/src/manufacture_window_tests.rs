@@ -657,6 +657,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         feed_colours: false,
         also: Vec::new(),
         drag: None,
+        looking: None,
         sweep: None,
         opened: false,
         live: crate::manufacture_live::Live::default(),

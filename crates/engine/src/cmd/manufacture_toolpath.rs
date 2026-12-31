@@ -6783,7 +6783,8 @@ fn what_it_cuts(op: &Operation) -> Operation {
     op.feeds_source = Default::default();
     op.feeds_filled.clear();
     op.copy_of = None;
-    op.pasted = None;
+    // Whether it may be made at all, not what it cuts.
+    op.pasted = op.pasted.filter(|p| p.no_picks).map(|_| solidcraft_doc::manufacture::model::Pasted { no_picks: true, ..Default::default() });
     op
 }
 
@@ -8612,6 +8613,9 @@ pub fn let_go_of(stops: &[AtomicBool]) {
 /// other until what it depends on changes. Only an operation that isn't in the program, or a
 /// stop ([`STOPPED`], never kept), is an error.
 fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+    if let Some(why) = super::manufacture_paste::waits_for_picks(s, op_id) {
+        return Err(why);
+    }
     // One thread makes an operation's toolpath at a time: another asking for it meanwhile (the
     // in-process stock view and Generate both start on opening a file, Bill 2026-12-19: every
     // toolpath of the big plate was made twice at once) waits and takes the toolpath it keeps.

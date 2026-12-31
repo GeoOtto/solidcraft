@@ -12,6 +12,10 @@ pub struct Pasted {
     pub missing: u32,
     #[serde(skip_serializing_if = "none")]
     pub picks: u32,
+    /// A list of picks has none left. Nothing picked can mean the whole part, so no toolpath is made
+    /// until a person has picked again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_picks: bool,
     /// Heights that were typed where the zero or the stock's top is another: their names and values, mm.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub heights: Vec<(String, f64)>,
@@ -73,8 +77,8 @@ impl PasteCheck {
     #[must_use]
     pub fn words(&self, length: &dyn Fn(f64) -> String) -> String {
         match self {
-            Self::Picks { missing, of } if missing == of => "Its picks are on a part this setup doesn't cut. Pick again and save it".into(),
-            Self::Picks { missing, of } => format!("{missing} of its {of} picks are on a part this setup doesn't cut. Pick again and save it"),
+            Self::Picks { missing, of } if missing == of => "Its picks are not on the part this setup cuts. Pick again and save it".into(),
+            Self::Picks { missing, of } => format!("{missing} of its {of} picks are not on the part this setup cuts. Pick again and save it"),
             Self::Heights { typed, stands: None } => format!("{} typed in another setup. Check them and save it", Self::heights(typed, length)),
             Self::Heights { typed, stands: Some(z) } => format!(
                 "{} typed in another setup, and the stock or vise stands up to {} here. Raise Clearance and Retract over it and save it",

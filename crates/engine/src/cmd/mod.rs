@@ -380,6 +380,7 @@ mod manufacture_own_model;
 mod manufacture_packed;
 pub mod manufacture_part_check;
 pub mod manufacture_paste;
+pub mod manufacture_paste_picks;
 pub mod manufacture_pick;
 mod manufacture_picked_top;
 mod manufacture_pictures;

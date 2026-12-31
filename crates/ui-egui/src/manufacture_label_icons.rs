@@ -694,6 +694,7 @@ const LABELS: &[(&str, &str)] = &[
     // Manual NC.
     ("ui.cam.manual.what", "cam_manual_nc"),
     ("ui.cam.manual.stop", "stop"),
+    ("ui.cam.paste_look_stop", "stop"),
     ("ui.cam.manual.optional_stop", "timeline_stop"),
     ("ui.cam.manual.dwell", "timeline_stop"),
     ("ui.cam.manual.break_check", "cam_probe"),

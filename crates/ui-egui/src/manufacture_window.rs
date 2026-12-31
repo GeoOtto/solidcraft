@@ -189,6 +189,8 @@ pub struct ManufactureWindow {
     pub(crate) tabs: Vec<String>,
     /// While a new toolpath's or setup's form is open: what was picked in the list before it.
     aside: Option<Aside>,
+    /// Copied toolpaths of another design, their picks being looked for here.
+    pub(crate) looking: Option<crate::manufacture_copy::Looking>,
 }
 
 /// What was picked in the list when a new toolpath's or setup's form opened. The new one is the one
@@ -291,6 +293,7 @@ pub fn open(app: &mut SolveApp) {
         folded: Vec::new(),
         tabs: Vec::new(),
         aside: None,
+        looking: None,
         asked: Vec::new(),
     });
 }
@@ -1756,6 +1759,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         app.manufacture = Some(w);
         return;
     }
+    crate::manufacture_copy::finish(app, &ui.ctx().clone(), &mut w);
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
     // The panel's section headings and check boxes carry their pictures, as the forms' do.
@@ -1774,6 +1778,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             {
                 ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
             }
+            crate::manufacture_copy::looking_row(ui, &mut w);
             if w.form.is_none()
                 && let Some(note) = &w.note
             {
