@@ -785,7 +785,7 @@ pub(crate) fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, (co
     }
 }
 
-/// The slider that sets how solid the stock is, in the view's corner beside the fixtures' own
+/// The slider that sets how solid the stock is, and the fixtures' Solid / See-through button for it, in the view's corner beside the fixtures' own
 /// (`taken` is what stands there already): while a stock left after a toolpath, or one being cut in
 /// Simulate, is drawn.
 pub(crate) fn opacity_row(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, taken: &[egui::Rect]) {
@@ -798,7 +798,7 @@ pub(crate) fn opacity_row(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui:
     let mut covers = crate::shell::covered_rects(app);
     covers.extend(app.viewport.layout.as_ref().map(|l| l.navigation));
     covers.extend(taken);
-    let row = crate::manufacture_fixture_view::row_spot(painter.clip_rect(), &covers, egui::vec2(192.0, height));
+    let row = crate::manufacture_fixture_view::row_spot(painter.clip_rect(), &covers, egui::vec2(296.0, height));
     let mark = egui::Rect::from_center_size(row.left_center() + egui::vec2(12.0, 0.0), egui::vec2(18.0, 18.0));
     crate::icons::paint_icon(painter, mark, "cam_stock", 1.0);
     let place = egui::UiBuilder::new()
@@ -814,7 +814,43 @@ pub(crate) fn opacity_row(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui:
     crate::scenario::publish_target("cam:stock-opacity", moved.rect);
     if moved.changed() {
         app.preferences.cam_stock_opacity = opacity;
+        if opacity < 100 {
+            app.preferences.cam_stock_see_through = opacity;
+        }
         ui.ctx().request_repaint();
+    }
+    let button = egui::Rect::from_min_size(row.left_top() + egui::vec2(200.0, 0.0), egui::vec2(96.0, height));
+    let label = if solid(app) { tr!("ui.cam.fix_view_see_through") } else { tr!("ui.cam.fix_view_solid") };
+    let pressed =
+        ui_kit::button_at(ui, "cam_stock_solid", button, label, ui_kit::Button::Normal).backing_on_hover_text(tr!("ui.cam.stock_solid_tip"));
+    crate::scenario::publish_target("cam:stock-solid-view", pressed.rect);
+    if pressed.clicked() {
+        turn_solid(app, ui.ctx());
+    }
+}
+
+/// Whether the stock is drawn fully solid.
+fn solid(app: &SolveApp) -> bool {
+    opacity(app) >= 100
+}
+
+/// One press between a solid stock and the see-through it was last at, as the fixtures' button does
+/// (George, 2026-12-31: "I would like a see-through solid button, just like we have for the fixture").
+fn turn_solid(app: &mut SolveApp, ctx: &egui::Context) {
+    let back = app.preferences.cam_stock_see_through.clamp(LEAST_OPACITY, 99);
+    app.preferences.cam_stock_opacity = if solid(app) { back } else { 100 };
+    ctx.request_repaint();
+}
+
+/// That same button as an icon, beside the In-process stock box: the look a press gives.
+pub(crate) fn solid_icon(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let side = crate::ui_kit::row_height();
+    let (at, _) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
+    let icon = if solid(app) { "style_translucent" } else { "style_shaded" };
+    let button = crate::ui_kit::icon_button_at(ui, at, icon, tr!("ui.cam.stock_solid_tip"));
+    crate::scenario::publish_target("cam:stock-solid", button.rect);
+    if button.clicked() {
+        turn_solid(app, ui.ctx());
     }
 }
 

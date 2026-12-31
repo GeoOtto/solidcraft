@@ -849,6 +849,13 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
             ("ui.cam_pic.see_through", |p| through_it(p, p.c.stock, p.c.stock_edge, false)),
         ]),
     ),
+    (
+        "ui.cam.stock_solid_tip",
+        Picture::Two([
+            ("ui.cam_pic.solid", |p| through_it(p, p.c.stock, p.c.stock_edge, true)),
+            ("ui.cam_pic.see_through", |p| through_it(p, p.c.stock, p.c.stock_edge, false)),
+        ]),
+    ),
     ("ui.cam.stock_top_help", Picture::One(|p| extra(p, true, false))),
     ("ui.cam.zero_away_tip", Picture::Two([("+", |p| zero_away(p, true)), ("-", |p| zero_away(p, false))])),
     ("ui.cam.zero_on_fixture_tip", Picture::One(|p| zero_in_vise(p, false))),

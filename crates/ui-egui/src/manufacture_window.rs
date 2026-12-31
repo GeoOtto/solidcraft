@@ -1642,18 +1642,24 @@ fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut Manufa
         let side = ui_kit::row_height();
         let gap = ui.spacing().item_spacing.x;
         if shows {
-            // In its full words where they fit, else the one word.
+            // In its full words where they fit with the button beside it, else the one word; where
+            // not even that does, the button is only the one in the view.
             let room = ui.available_width() - side - gap;
-            let fits = |words: &str| ui_kit::icon_label_width(ui, words, Some("cam_stock"), false) + side <= room;
-            if let Some(words) = [tr!("ui.cam.show_stock"), tr!("ui.cam.show_stock_short")].into_iter().find(|w| fits(w)) {
-                stock_box(ui, words);
+            let (full, short) = (tr!("ui.cam.show_stock"), tr!("ui.cam.show_stock_short"));
+            let fits = |words: &str, button: bool| {
+                let beside = if button { side + gap } else { 0.0 };
+                ui_kit::icon_label_width(ui, words, Some("cam_stock"), false) + side + beside <= room
+            };
+            let ways = [(full, true), (short, true), (full, false), (short, false)];
+            if let Some((words, button)) = ways.into_iter().find(|(w, b)| fits(w, *b)) {
+                stock_box(app, ui, words, button);
                 stock_left = false;
             }
         }
         view_button(app, ui, w);
     });
     if stock_left {
-        stock_box(ui, tr!("ui.cam.show_stock"));
+        ui.horizontal(|ui| stock_box(app, ui, tr!("ui.cam.show_stock"), true));
     }
 }
 
@@ -1912,14 +1918,18 @@ fn not_in_design(answer: &Value) -> Option<String> {
     (!names.is_empty()).then(|| tr!("ui.cam.fix_not_in_design", names = &names.join(", ")).to_string())
 }
 
-/// The In-process stock box beside Simulate and Post ([`pinned`]), saying `words`.
-fn stock_box(ui: &mut egui::Ui, words: &str) {
+/// The In-process stock box beside Simulate and Post ([`pinned`]), saying `words`, and while
+/// it is ticked its Solid / See-through `button`.
+fn stock_box(app: &mut SolveApp, ui: &mut egui::Ui, words: &str, button: bool) {
     let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
     let hover = format!("{}\n{}", tr!("ui.cam.show_stock"), tr!("help.cam.show_stock"));
     let tick = ui_kit::checkbox_icon(ui, words, "cam_stock", &mut stock).backing_on_hover_text(hover);
     crate::scenario::publish_target("cam:show-stock", tick.rect);
     if tick.changed() {
         crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
+    }
+    if stock && button {
+        crate::manufacture_stock_view::solid_icon(app, ui);
     }
 }
 

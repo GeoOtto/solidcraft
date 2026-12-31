@@ -100,8 +100,11 @@ macro_rules! unpaged_preferences {
             /// there for a job that came without its own link; empty: only a job's own link opens.
             cam_shop_site: String = "https://millmold.adionsystems.com".to_string();
             /// How solid the stock left after a toolpath, and the stock in Simulate, are drawn, percent
-            /// (5 to 100; 100 solid). Set by the slider in the view's corner.
+            /// (5 to 100; 100 solid). Set by the slider in the view's corner and the
+            /// Solid / See-through buttons.
             cam_stock_opacity: u8 = crate::manufacture_stock_view::DEFAULT_OPACITY;
+            /// The see-through opacity the stock's Solid button goes back to, percent (below 100).
+            cam_stock_see_through: u8 = crate::manufacture_stock_view::DEFAULT_OPACITY;
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.

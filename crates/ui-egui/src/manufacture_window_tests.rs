@@ -1288,6 +1288,32 @@ fn simulate_post_and_the_stock_box_stay_put_while_toolpaths_are_made() {
     panic!("the change was never made: {seen} frames");
 }
 
+/// George, 2026-12-31: "I would like a see-through solid button, just like we have for the fixture":
+/// beside the In-process stock box. It goes back to the see-through the stock was last at.
+#[test]
+fn the_button_by_the_stock_box_draws_the_stock_solid_and_back_see_through() {
+    let mut h = two_faces();
+    let at = |h: &mut Harness, id: &str| {
+        crate::scenario::clear_handles();
+        h.frames(2);
+        crate::scenario::handle_at(id)
+    };
+    assert_eq!(h.app.preferences.cam_stock_opacity, crate::manufacture_stock_view::DEFAULT_OPACITY, "see-through to start with");
+    h.app.preferences.cam_stock_opacity = 35;
+    h.app.preferences.cam_stock_see_through = 35;
+    let (tick, button) = (at(&mut h, "cam:show-stock").unwrap(), at(&mut h, "cam:stock-solid").unwrap());
+    assert!(button.x > tick.x && (button.y - tick.y).abs() < 6.0, "beside its box: {tick:?} {button:?}");
+    for want in [100, 35, 100] {
+        h.step(&json!({"click": {"handle": "cam:stock-solid"}})).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.preferences.cam_stock_opacity, want);
+    }
+    // No stock shown, nothing to draw solid; the box stays where it is.
+    h.step(&json!({"click": {"handle": "cam:show-stock"}})).unwrap();
+    assert_eq!(at(&mut h, "cam:stock-solid"), None);
+    assert_eq!(at(&mut h, "cam:show-stock").unwrap(), tick);
+}
+
 /// The view button's list turns the toolpaths' second line on and off; it stays open for more than
 /// one, and the choice is a preference, so the next start has it.
 #[test]
