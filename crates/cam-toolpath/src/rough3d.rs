@@ -414,6 +414,12 @@ pub(crate) fn extent_of(regions: &[Region2]) -> Option<([f64; 2], [f64; 2])> {
 /// One level's answer, for [`rough_spread`]'s spreader to carry between threads.
 pub struct LevelDone(Result<LevelOut, Rough3dError>);
 
+#[cfg(test)]
+thread_local! {
+    /// On this thread, the level at this height can't be worked out.
+    static LEVEL_REFUSED: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
 /// What one level made.
 #[derive(Default)]
 struct LevelOut {
@@ -2139,12 +2145,46 @@ impl<K: Regions + Sync> Job<'_, K> {
         surface_stop: solidcraft_cam_surface::Stop<'_>,
         seed: Option<&[Region2]>,
     ) -> Result<LevelOut, Rough3dError> {
+        match self.level_made(z, from, band_top, start, surface_stop, seed) {
+            // One level that can't be worked out is left and named; the others are still cut.
+            Err(Rough3dError::Toolpath(why)) if why.at_one_spot() => {
+                log::warn!("3D adaptive: the level at {z:.4} mm is left: {why}");
+                Ok(self.level_left(z, seed.is_some()))
+            }
+            made => made,
+        }
+    }
+
+    /// The level at `z` left uncut, named where the boundary starts. A step-up level is only a finer
+    /// pass, left as one no outline could clear.
+    fn level_left(&self, z: f64, step_up: bool) -> LevelOut {
+        let first = self.boundary.iter().flat_map(Region2::loops).flat_map(|l| &l.segs).next().map(Seg2::start);
+        let at = first.map_or([0.0, 0.0, z], |p| [p.x, p.y, z]);
+        if step_up {
+            return LevelOut { done: true, missed: Some(at), ..LevelOut::default() };
+        }
+        LevelOut { findings: vec![Finding { at, kind: FindingKind::Unreached }], ..LevelOut::default() }
+    }
+
+    fn level_made(
+        &self,
+        z: f64,
+        from: f64,
+        band_top: Option<f64>,
+        start: Option<Option<[f64; 3]>>,
+        surface_stop: solidcraft_cam_surface::Stop<'_>,
+        seed: Option<&[Region2]>,
+    ) -> Result<LevelOut, Rough3dError> {
         let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, outside, kept, .. } = *self;
         let stop = match surface_stop.flag() {
             Some(f) => Stop::on(f),
             None => Stop::NEVER,
         };
         stop.check()?;
+        #[cfg(test)]
+        if LEVEL_REFUSED.get().is_some_and(|at| (at - z).abs() < 1e-6) {
+            return Err(ToolpathError::Parameter { name: "direction of travel", value: 0.0 }.into());
+        }
         let mut out = LevelOut::default();
         // Every move in a level's area stands at least half the tolerance off the part
         // ([`Job::outline`]), so the last check, which resolves to a quarter of the tolerance, can
@@ -2486,7 +2526,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                 Ok(Cleared { moves, findings, mut uncut, unreached }) => {
                     uncut.append(&mut standing);
                     let moves = self.off_the_feet(moves, z, &here, &area, material_here.as_deref());
-                    let joined = crate::joined::joined(self.kernel, moves.clone(), &area, crate::joined::straying(s.tolerance, s.ae), stop)?;
+                    let joined = match crate::joined::joined(self.kernel, moves.clone(), &area, crate::joined::straying(s.tolerance, s.ae), stop) {
+                        Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
+                        // Refused, the short cuts stay as they are.
+                        got => got.unwrap_or_else(|_| moves.clone()),
+                    };
                     // Every move of the level is proved before it is kept (George: avoided faces
                     // are never touched), as it was before its short cuts were joined where the
                     // joined ones aren't. A level that fails is tried again with the coarser
@@ -2534,7 +2578,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                     break;
                 }
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
-                Err(e @ ToolpathError::Parameter { .. }) => return Err(e.into()),
+                Err(e @ ToolpathError::Parameter { .. }) if !e.at_one_spot() => return Err(e.into()),
                 // Too tight to get into: named there, not where the level's outline happens to start.
                 Err(ToolpathError::NoEntry { x, y, .. }) => {
                     tight = Some([x, y]);
@@ -3831,5 +3875,30 @@ mod tests {
             assert_eq!(red, [16.0], "stock {stock}: named once, where it was left: {near:?}");
             assert!(near.iter().all(|&d| d > 6.0), "stock {stock}: all three keep off it: {near:?}");
         }
+    }
+
+    /// A level that can't be worked out is named in red, and the ones over and under it are still cut.
+    /// It was the whole toolpath: nothing was cut at all.
+    #[test]
+    fn a_level_that_cannot_be_worked_out_costs_only_that_level() {
+        let body = solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, -5.0), Vec3::new(50.0, 50.0, 0.0)).unwrap();
+        let part = solidcraft_cam_surface::Part3d::read(&[body.record()], &solidcraft_cam_surface::Frame::IDENTITY).unwrap();
+        let tool = flat_tool(10.0);
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let (s, area) = (bar_settings(), [block([-31.0, -26.0], [31.0, 26.0])]);
+        let kernel = solidcraft_kernel::backend::Solidcore;
+        let made = |refused: Option<f64>| {
+            LEVEL_REFUSED.set(refused);
+            let stop = solidcraft_cam_surface::Stop::NEVER;
+            let outside = Outside { stock: &Bar, standing: None, past_boundary: true };
+            let got = rough_with(&kernel, &part, &stack, cutter, &area, &s, &feeds(), None, None, stop, None, Some(outside), &Kept::alone()).unwrap();
+            LEVEL_REFUSED.set(None);
+            let cut = [16.0, 12.0, 8.0]
+                .map(|z| got.moves.iter().filter(|m| m.role == solidcraft_cam_model::MoveRole::Cut && (m.to[2] - z).abs() < 1e-6).count() > 5);
+            let red: Vec<f64> = got.findings.iter().filter(|f| f.kind == FindingKind::Unreached).map(|f| f.at[2]).collect();
+            (cut, red)
+        };
+        assert_eq!(made(None), ([true; 3], vec![]));
+        assert_eq!(made(Some(12.0)), ([true, false, true], vec![12.0]));
     }
 }

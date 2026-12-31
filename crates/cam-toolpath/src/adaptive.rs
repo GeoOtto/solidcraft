@@ -6048,6 +6048,11 @@ fn measure_front<K: Regions>(
         let mut along = 0.0;
         for s in &chain.segs {
             let len = s.length();
+            // A piece with no length, as a loop started a hair past a corner has, goes nowhere.
+            if s.derivative(0.5).normalized().is_none() {
+                along += len;
+                continue;
+            }
             let n = (len / spacing).ceil().max(1.0) as usize;
             for j in 1..=n {
                 stop.check()?;
@@ -6112,6 +6117,10 @@ pub fn measure_by_booleans<K: Regions>(
             for s in &chain.segs {
                 stop.check()?;
                 let len = s.length();
+                if s.derivative(0.5).normalized().is_none() {
+                    along += len;
+                    continue;
+                }
                 let n = (len / spacing).ceil().max(1.0) as usize;
                 for j in 1..=n {
                     let t = j as f64 / n as f64;
