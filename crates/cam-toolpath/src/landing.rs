@@ -81,6 +81,23 @@ impl<'a> Column<'a> {
             })
     }
 
+    /// Whether nothing stands under or beside the whole tool with its tip at `at`, or anywhere within
+    /// `beside` of it, from there up.
+    fn stands_open(&self, cut: &[Fed], at: [f64; 3], beside: f64) -> bool {
+        let flat = self.radius - self.corner.max(0.0);
+        let side = 2.0 * self.radius / ACROSS;
+        if !(self.radius.is_finite() && self.radius > 0.0) {
+            return false;
+        }
+        // A round end leaves no floor to go by: only where there was no stock.
+        let cut = if flat > side { cut } else { &[] };
+        self.disc_clear(cut, at, at[2], self.radius + beside, flat, side)
+            && self.wide.iter().all(|&(lift, r)| {
+                let r = r + ROOM_WIDE + beside;
+                self.disc_clear(cut, at, at[2] + lift.max(0.0), r, flat, side.max(2.0 * r / 64.0))
+            })
+    }
+
     /// Whether nothing stands over the height `z` under a disc of radius `r` over `at`, read in squares of
     /// `side`: cut all the way up by the moves, whose flat is `flat`, or no stock there to begin with.
     fn disc_clear(&self, cut: &[Fed], at: [f64; 3], z: f64, r: f64, flat: f64, side: f64) -> bool {
@@ -145,6 +162,33 @@ impl<'a> Column<'a> {
             })
         })
     }
+}
+
+/// [`crate::ramp_start::ramps_from_stock`] for the tool of `column`: over the stock it knows of, less what
+/// the moves before each ramp cut.
+///
+/// # Errors
+/// [`ToolpathError::Cancelled`] once `stop` is set.
+pub(crate) fn ramps_from_stock(moves: &mut Vec<Move>, column: &Column<'_>, plunge: f64, stop: Stop) -> Result<(), ToolpathError> {
+    // What the moves up to `read` cut, gone on with from ramp to ramp.
+    let held: std::cell::RefCell<(usize, Vec<Fed>)> = Default::default();
+    let open = |before: &[Move], at: [f64; 3], beside: f64| {
+        let mut held = held.borrow_mut();
+        let (read, cut) = &mut *held;
+        // The way down to a ramp is written anew, so nothing it cut is counted.
+        let whole = before.iter().rposition(|m| !matches!(m.kind, MoveKind::Rapid) && m.role == MoveRole::Cut).map_or(0, |k| k + 1);
+        for k in (*read).max(1)..whole {
+            if let (Some(a), Some(b)) = (before.get(k - 1), before.get(k))
+                && !a.kind.is_marker()
+                && !b.kind.is_marker()
+            {
+                feed_along(&b.kind, a.to, b.to, column.radius, cut);
+            }
+        }
+        *read = whole.max(*read);
+        column.stands_open(cut, at, beside)
+    };
+    crate::ramp_start::ramps_from_stock(moves, column.radius, plunge, &open, stop)
 }
 
 /// Every feed straight down that ends on floor the moves before it cut goes fast to [`LANDING`] above
