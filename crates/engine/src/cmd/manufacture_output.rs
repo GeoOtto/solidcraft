@@ -1818,13 +1818,17 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // inside it (George, 2026-12-22).
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
-    let rest = saved.as_ref().filter(|_| !holds_all(s, &setup)).map(|p| super::manufacture_try_files::rest_of(s, p));
+    let run_first = saved.as_ref().filter(|_| !holds_all(s, &setup)).map(|p| super::manufacture_try_files::run_first(s, p));
+    let above = super::manufacture_nc_program::left_out_above(s, &setup.id, saved.as_ref(), &toolpaths);
     let on = saved.as_ref().filter(|p| p.restart).map(|p| {
         super::manufacture_try_files::done_and_not(&s.doc.manufacture, p, |id| toolpaths.iter().any(|t| t.operation == id && !t.moves.is_empty()))
     });
     let restart = on.as_ref().map(|(done, not_here)| cam_post::Restart { done, not_here });
-    let part_file = rest.as_ref().map(|(run_first, left_out)| cam_post::PartFile { run_first, left_out, restart });
-    // What it leaves out is judged by where it stands in the whole setup.
+    let part_file = (run_first.is_some() || above.is_some()).then(|| {
+        let (run_first, left_out) = (run_first.as_deref().unwrap_or_default(), above.as_deref().unwrap_or_default());
+        cam_post::PartFile { run_first, left_out, restart }
+    });
+    // What it leaves out is judged, and named, by where it stands in the whole setup.
     let whole = Setup { operations: part_file.and(s.doc.manufacture.setup(&setup.id)).unwrap_or(&setup).operations.clone(), ..setup.clone() };
     let (mut programs, refused) =
         post_what_can_be(&s.doc.manufacture, &whole, &names.numbers, &names.others, &full, &toolpaths, part_file).map_err(|e| bad(CMD, e))?;
@@ -1838,8 +1842,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
-    let (post_left_out, mut post_notes) = post_warning_lines(&setup, &programs);
+    // One of them may be about a toolpath the program goes without, so by the whole setup's names.
+    let (post_left_out, mut post_notes) = post_warning_lines(&whole, &programs);
     left_out.extend(post_left_out);
+    post_notes.extend(super::manufacture_nc_program::turns_missing(&whole, above.as_deref().unwrap_or_default(), &programs));
     // The programs read back and run on the machine: a rotary past its travel or a program wider
     // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
     let (placed, dropped) = super::manufacture_on_machine::as_it_stands(s, &setup);

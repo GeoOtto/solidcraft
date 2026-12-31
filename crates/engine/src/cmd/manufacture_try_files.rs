@@ -9,7 +9,7 @@ use solidcraft_cam_sheet::{filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
 use solidcraft_doc::manufacture_program::{LastPost, NcProgram};
 
-use model::{AngleUse, Operation, Passes, RunOrder, Setup, Strategy, Toolpath};
+use model::{AngleUse, Operation, Passes, RunOrder, Setup, Strategy};
 
 use crate::{Result, Session};
 
@@ -231,18 +231,9 @@ pub(super) fn done_and_not(m: &Manufacture, program: &NcProgram, made: impl Fn(&
     (done, not_here)
 }
 
-/// What a post of `program` has to know of the rest of its setup: the programs to run before it, and
-/// the made toolpaths above its last one that aren't in it, in the setup's order.
-pub(super) fn rest_of(s: &Session, program: &NcProgram) -> (Vec<String>, Vec<Toolpath>) {
-    let m = &s.doc.manufacture;
-    let first = before(m, program).programs.into_iter().map(|p| p.name).collect();
-    let live = m.setup(&program.setup).into_iter().flat_map(|x| &x.operations).filter(|o| !o.suppressed);
-    let ops: Vec<&Operation> = live.collect();
-    let last = ops.iter().rposition(|o| program.takes(&o.id)).unwrap_or(0);
-    let statuses = super::manufacture_toolpath::statuses(s);
-    let made: Vec<_> = statuses.made().iter().collect();
-    let left_out = ops.iter().take(last).filter(|o| !program.takes(&o.id));
-    (first, left_out.filter_map(|o| made.iter().find(|(id, _)| *id == o.id).map(|(_, t)| Toolpath::clone(t))).collect())
+/// The names of the programs to run before `program`, in order.
+pub(super) fn run_first(s: &Session, program: &NcProgram) -> Vec<String> {
+    before(&s.doc.manufacture, program).programs.into_iter().map(|p| p.name).collect()
 }
 
 /// What a post of `program` says for a Haas: a try has its setup's own O number, so the control
@@ -291,10 +282,6 @@ pub(super) fn red_lines(m: &Manufacture, program: &NcProgram, changed: impl Fn(&
     }
     if let Some((this, below, file)) = &b.out_of_order {
         out.push(format!("{this} stands above {below} in the list, and {below} is in {file} already: Simulate and the checks cut {this} first, the machine cuts it after. Move it below"));
-    }
-    // One that is made is the post's to judge: it stops the program where the angle is missing.
-    if let Some((_, probe)) = b.angle.as_ref().filter(|(id, _)| !made(id)) {
-        out.push(format!("{probe} measures the part's angle and is not in this program: it runs without that turn. Put the probe in"));
     }
     out
 }

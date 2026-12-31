@@ -14,7 +14,10 @@ use solidcraft_cam_sheet::{JobContext, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
 use solidcraft_doc::manufacture_program::{LastPost, MAX_NC_PROGRAMS, NcProgram};
 
-use model::{MoveKind, Setup, Toolpath};
+use model::{
+    AngleSettings, AngleUse, Coolant, ManualNc, Move, MoveKind, MoveRole, Operation, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeUpdate, Setup,
+    Strategy, Toolpath,
+};
 
 use super::CommandSpec;
 use super::manufacture::{manufacture, new_id};
@@ -276,6 +279,82 @@ pub(super) fn as_posted(cmd: &str, s: &Session, setup: &mut Setup, id: &str) -> 
         setup.machine = Some(machine.clone());
     }
     Ok(program)
+}
+
+/// What stands above the last of `toolpaths` in setup `id` and isn't among them, in the setup's
+/// order: what a post of them has to know was cut, measured or left before. `None` where nothing
+/// is left out, or only toolpaths that couldn't be made and that the program has no more to know of.
+///
+/// An angle probe and typed lines are taken from their settings: they are left out all the same
+/// while their toolpath is out of date or can't be made. Another one not ticked counts as a cut of
+/// its tool then, so that a probe doesn't correct that tool for a cut it may not have measured.
+pub(super) fn left_out_above(s: &Session, id: &str, program: Option<&NcProgram>, toolpaths: &[Toolpath]) -> Option<Vec<Toolpath>> {
+    let live: Vec<_> = s.doc.manufacture.setup(id).into_iter().flat_map(|x| &x.operations).filter(|o| !o.suppressed).collect();
+    let angle = |o: &Operation| matches!(o.kind.strategy(), Some(Strategy::Probe(p)) if matches!(p.probe, ProbeKind::AngleX | ProbeKind::AngleY));
+    // One that couldn't be made is there without its moves.
+    let holds = |t: &Toolpath, o: &Operation| !t.moves.is_empty() && (!angle(o) || t.moves.iter().any(|m| angle_of(m).is_some()));
+    let is_in = |o: &Operation| toolpaths.iter().any(|t| t.operation == o.id && holds(t, o));
+    let last = live.iter().rposition(|o| is_in(o))?;
+    let gone: Vec<&Operation> = live.into_iter().take(last).filter(|o| !is_in(o)).collect();
+    let not_ticked = gone.iter().any(|o| program.is_some_and(|p| !p.takes(&o.id)));
+    let statuses = not_ticked.then(|| super::manufacture_toolpath::statuses(s));
+    let made = |o: &Operation| statuses.as_ref()?.made().iter().find(|(of, _)| *of == o.id).map(|(_, t)| Toolpath::clone(t));
+    let above: Vec<Toolpath> = gone
+        .iter()
+        .filter_map(|o| match o.kind.strategy() {
+            Some(Strategy::Probe(p)) if angle(o) => angle_probe(o, p),
+            Some(Strategy::ManualNc(_)) => ManualNc::toolpath(o).ok(),
+            Some(Strategy::Probe(_)) => made(o),
+            _ => made(o).or_else(|| program.is_some_and(|p| !p.takes(&o.id)).then(|| stand_in(o, MoveKind::Linear))),
+        })
+        .collect();
+    (not_ticked || !above.is_empty()).then_some(above)
+}
+
+/// What the angle that `m` measures is used for; `None` for any other move.
+fn angle_of(m: &Move) -> Option<&AngleSettings> {
+    match &m.kind {
+        MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } => Some(angle),
+        _ => None,
+    }
+}
+
+/// What a program has to know of angle probe `o` that it goes without: how the toolpaths after it
+/// turn. `None` for one that only checks the angle.
+fn angle_probe(o: &Operation, p: &Probe) -> Option<Toolpath> {
+    if p.angle.apply == AngleUse::CheckOnly {
+        return None;
+    }
+    let axis = if p.probe == ProbeKind::AngleX { ProbeAxis::X } else { ProbeAxis::Y };
+    let cycle = ProbeCycle::Angle { axis, target: 0.0, spacing: 0.0, nominal_deg: 0.0, angle: p.angle };
+    let kind = MoveKind::Probe { cycle, overtravel: 0.0, clearance: 0.0, stylus_radius: 0.0, update: ProbeUpdate::default() };
+    Some(stand_in(o, kind))
+}
+
+/// A toolpath of `o` with one move, for one that isn't made.
+fn stand_in(o: &Operation, kind: MoveKind) -> Toolpath {
+    Toolpath {
+        operation: o.id.clone(),
+        tool: o.tool.clone(),
+        spindle_rpm: 0.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves: vec![Move { role: MoveRole::Auto, kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 0.0 }],
+        findings: Vec::new(),
+        control_profile: None,
+    }
+}
+
+/// The red lines for the angle probes among `left_out` that no program says it stops for: it cuts
+/// without their turn.
+pub(super) fn turns_missing(setup: &Setup, left_out: &[Toolpath], programs: &[solidcraft_cam_post::Program]) -> Vec<String> {
+    let turns = |t: &&Toolpath| t.moves.iter().filter_map(angle_of).any(|a| a.apply != AngleUse::CheckOnly);
+    let told = |t: &Toolpath| programs.iter().flat_map(|p| &p.warnings).any(|w| !w.left_out && w.operation.as_ref() == Some(&t.operation));
+    let name = |t: &Toolpath| setup.operations.iter().find(|o| o.id == t.operation).map_or_else(|| t.operation.clone(), |o| o.name.clone());
+    let missing = left_out.iter().filter(turns).filter(|t| !told(t));
+    missing
+        .map(|t| format!("{} measures the part's angle and isn't in this program: what it turns is cut without that turn. Put it in", name(t)))
+        .collect()
 }
 
 /// The files `program`'s last post wrote, when it was of the toolpaths `setup` has now ([`as_posted`]):
