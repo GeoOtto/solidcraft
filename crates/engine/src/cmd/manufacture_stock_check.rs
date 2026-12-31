@@ -606,11 +606,23 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 "{name}: its tool has no holder, so how low the machine's spindle comes is not known, and it is not checked against the stock"
             ));
         }
+        let found_at_rapid = |op: &str, e: &cam_sim::SimEvent| {
+            let (_, hits) = at_rapids.hits.iter().find(|(o, _)| o == op)?;
+            hits.iter().find(|h| h.move_index == e.move_index && h.kind == e.kind && h.aside.is_some())
+        };
         for e in report.events.iter().filter(|e| !(bare && of_spindle(e))) {
             // One the second look is certain of is a plain hit, at the depth that look found.
             if let Some(hit) = sure.iter().find(|h| h.move_index == e.move_index && h.kind == e.kind)
                 && doubtful.get(op).is_some_and(|m| m.contains(&e.move_index))
                 && in_doubt(e, edge)
+            {
+                out.issues.push(super::manufacture_output::issue_of(op, &name, hit, units));
+                continue;
+            }
+            // So is a rapid over the skin whose own look found stock in its way: what it is in by there
+            // is certain, and the check's own reading has the skin in it.
+            if rapid_over_the_skin(e, edge)
+                && let Some(hit) = found_at_rapid(op, e)
             {
                 out.issues.push(super::manufacture_output::issue_of(op, &name, hit, units));
                 continue;
@@ -693,6 +705,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             .filter(|e| !in_skin(e) && !(bare && of_spindle(e)))
             .map(|e| {
                 let proven = sure.iter().find(|h| h.move_index == e.move_index && h.kind == e.kind);
+                let proven = proven.or_else(|| found_at_rapid(op, e).filter(|_| rapid_over_the_skin(e, edge)));
                 (e.move_index, proven.map(cam_sim::SimEvent::how_deep).or_else(|| (!in_doubt(e, edge)).then(|| e.how_deep())))
             })
             .collect();

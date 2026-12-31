@@ -1742,7 +1742,8 @@ fn a_lift_where_two_cuts_meet_is_red_only_where_stock_is_left() {
     // A point .008 in tall left at each: every one that reads over the skin stays red. (One that
     // reads within it may only touch, unless the closer look's wider cells find it.)
     let some = red(0.2);
-    assert!(some.iter().any(|m| !m.contains("at least")) && some.len() > 15, "{some:?}");
+    // Each says what it is surely in by, not the check's own reading with its skin.
+    assert!(some.iter().all(|m| m.contains("at least")) && some.len() > 15, "{some:?}");
     // .020 in: all of them.
     let all = red(0.5);
     assert!(all.len() == 30 && all.iter().all(|m| m.contains("through the side of stock")), "{all:?}");
