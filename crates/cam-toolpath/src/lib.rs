@@ -204,7 +204,8 @@ pub struct Geometry {
     /// picked outline, where they stand over it: said in red where a pass runs into them.
     pub own_part: Vec<fixtures::OwnSection>,
     /// For a 2D contour round the outline of picked faces: their bodies between the bottom and the lowest
-    /// of those faces. Said in red where a pass runs into them: the bottom typed is cut.
+    /// of those faces. For one along picked edges: what of their bodies looks up between the bottom and
+    /// the lowest of those edges, near them. Said in red where a pass runs into it: the bottom typed is cut.
     pub under_picks: Vec<fixtures::OwnSection>,
     /// For a 2D chamfer with leads: the picked bodies cut across at a few heights from just under each
     /// height the picks are at (`over`) down to the tool's tip, so the way on or off beside one edge
@@ -1399,9 +1400,13 @@ fn made<K: Regions>(
             if moves.is_empty() {
                 return Err(ToolpathError::ToolDoesNotFit);
             }
+            let asked = (-passes.radial_stock_to_leave).max(0.0);
+            findings.extend(face_within::into_walls(&moves, &geometry.under_picks, (face_within::INTO_BELOW_EDGES, asked), tool, stop)?);
             moves
         }
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, spring_pass, full_passes, .. } => {
+        Strategy::Contour2d {
+            passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, spring_pass, full_passes, silhouette, ..
+        } => {
             let comp = comp::Comp::of(op.compensation, passes, cutter.radius);
             comp_placed = true;
             let entry = entry.map(|p| {
@@ -1470,7 +1475,8 @@ fn made<K: Regions>(
             findings = found;
             findings.extend(opened_notes);
             let asked = (-passes.radial_stock_to_leave).max(0.0);
-            findings.extend(face_within::into_walls(&moves, &geometry.under_picks, (face_within::INTO_BELOW, asked), tool, stop)?);
+            let said = if silhouette.is_some() { face_within::INTO_BELOW } else { face_within::INTO_BELOW_EDGES };
+            findings.extend(face_within::into_walls(&moves, &geometry.under_picks, (said, asked), tool, stop)?);
             // Roughing passes asked for: say so when they leave stock standing past the outermost.
             if *stepovers > 1
                 && let Ok(outline) = face::stock_outline(&setup.stock, work_plane.as_ref())

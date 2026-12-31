@@ -63,6 +63,7 @@ use super::manufacture_fixture_files::{Stamps, folder_of, stamps_now};
 use super::manufacture_generate_order::Order;
 use super::manufacture_looks::{Looks, looks_of};
 use super::manufacture_same_part::{Picks, same_part};
+use super::manufacture_under_edges::under_edges;
 use crate::params::bad;
 use crate::schema::manufacture_toolpath::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -1303,7 +1304,7 @@ fn level_face(frame: &Frame, b: &ModelBody, faces: &[u32]) -> Option<(usize, f64
 
 /// The outlines of `b`'s flat face `face` at height `z`, their corners closed; none where the
 /// kernel can't read them.
-fn face_outlines(frame: &Frame, b: &ModelBody, face: usize, z: f64) -> std::result::Result<Vec<Region2>, String> {
+pub(super) fn face_outlines(frame: &Frame, b: &ModelBody, face: usize, z: f64) -> std::result::Result<Vec<Region2>, String> {
     let plane = frame.plane_at(z)?;
     let on = |tol: f64| -> Vec<Region2> {
         let on = Solidcore.planar_faces_on(&b.body, &plane, tol).unwrap_or_default();
@@ -3015,7 +3016,7 @@ fn touched_wall(frame: &Frame, b: &ModelBody, face: usize, center: Vec2, radius:
 /// comparison plate came from a STEP whose stated uncertainty is 0.01 mm, so every section 0.001
 /// mm from its top or bottom was refused (its probes and its inside contour, 2026-12-22; a
 /// look-alike plate written with that uncertainty is refused at 0.001 and 0.003, read at 0.01).
-fn section_clearance(b: &ModelBody) -> f64 {
+pub(super) fn section_clearance(b: &ModelBody) -> f64 {
     let t = b.body.tolerance();
     if t.is_finite() && t > 0.0 { 2.0 * t } else { 0.0 }
 }
@@ -3174,7 +3175,7 @@ fn section_kept(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::R
 
 /// `b`'s section at the first of `heights` the kernel reads: a later height is a retry further
 /// from the face below it. Inside [`sections_once`] the same one is read once.
-fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
+pub(super) fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
     if SECTIONS.with(|s| s.borrow().is_none()) {
         return section_read(frame, b, heights);
     }
@@ -3254,7 +3255,7 @@ fn unread_at_one_height(b: &ModelBody) -> String {
 }
 
 /// Two levels of a body's prisms closer than this (mm) are one level; see `prisms`.
-const THIN_SLAB: f64 = 1e-4;
+pub(super) const THIN_SLAB: f64 = 1e-4;
 
 /// A body as a stack of prisms in `frame`, each a **superset** of the body over its slab's
 /// heights, so a move clear of the prisms is clear of the body. The slabs are cut at every height
@@ -3489,7 +3490,7 @@ fn prisms_read(
 }
 
 /// The lowest and highest corner in `frame` of a box in the world.
-fn box_in(frame: &Frame, bx: &cad_geom::Aabb3) -> ([f64; 3], [f64; 3]) {
+pub(super) fn box_in(frame: &Frame, bx: &cad_geom::Aabb3) -> ([f64; 3], [f64; 3]) {
     let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for c in 0..8 {
         let corner = [
@@ -4268,7 +4269,9 @@ fn geometry_of(
             clock.lap("the edges and their air side");
             // Over the part it only cuts into it where the bottom is under the edge.
             let lowest = solidcraft_cam_toolpath::lowest_cut(passes);
-            for (at, body) in read.over_part.iter().filter(|(at, _)| solidcraft_cam_toolpath::floor_over(at[2], lowest)) {
+            let over_part = || read.over_part.iter().filter(|(at, _)| solidcraft_cam_toolpath::floor_over(at[2], lowest));
+            let beside_the_part = over_part().next().is_none();
+            for (at, body) in over_part() {
                 let why = format!(
                     "The tool runs on the part's side of the picked edge, and the bottom is {:.4} in below that edge, so it cuts into the part",
                     (at[2] - lowest) / MM_PER_INCH
@@ -4312,6 +4315,12 @@ fn geometry_of(
                 g.own_part = own;
                 g.lowest_pick = lowest_of_several(&read.heights);
                 read_notes.extend(not_kept);
+                // Said above already where the tool runs over the part itself.
+                if beside_the_part {
+                    let whole = read.closed.iter().chain(&read.closed_openings).flat_map(|r| r.loops()).flat_map(|l| &l.segs);
+                    let picks: Vec<Seg2> = read.chains.iter().flat_map(|c| &c.chain).chain(whole).copied().collect();
+                    g.under_picks = under_edges(st, frame, tool, strategy, &read.used, &read.heights, &picks, stop)?;
+                }
             }
             clock.lap("what stands over the picks");
             clock.report();
@@ -4373,6 +4382,8 @@ fn geometry_of(
             g.own_part = own;
             g.lowest_pick = lowest_of_several(&g.region_tops);
             findings.extend(not_kept);
+            let picks: Vec<Seg2> = regions.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).copied().collect();
+            g.under_picks = under_edges(st, frame, tool, strategy, &found.used, &g.region_tops, &picks, stop)?;
             g.regions = regions;
             g.top = z;
             used.extend(found.used);
@@ -4462,6 +4473,8 @@ fn geometry_of(
                 }
                 g.lowest_pick = lowest_of_several(&tops);
                 findings.extend(not_kept);
+                let picks: Vec<Seg2> = found.loops.iter().flat_map(|(r, _, _)| r.loops()).flat_map(|l| &l.segs).copied().collect();
+                g.under_picks = under_edges(st, frame, tool, strategy, &found.used, &tops, &picks, stop)?;
             }
             // A pointed tool under wear comp goes on and off beside the edge with no leads saved too.
             if let Strategy::Chamfer2d { leads, width, past_model, tip_offset, profile, .. } = strategy

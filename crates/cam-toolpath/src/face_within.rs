@@ -31,6 +31,10 @@ pub(crate) const INTO_WALL: &str =
 pub(crate) const INTO_BELOW: &str =
     "reaches out past the picked faces here, over the Bottom, and the passes cut into it. Set Bottom to where the walls under those faces end";
 
+/// The same for a contour along picked edges.
+pub(crate) const INTO_BELOW_EDGES: &str =
+    "reaches out past the picked edges here, over the Bottom, and the passes cut into it. Set Bottom to where the wall under those edges ends";
+
 /// Where `moves` cut deepest into `walls`, what of the picked bodies stands over the cut, and `said` of it.
 /// `asked`: how far into them (mm) is asked for, as stock to leave under zero.
 pub(crate) fn into_walls(

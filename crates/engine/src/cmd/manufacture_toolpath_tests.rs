@@ -10156,3 +10156,70 @@ fn a_corner_cut_off_the_stock_in_design_changes_no_bore() {
     assert!(before.as_array().is_some_and(|m| !m.is_empty()));
     assert_eq!(moves(&mut s, &op), before, "the slot");
 }
+
+/// How often a contour along picked edges says that its passes cut into what reaches out below them.
+fn said_under_the_edges(s: &mut Session, setup: &str, tool: &str, edges: &[String], side: &str, open: bool, bottom: f64) -> usize {
+    let kind =
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "side": side, "open_chain": open, "passes": passes(31.0, bottom)});
+    let op = add_op_with(s, setup, tool, kind);
+    let said = run(s, "cam.operation.generate", json!({"operation": op})).to_string();
+    let low = moves_of(s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!((low - bottom).abs() < 1e-9, "cut as typed: {low} for {bottom}, {said}");
+    said.matches("reaches out past the picked edges").count()
+}
+
+/// A block 40 x 40 x 30 with a shelf 12 up along its right side, and its setup.
+fn block_with_a_shelf() -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 30, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 30, "width": 40, "height": 12, "corner": [40, 0, 0], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 2.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    (s, setup)
+}
+
+/// The edge of "Part" that lies on two planes, each an axis and where along it.
+fn edge_on(s: &Session, a: (usize, f64), b: (usize, f64)) -> String {
+    edge_where(s, |p| [a, b].iter().all(|(k, at)| ([p.x, p.y, p.z][*k] - at).abs() < 1e-6))
+}
+
+#[test]
+fn a_bottom_under_a_shelf_beside_picked_edges_is_cut_and_said() {
+    let (mut s, setup) = block_with_a_shelf();
+    let top = |k: usize, at: f64| edge_on(&s, (k, at), (2, 30.0));
+    let (left, right, front, back) = (top(0, 0.0), top(0, 40.0), top(1, 0.0), top(1, 40.0));
+    let all = [left.clone(), right.clone(), front, back];
+    for (bottom, over) in [(12.0, 0), (11.0, 1), (0.0, 1)] {
+        assert_eq!(said_under_the_edges(&mut s, &setup, "T1", &all, "outside", false, bottom), over, "round it, {bottom}");
+        assert_eq!(said_under_the_edges(&mut s, &setup, "T1", &[right.clone()], "outside", true, bottom), over, "along it, {bottom}");
+        assert_eq!(said_under_the_edges(&mut s, &setup, "T1", &[left.clone()], "outside", true, bottom), 0, "on the other side, {bottom}");
+    }
+}
+
+/// The shelf runs up into the wall in a fillet of 3: a sharp corner cuts it off at the shelf's own
+/// height, a corner of the same radius leaves it. A pocket's floor is told the same way as a shelf.
+#[test]
+fn a_bottom_that_cuts_a_fillet_at_the_walls_foot_or_a_pockets_floor_is_said() {
+    let (mut s, setup) = block_with_a_shelf();
+    run(&mut s, "solid.fillet", json!({"edges": [[40, 20, 12]], "radius": 3.0, "body": "Part"}));
+    let mut round = tool_of("T2", 2, "bull_nose_end_mill", 10.0);
+    round["corner_radius"] = json!(3.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [round]}));
+    let right = edge_on(&s, (0, 40.0), (2, 30.0));
+    for (tool, bottom, over) in [("T1", 15.0, 0), ("T1", 12.0, 1), ("T2", 12.0, 0), ("T2", 11.0, 1)] {
+        assert_eq!(said_under_the_edges(&mut s, &setup, tool, &[right.clone()], "outside", true, bottom), over, "{tool} at {bottom}");
+    }
+    run(&mut s, "solid.box", json!({"length": 24, "width": 24, "height": 10, "corner": [8, 8, 20], "operation": "cut", "targets": ["Part"]}));
+    let rim: Vec<String> = [(0, 8.0), (0, 32.0), (1, 8.0), (1, 32.0)]
+        .iter()
+        .map(|a| {
+            edge_where(&s, |p| {
+                ([p.x, p.y][a.0] - a.1).abs() < 1e-6 && (p.z - 30.0).abs() < 1e-6 && p.x > 7.0 && p.x < 33.0 && p.y > 7.0 && p.y < 33.0
+            })
+        })
+        .collect();
+    for (bottom, over) in [(20.0, 0), (19.0, 1)] {
+        assert_eq!(said_under_the_edges(&mut s, &setup, "T1", &rim, "inside", false, bottom), over, "in the pocket, {bottom}");
+    }
+}
