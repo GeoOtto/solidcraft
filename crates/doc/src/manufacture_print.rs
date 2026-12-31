@@ -54,7 +54,43 @@ pub struct PrintRecord {
     /// print has no zero (or was read before these were kept).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ordinates: Vec<PrintOrdinates>,
+    /// The print's words that call out nothing on the part, kept to be found: no balloon, no note
+    /// on the model and no line on the feature list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aside: Vec<PrintAside>,
 }
+
+/// A text of the print that is no callout.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintAside {
+    pub text: String,
+    #[serde(default)]
+    pub from: AsideFrom,
+    /// The print's page, from 1, and its box there as page fractions from the top-left.
+    pub page: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<[f64; 4]>,
+}
+
+/// What a text of the print that is no callout belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AsideFrom {
+    TitleBlock,
+    /// A table on the sheet: weld sizes, a parts list.
+    Table,
+    /// A revision's flag beside what it changed.
+    Revision,
+    /// The number of a part or a piece beside its view, or a mark with no letter or number.
+    Label,
+    /// A word a newer build saved.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Most such texts one print keeps.
+pub const MAX_ASIDE: usize = 300;
 
 /// One row of ordinate dimensions: the balloons on either side of its printed 0, nearest first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -229,6 +265,90 @@ pub fn says_typical(text: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("TYP") || w.eq_ignore_ascii_case("TYPICAL"))
 }
 
+const MM_PER_INCH: f64 = 25.4;
+
+/// A callout's words without the side of the paper it is for: `FARSIDE`, `FROM NEAR SIDE`. Words for
+/// both sides stay, since they say how many places there are.
+fn without_side(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let bare = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_uppercase();
+    let says = |w: &str| words.iter().any(|x| bare(x).starts_with(w));
+    if says("BOTH") || says("EACH") || (says("NEAR") && says("FAR")) {
+        return text.to_owned();
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut k = 0;
+    while let Some(word) = words.get(k) {
+        let own = bare(word);
+        let next = words.get(k + 1).map(|w| bare(w)).unwrap_or_default();
+        let which = own.strip_suffix("SIDE").map(|w| w.trim_end_matches('-').to_owned()).filter(|w| !w.is_empty());
+        let (which, used) = match which {
+            Some(w) => (w, 1),
+            None if next == "SIDE" => (own, 2),
+            None => (String::new(), 0),
+        };
+        if used > 0 && matches!(which.as_str(), "FAR" | "NEAR" | "OPP" | "OPPOSITE" | "OTHER" | "THIS") {
+            while kept.last().is_some_and(|w| matches!(bare(w).as_str(), "" | "FROM" | "ON") && !w.contains(['\u{00B1}', '+', '[', ']'])) {
+                kept.pop();
+            }
+            k += used;
+        } else {
+            kept.push(word);
+            k += 1;
+        }
+    }
+    let kept = kept.join(" ");
+    if kept.is_empty() { text.to_owned() } else { kept.trim_end_matches([',', ' ']).to_owned() }
+}
+
+/// The words with the callout's own tolerance after its value, and after the other unit's in
+/// brackets, when they don't have it. `other` is one of the print's units in the other.
+fn with_tolerance(text: &str, value: f64, [upper, lower]: [f64; 2], other: f64) -> String {
+    if text.contains(['\u{00B1}', '+']) || text.contains("/-") || (upper == 0.0 && lower == 0.0) {
+        return text.to_owned();
+    }
+    // A number of the words: where it ends, what it is and its decimal places.
+    let number = |from: usize| -> Option<(usize, f64, usize)> {
+        let rest = text.get(from..)?;
+        let start = from + rest.find(|c: char| c.is_ascii_digit() || c == '.')?;
+        let digits: &str = text.get(start..)?.split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?;
+        let places = digits.split_once('.').map_or(0, |(_, d)| d.len());
+        Some((start + digits.len(), digits.parse().ok()?, places))
+    };
+    let said = |scale: f64, places: usize| {
+        let of = |v: f64| {
+            let n = format!("{:.places$}", (v * scale).abs());
+            n.strip_prefix('0').filter(|r| r.starts_with('.')).unwrap_or(&n).to_owned()
+        };
+        if (upper + lower).abs() <= 1e-9 {
+            return format!(" \u{00B1}{}", of(upper.abs()));
+        }
+        let sign = |v: f64, zero: char| if v > 0.0 { '+' } else if v < 0.0 { '-' } else { zero };
+        format!(" {}{}/{}{}", sign(upper, '+'), of(upper), sign(lower, '-'), of(lower))
+    };
+    // Where the value stands: the first number that is it (a count may come before).
+    let mut from = 0;
+    let (end, places) = loop {
+        let Some((end, found, places)) = number(from) else { return text.to_owned() };
+        if (found - value).abs() <= 1e-6 {
+            break (end, places);
+        }
+        from = end;
+    };
+    let (head, tail) = text.split_at(end);
+    let mut out = format!("{head}{}", said(1.0, places));
+    let bracket = tail.trim_start().starts_with('[').then(|| tail.find('[')).flatten();
+    match bracket.and_then(|b| number(end + b)).filter(|(_, v, _)| (v - value * other).abs() <= 0.02 * v.abs()) {
+        Some((inner, _, places)) => {
+            out.push_str(text.get(end..inner).unwrap_or_default());
+            out.push_str(&said(other, places));
+            out.push_str(text.get(inner..).unwrap_or_default());
+        }
+        None => out.push_str(tail),
+    }
+    out
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -238,6 +358,33 @@ pub const MAX_PLACES: usize = 64;
 pub const MAX_PLACE_FACES: usize = 16;
 
 impl PrintRow {
+    /// Its words as a person is shown them: what the print says, its own tolerance always there,
+    /// and no FARSIDE: a side of the paper says nothing once the callout is on the part. `units`:
+    /// the print's. [`Self::text`] keeps the print's own words, for the match and the feature list.
+    pub fn shown(&self, units: Option<PrintUnits>) -> String {
+        use solidcraft_cam_sheet::features::FeatureKind as K;
+        let listed = self.listed.as_deref();
+        if listed.is_some_and(|f| matches!(f.kind, K::Note | K::Other)) {
+            return self.text.clone();
+        }
+        let mut text = without_side(&self.text);
+        // A row read before the words had it keeps it apart from them.
+        if let Some(f) = listed.filter(|f| matches!(f.kind, K::Linear | K::Diameter | K::Radius))
+            && let (Some(value), Some(upper), Some(lower)) = (f.nominal, f.upper, f.lower)
+        {
+            let inch = self.listed_units.or(units).unwrap_or(PrintUnits::Inches) == PrintUnits::Inches;
+            text = with_tolerance(&text, value, [upper, lower], if inch { MM_PER_INCH } else { 1.0 / MM_PER_INCH });
+        }
+        text
+    }
+
+    /// A sentence of the print (a weld or paint note), not words beside something on the part.
+    pub fn general_note(&self) -> bool {
+        let note = self.listed.as_ref().is_some_and(|f| f.kind == solidcraft_cam_sheet::features::FeatureKind::Note);
+        let word = |w: &&str| w.chars().filter(|c| c.is_alphabetic()).count() >= 3;
+        note && self.pointed.is_none() && self.text.split_whitespace().filter(word).count() >= 4
+    }
+
     /// It can't be accepted until a person says how many places it covers.
     pub fn asks_count(&self) -> bool {
         !self.accepted && self.count_unknown()
@@ -442,6 +589,11 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
                 t.strips.truncate(MAX_TEXT_STRIPS);
                 t.strips.retain(|s| s.iter().all(|x| (-1.0..=2.0).contains(x)));
             }
+        }
+        p.aside.truncate(MAX_ASIDE);
+        for a in &mut p.aside {
+            cut(&mut a.text, &mut changed);
+            a.area = a.area.filter(|a| a.iter().all(|v| (0.0..=1.0).contains(v)));
         }
         p.ordinates.truncate(MAX_ORDINATES);
         for line in &mut p.ordinates {
@@ -690,5 +842,50 @@ mod tests {
         assert!(!tidy_prints(&mut prints).is_empty());
         let Some(CheckOp::Setup { id }) = &prints[0].rows[0].check_op else { panic!("kept") };
         assert_eq!(id.chars().count(), MAX_PRINT_TEXT);
+    }
+
+    fn row(text: &str, kind: solidcraft_cam_sheet::features::FeatureKind, tolerance: Option<[f64; 3]>) -> PrintRow {
+        let mut f: Feature = serde_json::from_value(serde_json::json!({
+            "number": 1, "kind": "linear", "count": 1, "nominal_text": text, "drawing_spec": text, "status": "confirmed", "source": "text"
+        }))
+        .unwrap();
+        f.kind = kind;
+        if let Some([value, upper, lower]) = tolerance {
+            (f.nominal, f.upper, f.lower) = (Some(value), Some(upper), Some(lower));
+        }
+        PrintRow { number: 1, text: text.into(), listed: Some(Box::new(f)), ..PrintRow::default() }
+    }
+
+    /// The side of the paper goes, both sides stay, a note keeps every word.
+    #[test]
+    fn a_callout_is_shown_without_the_side_of_the_paper() {
+        use solidcraft_cam_sheet::features::FeatureKind as K;
+        for (said, shown) in [
+            ("\u{2300}30.00 [1.181] TO DEPTH SHN. FARSIDE", "\u{2300}30.00 [1.181] TO DEPTH SHN."),
+            ("M8x1.25 TAP FAR SIDE (4) HOLES", "M8x1.25 TAP (4) HOLES"),
+            ("\u{2300}.250 THRU, FROM NEARSIDE", "\u{2300}.250 THRU"),
+            (".500 OPP. SIDE", ".500"),
+            (".500 NEAR SIDE", ".500"),
+            ("\u{2300}.250 NEAR & FAR SIDE", "\u{2300}.250 NEAR & FAR SIDE"),
+            ("\u{2300}.250 BOTH SIDES", "\u{2300}.250 BOTH SIDES"),
+            ("FARSIDE", "FARSIDE"),
+        ] {
+            assert_eq!(row(said, K::Diameter, None).shown(None), shown);
+        }
+        assert_eq!(row("PAINT FARSIDE", K::Note, None).shown(None), "PAINT FARSIDE");
+    }
+
+    /// A row read before the words held a stacked tolerance gets it from what was read, once.
+    #[test]
+    fn a_callouts_own_tolerance_is_in_its_words() {
+        use solidcraft_cam_sheet::features::FeatureKind as K;
+        let mm = Some(PrintUnits::Millimetres);
+        let bore = row("\u{2300}30.00 [1.181] TO DEPTH SHN. FARSIDE", K::Diameter, Some([30.0, 0.05, 0.0]));
+        assert_eq!(bore.shown(mm), "\u{2300}30.00 +.05/-.00 [1.181 +.002/-.000] TO DEPTH SHN.");
+        let has = "30.00 +.05/-.00 [1.181 +.002/-.000]";
+        assert_eq!(row(has, K::Linear, Some([30.0, 0.05, 0.0])).shown(mm), has);
+        assert_eq!(row("2X \u{2300}.500 THRU", K::Diameter, Some([0.5, 0.005, -0.005])).shown(None), "2X \u{2300}.500 \u{00B1}.005 THRU");
+        // Two limits, or a value its words don't have: as the print says it.
+        assert_eq!(row(".130 .125", K::Linear, Some([0.1275, 0.0025, -0.0025])).shown(None), ".130 .125");
     }
 }

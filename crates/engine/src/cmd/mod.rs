@@ -107,6 +107,7 @@ mod print_find;
 mod print_list;
 mod print_match;
 mod print_measure;
+mod print_outline;
 mod print_places;
 pub mod print_progress;
 mod print_read;

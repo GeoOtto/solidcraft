@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 use solidcraft_kernel::{FaceSurface, affine};
 
 use super::CommandSpec;
+use super::print_outline::{self, Outline};
 use super::print_progress::{self, PRINT_STOPPED, PrintStep};
 use crate::params::bad;
 use crate::schema::print_match::{Candidate, FaceRef, MAX_CANDIDATES, MatchRow, MeasuredCounts, PrintMatch, PrintMatchParams};
@@ -313,6 +314,7 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
             (rows, units, units_from) = (metric, "mm", "model");
         }
     }
+    from_outline(s, &body_names, &params.callouts, &mut rows)?;
     let reply = PrintMatch {
         units: units.to_owned(),
         units_from: units_from.to_owned(),
@@ -322,6 +324,47 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     };
     serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
 }
+
+/// A plain length no face, round or hole of the part fits is looked for on its edges and round ends.
+/// What fits there is for a person or the print's own lines to settle: edges are many, so two of
+/// them may be the right distance apart by chance.
+fn from_outline(s: &Session, bodies: &[String], callouts: &[crate::schema::print_match::CalloutIn], rows: &mut [MatchRow]) -> Result<()> {
+    let mut outline: Option<Outline> = None;
+    for (c, row) in callouts.iter().zip(rows) {
+        let plain = c.kind == "dimension" && !c.diameter_sign && matches!(row.status.as_str(), "outside" | "unmatched");
+        let (true, Some(value), Some(limits)) = (plain, row.value_mm, row.limits_mm) else { continue };
+        go_on()?;
+        let outline = match &mut outline {
+            Some(read) => read,
+            none => none.insert(Outline::of(&*s.world_state()?, bodies)),
+        };
+        let [low, high] = [limits[0] - LIMIT_SLACK_MM, limits[1] + LIMIT_SLACK_MM];
+        let near = outline.near(value, [low, high], super::print_features::MAX_KEPT_CANDIDATES, MAX_OUTLINE_PLACES);
+        if near.is_empty() {
+            continue;
+        }
+        row.status = "several".to_owned();
+        row.notes.push(FROM_OUTLINE.to_owned());
+        let sized = |(size, at): (f64, Vec<[f64; 3]>)| Candidate {
+            what: print_outline::OUTLINE.to_owned(),
+            size,
+            off: size - value,
+            within: true,
+            count: None,
+            faces: Vec::new(),
+            at,
+            degrees: None,
+        };
+        row.candidates.splice(0..0, near.into_iter().map(sized));
+        row.candidates.truncate(MAX_CANDIDATES);
+    }
+    Ok(())
+}
+
+/// The most places of one length on the part's edges that are named, two points each.
+const MAX_OUTLINE_PLACES: usize = 8;
+/// Said of a length found only on the part's edges and round ends.
+const FROM_OUTLINE: &str = "no face or hole is that far from another; an edge or a round end is";
 
 /// Goes on unless a person pressed Stop.
 fn go_on() -> Result<()> {

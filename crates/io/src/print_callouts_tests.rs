@@ -632,8 +632,10 @@ fn a_keyways_size_under_a_plain_one_is_a_callout_of_its_own() {
         span("[.500] K'WAY", 114.0, 94.0, 3.0, 0.0),
     ]);
     let read_as: Vec<_> = c.iter().map(|c| (c.lines.join("/"), c.value, c.bracketed, c.deviations)).collect();
-    let want =
-        [("101.60 [4.000]".to_owned(), Some(101.6), Some(4.0), None), ("12.70 [.500] K'WAY".to_owned(), Some(12.7), Some(0.5), Some([0.05, 0.0]))];
+    let want = [
+        ("101.60 [4.000]".to_owned(), Some(101.6), Some(4.0), None),
+        ("12.70 +.05/-.00 [.500] K'WAY".to_owned(), Some(12.7), Some(0.5), Some([0.05, 0.0])),
+    ];
     assert_eq!(read_as, want);
     // A depth under a hole's size is still the hole's, and so is a keyway a bore's note goes on with;
     // the two limits of a keyway's width are one size.
@@ -764,4 +766,41 @@ fn a_tolerance_beside_its_pattern_is_read_and_one_pattern_alone_is_not() {
         span("1", 340.0, 36.0, 2.0, 0.0),
     ];
     assert!(defaults(numbers).is_empty());
+}
+
+/// A tolerance stacked in both units, with the note's words under it: read, and said where it stands.
+#[test]
+fn a_stacked_tolerance_is_in_the_callouts_words() {
+    let c = read(vec![
+        span_len("\u{2300}30.00", 100.0, 100.0, 4.0, 13.0),
+        span_len("+", 113.6, 101.8, 2.6, 1.5),
+        span_len(".05", 115.1, 101.8, 2.6, 3.8),
+        span_len("-", 113.8, 99.0, 2.6, 1.0),
+        span_len(".02", 115.1, 99.0, 2.6, 3.8),
+        span_len("[", 121.0, 99.2, 8.0, 1.4),
+        span_len("1.181", 122.6, 100.0, 4.0, 10.0),
+        span_len("+", 133.2, 101.8, 2.6, 1.5),
+        span_len(".002", 134.7, 101.8, 2.6, 5.0),
+        span_len("-", 133.4, 99.0, 2.6, 1.0),
+        span_len(".001", 134.7, 99.0, 2.6, 5.0),
+        span_len("]", 140.2, 99.2, 8.0, 1.4),
+        span_len("TO DEPTH SHN.", 100.0, 94.0, 4.0, 30.0),
+        span_len("FARSIDE", 100.0, 88.5, 4.0, 16.0),
+    ]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    assert_eq!((c[0].value, c[0].deviations, c[0].bracketed), (Some(30.0), Some([0.05, -0.02]), Some(1.181)), "{c:#?}");
+    assert_eq!(c[0].lines, ["\u{2300}30.00 +.05/-.02 [1.181 +.002/-.001]", "TO DEPTH SHN.", "FARSIDE"]);
+}
+
+/// A general note is no size, whatever marks it in its list and whatever numbers are in it.
+#[test]
+fn a_general_note_behind_a_bullet_is_a_note() {
+    for text in ["-ALL FAB SIZES TO BE HELD WITHIN .06 IN", "1. BREAK ALL SHARP EDGES .010 MAX", "* CAP ALL OPEN TUBES 1.5 MM"] {
+        let c = read(vec![span(text, 60.0, 120.0, 3.0, 0.0)]);
+        assert_eq!(c.iter().map(|c| c.kind).collect::<Vec<_>>(), [CalloutKind::Note], "{text}");
+    }
+    for text in ["1.5 DRILL THRU", "4. X .250 THRU"] {
+        let c = read(vec![span(text, 60.0, 120.0, 3.0, 0.0)]);
+        assert!(c.iter().all(|c| c.kind != CalloutKind::Note), "{text}: {c:#?}");
+    }
 }

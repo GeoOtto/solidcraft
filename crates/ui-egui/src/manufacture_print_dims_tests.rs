@@ -212,6 +212,8 @@ fn waiting(number: u64, on_view: Option<OnView>, on_faces: Vec<Place>) -> Dim {
         annotation: None,
         faces: Vec::new(),
         own_size: false,
+        open: true,
+        general: false,
     }
 }
 
@@ -265,6 +267,8 @@ fn along_the_tool_takes_a_sections_other_distances_off_its_picture() {
         annotations: HashSet::new(),
         texts: HashMap::new(),
         section_texts: HashMap::from([(7, vec![text(Some(1), 0.1), text(Some(2), 0.2), text(Some(3), 0.3), text(None, 0.4)])]),
+        checking: HashSet::new(),
+        open_texts: HashMap::new(),
     };
     let shows = |axis: [f64; 3], canvas: u64| section_along(&known, canvas, axis.into());
     let without = |out: &[f64], kept: &[f64]| {
@@ -355,6 +359,8 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
         annotation: None,
         faces: Vec::new(),
         own_size: false,
+        open: true,
+        general: false,
     };
     let known = Known {
         document: String::new(),
@@ -370,6 +376,8 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
         annotations: HashSet::new(),
         texts: HashMap::new(),
         section_texts: HashMap::new(),
+        checking: HashSet::new(),
+        open_texts: HashMap::new(),
     };
     let tags = |app: &mut SolveApp, pitch: f64, axis: Option<Vec3>, open: Option<Key>| -> Vec<(usize, String)> {
         (app.cam.target, app.cam.pitch, app.cam.yaw) = (Vec3::new(20.0, 20.0, 10.0), pitch, 0.3);
@@ -512,6 +520,8 @@ fn only_the_dimensions_of_what_is_pointed_at_show_until_more_are_asked_for() {
         let boxes = crate::viewport::body_bounds(&h.app, &h.app.session.model.state());
         let b = boxes.first().unwrap().1;
         h.app.cam.target = (b.min + b.max) * 0.5;
+        // Far enough for the words beside the part, where the print has them.
+        h.app.cam.distance = (b.max - b.min).length() * 3.0;
         let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(900.0 / 700.0, 100.0), rect: tile, bounds: None };
         DRAWN.with(|d| d.borrow_mut().clear());
         HOVERED.with(|o| *o.borrow_mut() = None);
@@ -523,6 +533,22 @@ fn only_the_dimensions_of_what_is_pointed_at_show_until_more_are_asked_for() {
         DRAWN.with(|d| d.borrow().iter().map(|(_, (key, _), _)| key.1).collect())
     };
     assert_eq!(labels::show(), Show::Picked);
+    // While the print is checked, what isn't OK'd stays where the print has it; once OK'd it hides
+    // until it is pointed at, and once all are nothing is left but what is pointed at.
+    let views: HashSet<u64> = known(&h.app, |k| k.dims.iter().filter(|d| d.on_view.is_some()).map(|d| d.key.1).collect());
+    let waits = written(&mut h, None);
+    assert!(!waits.is_empty() && waits.is_subset(&views), "{waits:?} of {views:?}");
+    let ok = |h: &mut crate::scenario::Harness, only: Option<u64>| {
+        let doc = h.app.session.doc_mut();
+        let rows = &mut std::sync::Arc::make_mut(&mut doc.manufacture).prints[0].rows;
+        rows.iter_mut().filter(|r| only.is_none_or(|n| u64::from(r.number) == n)).for_each(|r| r.accepted = true);
+        h.app.session.revision += 1;
+        h.frames(2);
+    };
+    let first = *waits.iter().min().unwrap();
+    ok(&mut h, Some(first));
+    assert_eq!(written(&mut h, None), waits.iter().copied().filter(|n| *n != first).collect());
+    ok(&mut h, None);
     assert_eq!(written(&mut h, None), HashSet::new(), "nothing is pointed at");
     labels::set_show(Show::All);
     let all = written(&mut h, None);
@@ -573,6 +599,8 @@ fn a_callout_for_several_holes_stands_at_the_one_pointed_at() {
         annotations: HashSet::new(),
         texts: HashMap::new(),
         section_texts: HashMap::new(),
+        checking: HashSet::new(),
+        open_texts: HashMap::new(),
     };
     KNOWN.with(|k| *k.borrow_mut() = Some(known));
     let tile = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));

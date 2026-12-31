@@ -48,7 +48,7 @@ pub(super) const NOT_FOUND_WORDS: &str = "  not found on the model";
 pub(crate) const NOT_OKD: &str = "(not OK'd)";
 
 fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
-    let Listed { list, sizes, signs, units_from, ordinates } = feature_list(s, p, CMD)?;
+    let Listed { list, sizes, signs, units_from, ordinates, aside } = feature_list(s, p, CMD)?;
     let key = PrintKey::of(&list);
 
     // The print's record: the same part, revision and file contents as one put on before. The
@@ -71,7 +71,12 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     if found.is_none() && records.len() >= MAX_PRINTS {
         return Err(bad(CMD, format!("the design already keeps {MAX_PRINTS} prints")));
     }
-    let old_rows: Vec<PrintRow> = found.map(|i| records[i].rows.clone()).unwrap_or_default();
+    let mut old_rows: Vec<PrintRow> = found.map(|i| records[i].rows.clone()).unwrap_or_default();
+    // The same print's views laid over the part stay where they are.
+    let mut laid = found.map(|i| records[i].laid.clone()).unwrap_or_default();
+    // Every note not OK'd comes off, whatever becomes of its row.
+    let old_notes: Vec<u64> = old_rows.iter().filter(|r| !r.accepted).filter_map(|r| r.note).collect();
+    renumber(&mut old_rows, &mut laid, &list);
     // A row a person decided on (accepted, or left off) stays as they left it.
     let decided = |n: u32| old_rows.iter().any(|r| r.number == n && (r.accepted || r.left_off));
     // A note a person pointed at a face ("Point at face") goes back on that face.
@@ -156,7 +161,6 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
 
     // Everything that can fail is checked and every id taken before the design changes, so a
     // refusal leaves it as it was.
-    let old_notes: Vec<u64> = old_rows.iter().filter(|r| !r.accepted).filter_map(|r| r.note).collect();
     let staying = s.doc.notes.iter().filter(|n| !old_notes.contains(&n.id)).count();
     if staying + wanted.len() + beside.len() > super::notes::MAX_NOTES {
         return Err(bad(CMD, "too many notes"));
@@ -315,8 +319,6 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     }
     rows.sort_by_key(|r| r.number);
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
-    // The same print's views laid over the part stay where they are.
-    let laid = found.map(|i| s.doc.manufacture.prints[i].laid.clone()).unwrap_or_default();
     let print_lines = found.is_some_and(|i| s.doc.manufacture.prints[i].print_lines);
     let record = PrintRecord {
         part: key.part,
@@ -331,6 +333,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         laid,
         print_lines,
         ordinates,
+        aside,
     };
     let prints = &mut super::manufacture::manufacture(s).prints;
     let index = found.unwrap_or(prints.len());
@@ -352,6 +355,51 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let reply = PrintToModel { plane, plane_name, notes, replaced, left_off, changed_print, warnings };
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
+
+/// The rows of an earlier reading under the numbers this one gives the same callouts, told by their
+/// place on the print: a reading that takes a text for a callout, or no longer does, moves the
+/// numbers after it. A row whose callout is no callout now goes, unless it was accepted: that one
+/// keeps a number past the others, for a person to take off.
+fn renumber(rows: &mut Vec<PrintRow>, laid: &mut [solidcraft_doc::manufacture_print::LaidView], list: &FeatureList) {
+    let placed = |f: &Feature| f.print.as_ref().and_then(|p| Some((p.page, p.area?)));
+    // A reading that says no places (a list typed in) is told by its numbers, as it always was.
+    if !list.features.iter().any(|f| placed(f).is_some()) {
+        return;
+    }
+    let same = |a: &[f64; 4], b: &[f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= SAME_PLACE);
+    let mut last = list.features.iter().map(|f| f.number).max().unwrap_or(0);
+    let mut moved: Vec<(u32, u32)> = Vec::new();
+    rows.retain_mut(|row| {
+        let (Some(page), Some(area)) = (row.page, row.area) else { return true };
+        let now = list.features.iter().find(|f| placed(f).is_some_and(|(p, a)| p == page && same(&a, &area)));
+        let number = match now {
+            Some(f) => {
+                // Read in the same unit, its words are the same callout's, as they are read now.
+                if row.listed_units.is_none() || row.listed_units == Some(list.units) {
+                    row.text.clone_from(&f.nominal_text);
+                }
+                f.number
+            }
+            None if row.accepted => {
+                last = last.saturating_add(1);
+                last
+            }
+            None => return false,
+        };
+        moved.push((row.number, number));
+        row.number = number;
+        if let Some(f) = row.listed.as_mut() {
+            f.number = number;
+        }
+        true
+    });
+    for text in laid.iter_mut().flat_map(|v| v.texts.iter_mut().flatten()) {
+        text.number = text.number.and_then(|n| moved.iter().find(|(old, _)| *old == n)).map(|(_, now)| *now);
+    }
+}
+
+/// How near two boxes on a page are the same callout's, as a share of the page.
+const SAME_PLACE: f64 = 0.004;
 
 /// What a row keeps for accepting it later: its kind, the match's word, the print's value and
 /// limits in model mm (the print's own, else the title block's), its count and the sizes it could be.
@@ -433,7 +481,9 @@ fn plane_name(list: &FeatureList) -> String {
 /// A row's note: `F<n>  <callout as printed>`, then what a person must look at, then
 /// [`NOT_OKD`]. Values in the print's units.
 fn note_text(f: &Feature, inch: bool) -> String {
-    let mut text = format!("F{}  {}", f.number, f.nominal_text);
+    let row = PrintRow { text: f.nominal_text.clone(), listed: Some(Box::new(f.clone())), ..PrintRow::default() };
+    let units = if inch { PrintUnits::Inches } else { PrintUnits::Millimetres };
+    let mut text = format!("F{}  {}", f.number, row.shown(Some(units)));
     if f.default_applied
         && let (Some(u), Some(l)) = (f.default_upper, f.default_lower)
     {

@@ -218,6 +218,14 @@ fn parse(bytes: &[u8], spans_file: Option<&(String, String)>) -> std::result::Re
     let scan_pages: Vec<u32> =
         text.pages.iter().filter(|p| p.spans.is_empty() && p.images > 0 && !scanned.iter().any(|sc| sc.page == p.number)).map(|p| p.number).collect();
     let mut callouts = print_callouts(&text.pages);
+    for page in text.pages.iter().filter(|p| !p.spans.is_empty()) {
+        if print_progress::stopped() {
+            return Err(PRINT_STOPPED.to_owned());
+        }
+        // Lines that can't be read leave the words alone to tell what is a table's.
+        let lines = solidcraft_io::print_lines::read_page_lines(bytes, page.number).ok();
+        solidcraft_io::print_tables::mark_sheet_text(page, lines.as_ref(), &mut callouts);
+    }
     for c in &mut callouts {
         c.scan = scanned.iter().any(|sc| sc.page == c.page);
     }

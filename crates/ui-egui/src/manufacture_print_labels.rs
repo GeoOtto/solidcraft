@@ -16,6 +16,7 @@ use cad_geom::flat_text;
 use egui::{Color32, FontId, Galley, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use solidcraft_engine::Sel;
 use solidcraft_feature_print_dims::labels::{self, Label, Room};
+use solidcraft_feature_print_dims::said::{Said, Tolerance, Value};
 use solidcraft_theme::Tokens;
 
 use crate::viewport::Hit;
@@ -122,15 +123,138 @@ pub(crate) fn faces_pointed(app: &SolveApp) -> HashSet<Face> {
 pub(crate) struct Callout {
     pub dim: usize,
     pub number: u64,
-    pub text: String,
+    pub text: Words,
     pub at: At,
     pub lines: Vec<Vec<Pos2>>,
     /// Each arrow's tip and where it comes from.
     pub arrows: Vec<[Pos2; 2]>,
 }
 
+/// A callout's words: as printed, and its size in the other unit or its tap drill when the print
+/// gives none.
+#[derive(Clone, Default)]
+pub(crate) struct Words {
+    pub text: String,
+    pub other: Option<String>,
+    pub tapped: bool,
+}
+
+/// Words set as a print sets a dimension: its number, the tolerances stacked beside it, the other
+/// unit in tall brackets under it, the rest beneath. The numbers of every line start at one edge,
+/// and so do the tolerances.
+pub(crate) struct Set {
+    parts: Vec<(Vec2, Arc<Galley>)>,
+    /// The brackets' strokes.
+    strokes: Vec<[Vec2; 2]>,
+    pub size: Vec2,
+}
+
+/// The letters of a stacked tolerance, against those of its number.
+const STACKED: f32 = 0.72;
+
+impl Set {
+    pub(crate) fn of(painter: &egui::Painter, words: &Words, high: f32, ink: Color32) -> Self {
+        let font = FontId::proportional(high);
+        let line = |text: &str, font: &FontId| painter.layout(text.to_owned(), font.clone(), ink, WRAP * (high / Tokens::get().font_body).max(1.0));
+        let Some(mut said) = Said::of(&words.text) else {
+            // A note, or a thread with its drill under it.
+            let mut out = Self { parts: Vec::new(), strokes: Vec::new(), size: Vec2::ZERO };
+            for text in std::iter::once(&words.text).chain(&words.other) {
+                out.beneath(0.0, line(text, &font));
+            }
+            return out;
+        };
+        let mut under = Vec::new();
+        match &words.other {
+            Some(drill) if words.tapped => under.push(drill.clone()),
+            Some(other) => said = said.with_other(other),
+            None => {}
+        }
+        if !said.words.is_empty() {
+            under.insert(0, said.words.clone());
+        }
+        let small = FontId::proportional(high * STACKED);
+        let rows: Vec<Row> = [Some((&said.first, false)), said.other.as_ref().map(|o| (o, true))]
+            .into_iter()
+            .flatten()
+            .map(|(v, bracketed)| Row::of(v, bracketed, |text, stacked| line(text, if stacked { &small } else { &font })))
+            .collect();
+        let most = |of: fn(&Row) -> f32| rows.iter().map(of).fold(0.0, f32::max);
+        let (gap, bracket) = (high * 0.3, high * 0.45);
+        let hang = rows.iter().map(|r| r.lead.size().x + if r.bracketed { bracket } else { 0.0 }).fold(0.0, f32::max);
+        let beside = hang + most(|r| r.number.size().x) + gap;
+        let mut out = Self { parts: Vec::new(), strokes: Vec::new(), size: Vec2::ZERO };
+        for row in rows {
+            let stack: f32 = row.tolerance.iter().map(|g| g.size().y * 0.86).sum();
+            let tall = row.number.size().y.max(stack);
+            let top = out.size.y + if out.size.y > 0.0 { high * 0.15 } else { 0.0 };
+            let middle = |g: &Galley| top + (tall - g.size().y) * 0.5;
+            let mut right = hang + row.number.size().x;
+            out.parts.push((vec2(hang - row.lead.size().x, middle(&row.lead)), row.lead.clone()));
+            out.parts.push((vec2(hang, middle(&row.number)), row.number.clone()));
+            let mut y = top + (tall - stack) * 0.5;
+            for g in &row.tolerance {
+                let step = g.size().y * 0.86;
+                out.parts.push((vec2(beside, y - g.size().y * 0.07), g.clone()));
+                (y, right) = (y + step, right.max(beside + g.size().x));
+            }
+            if row.bracketed {
+                let lip = high * 0.2;
+                for (x, way) in [(hang - row.lead.size().x - bracket * 0.75, lip), (right + bracket * 0.75, -lip)] {
+                    let (a, b) = (vec2(x, top + high * 0.06), vec2(x, top + tall - high * 0.06));
+                    out.strokes.extend([[a, b], [a, a + vec2(way, 0.0)], [b, b + vec2(way, 0.0)]]);
+                }
+                right += bracket;
+            }
+            out.size = vec2(out.size.x.max(right), top + tall);
+        }
+        for text in under {
+            out.beneath(hang, line(&text, &font));
+        }
+        out
+    }
+
+    fn beneath(&mut self, left: f32, galley: Arc<Galley>) {
+        let size = galley.size();
+        self.parts.push((vec2(left, self.size.y), galley));
+        self.size = vec2(self.size.x.max(left + size.x), self.size.y + size.y);
+    }
+
+    /// Drawn with its corner at `at`.
+    fn paint(&self, painter: &egui::Painter, at: Pos2, ink: Color32) {
+        for (from, galley) in &self.parts {
+            painter.galley(at + *from, galley.clone(), ink);
+        }
+        for [a, b] in &self.strokes {
+            painter.line_segment([at + *a, at + *b], Stroke::new(1.2, ink));
+        }
+    }
+}
+
+/// One size laid out, in pieces.
+struct Row {
+    lead: Arc<Galley>,
+    number: Arc<Galley>,
+    tolerance: Vec<Arc<Galley>>,
+    bracketed: bool,
+}
+
+impl Row {
+    fn of(value: &Value, bracketed: bool, line: impl Fn(&str, bool) -> Arc<Galley>) -> Self {
+        let tolerance = match &value.tolerance {
+            Tolerance::None => Vec::new(),
+            Tolerance::Even(both) => vec![line(both, false)],
+            Tolerance::Stacked(over, under) => vec![line(over, true), line(under, true)],
+        };
+        Self { lead: line(&value.lead, false), number: line(&value.number, false), tolerance, bracketed }
+    }
+}
+
 /// Where a callout's words belong.
 pub(crate) enum At {
+    /// Where its print has them, `high` points a line there, until it is checked: never moved
+    /// aside, a leader to `tip`. Where another's are in the way only its tag shows.
+    Print { at: Pos2, high: f32, tip: Option<Pos2> },
     /// In its own dimension line, about here.
     Line(Pos2),
     /// Beside the part, a leader to the nearest of these points.
@@ -142,7 +266,7 @@ pub(crate) enum At {
 impl At {
     fn point(&self) -> Option<Pos2> {
         match self {
-            Self::Line(p) | Self::Here(p) => Some(*p),
+            Self::Line(p) | Self::Here(p) | Self::Print { at: p, .. } => Some(*p),
             Self::Beside(points) => points.first().copied(),
         }
     }
@@ -154,17 +278,19 @@ pub(crate) type Written = (usize, [Pos2; 4], (Pos2, f32));
 /// Writes the callouts over the part, which is at `part` on the screen, with their words inside `view`:
 /// the part of the painter's area nothing lies over. One with no room there is left out.
 pub(crate) fn write(painter: &egui::Painter, view: Rect, part: Rect, callouts: Vec<Callout>, ink: Color32) -> Vec<Written> {
-    let font = FontId::proportional(Tokens::get().font_body);
-    let sized: Vec<(Callout, Arc<Galley>, Vec2)> = callouts
+    let body = Tokens::get().font_body;
+    let sized: Vec<(Callout, Set, Vec2)> = callouts
         .into_iter()
         .map(|c| {
-            let galley = painter.layout(c.text.clone(), font.clone(), ink, WRAP);
-            let size = vec2(TAG * 2.0 + PAD.x * 3.0 + galley.size().x, galley.size().y.max(TAG * 2.0) + PAD.y * 2.0);
-            (c, galley, size)
+            // As big as the print's own once zoomed in on, in whole points so few sizes are laid out.
+            let high = if let At::Print { high, .. } = c.at { high.clamp(body, body * 2.0).round() } else { body };
+            let set = Set::of(painter, &c.text, high, ink);
+            let size = vec2(TAG * 2.0 + PAD.x * 3.0 + set.size.x, set.size.y.max(TAG * 2.0) + PAD.y * 2.0);
+            (c, set, size)
         })
         .collect();
     let view = view.shrink(EDGE);
-    let plates = placed(&sized.iter().map(|(c, _, size)| (&c.at, *size)).collect::<Vec<_>>(), part, view, painter.clip_rect());
+    let (plates, small) = placed(&sized.iter().map(|(c, _, size)| (&c.at, *size)).collect::<Vec<_>>(), part, view, painter.clip_rect());
     for ((c, ..), plate) in sized.iter().zip(&plates) {
         let Some(plate) = plate else { continue };
         for piece in c.lines.iter().flat_map(|l| l.windows(2)) {
@@ -184,11 +310,17 @@ pub(crate) fn write(painter: &egui::Painter, view: Rect, part: Rect, callouts: V
     }
     // The plates last: no line runs over another callout's words.
     let mut written = Vec::new();
-    for ((c, galley, _), plate) in sized.iter().zip(plates) {
+    for (i, ((c, set, _), plate)) in sized.iter().zip(plates).enumerate() {
         let Some(plate) = plate else { continue };
+        if small.contains(&i) {
+            // Its tag alone, which opens it.
+            crate::scenario::publish_target(&format!("print_label:{}", c.number), plate);
+            written.push((c.dim, corners(plate), (plate.center(), TAG)));
+            continue;
+        }
         painter.rect(plate, f32::from(Tokens::get().control_radius), print_look::plate(ink), Stroke::NONE, egui::StrokeKind::Middle);
         let tag = pos2(plate.left() + PAD.x + TAG, plate.center().y);
-        painter.galley(pos2(tag.x + TAG + PAD.x, plate.center().y - galley.size().y * 0.5), galley.clone(), ink);
+        set.paint(painter, pos2(tag.x + TAG + PAD.x, plate.center().y - set.size.y * 0.5), ink);
         crate::scenario::publish_target(&format!("print_label:{}", c.number), plate);
         written.push((c.dim, corners(plate), (tag, TAG)));
     }
@@ -196,12 +328,37 @@ pub(crate) fn write(painter: &egui::Painter, view: Rect, part: Rect, callouts: V
 }
 
 /// Each callout's plate, inside `view`: in its line where nothing is there yet, else beside the part.
-/// None for what is out of `sight`.
-fn placed(callouts: &[(&At, Vec2)], part: Rect, view: Rect, sight: Rect) -> Vec<Option<Rect>> {
+/// None for what is out of `sight`. Those where their print has them stay there, the first given
+/// first; of one with no room for its words only the tag, and those are listed.
+fn placed(callouts: &[(&At, Vec2)], part: Rect, view: Rect, sight: Rect) -> (Vec<Option<Rect>>, HashSet<usize>) {
     let mut out: Vec<Option<Rect>> = vec![None; callouts.len()];
     let mut taken: Vec<Rect> = Vec::new();
     let mut rest: Vec<(usize, Label)> = Vec::new();
+    let mut small = HashSet::new();
     for (i, (at, size)) in callouts.iter().enumerate() {
+        let At::Print { at, .. } = at else { continue };
+        if !(at.x.is_finite() && at.y.is_finite() && view.contains(*at)) {
+            continue;
+        }
+        let tag = Rect::from_center_size(*at, Vec2::splat(TAG * 2.0));
+        let own = Rect::from_center_size(*at, *size);
+        let free = |r: &Rect| !taken.iter().any(|t| t.expand(2.0).intersects(*r));
+        let fits = view.contains_rect(own) && free(&own);
+        if !fits {
+            small.insert(i);
+        }
+        // Its tag stands clear of the others' words, just over or under its own place.
+        let step = |n: i8| tag.translate(vec2(0.0, f32::from(n) * TAG));
+        let own = if fits { own } else { [0, -1, 1, -2, 2, -3, 3, -4, 4].map(step).into_iter().find(&free).unwrap_or(tag) };
+        taken.push(own);
+        if let Some(o) = out.get_mut(i) {
+            *o = Some(own);
+        }
+    }
+    for (i, (at, size)) in callouts.iter().enumerate() {
+        if matches!(at, At::Print { .. }) {
+            continue;
+        }
         let Some(point) = at.point().filter(|p| p.x.is_finite() && p.y.is_finite()) else { continue };
         let own = Rect::from_center_size(point, *size);
         let in_line = matches!(at, At::Line(_) | At::Here(_)) && view.contains_rect(own);
@@ -237,7 +394,7 @@ fn placed(callouts: &[(&At, Vec2)], part: Rect, view: Rect, sight: Rect) -> Vec<
             *o = Some(moved);
         }
     }
-    out
+    (out, small)
 }
 
 /// With no room beside the part a plate can lie on what it is for: then where it goes, the nearest
@@ -259,6 +416,7 @@ fn off_its_own(plate: Rect, points: &[Pos2], view: Rect, others: &[Rect]) -> Opt
 fn leader_tip(at: &At, plate: Rect) -> Option<Pos2> {
     match at {
         At::Line(p) | At::Here(p) => (!plate.contains(*p)).then_some(*p),
+        At::Print { tip, .. } => tip.filter(|p| !plate.contains(*p)),
         At::Beside(points) => points.iter().copied().min_by(|a, b| plate.distance_sq_to_pos(*a).total_cmp(&plate.distance_sq_to_pos(*b))),
     }
 }

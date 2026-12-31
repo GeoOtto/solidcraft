@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use solidcraft_cam_sheet::features::PrintUnits;
-use solidcraft_doc::manufacture_print::UnitsFrom;
+use solidcraft_doc::manufacture_print::{AsideFrom, UnitsFrom};
 
 /// `print.features`: the callouts a print gave (as `solidcraft-cli print-callouts` reads them),
 /// matched to the model as `print.match` does, written as the numbered feature list.
@@ -226,12 +226,28 @@ pub struct PrintListed {
     #[schemars(with = "Option<String>")]
     pub units_from: Option<UnitsFrom>,
     pub rows: Vec<PrintRowListed>,
+    /// The print's words that call out nothing on the part: its title block and tables, revision
+    /// flags, part labels. They have no balloon.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aside: Vec<PrintAsideListed>,
     /// How many rows "Accept all" would take now.
     pub confirmed: usize,
     /// The print's zero, when it prints a 0 and two or more of the dimensions counted from it (three from a hole) agree
     /// on one place on the part (on any axis).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zero: Option<PrintZeroListed>,
+}
+
+/// A text of the print that is no callout: its words, what it belongs to (`title_block`, `table`,
+/// `revision`, `label`), its page from 1 and its box there as page fractions from the top-left.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PrintAsideListed {
+    pub text: String,
+    #[schemars(with = "String")]
+    pub from: AsideFrom,
+    pub page: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<[f64; 4]>,
 }
 
 /// Where a print's zero is on the model: on each model axis the face or the hole's center its ordinates are
@@ -377,6 +393,10 @@ pub struct PrintRowListed {
     /// With the print laid on the part: whether one of the views laid there shows its callout.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_view: Option<bool>,
+    /// A sentence of the print on no view laid on the part (a weld or paint note): nothing on the part
+    /// is asked of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub general_note: bool,
     /// The face a person pointed its note at ("Point at face").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pointed: Option<PrintFaceListed>,
@@ -429,14 +449,18 @@ pub struct PrintMeasureFacesParams {
     /// The balloon number.
     pub row: u32,
     /// The two faces it is measured between, or the one round or chamfer face it is the size of.
+    #[serde(default)]
     pub faces: Vec<PrintFacePick>,
+    /// The edges a distance is measured to, in place of a face.
+    #[serde(default)]
+    pub edges: Vec<PrintFacePick>,
 }
 
 /// What `print.measure_faces` found.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PrintMeasuredFaces {
     pub number: u32,
-    /// `distance`, `hole_to_face`, `hole_spacing`, `diameter`, `radius`, `angle` or `chamfer`.
+    /// `distance`, `hole_to_face`, `hole_spacing`, `outline` (to an edge or a round end's outermost point), `diameter`, `radius`, `angle` or `chamfer`.
     pub what: String,
     /// The model's size, mm (degrees for an angle), and the print's.
     pub model_mm: f64,

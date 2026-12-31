@@ -37,6 +37,7 @@ use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 
 use super::print_accept::limits_hold;
 use super::print_match::{LIMIT_SLACK_MM, MAX_FACES, as_written};
+use super::print_outline::OUTLINE;
 use crate::schema::print_features::{PrintFacePlace, PrintFarEnd};
 
 /// The sizes measured straight from one thing to another.
@@ -322,6 +323,7 @@ impl Spans {
             match c.what.as_str() {
                 "distance" => near.flat_spans(&mut spans),
                 "edge_distance" => near.edge_spans(&mut spans),
+                OUTLINE => near.outline_spans(&mut spans),
                 "hole_to_face" => near.to_flats(&mut spans),
                 _ => near.hole_spans(&mut spans),
             }
@@ -687,7 +689,7 @@ fn maybe_length(row: &PrintRow, alike: &Alike) -> bool {
 
 /// Whether a size is a length from one thing to another.
 fn is_linear(what: &str) -> bool {
-    LINEAR.contains(&what) || what == "edge_distance"
+    LINEAR.contains(&what) || matches!(what, "edge_distance" | OUTLINE)
 }
 
 /// How many places on the part have a row's size, or one that rounds to it as printed: 1 for a size
@@ -1073,6 +1075,18 @@ impl Near<'_> {
         for (at, axis) in self.side_on() {
             for levels in self.levels().filter(|l| place::edge_on(l.dir, axis)) {
                 self.spans_from(&End::of_axis(Vec3::from(at)), at, levels, spans);
+            }
+        }
+    }
+
+    /// Between edges and round ends: two points a place.
+    fn outline_spans(&self, spans: &mut Spans) {
+        for [p, q] in self.cand.at.as_chunks::<2>().0 {
+            let (a, b) = (Vec3::from(*p), Vec3::from(*q));
+            for along in place::ways_along(self.sheet, a, b, self.cand.size) {
+                if let (Some(a), Some(b)) = (End::of_face(vec![a], self.sheet), End::of_face(vec![b], self.sheet)) {
+                    spans.push(Span { along, a, b }, Vec::new(), vec![*p, *q]);
+                }
             }
         }
     }

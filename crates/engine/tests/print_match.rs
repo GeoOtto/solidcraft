@@ -4578,3 +4578,108 @@ fn a_chamfer_on_too_many_faces_has_no_places() {
         assert!(row.size.as_ref().is_some_and(|z| z.candidates[0].places.is_empty()) && row.places.is_empty(), "{count}: {row:?}");
     }
 }
+
+/// A size from the outermost point of a round end to the edge where a taper starts: neither is a
+/// flat face. It is found, but only offered, since two edges can be any distance apart by chance;
+/// picked by hand, the round face and the edge measure it. An angle never takes a length.
+#[test]
+fn a_length_from_a_round_end_to_a_tapers_edge_is_offered_and_can_be_picked() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 20, "height": 10}));
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 10, "base": [60, 10, 0], "axis": [0, 0, 1], "operation": "join"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[0, 10, 10]], "distance": 4}));
+    let callouts = json!([
+        {"number": 1, "page": 1, "kind": "dimension", "value": 66.0, "places": 1, "lines": ["66.0"], "box_mm": [[100, 100], [110, 103]]},
+        {"number": 2, "page": 1, "kind": "dimension", "value": 10.0, "places": 1, "lines": ["10.0"], "box_mm": [[200, 100], [210, 103]]},
+        {"number": 3, "page": 1, "kind": "angle", "degrees": 7.0, "lines": ["7\u{b0}"], "box_mm": [[300, 100], [310, 103]]},
+    ]);
+    let reply = run(&mut s, "print.match", json!({"callouts": callouts, "units": "mm"}));
+    let r = row(&reply, 1);
+    assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("several"), Some("outline")), "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 66.0).abs() < 1e-6, "{r}");
+    assert_ne!(row(&reply, 2)["candidates"][0]["what"], "outline", "a face fits: {reply}");
+
+    let plane = run(&mut s, "print.to_model", json!({"callouts": callouts, "part": {"number": "2-99994"}, "print": {"file": "a.pdf"}, "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}], "units": "mm"}))["plane"].as_u64().unwrap();
+    let (name, round, taper) = {
+        let b = &s.model.state().bodies[0];
+        let at = |e: &usize| {
+            let c = b.body.edge_curve(*e).unwrap();
+            let [t0, t1] = c.interval();
+            c.point(0.5 * (t0 + t1)).unwrap()
+        };
+        let taper = (0..b.body.edge_count())
+            .find(|e| {
+                let p = at(e);
+                (p.x - 4.0).abs() + (p.y - 10.0).abs() + (p.z - 10.0).abs() < 1e-6
+            })
+            .unwrap();
+        let round = |f: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(solidcraft_kernel::FaceSurface::Cylinder { .. }));
+        (b.name.clone(), (0..b.body.face_count()).find(round).unwrap(), taper)
+    };
+    let (face, edge) = (json!([{"body": name, "index": round}]), json!([{"body": name, "index": taper}]));
+    let measured = run(&mut s, "print.measure_faces", json!({"plane": plane, "row": 1, "faces": face, "edges": edge}));
+    assert!((measured["model_mm"].as_f64().unwrap() - 66.0).abs() < 1e-6 && measured["status"] == "matched", "{measured}");
+    assert!(s.execute("print.measure_faces", &json!({"plane": plane, "row": 3, "faces": face, "edges": edge})).is_err(), "no angle at an edge");
+}
+
+/// The weld notes and the table under them, the title block, the revision's flag and the part's own
+/// number beside a view are no lines to check: the notes are one, and the rest is kept beside the
+/// list. A stacked tolerance is said with its size, and the side of the paper is not.
+#[test]
+fn what_is_no_dimension_stays_off_the_list_and_a_size_is_said_as_printed() {
+    let _alone = READING_AHEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99993_Rev_A.pdf");
+    let mut words = vec![
+        (300.0, 500.0, "2X \\330.394 THRU FARSIDE"),
+        (600.0, 300.0, "2.362"),
+        (420.0, 640.0, "2-99993-A"),
+        (700.0, 600.0, "-ALL JOINTS SHALL HAVE A SEAL GROOVE"),
+        (700.0, 588.0, "UNLESS OTHERWISE NOTED BY SHOP"),
+        (700.0, 576.0, "-ALL SHOP SIZES TO BE HELD TO \\261 .05 IN"),
+        (700.0, 564.0, "-CAP ALL OPEN ENDS BEFORE PAINT"),
+    ];
+    let mut drawn = String::from("0.5 w ");
+    for r in 0..5 {
+        let y = 535.0 - 20.0 * r as f32;
+        words.extend([(705.0, y, "T < 1/4"), (805.0, y, "3/16")]);
+    }
+    for r in 0..=5 {
+        let y = 550 - 20 * r;
+        drawn += &format!("700 {y} m 900 {y} l S ");
+    }
+    for x in [700, 800, 900] {
+        drawn += &format!("{x} 450 m {x} 550 l S ");
+    }
+    std::fs::write(&print, drawn_print(&words, &drawn)).unwrap();
+    run(&mut s, "print.read", json!({"path": print.to_string_lossy()}));
+    let listed = run(&mut s, "print.rows", json!({}));
+    let rows = listed["prints"][0]["rows"].as_array().unwrap();
+    let dims: Vec<&str> = rows.iter().filter(|r| r["general_note"] != true).map(|r| r["text"].as_str().unwrap()).collect();
+    assert_eq!(dims, ["2X \u{d8}.394 THRU", "2.362"], "{listed}");
+    let notes: Vec<&str> = rows.iter().filter(|r| r["general_note"] == true).map(|r| r["text"].as_str().unwrap()).collect();
+    assert!(notes.len() == 1 && notes[0].contains("\u{b1} .05 IN") && notes[0].contains("3/16"), "{notes:?}");
+    let aside = listed["prints"][0]["aside"].as_array().unwrap();
+    assert!(aside.iter().any(|a| a["from"] == "label" && a["text"] == "2-99993-A"), "{aside:?}");
+    // The print's own words stay with the row.
+    assert!(s.doc.manufacture.prints[0].rows.iter().any(|r| r.text.contains("FARSIDE")));
+}
+
+/// Read again, an OK'd row keeps its OK though the numbers round it have moved.
+#[test]
+fn a_print_read_again_keeps_what_was_okd_at_its_place() {
+    let mut s = drilled_block();
+    let at = |x: f64| json!([[x, 100], [x + 10.0, 103]]);
+    let dim = |n: u64, v: f64, x: f64| json!({"number": n, "page": 1, "kind": "dimension", "value": v, "places": 3, "lines": [format!("{v}")], "box_mm": at(x)});
+    let weld = json!({"number": 1, "page": 1, "kind": "note", "lines": ["SEAL ALL THE JOINTS BEFORE PAINT"], "box_mm": at(20.0)});
+    let pages = json!([{"number": 1, "width_mm": 431.8, "height_mm": 279.4}]);
+    let read = |callouts: Value| json!({"callouts": callouts, "pages": pages, "part": {"number": "2-99992", "revision": "A"}, "print": {"file": "b.pdf"}, "units": "in"});
+    let plane = run(&mut s, "print.to_model", read(json!([weld, dim(2, 2.362, 100.0), dim(3, 0.787, 200.0)])))["plane"].as_u64().unwrap();
+    run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2}]}));
+    let mut table = weld.clone();
+    table["place"] = json!("table");
+    run(&mut s, "print.to_model", read(json!([table, dim(1, 2.362, 100.0), dim(2, 0.787, 200.0)])));
+    let rows: Vec<(u32, String, bool)> = s.doc.manufacture.prints[0].rows.iter().map(|r| (r.number, r.text.clone(), r.accepted)).collect();
+    assert_eq!(rows, [(1, "2.362".to_owned(), true), (2, "0.787".to_owned(), false)], "{rows:?}");
+}

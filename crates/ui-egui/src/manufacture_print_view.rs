@@ -359,6 +359,9 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
     view.large = large;
     if closed || action == ui_kit::Action::Cancel {
         KEPT.with(|k| k.borrow_mut().clear());
+        if matches!(view.picture, Some(Err(_))) {
+            crate::manufacture_print_rows::forget_pdf((view.document, view.plane));
+        }
     } else {
         VIEW.with(|v| *v.borrow_mut() = Some(view));
     }

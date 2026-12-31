@@ -489,6 +489,7 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
     ("ui.print_rows.look_tip", Picture::One(|p| row(p, p.c.mark, "1.000", 0))),
     ("ui.print_rows.measure_angle_tip", Picture::One(|p| measured(p, 1))),
     ("ui.print_rows.measure_chamfer_tip", Picture::One(|p| measured(p, 3))),
+    ("ui.print_rows.measure_ends_tip", Picture::One(|p| measured(p, 0))),
     ("ui.print_rows.measure_just_one_tip", Picture::One(|p| measured(p, 2))),
     ("ui.print_rows.measure_round_tip", Picture::One(|p| measured(p, 2))),
     ("ui.print_rows.measure_two_tip", Picture::One(|p| measured(p, 0))),

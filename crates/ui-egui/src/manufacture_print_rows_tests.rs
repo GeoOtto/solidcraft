@@ -473,7 +473,10 @@ fn the_print_shows_with_the_list_closed() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    view_print(&mut h.app, plane);
+    let esc = |pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![esc(true), esc(false)]);
+    h.frames(1);
+    assert_eq!(crate::manufacture_print_view::viewing(&h.app), None);
     assert!(PDFS.with(|c| c.borrow().is_empty()) && WRONG_PDF.with(|w| w.borrow().is_some()));
     let _ = std::fs::remove_dir_all(&folder);
 }
@@ -749,7 +752,7 @@ fn a_typ_asks_how_many_and_a_distance_is_measured_between_two_faces_clicked() {
     let body = h.app.session.model.state().bodies[0].name.clone();
     let count = h.app.session.model.state().bodies[0].body.face_count();
     ask(&mut h, Ask::Measure { plane, number: 2, need: 2 });
-    assert!(open_row(&mut h, 2).contains("Click the first face on the part."));
+    assert!(open_row(&mut h, 2).contains("Click the face or edge at one end."));
     let far: Vec<usize> = (0..count).filter(|k| {
         matches!(solidcraft_kernel::face_surface(&h.app.session.model.state().bodies[0].body, *k), Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) if Vec3::from(normal).x.abs() > 0.999)
     }).collect();
@@ -760,7 +763,7 @@ fn a_typ_asks_how_many_and_a_distance_is_measured_between_two_faces_clicked() {
     };
     click(&mut h, far[0]);
     assert_eq!(highlighted(&h.app).len(), 1, "the face picked stays lit");
-    assert!(said(&h).contains("Now click the second face."));
+    assert!(said(&h).contains("Now click the face or edge at the other end."));
     click(&mut h, far[1]);
     assert!(!pointing(&h.app));
     let row = rows().into_iter().find(|r| r["number"] == 2).unwrap();

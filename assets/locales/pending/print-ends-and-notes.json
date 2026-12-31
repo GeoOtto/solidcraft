@@ -1,0 +1,98 @@
+{
+  "en": {
+    "ui.print_rows.measure_ends": "Pick its two ends",
+    "ui.print_rows.measure_ends_first": "Click the face or edge at one end.",
+    "ui.print_rows.measure_ends_second": "Now click the face or edge at the other end.",
+    "ui.print_rows.measure_ends_tip": "Click the two faces or edges this dim is measured between. A hole counts from its center, a round end from its outermost point.",
+    "ui.print_rows.sheet_labels": "Part labels",
+    "ui.print_rows.sheet_note_tip": "Opens this note's line in the list.",
+    "ui.print_rows.sheet_revisions": "Revisions",
+    "ui.print_rows.sheet_tables": "Tables",
+    "ui.print_rows.sheet_text": "Notes, tables and title block",
+    "ui.print_rows.sheet_title_block": "Title block"
+  },
+  "ar": {
+    "ui.print_rows.measure_ends": "اختر طرفيه",
+    "ui.print_rows.measure_ends_first": "انقر الوجه أو الحافة عند أحد الطرفين.",
+    "ui.print_rows.measure_ends_second": "انقر الآن الوجه أو الحافة عند الطرف الآخر.",
+    "ui.print_rows.measure_ends_tip": "انقر الوجهين أو الحافتين اللذين يُقاس بينهما هذا البعد. يُحسب الثقب من مركزه، والطرف المستدير من أبعد نقطة فيه.",
+    "ui.print_rows.sheet_labels": "تسميات القطع",
+    "ui.print_rows.sheet_note_tip": "يفتح سطر هذه الملاحظة في القائمة.",
+    "ui.print_rows.sheet_revisions": "المراجعات",
+    "ui.print_rows.sheet_tables": "الجداول",
+    "ui.print_rows.sheet_text": "الملاحظات والجداول وخانة العنوان",
+    "ui.print_rows.sheet_title_block": "خانة العنوان"
+  },
+  "de": {
+    "ui.print_rows.measure_ends": "Beide Enden wählen",
+    "ui.print_rows.measure_ends_first": "Klicken Sie auf die Fläche oder Kante an einem Ende.",
+    "ui.print_rows.measure_ends_second": "Klicken Sie nun auf die Fläche oder Kante am anderen Ende.",
+    "ui.print_rows.measure_ends_tip": "Klicken Sie auf die zwei Flächen oder Kanten, zwischen denen dieses Maß gemessen wird. Eine Bohrung zählt ab ihrer Mitte, ein rundes Ende ab seinem äußersten Punkt.",
+    "ui.print_rows.sheet_labels": "Teilebezeichnungen",
+    "ui.print_rows.sheet_note_tip": "Öffnet die Zeile dieser Notiz in der Liste.",
+    "ui.print_rows.sheet_revisions": "Revisionen",
+    "ui.print_rows.sheet_tables": "Tabellen",
+    "ui.print_rows.sheet_text": "Notizen, Tabellen und Schriftfeld",
+    "ui.print_rows.sheet_title_block": "Schriftfeld"
+  },
+  "he": {
+    "ui.print_rows.measure_ends": "בחר את שני הקצוות",
+    "ui.print_rows.measure_ends_first": "לחץ על הפאה או השפה בקצה אחד.",
+    "ui.print_rows.measure_ends_second": "כעת לחץ על הפאה או השפה בקצה השני.",
+    "ui.print_rows.measure_ends_tip": "לחץ על שתי הפאות או השפות שביניהן נמדדת המידה. חור נמדד ממרכזו, וקצה עגול מהנקודה החיצונית ביותר שלו.",
+    "ui.print_rows.sheet_labels": "תוויות חלקים",
+    "ui.print_rows.sheet_note_tip": "פותח את השורה של הערה זו ברשימה.",
+    "ui.print_rows.sheet_revisions": "מהדורות",
+    "ui.print_rows.sheet_tables": "טבלאות",
+    "ui.print_rows.sheet_text": "הערות, טבלאות ובלוק כותרת",
+    "ui.print_rows.sheet_title_block": "בלוק כותרת"
+  },
+  "ja": {
+    "ui.print_rows.measure_ends": "両端を選択",
+    "ui.print_rows.measure_ends_first": "一方の端の面またはエッジをクリックします。",
+    "ui.print_rows.measure_ends_second": "次にもう一方の端の面またはエッジをクリックします。",
+    "ui.print_rows.measure_ends_tip": "この寸法を測る2つの面またはエッジをクリックします。穴は中心から、丸い端は最も外側の点から測ります。",
+    "ui.print_rows.sheet_labels": "部品ラベル",
+    "ui.print_rows.sheet_note_tip": "この注記の行を一覧で開きます。",
+    "ui.print_rows.sheet_revisions": "改訂",
+    "ui.print_rows.sheet_tables": "表",
+    "ui.print_rows.sheet_text": "注記、表、表題欄",
+    "ui.print_rows.sheet_title_block": "表題欄"
+  },
+  "ko": {
+    "ui.print_rows.measure_ends": "양쪽 끝 선택",
+    "ui.print_rows.measure_ends_first": "한쪽 끝의 면이나 모서리를 클릭하세요.",
+    "ui.print_rows.measure_ends_second": "이제 다른 쪽 끝의 면이나 모서리를 클릭하세요.",
+    "ui.print_rows.measure_ends_tip": "이 치수를 재는 두 면이나 모서리를 클릭하세요. 구멍은 중심에서, 둥근 끝은 가장 바깥 점에서 잽니다.",
+    "ui.print_rows.sheet_labels": "부품 라벨",
+    "ui.print_rows.sheet_note_tip": "목록에서 이 메모의 줄을 엽니다.",
+    "ui.print_rows.sheet_revisions": "개정",
+    "ui.print_rows.sheet_tables": "표",
+    "ui.print_rows.sheet_text": "메모, 표, 표제란",
+    "ui.print_rows.sheet_title_block": "표제란"
+  },
+  "vi": {
+    "ui.print_rows.measure_ends": "Chọn hai đầu của nó",
+    "ui.print_rows.measure_ends_first": "Nhấp vào mặt hoặc cạnh ở một đầu.",
+    "ui.print_rows.measure_ends_second": "Bây giờ nhấp vào mặt hoặc cạnh ở đầu kia.",
+    "ui.print_rows.measure_ends_tip": "Nhấp vào hai mặt hoặc cạnh mà kích thước này được đo giữa chúng. Lỗ tính từ tâm, đầu tròn tính từ điểm ngoài cùng.",
+    "ui.print_rows.sheet_labels": "Nhãn chi tiết",
+    "ui.print_rows.sheet_note_tip": "Mở dòng của ghi chú này trong danh sách.",
+    "ui.print_rows.sheet_revisions": "Bản sửa đổi",
+    "ui.print_rows.sheet_tables": "Bảng",
+    "ui.print_rows.sheet_text": "Ghi chú, bảng và khung tên",
+    "ui.print_rows.sheet_title_block": "Khung tên"
+  },
+  "zh": {
+    "ui.print_rows.measure_ends": "选取两端",
+    "ui.print_rows.measure_ends_first": "点击一端的面或边。",
+    "ui.print_rows.measure_ends_second": "现在点击另一端的面或边。",
+    "ui.print_rows.measure_ends_tip": "点击此尺寸所测量的两个面或边。孔从中心算起，圆端从最外点算起。",
+    "ui.print_rows.sheet_labels": "零件标签",
+    "ui.print_rows.sheet_note_tip": "在列表中打开此注释的行。",
+    "ui.print_rows.sheet_revisions": "修订",
+    "ui.print_rows.sheet_tables": "表格",
+    "ui.print_rows.sheet_text": "注释、表格和标题栏",
+    "ui.print_rows.sheet_title_block": "标题栏"
+  }
+}

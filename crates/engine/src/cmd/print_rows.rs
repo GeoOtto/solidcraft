@@ -6,13 +6,13 @@
 //! `print.accept`.
 
 use serde_json::Value;
-use solidcraft_doc::manufacture_print::{LaidView, PrintAnnotation, PrintFace, PrintRow};
+use solidcraft_doc::manufacture_print::{PrintAnnotation, PrintFace, PrintRecord, PrintRow};
 
 use super::CommandSpec;
 use super::print_accept::{is_confirmed, makes_dimension, standing, word};
 use crate::params::bad;
 use crate::schema::print_features::{
-    PrintCropListed, PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintNoteFaceParams, PrintNoteFaced,
+    PrintAsideListed, PrintCropListed, PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintNoteFaceParams, PrintNoteFaced,
     PrintPlaceListed, PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
 };
 use crate::schema::{TypedContract, output_schema_for};
@@ -37,7 +37,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "plane? (one print's annotation plane) → prints: [{plane, name, part, revision, file, confirmed, rows: [{number, text (as \
              printed), state: waiting|accepted|left_off|not_on_model, why?, kind?, status?, print_mm?, upper_mm?, lower_mm?, \
-             tolerance_from?, sizes: [{what, model_mm, faces: [{body, index}]}], confirmed}]}]",
+             tolerance_from?, sizes: [{what, model_mm, faces: [{body, index}]}], confirmed}], \
+             aside: [{text, from: title_block|table|revision|label, page, area}] (the print's words that are no callout)}]",
         ),
     CommandSpec::new(LEAVE_OFF, "Leave Print Callouts Off", crate::checked!("print.leave_off", leave_off))
         .begins_edit()
@@ -72,7 +73,7 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|r| {
             let told = super::print_settle::together_kept(s, r);
             let rows: Vec<PrintRowListed> =
-                r.rows.iter().map(|row| listed(s, &r.laid, &round, row, told.as_ref().and_then(|t| t.get(&row.number)))).collect();
+                r.rows.iter().map(|row| listed(s, r, &round, row, told.as_ref().and_then(|t| t.get(&row.number)))).collect();
             PrintListed {
                 plane: r.plane,
                 name: s.doc.annotations.plane(r.plane).map(|pl| pl.name.clone()).unwrap_or_default(),
@@ -84,6 +85,7 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
                 units_from: r.units_from,
                 confirmed: rows.iter().filter(|row| row.confirmed).count(),
                 rows,
+                aside: r.aside.iter().map(|a| PrintAsideListed { text: a.text.clone(), from: a.from, page: a.page, area: a.area }).collect(),
                 zero: super::print_zero::zero_of(s, r),
             }
         })
@@ -91,10 +93,10 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(PrintRows { prints }).map_err(|e| EngineError::Other(e.to_string()))
 }
 
-/// `laid`: the views of its print laid on the part. `round`: the round faces of the model. `told`: what the whole print says of its place.
+/// `print`: the one it is of. `round`: the round faces of the model. `told`: what the whole print says of its place.
 fn listed(
     s: &Session,
-    laid: &[LaidView],
+    print: &PrintRecord,
     round: &super::print_places::RoundFaces,
     row: &PrintRow,
     told: Option<&super::print_settle::Together>,
@@ -133,7 +135,7 @@ fn listed(
     };
     PrintRowListed {
         number: row.number,
-        text: row.text.clone(),
+        text: row.shown(print.units),
         read_in: row.listed_units,
         state: state.to_owned(),
         why,
@@ -199,7 +201,8 @@ fn listed(
         final_inspection: found.final_inspection,
         kept_as_note: row.accepted && matches!(row.annotation, Some(PrintAnnotation::Note { .. })),
         one_of: row.one_of.filter(|_| state == "accepted" || !row.accepted && !ready),
-        on_view: super::print_views::on_view(s, laid, row),
+        general_note: row.general_note() && super::print_views::on_view(s, &print.laid, row) != Some(true),
+        on_view: super::print_views::on_view(s, &print.laid, row),
         pointed: row.pointed.as_ref().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }),
     }
 }

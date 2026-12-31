@@ -404,6 +404,7 @@ fn measured_as(kind: &str, what: &str) -> String {
         "hole_to_face" => "hole's distance from a face",
         "hole_spacing" => "distance between two holes",
         "edge_distance" => "distance to a round edge",
+        "outline" => "distance to an edge or a round end",
         "chamfer" => "chamfer",
         "counterbore" => "counterbore",
         "countersink" => "countersink",

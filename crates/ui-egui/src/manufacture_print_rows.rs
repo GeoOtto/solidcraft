@@ -109,11 +109,28 @@ struct Card {
     scroll_to: Option<(u64, u64)>,
 }
 
-/// A row being measured off faces a person picks: the faces so far, of `need`.
+/// A row being measured off what a person picks: the faces and edges so far, of `need`.
 struct Measuring {
     key: (u64, u64),
     need: usize,
-    faces: Vec<(String, usize)>,
+    picked: Vec<Picked>,
+}
+
+/// A face or an edge of a body, by its number.
+#[derive(Clone, PartialEq)]
+enum Picked {
+    Face(String, usize),
+    Edge(String, usize),
+}
+
+impl Picked {
+    fn sel(&self) -> Sel {
+        let point = Vec3::new(0.0, 0.0, 0.0);
+        match self.clone() {
+            Self::Face(body, index) => Sel::Face { body, index, point },
+            Self::Edge(body, index) => Sel::Edge { body, index, point },
+        }
+    }
 }
 
 /// What the worker looking for the approved print answers: the print to read, else the prints to
@@ -518,7 +535,7 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
                     std::iter::once(p.plane).chain(p.views.iter().map(|v| v.plane)).filter(|id| doc.annotations.plane(*id).is_some()).collect();
                 let ok = p.rows.iter().filter(|r| r.accepted).count();
                 let noted = |r: &solidcraft_engine::doc::manufacture_print::PrintRow| r.note.is_some_and(|n| doc.notes.iter().any(|x| x.id == n));
-                let waiting = p.rows.iter().filter(|r| !r.accepted && !r.left_off && noted(r)).count();
+                let waiting = p.rows.iter().filter(|r| !r.accepted && !r.left_off && !r.general_note() && noted(r)).count();
                 Some((planes, main.name.clone(), !main.hidden, ok, waiting))
             })
             .collect()
@@ -526,7 +543,7 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
     let mut toggle: Option<(Vec<u64>, bool)> = None;
     let mut card = false;
     #[cfg(not(target_arch = "wasm32"))]
-    let mut view = None;
+    let (mut view, mut stop) = (None, None);
     let several = prints.len() > 1;
     let summary = prints.first().map_or_else(|| tr!("ui.cam.print_none_short").to_string(), |p| p.1.clone());
     if crate::manufacture_rows::fold(ui, "cam_print", Some("measure"), tr!("ui.cam.print"), &summary, false) {
@@ -547,6 +564,11 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
                         view = Some(*plane);
                     }
                 }
+                // Looked for from here with the list closed: said here, with its Stop.
+                #[cfg(not(target_arch = "wasm32"))]
+                if SHOW_FOUND.with(std::cell::Cell::get).is_some_and(|p| planes.first() == Some(&p)) {
+                    list::work(ui, &mut stop);
+                }
                 let mut on = *shown;
                 if ui_kit::checkbox(ui, tr!("ui.cam.print_on_part"), &mut on).backing_on_hover_text(tr!("ui.cam.print_show_tip")).changed() {
                     toggle = Some((planes.clone(), !on));
@@ -560,8 +582,13 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(plane) = view {
-        view_print(app, plane);
+    {
+        if let Some(plane) = view {
+            view_print(app, plane);
+        }
+        if stop.is_some() {
+            stop_work(app);
+        }
     }
     if let Some((planes, hidden)) = toggle {
         // The print's planes together: one undo step, all or none (Vera).
@@ -576,6 +603,13 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
 }
 
+/// A print's PDF that couldn't be shown is let go of: the next time it is picked by hand.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn forget_pdf(key: (String, u64)) {
+    PDFS.with(|c| c.borrow_mut().remove(&key));
+    WRONG_PDF.with(|w| *w.borrow_mut() = Some(key));
+}
+
 /// Shows the print on `plane` in its window, or closes it. A PDF not known yet is looked for where
 /// ProShop keeps the part's prints, and picked by hand when it isn't there.
 #[cfg(not(target_arch = "wasm32"))]
@@ -583,8 +617,7 @@ fn view_print(app: &mut SolveApp, plane: u64) {
     let key = (app.session.document_id.clone(), plane);
     if crate::manufacture_print_view::viewing(app) == Some(plane) {
         if crate::manufacture_print_view::error().is_some() {
-            PDFS.with(|c| c.borrow_mut().remove(&key));
-            WRONG_PDF.with(|w| *w.borrow_mut() = Some(key));
+            forget_pdf(key);
         }
         crate::manufacture_print_view::close_view();
         return;
@@ -705,9 +738,7 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
         c.borrow().as_ref().filter(|k| k.document == app.session.document_id && k.read == app.session.revision).map_or_else(Vec::new, |k| {
             match &k.measuring {
                 // While faces are being picked, the ones picked so far and nothing else.
-                Some(m) => {
-                    m.faces.iter().map(|(body, index)| Sel::Face { body: body.clone(), index: *index, point: Vec3::new(0.0, 0.0, 0.0) }).collect()
-                }
+                Some(m) => m.picked.iter().map(Picked::sel).collect(),
                 None if k.hovered.is_empty() => k.selected.clone(),
                 None => k.hovered.clone(),
             }
@@ -830,13 +861,13 @@ enum Ask {
         number: u64,
         count: u32,
     },
-    /// Pick the faces a row is measured between (`need` of them).
+    /// Pick the faces or edges a row is measured between (`need` of them).
     Measure {
         plane: u64,
         number: u64,
         need: usize,
     },
-    /// The faces picked so far are all there are: a round one's own size.
+    /// The face picked so far is all there is: a round one's own size.
     MeasureNow,
     MeasureCancel,
     /// "Point at face" given up (its button pressed again).
@@ -878,7 +909,10 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         finish_read(app, ctx);
-        if let Some(answer) = finish_find(app, ctx) {
+        // One looked for to be shown is `show`'s.
+        if SHOW_FOUND.with(std::cell::Cell::get).is_none()
+            && let Some(answer) = finish_find(app, ctx)
+        {
             found(app, card, answer);
         }
     }
@@ -1057,10 +1091,10 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         Ask::Measure { plane, number, need } => {
             card.pointing = None;
             // Faces already picked are the ones when there are just enough; else the next clicked.
-            let picked = selected_faces(app);
+            let picked = selected_ends(app, need);
             app.session.selection.clear();
             let ready = picked.len() == need;
-            card.measuring = Some(Measuring { key: (plane, number), need, faces: if ready { picked } else { Vec::new() } });
+            card.measuring = Some(Measuring { key: (plane, number), need, picked: if ready { picked } else { Vec::new() } });
             if ready {
                 measure_now(app, card);
             }
@@ -1243,21 +1277,31 @@ fn selected_faces(app: &SolveApp) -> Vec<(String, usize)> {
     app.session.selection.iter().filter_map(face).collect()
 }
 
-/// Takes the faces clicked while a row is being measured, one after the other (a plain click
-/// would let go of the one before), and measures once there are enough.
+/// The faces selected, and the edges when the row is measured between two things.
+fn selected_ends(app: &SolveApp, need: usize) -> Vec<Picked> {
+    let end = |s: &Sel| match s {
+        Sel::Face { body, index, .. } => Some(Picked::Face(body.clone(), *index)),
+        Sel::Edge { body, index, .. } if need == 2 => Some(Picked::Edge(body.clone(), *index)),
+        _ => None,
+    };
+    app.session.selection.iter().filter_map(end).collect()
+}
+
+/// Takes the faces and edges clicked while a row is being measured, one after the other (a plain
+/// click would let go of the one before), and measures once there are enough.
 fn take_picked(app: &mut SolveApp, card: &mut Card) {
     let Some(measuring) = card.measuring.as_mut() else { return };
-    let picked = selected_faces(app);
+    let picked = selected_ends(app, measuring.need);
     if picked.is_empty() {
         return;
     }
     app.session.selection.clear();
-    for face in picked {
-        if measuring.faces.len() < measuring.need && !measuring.faces.contains(&face) {
-            measuring.faces.push(face);
+    for end in picked {
+        if measuring.picked.len() < measuring.need && !measuring.picked.contains(&end) {
+            measuring.picked.push(end);
         }
     }
-    if measuring.faces.len() == measuring.need {
+    if measuring.picked.len() == measuring.need {
         measure_now(app, card);
     }
 }
@@ -1267,8 +1311,14 @@ fn take_picked(app: &mut SolveApp, card: &mut Card) {
 fn measure_now(app: &mut SolveApp, card: &mut Card) {
     let Some(mut measuring) = card.measuring.take() else { return };
     let (plane, number) = measuring.key;
-    let faces: Vec<Value> = measuring.faces.iter().map(|(body, index)| json!({"body": body, "index": index})).collect();
-    match app.run(MEASURE_FACES, json!({"plane": plane, "row": number, "faces": faces})) {
+    let (mut faces, mut edges) = (Vec::new(), Vec::new());
+    for end in &measuring.picked {
+        match end {
+            Picked::Face(body, index) => faces.push(json!({"body": body, "index": index})),
+            Picked::Edge(body, index) => edges.push(json!({"body": body, "index": index})),
+        }
+    }
+    match app.run(MEASURE_FACES, json!({"plane": plane, "row": number, "faces": faces, "edges": edges})) {
         Ok(v) => {
             let unit = crate::length_input::unit(&app.session.doc).to_string();
             let size = v["model_mm"].as_f64().unwrap_or_default();
@@ -1285,7 +1335,7 @@ fn measure_now(app: &mut SolveApp, card: &mut Card) {
             app.set_localized_status(text.join(" "), false);
         }
         Err(e) => {
-            measuring.faces.clear();
+            measuring.picked.clear();
             card.measuring = Some(measuring);
             app.set_localized_status(crate::i18n::tr_engine_error(&e).to_string(), true);
         }

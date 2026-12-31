@@ -225,6 +225,11 @@ fn tag(ui: &mut egui::Ui, number: u64, row: &Value) {
     ui_kit::BackingTooltipExt::backing_on_hover_text(response, tip);
 }
 
+/// A size of a row: a length in the job's unit, an angle in degrees.
+fn size_said(row: &Value, size: f64, len: &dyn Fn(f64) -> String) -> String {
+    if row["kind"] == "angle" { format!("{size:.2}\u{00B0}") } else { len(size) }
+}
+
 /// What the model measures, and whether that is trouble.
 fn model_text(row: &Value, len: &dyn Fn(f64) -> String) -> (String, bool) {
     let first = row["sizes"].as_array().and_then(|s| s.first()).and_then(|s| s["model_mm"].as_f64());
@@ -302,7 +307,10 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
     }
     read_units(ui, print, plane, busy, &mut out.ask);
     zero(ui, print, plane, busy, &len, &mut out.ask);
-    let rows: Vec<&Value> = print["rows"].as_array().into_iter().flatten().collect();
+    // A sentence of the print is no line to check: it is under the list, until it is opened there.
+    let (general, rows): (Vec<&Value>, Vec<&Value>) = print["rows"].as_array().into_iter().flatten().partition(|r| {
+        r["general_note"] == true && r["number"].as_u64().is_none_or(|n| card.open != Some((plane, n)) && card.scroll_to != Some((plane, n)))
+    });
     #[cfg(not(target_arch = "wasm32"))]
     crate::manufacture_print_on_part::section(app, ui, plane);
     filters(ui, card, &rows);
@@ -313,6 +321,7 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
         ui,
         |ui| {
             list(app, ui, card, print, plane, &rows, &len, &unit, &mut out);
+            sheet_text(ui, card, print, plane, &general);
         },
     );
     // Accept all stays at the panel's bottom, as a form's Save does.
@@ -331,6 +340,36 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
         );
     }
     out
+}
+
+/// What the print says that is no dimension of the part, folded away under the list: its general
+/// notes, a press on one opening its line, then its tables, revisions and title block.
+fn sheet_text(ui: &mut egui::Ui, card: &mut Card, print: &Value, plane: u64, general: &[&Value]) {
+    let aside: Vec<&Value> = print["aside"].as_array().into_iter().flatten().collect();
+    let count = general.len() + aside.len();
+    if count == 0
+        || !crate::manufacture_rows::fold(ui, "print_rows_sheet", Some("drawing_print"), tr!("ui.print_rows.sheet_text"), &count.to_string(), false)
+    {
+        return;
+    }
+    for row in general {
+        let said = ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Note("print_rows_general"));
+        if tip(said.interact(egui::Sense::click()), tr!("ui.print_rows.sheet_note_tip")).clicked() {
+            card.open = row["number"].as_u64().map(|n| (plane, n));
+        }
+    }
+    for (from, heading) in [
+        ("table", tr!("ui.print_rows.sheet_tables")),
+        ("revision", tr!("ui.print_rows.sheet_revisions")),
+        ("label", tr!("ui.print_rows.sheet_labels")),
+        ("title_block", tr!("ui.print_rows.sheet_title_block")),
+    ] {
+        let texts: Vec<&str> = aside.iter().filter(|a| a["from"] == from).filter_map(|a| a["text"].as_str()).collect();
+        if !texts.is_empty() {
+            ui_kit::text(ui, heading, ui_kit::Text::Inline);
+            ui_kit::text(ui, &texts.join("\n"), ui_kit::Text::Note("print_rows_aside"));
+        }
+    }
 }
 
 /// "Show:" and one joined strip of the kinds of row, right over the list, each with the colour its
@@ -441,7 +480,7 @@ fn tools(app: &SolveApp, ui: &mut egui::Ui, plane: Option<u64>, busy: bool, ask:
 /// The box saying what is being done to a print right now (George, 2026-12-23: "maybe a wheel and
 /// like a little box that says finding the print, reading the print"): a turning wheel, the step
 /// it is really on with its counts, the seconds so far, and Stop.
-fn work(ui: &mut egui::Ui, ask: &mut Option<Ask>) {
+pub(super) fn work(ui: &mut egui::Ui, ask: &mut Option<Ask>) {
     let Some((step, stopping, seconds)) = WORK.with(|w| {
         w.borrow().as_ref().map(|w| {
             #[cfg(not(target_arch = "wasm32"))]
@@ -645,6 +684,8 @@ fn list(
         let filter = card.filter;
         for row in rows.iter().filter(|r| filter.has(r)) {
             let Some(number) = row["number"].as_u64() else { continue };
+            let sized = |size: f64| size_said(row, size, len);
+            let len: &dyn Fn(f64) -> String = &sized;
             let key = (plane, number);
             let is_open = card.open == Some(key);
             let linked = card.linked == Some(key);
@@ -898,8 +939,8 @@ fn measured_by(row: &Value) -> Option<(usize, &'static str, &'static str)> {
     }
     Some(match row["kind"].as_str()? {
         // A size printed with no diameter sign may have come nearest a hole: it is still a distance.
-        "diameter" if row["no_sign"] == true => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_two_tip")),
-        "linear" => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_two_tip")),
+        "diameter" if row["no_sign"] == true => (2, tr!("ui.print_rows.measure_ends"), tr!("ui.print_rows.measure_ends_tip")),
+        "linear" => (2, tr!("ui.print_rows.measure_ends"), tr!("ui.print_rows.measure_ends_tip")),
         "angle" => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_angle_tip")),
         "diameter" | "radius" => (1, tr!("ui.print_rows.measure_round"), tr!("ui.print_rows.measure_round_tip")),
         "chamfer" => (1, tr!("ui.print_rows.measure_chamfer"), tr!("ui.print_rows.measure_chamfer_tip")),
@@ -914,15 +955,17 @@ fn faces_buttons(ui: &mut egui::Ui, card: &Card, row: &Value, key: (u64, u64), s
     let (plane, number) = key;
     let cancel = |ui: &mut egui::Ui| ui_kit::icon_label_action(ui, tr!("ui.cancel"), Some("close"), true, false).clicked();
     if let Some(m) = card.measuring.as_ref().filter(|m| m.key == key) {
-        let line = match (m.need, m.faces.len()) {
+        let line = match (m.need, m.picked.len()) {
             (1, _) => tr!("ui.print_rows.measure_click_one"),
+            (_, 0) if row["kind"] != "angle" => tr!("ui.print_rows.measure_ends_first"),
             (_, 0) => tr!("ui.print_rows.measure_click_first"),
+            _ if row["kind"] != "angle" => tr!("ui.print_rows.measure_ends_second"),
             _ => tr!("ui.print_rows.measure_click_second"),
         };
         ui_kit::text(ui, line, ui_kit::Text::Note("print_rows_measure"));
         ui.horizontal_wrapped(|ui| {
             // The size may be one round face's own, printed with no diameter sign.
-            if m.need == 2 && row["kind"] != "angle" && m.faces.len() == 1 {
+            if m.need == 2 && row["kind"] != "angle" && matches!(m.picked[..], [Picked::Face(..)]) {
                 let one = ui_kit::icon_label_action(ui, tr!("ui.print_rows.measure_just_one"), Some("measure"), true, false);
                 if tip(one, tr!("ui.print_rows.measure_just_one_tip")).clicked() {
                     out.ask = Some(Ask::MeasureNow);
@@ -994,7 +1037,7 @@ fn says(ui: &mut egui::Ui, row: &Value, typed: bool, len: &dyn Fn(f64) -> String
             return;
         }
         Some("found") => {
-            let size = row["sizes"][0]["model_mm"].as_f64().map(|mm| if row["kind"] == "angle" { format!("{mm:.2}\u{00B0}") } else { len(mm) });
+            let size = row["sizes"][0]["model_mm"].as_f64().map(len);
             let size = size.unwrap_or_default();
             let toleranced = row["tolerance_from"].is_string() || typed;
             let (line, hover) = match (row["makes_dimension"] == true, toleranced) {

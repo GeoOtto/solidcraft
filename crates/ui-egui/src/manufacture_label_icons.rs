@@ -751,6 +751,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.print_rows.measure_just_one", "cylinder"),
     ("ui.print_rows.measure_round", "cylinder"),
     ("ui.print_rows.measure_two", "select_faces_edges"),
+    ("ui.print_rows.measure_ends", "select_faces_edges"),
     ("ui.print_rows.show_print", "drawing_print"),
     ("ui.print_rows.view_hide", "drawing_print"),
     ("ui.print_rows.tagged", "copy"),

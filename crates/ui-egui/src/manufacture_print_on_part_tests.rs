@@ -110,7 +110,13 @@ fn a_print_just_read_goes_on_the_part_by_itself() {
     assert_eq!(laid(&h.app, plane).len(), 2, "{:?}", h.app.status);
     let said = h.app.status.clone().unwrap();
     assert!(said.0.starts_with("Read. ") && !said.2, "what the read said stays: {said:?}");
-    // Nothing is drawn until something is pointed at: no picture of a view, and no callout.
+    // Once all of it is OK'd nothing is drawn until something is pointed at: no picture of a view,
+    // and no callout.
+    for row in &mut std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).prints[0].rows {
+        row.accepted = true;
+    }
+    h.app.session.revision += 1;
+    h.frames(2);
     for (_, _, canvas) in laid(&h.app, plane) {
         let id = canvas.id.number().unwrap();
         let corners = h.app.session.doc.canvas_corners(&h.app.session.doc.evaluation_values(), canvas, &h.app.session.model.state()).unwrap();

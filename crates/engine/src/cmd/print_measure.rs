@@ -15,6 +15,7 @@ use solidcraft_kernel::{FaceSurface, affine};
 use super::CommandSpec;
 use super::print_accept::{limits_hold, makes_dimension, only_a_note, standing};
 use super::print_match::{MM_PER_INCH, as_written, chamfer_of, said_scale};
+use super::print_outline::{self, OUTLINE, Pick};
 use super::print_to_model::{NOT_FOUND_WORDS, NOT_OKD, face_point, tolerance_from};
 use crate::params::bad;
 use crate::schema::print_features::{PrintAlsoFits, PrintMeasureFacesParams, PrintMeasuredFaces};
@@ -38,7 +39,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Measure Print Cal
     .contract(&CONTRACT)
     .output(output_schema_for::<PrintMeasuredFaces>)
     .params(
-        "plane (the print's), row (balloon number), faces: [{body, index}] (two for a distance or an angle; one round face for a \
+        "plane (the print's), row (balloon number), faces: [{body, index}], edges?: [{body, index}] (two, faces or edges, for a distance or an angle; one round face for a \
          diameter or radius; one chamfer face) → number, what, model_mm (degrees for an angle), print_mm, status (matched: inside the \
          print's limits, or outside), makes_dimension. The size measured between the faces, on the exact model, stands on the row as a \
          matched one does and print.accept takes it. One undo step.",
@@ -95,7 +96,15 @@ fn measure_faces(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let measured = {
         let st = s.world_state()?;
-        measure(&st, &size, &faces).map_err(|why| bad(CMD, why))?
+        let mut edges = Vec::new();
+        for e in &request.edges {
+            let body = st.body(&e.body).ok_or_else(|| bad(CMD, format!("no body {}", e.body)))?;
+            if e.index >= body.body.edge_count() {
+                return Err(bad(CMD, format!("{} has no edge {}", e.body, e.index)));
+            }
+            edges.push(Pick::Edge(&body.body, e.index));
+        }
+        measure(&st, &size, &faces, &edges).map_err(|why| bad(CMD, why))?
     };
     // One round face on a plain length is a diameter whose sign the print drew as lines.
     if size.kind == "linear" && measured.what == "diameter" {
@@ -259,8 +268,39 @@ fn picked(st: &ModelState, f: &PrintFace) -> Option<Picked> {
     })
 }
 
-/// The size the picked faces have, of the kind the row asks for; else why not, in shop words.
-fn measure(st: &ModelState, asked: &PrintSize, faces: &[PrintFace]) -> std::result::Result<PrintCandidate, String> {
+/// The size between what was picked, of the kind the row asks for; else why not, in shop words.
+fn measure(st: &ModelState, asked: &PrintSize, faces: &[PrintFace], edges: &[Pick]) -> std::result::Result<PrintCandidate, String> {
+    if faces.len() + edges.len() == 2 && asked.kind == "linear" {
+        let own: Vec<Pick> = faces.iter().filter_map(|f| Some(Pick::Face(&st.body(&f.body)?.body, f.index))).chain(edges.iter().copied()).collect();
+        let off = |size: f64| asked.nominal.map_or(0.0, |n| (size - n).abs());
+        let found = match own[..] {
+            [a, b] => print_outline::between(a, b).into_iter().min_by(|(a, _), (b, _)| off(*a).total_cmp(&off(*b))),
+            _ => None,
+        };
+        // Between two faces as a face or a hole's center gives it where that is inside the print's
+        // limits, else a round one's outermost point if it is nearer what the print says.
+        let faced = if edges.is_empty() { Some(measure_faced(st, asked, faces)) } else { None };
+        return match (faced, found) {
+            (Some(Ok(c)), Some((size, _))) if limits_hold(&c, asked) == Some(true) || off(c.size) <= off(size) + SAME_MM => Ok(c),
+            (Some(Ok(c)), None) => Ok(c),
+            (_, Some((size, at))) => {
+                Ok(PrintCandidate { what: OUTLINE.into(), size, faces: faces.to_vec(), at: at.to_vec(), ..PrintCandidate::default() })
+            }
+            (Some(Err(why)), None) => Err(why),
+            (None, None) => Err("those two don't run the same way, so there is no one distance between them".into()),
+        };
+    }
+    if !edges.is_empty() {
+        return Err(match asked.kind.as_str() {
+            "angle" => "an angle is measured between two faces, not at an edge",
+            _ => "pick the faces it is measured on: an edge is only for a distance",
+        }
+        .into());
+    }
+    measure_faced(st, asked, faces)
+}
+
+fn measure_faced(st: &ModelState, asked: &PrintSize, faces: &[PrintFace]) -> std::result::Result<PrintCandidate, String> {
     let made = |what: &str, size: f64, at: Vec<[f64; 3]>| {
         if size.is_finite() && size > LEAST_MM {
             Ok(PrintCandidate { what: what.into(), size, faces: faces.to_vec(), at, ..PrintCandidate::default() })
@@ -291,6 +331,9 @@ fn measure(st: &ModelState, asked: &PrintSize, faces: &[PrintFace]) -> std::resu
                 let between = solidcraft_kernel::angle_between_deg(n, m);
                 made("angle", nearest(&[between, 180.0 - between]), Vec::new())
             }
+            // An angle, a radius or a chamfer is never a distance.
+            _ if asked.kind == "angle" => Err("an angle is measured between two flat faces, or on one tapered one".into()),
+            _ if matches!(asked.kind.as_str(), "radius" | "chamfer") => Err("pick the one face it is the size of".into()),
             (Picked::Flat(n, p), Picked::Flat(m, q)) => {
                 if dot(n, m).abs() < PARALLEL {
                     return Err("those two faces are not parallel, so there is no one distance between them".into());

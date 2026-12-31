@@ -17,12 +17,12 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::features::{
     self as fl, Feature, FeatureKind, FeatureList, FeatureSource, FeatureStatus, PartId, PrintFile, PrintPlace, PrintUnits,
 };
-use solidcraft_doc::manufacture_print::{MAX_ORDINATES, PrintOrdinates, UnitsFrom, says_typical};
+use solidcraft_doc::manufacture_print::{AsideFrom, MAX_ASIDE, MAX_ORDINATES, PrintAside, PrintOrdinates, UnitsFrom, says_typical};
 
 use super::CommandSpec;
 use super::print_match::{ALSO_POSITION, ALSO_ROUND, MM_PER_INCH, TOLERANCE_LEFT, callout_scale, print_match};
 use crate::params::bad;
-use crate::schema::print_features::{PrintFeatures, PrintFeaturesParams};
+use crate::schema::print_features::{PageIn, PrintFeatures, PrintFeaturesParams};
 use crate::schema::print_match::CalloutIn;
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
@@ -141,6 +141,27 @@ fn view_letters(callouts: &[Value]) -> Vec<String> {
     out
 }
 
+/// What a callout that calls out nothing on the part belongs to: where it stands on the sheet, or
+/// the number of the part or of a piece of it (`PART`, `PARTB`, `PART-2`) written beside its view.
+fn aside_from(c: &CalloutIn, part: &str) -> Option<AsideFrom> {
+    match c.place.as_str() {
+        "title_block" => return Some(AsideFrom::TitleBlock),
+        "table" => return Some(AsideFrom::Table),
+        "revision" => return Some(AsideFrom::Revision),
+        "drawing" => {}
+        _ => return None,
+    }
+    let said = c.lines.join(" ");
+    let said = said.trim();
+    let marks_only = !said.is_empty() && !said.chars().any(char::is_alphanumeric);
+    let piece = said.get(..part.len()).filter(|head| part.len() >= LEAST_PART_NUMBER && head.eq_ignore_ascii_case(part)).and(said.get(part.len()..));
+    let of_part = piece.is_some_and(|rest| rest.chars().count() <= 3 && !rest.contains(char::is_whitespace));
+    (c.kind == "note" && marks_only || of_part && c.kind != "gdt").then_some(AsideFrom::Label)
+}
+
+/// A part number shorter than this could be a size.
+const LEAST_PART_NUMBER: usize = 5;
+
 /// Round to 6 places, so a value in the print's unit reads as it was written (.5 not .49999999).
 pub(super) fn tidy(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
@@ -175,6 +196,8 @@ pub(super) struct Listed {
     pub(super) units_from: Option<UnitsFrom>,
     /// The rows of ordinate dimensions counted from a printed 0.
     pub(super) ordinates: Vec<PrintOrdinates>,
+    /// The print's words that call out nothing on the part.
+    pub(super) aside: Vec<PrintAside>,
 }
 
 /// A match made ahead on a worker ([`match_ahead`]): the design and revision it was made on, what
@@ -267,9 +290,17 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<List
     let mut chosen_sizes = Vec::new();
     let mut signs = Vec::new();
     let mut dims = Vec::new();
+    let mut aside = Vec::new();
     for (raw, row) in params.callouts.iter().zip(&rows) {
         let c: CalloutIn = serde_json::from_value(raw.clone()).unwrap_or_default();
         let placed: Placed = serde_json::from_value(raw.clone()).unwrap_or_default();
+        if let Some(from) = aside_from(&c, &part.number) {
+            let text = spec_text(&c.lines);
+            if aside.len() < MAX_ASIDE && !text.is_empty() {
+                aside.push(PrintAside { text, from, page: placed.page, area: area_of(&placed, &params.pages) });
+            }
+            continue;
+        }
         if c.place != "drawing" || c.kind == "tolerance_note" || (c.kind == "note" && (only_tags(&c.lines) || sheet_text(&c.lines, &letters))) {
             continue;
         }
@@ -341,12 +372,7 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<List
             "not_a_size" => (FeatureStatus::Confirmed, None),
             _ => (FeatureStatus::NeedsReview, None),
         };
-        let area = match (placed.box_mm, params.pages.iter().find(|pg| pg.number == placed.page)) {
-            (Some([[x0, y0], [x1, y1]]), Some(pg)) if pg.width_mm > 0.0 && pg.height_mm > 0.0 => {
-                Some([tidy(x0 / pg.width_mm), tidy(1.0 - y1 / pg.height_mm), tidy(x1 / pg.width_mm), tidy(1.0 - y0 / pg.height_mm)])
-            }
-            _ => None,
-        };
+        let area = area_of(&placed, &params.pages);
         // The title block's limits as deviations in the print's unit (degrees for an angle).
         let default_applied = row.limits_from.as_deref() == Some("title_block");
         let per = if angle { 1.0 } else { scale };
@@ -402,7 +428,14 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<List
             limits_mm: row.limits_mm,
         }));
     }
-    Ok(Listed { list: fl::checked(list), sizes: chosen_sizes, signs, units_from, ordinates: ordinates(&dims) })
+    Ok(Listed { list: fl::checked(list), sizes: chosen_sizes, signs, units_from, ordinates: ordinates(&dims), aside })
+}
+
+/// A callout's box as page fractions from the page's top-left.
+fn area_of(placed: &Placed, pages: &[PageIn]) -> Option<[f64; 4]> {
+    let page = pages.iter().find(|pg| pg.number == placed.page && pg.width_mm > 0.0 && pg.height_mm > 0.0)?;
+    let [[x0, y0], [x1, y1]] = placed.box_mm?;
+    Some([tidy(x0 / page.width_mm), tidy(1.0 - y1 / page.height_mm), tidy(x1 / page.width_mm), tidy(1.0 - y0 / page.height_mm)])
 }
 
 /// A plain dimension where it stands on its page (mm), with its balloon; a printed 0 has none.

@@ -123,6 +123,10 @@ pub enum Place {
     TitleBlock,
     /// The border's zone marks: one or two characters next to the sheet's edge.
     Border,
+    /// A ruled table on the sheet (weld sizes, a parts list), wherever it stands.
+    Table,
+    /// A revision's flag beside what it changed: a letter or number of the print's revision table.
+    Revision,
 }
 
 /// One default tolerance from a title block: "THREE PLACE DECIMAL: ± .005".
@@ -154,6 +158,42 @@ struct Line {
     lower: Vec<Piece>,
     /// The deviations stacked beside each value of the line, in reading order of the values.
     tols: Vec<(f64, [f64; 2])>,
+    /// Each stack as one piece on the line, `+.001/-.000`, where it stands: for [`Line::said`].
+    stacks: Vec<Piece>,
+}
+
+impl Callout {
+    /// Words alone, that call out no size.
+    pub(crate) fn note(page: u32, angle: f64, lines: Vec<String>, box_mm: [[f64; 2]; 2]) -> Self {
+        Self {
+            number: 0,
+            page,
+            kind: CalloutKind::Note,
+            lines,
+            box_mm,
+            angle,
+            count: None,
+            value: None,
+            places: None,
+            fraction: false,
+            bracketed: None,
+            deviations: None,
+            tolerances_left: Vec::new(),
+            limits: None,
+            counterbore: None,
+            countersink: None,
+            place: Place::Drawing,
+            diameter_sign: false,
+            thru: false,
+            depth: None,
+            thread: None,
+            radius: None,
+            degrees: None,
+            qualifiers: Vec::new(),
+            defaults: Vec::new(),
+            scan: false,
+        }
+    }
 }
 
 impl Line {
@@ -172,6 +212,26 @@ impl Line {
     fn text(&self) -> String {
         join(&self.pieces)
     }
+    /// The line with its stacked tolerances in it, as a person reads it.
+    fn said(&self) -> String {
+        join(self.pieces.iter().chain(&self.stacks))
+    }
+}
+
+/// The stack beside `value` as one piece on its line.
+fn stack_said(value: &Piece, upper: &[Piece], lower: &[Piece]) -> Option<Piece> {
+    let all = || upper.iter().chain(lower);
+    let first = all().next()?;
+    let bare = |pieces: &[Piece]| join(pieces).split_whitespace().collect::<String>();
+    let said: Vec<String> = [bare(upper), bare(lower)].into_iter().filter(|t| !t.is_empty()).collect();
+    Some(Piece {
+        text: said.join("/"),
+        // Always a space after its value, however close it is drawn.
+        u0: all().map(|p| p.u0).fold(f64::INFINITY, f64::min).max(value.u1 + 0.2 * value.size),
+        u1: all().map(|p| p.u1).fold(f64::NEG_INFINITY, f64::max),
+        size: value.size,
+        ..first.clone()
+    })
 }
 
 fn join<'a>(pieces: impl IntoIterator<Item = &'a Piece>) -> String {
@@ -519,12 +579,12 @@ const TABLE_ROW_EMS: f64 = 3.0;
 const SHEET_LIST_LINES: usize = 5;
 
 /// A hole, thread, frame or chamfer note is the drawing's, even right below a table or beside a list.
-fn drawing_note(kind: CalloutKind) -> bool {
+pub(crate) fn drawing_note(kind: CalloutKind) -> bool {
     matches!(kind, CalloutKind::Hole | CalloutKind::Thread | CalloutKind::Gdt | CalloutKind::Chamfer)
 }
 
 /// The biggest text in a callout's box.
-fn text_size(page: &PrintPage, c: &Callout) -> f64 {
+pub(crate) fn text_size(page: &PrintPage, c: &Callout) -> f64 {
     page.spans
         .iter()
         .filter(|s| {
@@ -536,7 +596,7 @@ fn text_size(page: &PrintPage, c: &Callout) -> f64 {
 
 /// A stock list, a parts list or a routing list on the sheet: a block headed as one, or a column
 /// of short word-only lines (REC, SAW, WELD...).
-fn is_sheet_list(lines: &[String]) -> bool {
+pub(crate) fn is_sheet_list(lines: &[String]) -> bool {
     let first = lines.first().map(|l| l.to_uppercase()).unwrap_or_default();
     let headed = ["STOCK LIST", "PARTS LIST", "BILL OF MATERIAL", "ROUTING"].iter().any(|h| first.contains(h));
     let column = lines.len() >= SHEET_LIST_LINES
@@ -576,7 +636,7 @@ fn stacked(mut pieces: Vec<Piece>) -> Vec<Line> {
         }
         taken[i] = true;
         let main = pieces[i].clone();
-        let mut line = Line { pieces: vec![main.clone()], upper: Vec::new(), lower: Vec::new(), tols: Vec::new() };
+        let mut line = Line { pieces: vec![main.clone()], upper: Vec::new(), lower: Vec::new(), tols: Vec::new(), stacks: Vec::new() };
         let (mut upper, mut lower): (Vec<Piece>, Vec<Piece>) = (Vec::new(), Vec::new());
         if main.text.chars().any(|c| c.is_ascii_digit()) {
             let mut end = main.u1;
@@ -614,6 +674,7 @@ fn stacked(mut pieces: Vec<Piece>) -> Vec<Line> {
             let low = if low > 0.0 && !low_text.contains('+') { -low } else { low };
             line.tols.push((main.u0, [up, low]));
         }
+        line.stacks.extend(stack_said(&main, &upper, &lower));
         line.upper = upper;
         line.lower = lower;
         lines.push(line);
@@ -644,6 +705,7 @@ fn lines_of(mut singles: Vec<Line>) -> Vec<Line> {
                 l.upper.extend(line.upper);
                 l.lower.extend(line.lower);
                 l.tols.extend(line.tols);
+                l.stacks.extend(line.stacks);
                 l.tols.sort_by(|a, b| a.0.total_cmp(&b.0));
             }
             None => out.push(line),
@@ -921,6 +983,20 @@ fn depth_before(words: &[&str]) -> Option<f64> {
     words.iter().rev().find(|w| !w.starts_with(['[', '\u{00B1}', '+', '-']) && !w.ends_with(']')).and_then(|w| number(w))
 }
 
+/// A note's words without what numbers or marks it in its list: `-`, `*`, `1.`, `2)`, `NOTE:`.
+pub(crate) fn after_bullet<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let mark = |w: &str| {
+        let n = w.trim_end_matches(['.', ')']);
+        w.chars().all(|c| matches!(c, '-' | '*' | '\u{2022}'))
+            || (n.len() < w.len() && (1..=2).contains(&n.len()) && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let mut out: Vec<&str> = words.iter().copied().skip_while(|w| mark(w)).collect();
+    if let Some(first) = out.first_mut() {
+        *first = first.trim_start_matches(['-', '*', '\u{2022}']);
+    }
+    out
+}
+
 fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     let texts: Vec<String> = lines.iter().map(Line::text).collect();
     let all: Vec<&Piece> = lines.iter().flat_map(|l| l.pieces.iter().chain(&l.upper).chain(&l.lower)).collect();
@@ -942,32 +1018,9 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     let main_joined = apart_from_tolerance(&main_text.join(" "));
     let words: Vec<&str> = main_joined.split_whitespace().collect();
     let mut c = Callout {
-        number: 0,
-        page,
-        kind: CalloutKind::Note,
-        lines: texts.clone(),
-        box_mm: [lo, hi],
-        angle,
-        count: None,
-        value: None,
-        places: None,
-        fraction: false,
-        bracketed: None,
-        deviations: None,
-        tolerances_left: Vec::new(),
-        limits: None,
-        counterbore: None,
-        countersink: None,
-        place: Place::Drawing,
         diameter_sign: joined.contains(['\u{2300}', '\u{00D8}', '\u{00F8}']),
         thru: upper.contains("THRU"),
-        depth: None,
-        thread: None,
-        radius: None,
-        degrees: None,
-        qualifiers: Vec::new(),
-        defaults: Vec::new(),
-        scan: false,
+        ..Callout::note(page, angle, lines.iter().map(Line::said).collect(), [lo, hi])
     };
     if texts.iter().all(|t| is_view_title(t)) {
         // Its scale is no size (George, 2026-12-24: "SCALE 1 : 1" was read as a 1 mm dimension).
@@ -980,11 +1033,12 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     }
     // A sentence (a general note) reads as a note whatever numbers are in it.
     let plain_words = all_words.iter().filter(|w| w.len() >= 3 && w.chars().all(|c| c.is_alphabetic() || matches!(c, ',' | '.' | ':' | '&'))).count();
-    if all_words
+    let after_bullet = after_bullet(&all_words);
+    if after_bullet
         .first()
         .is_some_and(|w| w.chars().next().is_some_and(char::is_alphabetic) && w.chars().all(|c| c.is_alphabetic() || matches!(c, '.' | ':' | ',')))
         && plain_words >= 4
-        && !is_thread(all_words[0])
+        && !after_bullet.first().is_some_and(|w| is_thread(w))
     {
         return c;
     }
