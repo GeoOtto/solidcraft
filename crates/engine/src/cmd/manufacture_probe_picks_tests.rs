@@ -577,6 +577,15 @@ fn toolpath_of(s: &mut Session, op: &str) -> Toolpath {
     serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap()
 }
 
+/// The flat faces of the part that look each way of `out`, as an operation's `target` has them.
+fn part_faces(s: &Session, out: &[Point]) -> Vec<String> {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = face_names(b);
+    let looks = |f: usize, way: Point| matches!(solidcraft_kernel::face_surface(&b.body, f), Some(FaceSurface::Plane { normal, .. }) if near(p(normal.vec()), way));
+    out.iter().map(|way| format!("Part::{}", names[(0..names.len()).find(|f| looks(*f, *way)).unwrap()])).collect()
+}
+
 fn second_of(s: &Session, id: &str) -> Setup {
     s.doc.manufacture.setup(id).unwrap().clone()
 }
@@ -610,6 +619,10 @@ fn a_side_of_the_bar_is_probed_after_the_flip_where_the_first_setup_left_it() {
     // The whole stock, not clicked: the same.
     let (_, whole) = probe_in(&mut s, &second, "web_y", json!({"from_stock": true}));
     assert_eq!(web_at(&whole), web_at(&t));
+    // The part's walls picked and then measured on the stock: still only the stock's.
+    let walls = part_faces(&s, &[[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]]);
+    let (_, on_part) = probe_in(&mut s, &second, "web_y", json!({"from_stock": true, "target": walls}));
+    assert_eq!(on_part.moves, whole.moves);
     // Typed past what is left (the ball's middle at -10, on the part's height): not made.
     let (_, deep) = probe_in(&mut s, &second, "web_y", json!({"picks": picks, "depth": 13.0}));
     assert!(cycles(&deep).is_empty(), "{deep:?}");
@@ -940,7 +953,8 @@ fn a_look_that_fails_is_said_and_the_side_is_probed_all_the_same() {
     gone.id = "not in the program".into();
     let skims = Skims { s: &s, st: &st, setup: &gone, oi: 0, work_plane: None, frame: &frame, stop: None };
     let side = ProbeFeature::Side { axis: ProbeAxis::X, outward: 1.0, at: 62.0, along: (-41.9, 1.9), bottom: -31.0, top: 0.0 };
-    let (feature, taken) = left_of(&left, &side, ProbeKind::SurfaceX, 3.0, &skims).unwrap().unwrap();
+    let reach = Reach { probe: ProbeKind::SurfaceX, ball: 3.0, clearance: 5.0, walls: Vec::new() };
+    let (feature, taken) = left_of(&left, &side, &reach, &skims).unwrap().unwrap();
     // Said with the most it can be: the stock's skin where the wall still shows, twice that where it doesn't.
     let skin = left.wall_skin();
     assert!(matches!(taken, Taken::Unread(most) if most > skin && most <= SKIMMED.max(skin) + 2.0 * skin), "{taken:?} {skin}");
@@ -1030,4 +1044,31 @@ fn the_faces_picked_on_the_stock_a_fixture_or_the_part_say_what_is_measured() {
     // The setup's X turned a quarter: the same two walls are across Y.
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].wcs.x_axis = [0.0, 1.0, 0.0];
     assert_eq!(part(&s, &[left, right]).unwrap().kind(), Some(ProbeKind::WebY));
+}
+
+/// Picked on the part and measured on what an earlier setup left, a side, an angle or a corner is
+/// probed as with the bar's own sides picked: only what still stands of them.
+#[test]
+fn a_side_or_corner_picked_on_the_part_is_probed_on_what_the_first_setup_left_of_the_bar() {
+    let (mut s, _, second) = flipped(10.0);
+    // The design's Y plus side is the flipped setup's Y minus.
+    let (right, back) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let side = |name: &str| json!({"on": "stock", "geometry": {"kind": "face", "name": name}});
+    let wants: [(&str, &[Point], &[&str]); 5] = [
+        ("surface_x", &[right], &["+x"]),
+        ("surface_y", &[back], &["-y"]),
+        ("angle_x", &[right], &["+x"]),
+        ("angle_y", &[back], &["-y"]),
+        ("corner_external", &[right, back], &["+x", "-y"]),
+    ];
+    for (probe, faces, sides) in wants {
+        let target = part_faces(&s, faces);
+        let (_, on_part) = probe_in(&mut s, &second, probe, json!({"from_stock": true, "target": target}));
+        let picks: Vec<Value> = sides.iter().map(|n| side(n)).collect();
+        let (_, picked) = probe_in(&mut s, &second, probe, json!({"picks": picks}));
+        // An angle probe after another toolpath says so, and that is all there is to say.
+        let only_its_order = faults(&picked).iter().all(|k| matches!(k, FindingKind::AngleProbeNotFirst { .. }));
+        assert!(cycles(&picked).len() == 1 && only_its_order, "{probe}: {picked:?}");
+        assert_eq!(on_part.moves, picked.moves, "{probe}");
+    }
 }
