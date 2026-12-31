@@ -2073,7 +2073,7 @@ pub(super) fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference:
 
 /// [`probe_target`]; not `whole`: only the kind of face, its place and which way it looks, without
 /// a flat one's outline or how much of a bore's wall stands, which take reading the part round it.
-fn probe_shape(frame: &Frame, b: &ModelBody, face: usize, reference: &str, whole: bool) -> std::result::Result<ProbeFeature, String> {
+pub(super) fn probe_shape(frame: &Frame, b: &ModelBody, face: usize, reference: &str, whole: bool) -> std::result::Result<ProbeFeature, String> {
     let points = face_edge_points(b, face);
     let (bottom, top) = span(points.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the face's edges could not be read"))?;
     match true_shape::face_surface(&b.body, face) {
@@ -6551,7 +6551,7 @@ fn strategy_toolpath(
     {
         return Ok((Arc::new(t), Vec::new(), None));
     }
-    let sided = super::manufacture_probe_picks::by_sides(setup, op);
+    let sided = super::manufacture_probe_picks::by_sides(st, setup, op);
     let op = &*sided;
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
