@@ -6,7 +6,7 @@ use solidcraft_kernel::api::Vec3;
 fn corner(degrees: f64, x: f64) -> ShownFinding {
     ShownFinding {
         at: Vec3::new(x, 0.0, 0.0),
-        kind: FindingKind::CornerEngagement { angle: degrees * (std::f64::consts::PI / 180.0), area: 1.0, bound_area: 0.5 },
+        kind: FindingKind::CornerEngagement { angle: degrees * (std::f64::consts::PI / 180.0), area: 1.0, bound_area: 0.5, limit: None },
     }
 }
 

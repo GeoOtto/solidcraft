@@ -734,6 +734,13 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
 /// the unit): an inch job reads inches (George, 2026-12-07).
 pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> String) -> String {
     match kind {
+        FindingKind::CornerEngagement { angle, limit: Some(_), .. } => {
+            let angle = &degrees(*angle);
+            match kind.level() {
+                Level::Quiet => tr!("ui.cam.finding.corner_slowed", angle = angle).to_string(),
+                _ => tr!("ui.cam.finding.corner_slowest", angle = angle).to_string(),
+            }
+        }
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
         // How wide, beside the load typed, not angles: 136° for 120° says nothing in the shop, and
         // "630% wider" left it open whether that was 6 or 7 times the load (2026-12-23).

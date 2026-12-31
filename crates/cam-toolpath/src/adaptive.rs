@@ -6601,7 +6601,7 @@ fn findings_of<K: Regions>(
         }
         let bound = bound_area(r, ae);
         for ((c, worst), area) in bad.iter().zip(there) {
-            out.push(Finding { at: at3(*c), kind: FindingKind::CornerEngagement { angle: worst.angle, area, bound_area: bound } });
+            out.push(Finding { at: at3(*c), kind: FindingKind::CornerEngagement { angle: worst.angle, area, bound_area: bound, limit: Some(limit) } });
         }
         // Stretches over the limit outside the zones, one finding each at its worst sample.
         let mut run: Option<(Sample, Sample, Sample)> = None; // first, last, worst

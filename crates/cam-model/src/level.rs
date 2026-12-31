@@ -61,6 +61,9 @@ pub const QUIET_NOTES: &[QuietNote] = &[
     quiet("* is in the way of all there is to cut at height {}"),
     quiet("* keeps the tool off some of the stock, which is left there from height {} to {}"),
     quiet("* keeps the tool off some of the stock, which is left there at height {}"),
+    quiet("No room to come down in this spot, which takes {} across: its stock is left for a smaller tool"),
+    quiet("The tool doesn't reach this spot: its stock is left for a smaller tool"),
+    quiet("This spot is too narrow for the tool, which needs {}: its stock is left for a smaller tool"),
     quiet("Up to {} of stock is left on the flat floor at height {}"),
     quiet("The tool doesn't fit down to the flat floor at height {}, so the stock over it stays. A smaller tool has to rough it"),
     quiet("The tool doesn't fit down to * flat floors, the widest at height {}, so the stock over them stays. A smaller tool has to rough them"),
@@ -159,7 +162,6 @@ impl FindingKind {
             | Self::AngleProbeNotFirst { .. }
             | Self::Other => Level::Red,
             Self::ManualPassThrough { .. }
-            | Self::CornerEngagement { .. }
             | Self::NoEntry { .. }
             | Self::Unreached
             | Self::TooNarrow { .. }
@@ -171,7 +173,8 @@ impl FindingKind {
             Self::EngagementOverLimit { angle, limit, mean: Some(_), load: Some(_), .. } if *limit > 0.0 && limit / angle >= LEAST_FEED => {
                 Level::Quiet
             }
-            Self::EngagementOverLimit { .. } => Level::Yellow,
+            Self::CornerEngagement { angle, limit: Some(limit), .. } if *limit > 0.0 && limit / angle >= LEAST_FEED => Level::Quiet,
+            Self::EngagementOverLimit { .. } | Self::CornerEngagement { .. } => Level::Yellow,
             // The person trimmed it, or more stock is counted than there is: never less.
             Self::EditLeftUncut { .. } | Self::RestSkipped { .. } => Level::Quiet,
             Self::Note { text, lengths } if quiet_note(text, lengths) => Level::Quiet,

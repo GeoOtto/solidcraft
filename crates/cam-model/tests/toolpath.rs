@@ -25,7 +25,7 @@ fn a_toolpath_written_before_findings_reads_with_none() {
 #[test]
 fn findings_round_trip_with_their_kind_beside_the_point() {
     let t = path(vec![
-        Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 } },
+        Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5, limit: Some(1.0) } },
         Finding {
             at: [0.0, 0.0, -3.0],
             kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, mean: None, load: None, spots: 1, longest: 0.0 },
@@ -220,7 +220,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         assert!(k.holds_post() && k.level() == Level::Red, "{k:?} holds");
     }
     let warns = [
-        FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 },
+        FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5, limit: Some(1.0) },
         FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, mean: None, load: None, spots: 1, longest: 0.0 },
         FindingKind::NoEntry { helix_diameter: 12.0 },
         FindingKind::Unreached,

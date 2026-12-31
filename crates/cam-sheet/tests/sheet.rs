@@ -984,7 +984,7 @@ fn findings_are_listed_in_shop_words() {
     let (setups, tools, mut paths, machines) = sample();
     let deg = |d: f64| d.to_radians();
     paths[1].findings = vec![
-        Finding { at: [12.7, 3.175, -6.35], kind: FindingKind::CornerEngagement { angle: deg(94.0), area: 2.0, bound_area: 2.5 } },
+        Finding { at: [12.7, 3.175, -6.35], kind: FindingKind::CornerEngagement { angle: deg(94.0), area: 2.0, bound_area: 2.5, limit: None } },
         Finding {
             at: [0.0, 0.0, -3.0],
             kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, mean: None, load: None, spots: 1, longest: 0.0 },

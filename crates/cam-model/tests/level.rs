@@ -121,11 +121,9 @@ fn a_heavy_bite_is_quiet_only_where_the_feed_comes_down_enough() {
     assert_eq!(wide(full, 2.0944, false), Level::Yellow);
     assert_eq!(wide(full, 0.0, true), Level::Yellow);
     assert_eq!(wide(f64::NAN, 2.0, true), Level::Yellow);
-    assert_eq!(
-        FindingKind::CornerEngagement { angle: full, area: 2.0, bound_area: 1.0 }.level(),
-        Level::Yellow,
-        "nothing says how far its feed is slowed"
-    );
+    let corner = |limit: Option<f64>| FindingKind::CornerEngagement { angle: full, area: 2.0, bound_area: 1.0, limit }.level();
+    assert_eq!(corner(None), Level::Yellow, "nothing says how far its feed is slowed");
+    assert_eq!([corner(Some(0.21 * full)), corner(Some(0.19 * full)), corner(Some(f64::NAN))], [Level::Quiet, Level::Yellow, Level::Yellow]);
 }
 
 #[test]

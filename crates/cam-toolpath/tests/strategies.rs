@@ -1895,7 +1895,7 @@ fn adaptive_findings_name_the_square_corners_and_agree_with_a_dense_measure() {
     let corner_found: Vec<_> = found.iter().filter(|f| matches!(f.kind, FindingKind::CornerEngagement { .. })).collect();
     assert_eq!(corner_found.len(), 4, "{found:?}");
     for f in &corner_found {
-        let FindingKind::CornerEngagement { angle, area, bound_area } = f.kind else { unreachable!() };
+        let FindingKind::CornerEngagement { angle, area, bound_area, .. } = f.kind else { unreachable!() };
         assert!(angle >= PI / 2.0 - 1e-6 && area > 0.0 && (bound_area - bound).abs() < 1e-12 && f.at[2] == -3.0, "{f:?}");
         assert!(corners.iter().any(|(c, _)| c.dist(v(f.at[0], f.at[1])) < 1e-9));
     }
@@ -5640,7 +5640,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
 fn findings_named_again_on_each_level_are_listed_once() {
     use solidcraft_cam_model::Finding;
     let at = |x: f64, z: f64| [x, 0.0, z];
-    let corner = |a: f64| FindingKind::CornerEngagement { angle: a.to_radians(), area: 1.0, bound_area: 1.0 };
+    let corner = |a: f64| FindingKind::CornerEngagement { angle: a.to_radians(), area: 1.0, bound_area: 1.0, limit: None };
     let over = |l: f64, mean: f64| FindingKind::EngagementOverLimit {
         angle: 2.0,
         limit: 0.6,

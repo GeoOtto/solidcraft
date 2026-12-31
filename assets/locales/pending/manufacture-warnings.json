@@ -1,6 +1,8 @@
 {
   "en": {
     "ui.cam.check_rubs": "Checked: the shank rubs stock on a feed move. Click to see where.",
+    "ui.cam.finding.corner_slowed": "Sharp inside corner: the tool is {angle}° into the stock here, more than on a straight side. The feed is slowed for it.",
+    "ui.cam.finding.corner_slowest": "Sharp inside corner: the tool is {angle}° into the stock here. The feed is as slow as it is made, and the bite may still be too heavy: a smaller tool makes it lighter.",
     "ui.cam.warnings.details": "Details: {count}",
     "ui.cam.warnings.details_row": "Details: {count}. Click to see them.",
     "ui.cam.warnings.details_tip": "Normal for this toolpath: click to read them",

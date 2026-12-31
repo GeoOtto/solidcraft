@@ -6205,6 +6205,43 @@ fn a_bore_round_a_pockets_picked_wall_ramps_round_the_whole_loop_of_its_walls() 
     }
 }
 
+/// A clamp over a corner of a roughed floor leaves that corner for a later toolpath: worth knowing,
+/// no warning. Over most of the floor it is one, and a pocket cut to size keeps its warning for a corner.
+#[test]
+fn a_roughing_that_leaves_a_corner_by_a_clamp_is_quiet_and_one_that_leaves_its_floor_is_not() {
+    use solidcraft_doc::manufacture::model::Level;
+    let loudest = |corner: [f64; 3], size: [f64; 2], kind: &dyn Fn(String) -> Value| {
+        let (mut s, setup) = plate();
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": size[0], "width": size[1], "height": 12, "corner": corner, "operation": "new", "body_name": "Clamp"}),
+        );
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+        let floor = floor_face(&s);
+        let op = add_op(&mut s, &setup, kind(floor));
+        run(&mut s, "cam.operation.update", json!({"operation": op, "fixture_avoid": {"set": {"radial": 1.0, "axial": 1.0}}}));
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let clamp = |f: &&Finding| match &f.kind {
+            FindingKind::FixtureBlocked { fixture, .. } => fixture == "Clamp",
+            FindingKind::Note { text, .. } => text.starts_with("Clamp keeps the tool off"),
+            _ => false,
+        };
+        assert!(found.iter().any(|f| clamp(&f)), "the clamp is named: {found:?}");
+        let loud = |level| found.iter().filter(clamp).any(|f| f.kind.level() == level);
+        (loud(Level::Yellow) || loud(Level::Red), found)
+    };
+    let adaptive = |floor: String| json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [floor], "optimal_load": 1.0, "passes": passes(20.0, 15.0)});
+    let pocket = |floor: String| json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+    let (corner, found) = loudest([28.0, 28.0, 15.0], [2.0, 2.0], &adaptive);
+    assert!(!corner, "{found:?}");
+    let (whole, found) = loudest([12.0, 10.0, 15.0], [18.0, 20.0], &adaptive);
+    assert!(whole, "{found:?}");
+    let (finish, found) = loudest([28.0, 28.0, 15.0], [2.0, 2.0], &pocket);
+    assert!(finish, "{found:?}");
+}
+
 #[test]
 fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_ignores_it() {
     // The plate's front side contoured outside: the tool centre runs on y = -5. A clamp body

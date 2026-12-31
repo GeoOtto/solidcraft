@@ -1046,22 +1046,23 @@ const BESIDE: f64 = 0.01;
 /// drills after it came down through it at rapid). A face the operation goes below as an outline
 /// from outside the stock (a top with no wall beside it) is meant to stay. A toolpath not made at
 /// all already says so in red.
-fn floors_not_cut(st: &ModelState, bodies: &[String], frame: &Frame, strategy: &Strategy, tool: &Tool, made: &Toolpath) -> Vec<Finding> {
+/// Beside them, whether every pick was looked at: only then does no finding mean each got a cut.
+fn floors_not_cut(st: &ModelState, bodies: &[String], frame: &Frame, strategy: &Strategy, tool: &Tool, made: &Toolpath) -> (Vec<Finding>, bool) {
     sections_once(|| floors_left(st, bodies, frame, strategy, tool, made))
 }
 
 /// [`floors_not_cut`], reading every section it asks for.
-fn floors_left(st: &ModelState, bodies: &[String], frame: &Frame, strategy: &Strategy, tool: &Tool, made: &Toolpath) -> Vec<Finding> {
+fn floors_left(st: &ModelState, bodies: &[String], frame: &Frame, strategy: &Strategy, tool: &Tool, made: &Toolpath) -> (Vec<Finding>, bool) {
     let (faces, passes, from_outside) = match strategy {
         Strategy::Pocket2d { faces, passes, .. } => (faces, passes, false),
         Strategy::Adaptive2d { faces, passes, from_outside, .. } => (faces, passes, *from_outside),
-        _ => return Vec::new(),
+        _ => return (Vec::new(), false),
     };
     // A rest operation leaves what the tool before it cut: read from its own moves that would be a
     // floor left (Verify Vera, 2026-12-23). Whoever wires 2D rest in reads the stock here.
     let rest = matches!(strategy, Strategy::Pocket2d { rest: true, .. } | Strategy::Adaptive2d { rest: true, .. });
     if rest || made.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     // A fixture or another part in the way is named where it stands: only a floor left whole is
     // said again here.
@@ -1077,10 +1078,13 @@ fn floors_left(st: &ModelState, bodies: &[String], frame: &Frame, strategy: &Str
         over((b, face)).is_none() && floor(frame, b, face, reference).is_ok_and(|regions| regions.iter().all(|r| walls_beside(frame, b, face, r)))
     };
     let outside = from_outside && !faces.iter().filter_map(|f| Some((locate(st, bodies, f, RefKind::Face).ok()?, f))).all(|(at, f)| beside(at, f));
-    let mut out = Vec::new();
+    let (mut out, mut all_read) = (Vec::new(), !faces.is_empty());
     for reference in faces {
         if names_edge(st, bodies, reference) {
-            let Ok(read) = cleared_loop(st, bodies, frame, tool, reference, from_outside, depth) else { continue };
+            let Ok(read) = cleared_loop(st, bodies, frame, tool, reference, from_outside, depth) else {
+                all_read = false;
+                continue;
+            };
             if read.sides == FloorSides::Outline {
                 continue;
             }
@@ -1099,7 +1103,10 @@ fn floors_left(st: &ModelState, bodies: &[String], frame: &Frame, strategy: &Str
             continue;
         }
         // A pick that could not be read is already named in red.
-        let Ok((b, face)) = locate(st, bodies, reference, RefKind::Face) else { continue };
+        let Ok((b, face)) = locate(st, bodies, reference, RefKind::Face) else {
+            all_read = false;
+            continue;
+        };
         let over = over((b, face));
         if outside && over.is_some() {
             continue;
@@ -1107,7 +1114,10 @@ fn floors_left(st: &ModelState, bodies: &[String], frame: &Frame, strategy: &Str
         // A floor over the bottom is cut to itself.
         let depth = over.map_or(depth, |z| z + passes.axial_stock_to_leave);
         // From outside a top is the part that stays, read as it is.
-        let Ok(regions) = (if outside && !beside((b, face), reference) { floor(frame, b, face, reference) } else { cleared_floor(frame, b, face, reference) }) else { continue };
+        let Ok(regions) = (if outside && !beside((b, face), reference) { floor(frame, b, face, reference) } else { cleared_floor(frame, b, face, reference) }) else {
+            all_read = false;
+            continue;
+        };
         for region in &regions {
             let Some(left) = solidcraft_cam_toolpath::uncut::uncut(&Solidcore, region, &made.moves, tool.diameter / 2.0, depth) else { continue };
             if (!left.most && kept_off) || (outside && !walls_beside(frame, b, face, region)) {
@@ -1124,8 +1134,39 @@ fn floors_left(st: &ModelState, bodies: &[String], frame: &Frame, strategy: &Str
             out.push(Finding { at: [left.at.x, left.at.y, depth], kind });
         }
     }
-    out
+    (out, all_read)
 }
+
+/// Turns what a roughing says of a stretch or a corner it leaves into plain words that are only
+/// worth knowing: a later toolpath cuts there. Only where `all_cut` (every pick was looked at and
+/// has a cut over it): a pick left whole, one that couldn't be read, and anything a finish leaves
+/// stay as they are.
+fn quiet_stretches(strategy: &Strategy, all_cut: bool, made: &mut Toolpath) {
+    let roughs = match strategy {
+        Strategy::Adaptive2d { rest: false, .. } => true,
+        Strategy::Pocket2d { rest: false, passes, .. } => passes.radial_stock_to_leave > 0.0,
+        _ => false,
+    };
+    if !roughs || !all_cut || !made.moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid)) {
+        return;
+    }
+    for f in &mut made.findings {
+        let height = f.at[2];
+        f.kind = match &f.kind {
+            FindingKind::FixtureBlocked { fixture, .. } => {
+                FindingKind::note(format!("{fixture} keeps the tool off some of the stock, which is left there at height {{}}"), &[height])
+            }
+            FindingKind::NoEntry { helix_diameter } => FindingKind::note(ROUGH_NO_ENTRY, &[*helix_diameter]),
+            FindingKind::Unreached => FindingKind::note(ROUGH_UNREACHED, &[]),
+            FindingKind::TooNarrow { needs } => FindingKind::note(ROUGH_TOO_NARROW, &[*needs]),
+            _ => continue,
+        };
+    }
+}
+
+const ROUGH_NO_ENTRY: &str = "No room to come down in this spot, which takes {} across: its stock is left for a smaller tool";
+const ROUGH_UNREACHED: &str = "The tool doesn't reach this spot: its stock is left for a smaller tool";
+const ROUGH_TOO_NARROW: &str = "This spot is too narrow for the tool, which needs {}: its stock is left for a smaller tool";
 
 /// How far above a floor (mm) [`closed_in`] reads the walls round it.
 const CLOSED_IN_ABOVE: f64 = 1e-3;
@@ -9191,7 +9232,9 @@ fn strategy_toolpath(
                     },
                 };
                 clock.lap("the moves, with the fixtures");
-                raw.findings.extend(floors_not_cut(st, &model.bodies, frame, strategy, tool, &raw));
+                let (uncut, all_read) = floors_not_cut(st, &model.bodies, frame, strategy, tool, &raw);
+                quiet_stretches(strategy, all_read && !uncut.iter().any(|f| matches!(f.kind, FindingKind::PickLeftOut { .. })), &mut raw);
+                raw.findings.extend(uncut);
                 clock.lap("floors left uncut looked for");
                 clock.report();
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).

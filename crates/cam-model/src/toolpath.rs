@@ -92,7 +92,15 @@ pub enum FindingKind {
     /// (radians), `area` the uncut floor inside the tool's disc at that spot before that pass
     /// (mm²), and `bound_area` the area a straight side cut at the limit has in the disc
     /// (`r² acos(1 - ae/r) - (r - ae) sqrt(2 r ae - ae²)`).
-    CornerEngagement { angle: f64, area: f64, bound_area: f64 },
+    CornerEngagement {
+        angle: f64,
+        area: f64,
+        bound_area: f64,
+        /// The operation's limit (radians), where the feed is slowed for the bite as
+        /// [`crate::level::LEAST_FEED`] says; none in files saved before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<f64>,
+    },
     /// Away from any corner (mostly where a front meets a wall at a shallow angle), the engagement
     /// is above the operation's limit along a stretch of the path, and the toolpath cuts it
     /// anyway: `at` is the worst point, `angle` its engagement and `limit` the limit (radians),

@@ -399,8 +399,12 @@ fn a_setup_eye_is_open_while_any_of_its_toolpaths_is_shown() {
 fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     use solidcraft_engine::doc::manufacture::model::FindingKind;
     // Angles in whole degrees, lengths in millimetres to two places.
-    let corner = finding_text(&FindingKind::CornerEngagement { angle: std::f64::consts::FRAC_PI_2, area: 1.0, bound_area: 0.5 });
+    let corner = finding_text(&FindingKind::CornerEngagement { angle: std::f64::consts::FRAC_PI_2, area: 1.0, bound_area: 0.5, limit: None });
     assert_eq!(corner, tr!("ui.cam.finding.corner_engagement", angle = "90").to_string());
+    // What the app did about it, and what is left to do where that isn't enough.
+    let limited = |limit: f64| finding_text(&FindingKind::CornerEngagement { angle: 3.0, area: 1.0, bound_area: 0.5, limit: Some(limit) });
+    assert_eq!(limited(2.0), tr!("ui.cam.finding.corner_slowed", angle = "172").to_string());
+    assert_eq!(limited(0.3), tr!("ui.cam.finding.corner_slowest", angle = "172").to_string());
     let over = finding_text(&FindingKind::EngagementOverLimit {
         angle: std::f64::consts::FRAC_PI_3,
         limit: std::f64::consts::FRAC_PI_6,
