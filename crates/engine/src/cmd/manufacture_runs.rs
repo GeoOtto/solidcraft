@@ -11,7 +11,7 @@ use solidcraft_cam_sim::{BoxSolid, EventKind, Obstacle, ObstacleError, PartCheck
 use solidcraft_doc::manufacture::model::{Move, MoveKind, MoveRole, Run, RunOrder, Setup, Tool, Toolpath, Visit, post_slot, run_visits};
 use solidcraft_kernel_api::Vec3;
 
-use super::manufacture_part_check::{Framed, PartCheck, PartHit, left_out_words};
+use super::manufacture_part_check::{Framed, PartCheck, PartHit, as_a_cutter, left_out_words};
 use super::manufacture_toolpath::Frame;
 use crate::Session;
 
@@ -281,8 +281,9 @@ impl Runs {
             let view = View { name: Some(way.clone()), motion: None, frame: *wcs, held: None, stocks: Vec::new() };
             // The move is before the toolpath's own first.
             let mut found = Vec::new();
+            let drawn = as_a_cutter(tool);
             for (met, solid) in &solids {
-                match check_part_on_cores(&link, tool, None, Some(*solid), &options, cancel) {
+                match check_part_on_cores(&link, &drawn, None, Some(*solid), &options, cancel) {
                     Ok(report) => {
                         for e in &report.events {
                             if let EventKind::FixtureCollision { part } = e.kind {
@@ -402,7 +403,7 @@ fn corners(lo: [f64; 3], hi: [f64; 3]) -> [[f64; 3]; 8] {
 
 /// The stock's box in the WCS before anything is cut: a box stock's own, a cylinder's or a tube's
 /// box, a body's or an earlier setup's measured box; `None` when it can't be measured.
-fn stock_box_wcs(s: &Session, su: &Setup) -> Option<([f64; 3], [f64; 3])> {
+pub(super) fn stock_box_wcs(s: &Session, su: &Setup) -> Option<([f64; 3], [f64; 3])> {
     solidcraft_cam_fixture::stock_bounds(&su.stock, super::manufacture_toolpath::fixture_stock_box(s, su)).ok()
 }
 

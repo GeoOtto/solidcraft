@@ -724,6 +724,83 @@ fn the_views_look_goes_to_another_thread_and_a_stopped_one_reads_no_fixture() {
     assert!(stopped[0].is_err());
 }
 
+/// A second vise like the first, `along` further in X and `down` lower, which the setup runs in too if `run`.
+fn second_vise(su: &mut Setup, along: f64, down: f64, run: bool) {
+    use solidcraft_doc::manufacture::model::{Frame as Place, RunOn, WorkOffset};
+    let held = place(&su.workholding, &su.stock, None).unwrap().fixtures[0].frame;
+    let mut second = su.workholding[0].clone();
+    second.id = "vise-2".into();
+    second.at = Some(Place { origin: [held.origin[0] + along, held.origin[1], held.origin[2] - down], ..held });
+    second.offset = Some(WorkOffset::Standard { number: 55 });
+    su.workholding[0].offset = Some(WorkOffset::G54);
+    su.workholding.push(second);
+    if run {
+        su.run_on = vec![RunOn { use_id: "vise-2".into(), offset_place: None }];
+        assert_eq!(su.runs().len(), 2, "{:?}", su.run_findings());
+    }
+}
+
+/// One setup cut in two vises: a clamp beside the second one only is what the probe meets there.
+/// The one set of moves is planned to clear it, and where it can't, the line says in which vise.
+#[test]
+fn a_probe_is_kept_clear_in_every_vise_the_setup_runs_in() {
+    // The clamp stands 2 to 20 off the blank's +X side, up to `top`, at the second vise.
+    let side = |top: Option<f64>, both: bool| {
+        let dir = folder();
+        let mut s = job(blank(), Some(on_parallels()), dir.path());
+        if let Some(top) = top {
+            let clamp =
+                json!({"length": 18, "width": 20, "height": 20, "corner": [362, 15, top - 20.0], "operation": "new_body", "body_name": "Clamp"});
+            run(&mut s, "solid.box", clamp);
+        }
+        let su = &mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[0];
+        su.fixture_bodies = top.map(|_| "Clamp".to_string()).into_iter().collect();
+        second_vise(su, 300.0, 0.0, both);
+        let pick = clicked(&s, ProbeOn::Stock, [100.0, 25.0, -5.0], [-1.0, 0.0, 0.0]);
+        probed(&mut s, "surface_x", &[pick])
+    };
+    // Nothing beside either vise, or a clamp the setup never goes to: as in one vise.
+    for (top, both) in [(None, true), (Some(-7.5), false)] {
+        let t = side(top, both);
+        assert!(cycles(&t).len() == 1 && near(cycles(&t)[0].to, [68.08, 25.0, -7.0]) && faults(&t).is_empty(), "{t:?}");
+    }
+    // The clamp's top is .5 under the tip there: lifted to 1.
+    let t = side(Some(-7.5), true);
+    assert!(cycles(&t).len() == 1 && near(cycles(&t)[0].to, [68.08, 25.0, -6.5]) && faults(&t).is_empty(), "{t:?}");
+    // Higher than the wall's top lets it go: said, with the vise it is in.
+    let t = side(Some(-4.5), true);
+    let close = |k: &&FindingKind| matches!(k, FindingKind::ProbeNearFixture { fixture, .. } if fixture.contains("Clamp") && fixture.contains("vise-2 (G55)"));
+    assert!(faults(&t).iter().any(close), "{t:?}");
+}
+
+/// Two vises so close that the stock in one is in the probe's way in the other. The second stands
+/// lower, so each side tells them apart: on the +X side the second's stock, a step down, is met
+/// from the first; on the -X side the first's, a step up, from the second.
+#[test]
+fn the_stock_in_the_next_vise_is_kept_clear_of_from_each() {
+    let side = |along: f64, down: f64, x: f64| {
+        let dir = folder();
+        let mut s = job(blank(), Some(on_parallels()), dir.path());
+        second_vise(&mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[0], along, down, true);
+        let pick = clicked(&s, ProbeOn::Stock, [30.0 + 70.0 * x, 25.0, -5.0], [-x, 0.0, 0.0]);
+        probed(&mut s, "surface_x", &[pick])
+    };
+    for x in [1.0, -1.0] {
+        let t = side(300.0, 7.5, x);
+        assert!(cycles(&t).len() == 1 && faults(&t).is_empty(), "{x}: {t:?}");
+    }
+    // The blank is 60 long, so 9 between the two. Down 7.5, the tip is lifted to 1 over it.
+    let t = side(69.0, 7.5, 1.0);
+    assert!(cycles(&t).len() == 1 && near(cycles(&t)[0].to, [68.08, 25.0, -6.5]) && faults(&t).is_empty(), "{t:?}");
+    // Down 4.5, that is higher than the wall's top lets it go: said, with both vises.
+    let t = side(69.0, 4.5, 1.0);
+    let close = |k: &&FindingKind| matches!(k, FindingKind::ProbeNearFixture { fixture, .. } if fixture == "the stock in vise-2 (G55), probing in vise (G54)");
+    assert!(cycles(&t).len() == 1 && faults(&t).iter().any(close), "{t:?}");
+    // The other way it stands over the tip: nothing is probed.
+    let t = side(69.0, 4.5, -1.0);
+    assert!(cycles(&t).is_empty() && faults(&t).iter().any(|k| matches!(k, FindingKind::ProbeCycleLeftOut { .. })), "{t:?}");
+}
+
 /// The plate (60 x 40 x 20) cut out all round in a bar 2 mm bigger that hangs `under` below it, and
 /// turned over: its second setup has the bar's bottom up, at z 0, and what the first one left as
 /// its stock. Returns the session, the first setup's contour and the second setup.
@@ -950,6 +1027,52 @@ fn the_same_cut_off_any_side_says_the_same() {
     }
 }
 
+/// A round bar touched four times round: .010 off one side alone moves its middle, whether its top
+/// was faced with a face mill first or not.
+#[test]
+fn a_round_bar_skimmed_on_one_side_is_said_with_how_much() {
+    use crate::cmd::manufacture_toolpath::tests::{add_op_with, end_mill, passes};
+    let (mut s, contour, second) = flipped(10.0);
+    let first = s.doc.manufacture.setups[0].id.clone();
+    // Round the plate far out, its middle at (30, 20): straight along Y 40 + leave, over the bar.
+    let leave = 18.0;
+    let mut kind = serde_json::to_value(&s.doc.manufacture.setups[0].operations[0].kind).unwrap();
+    kind["passes"] = passes(21.0, -10.0);
+    kind["passes"]["radial_stock_to_leave"] = json!(leave);
+    run(&mut s, "cam.operation.update", json!({"operation": contour, "kind": kind}));
+    // `off` comes off its back (Y plus) and the front is only met.
+    let bar = |s: &mut Session, off: f64| {
+        let stock =
+            json!({"kind": "cylinder", "center": [30.0, 20.0 + off / 2.0, 0.0], "radius": 20.0 + leave + off / 2.0, "z_min": -10.0, "z_max": 21.0});
+        run(s, "cam.setup.update", json!({"setup": first, "stock": stock}));
+    };
+    let said = |s: &mut Session| {
+        let picks = json!([{"on": "stock", "geometry": {"kind": "axis", "name": ROUND_SIDE}}]);
+        let (_, t) = probe_in(s, &second, "boss", json!({"picks": picks}));
+        assert_eq!(cycles(&t).len(), 1, "{t:?}");
+        t.findings.iter().find_map(|f| match &f.kind {
+            FindingKind::ProbeWarning { why, lengths } if why.contains("cut about {} off the stock") => lengths.first().copied(),
+            _ => None,
+        })
+    };
+    let about = |x: Option<f64>| x.is_some_and(|x| (x - 0.254).abs() < 0.06);
+    bar(&mut s, 0.0);
+    assert_eq!(said(&mut s), None, "met on both sides and cut on neither");
+    bar(&mut s, 0.254);
+    let x = said(&mut s);
+    assert!(about(x), "{x:?}");
+    let mut mill = end_mill("F");
+    for (key, value) in [("number", json!(4)), ("kind", json!("face_mill")), ("diameter", json!(50.8)), ("corner_radius", json!(2.0))] {
+        mill[key] = value;
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let mut faced = passes(0.0, -1.0);
+    faced["stepover"] = json!(30.0);
+    add_op_with(&mut s, &second, "F", json!({"kind": "three_axis", "strategy": "face", "passes": faced}));
+    let x = said(&mut s);
+    assert!(about(x), "faced: {x:?}");
+}
+
 /// The skim is found through a setup that cut nothing there, and a Stop is heard in the look.
 #[test]
 fn a_skim_from_two_setups_back_is_said_and_the_look_stops() {
@@ -1024,6 +1147,110 @@ fn a_bar_sawn_between_the_setups_is_probed_on_the_sawn_side() {
     let st = s.world_state().unwrap();
     let hit = bar_from_click(&st, &Bar::of(&s.doc.manufacture, &su), &su.wcs, [200.0, 20.0, -5.0], [-1.0, 0.0, 0.0]).unwrap().unwrap();
     assert!(hit.geometry == face("+x") && near(hit.at, [55.0, 20.0, -5.0]), "{hit:?}");
+}
+
+/// The bar of [`flipped`], its +X end alone skimmed by .1 down its whole height.
+fn skimmed_bar() -> Session {
+    let (mut s, contour, _) = flipped(10.0);
+    let first = s.doc.manufacture.setups[0].id.clone();
+    let mut kind = serde_json::to_value(&s.doc.manufacture.setups[0].operations[0].kind).unwrap();
+    kind["passes"] = crate::cmd::manufacture_toolpath::tests::passes(21.0, -10.0);
+    kind["passes"]["radial_stock_to_leave"] = json!(1.9);
+    run(&mut s, "cam.operation.update", json!({"operation": contour, "kind": kind}));
+    let bar = json!({"kind": "box", "min": [-1.9, -1.9, -10.0], "max": [62.0, 41.9, 21]});
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": bar}));
+    s
+}
+
+/// A setup on what the first one left, stood with the bar's end at `x` up (`up` its way out).
+fn stood(s: &mut Session, x: f64, up: f64) -> String {
+    let first = s.doc.manufacture.setups[0].id.clone();
+    let wcs = json!({"origin": [x, 0.0, 0.0], "x_axis": [0.0, 1.0, 0.0], "z_axis": [up, 0.0, 0.0]});
+    let stood = json!({"op_number": 30, "part_bodies": ["Part"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    run(s, "cam.setup.create", stood)["setup"].as_str().unwrap().to_string()
+}
+
+fn on_stock(name: &str) -> Value {
+    json!({"picks": [{"on": "stock", "geometry": {"kind": "face", "name": name}}]})
+}
+
+/// The lengths in the notes of `t` with `words` in them.
+fn noted(t: &Toolpath, words: &str) -> Vec<f64> {
+    let of = |f: &Finding| match &f.kind {
+        FindingKind::Note { text: why, lengths, .. } | FindingKind::ProbeWarning { why, lengths } if why.contains(words) => lengths.first().copied(),
+        _ => None,
+    };
+    t.findings.iter().filter_map(of).collect()
+}
+
+/// Verify Vera, 2026-12-25: a side the first setup skimmed is the top once the part stands on its
+/// other side.
+#[test]
+fn a_skimmed_side_stood_up_as_the_top_is_said_with_how_much() {
+    let mut s = skimmed_bar();
+    let up = stood(&mut s, 62.0, 1.0);
+    let (_, t) = probe_in(&mut s, &up, "surface_z", on_stock("+z"));
+    let off = noted(&t, "cut about {} off the stock +Z");
+    assert!(cycles(&t).len() == 1 && off.len() == 1 && (off[0] - 0.1).abs() < 0.03, "{t:?}");
+    // The other end was only rubbed.
+    let down = stood(&mut s, -1.9, -1.0);
+    let (_, t) = probe_in(&mut s, &down, "surface_z", on_stock("+z"));
+    assert!(cycles(&t).len() == 1 && noted(&t, "cut about").is_empty(), "{t:?}");
+}
+
+/// Stood up, a wall that was the bar's top is as wide in the grid's columns as it is tall.
+#[test]
+fn a_wall_too_big_for_the_fine_grid_says_what_could_not_be_seen() {
+    let mut s = skimmed_bar();
+    let up = stood(&mut s, 62.0, 1.0);
+    let (_, t) = probe_in(&mut s, &up, "angle_x", on_stock("+y"));
+    let least = noted(&t, "is too long to check for a cut of less than {}");
+    assert!(least.len() == 1 && (0.051..0.15).contains(&least[0]), "{t:?}");
+    // Touched in one place only, the grid need not be wider.
+    let (_, t) = probe_in(&mut s, &up, "surface_y", on_stock("+y"));
+    assert!(cycles(&t).len() == 1 && noted(&t, "is too long to check").is_empty(), "{t:?}");
+}
+
+#[test]
+fn a_look_that_fails_is_said_and_the_side_is_probed_all_the_same() {
+    let s = skimmed_bar();
+    let (st, su) = (s.world_state().unwrap(), s.doc.manufacture.setups[1].clone());
+    let (ends, _) = stock_before_operation(&s, &st, &su, 0, Stop::NEVER).unwrap();
+    let left = StockLeft::new(ends.after_setup(&su.id).unwrap(), &su, None).unwrap();
+    let frame = Frame::new(su.wcs.origin, su.wcs.x_axis, su.wcs.z_axis).unwrap();
+    let mut gone = su.clone();
+    gone.id = "not in the program".into();
+    let skims = Skims { s: &s, st: &st, setup: &gone, oi: 0, work_plane: None, frame: &frame, stop: Stop::NEVER };
+    let side = ProbeFeature::Side { axis: ProbeAxis::X, outward: 1.0, at: 62.0, along: (-41.9, 1.9), bottom: -31.0, top: 0.0 };
+    let reach = Reach { probe: ProbeKind::SurfaceX, ball: 3.0, clearance: 5.0, walls: Vec::new() };
+    let (feature, taken) = left_of(&left, &side, &reach, &skims).unwrap().unwrap();
+    // Said with the most it can be: the stock's skin where the wall still shows, twice that where it doesn't.
+    let skin = left.wall_skin();
+    assert!(matches!(taken, Taken::Unread(most) if most > skin && most <= SKIMMED.max(skin) + 2.0 * skin), "{taken:?} {skin}");
+    let said = skimmed(ProbeKind::SurfaceX, &[("stock +X".into(), feature, taken)]);
+    assert!(
+        matches!(&said[..], [FindingKind::ProbeWarning { why, lengths }] if why.starts_with("Couldn't check whether") && why.contains("up to {}") && lengths.len() == 1),
+        "{said:?}"
+    );
+}
+
+/// The saw cut makes a new side, 1 off the part, which the second setup then skims.
+#[test]
+fn a_sawn_side_skimmed_after_the_saw_is_said_with_how_much() {
+    use crate::cmd::manufacture_toolpath::tests::{add_op, front_bottom_edge, passes};
+    let (mut s, _, second) = flipped(10.0);
+    let first = s.doc.manufacture.setups[0].id.clone();
+    let cut = json!({"point": [61.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]});
+    run(&mut s, "cam.setup.update", json!({"setup": second, "stock": {"kind": "from_setup", "setup": first, "cuts": [cut]}}));
+    let (_, t) = probe_in(&mut s, &second, "surface_x", on_stock("+x"));
+    assert!(cycles(&t).len() == 1 && noted(&t, "cut about").is_empty(), "{t:?}");
+    let mut heights = passes(0.0, -10.0);
+    heights["radial_stock_to_leave"] = json!(0.9);
+    let front = front_bottom_edge(&s);
+    let _ = add_op(&mut s, &second, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [front], "passes": heights, "side": "outside"}));
+    let (_, t) = probe_in(&mut s, &second, "surface_x", on_stock("+x"));
+    let off = noted(&t, "cut about {} off the stock +X");
+    assert!(off.len() == 1 && (off[0] - 0.1).abs() < 0.03, "{t:?}");
 }
 
 #[test]

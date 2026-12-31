@@ -7273,11 +7273,12 @@ pub(super) fn stock_before_operation(
     stock_before(s, st, &stock_chain(mfg, si), si, oi, only_flag(stop))
 }
 
-/// What the toolpaths before operation `oi` of `setup` leave of a block of solid material round
-/// `corners` (design coordinates), its sides along those of the first stock its own comes from, on
-/// a grid of `cell` mm. Small, so the grid can be far finer than the whole stock's; and each column
-/// is cut where its middle is, so a wall reads within half a cell of where it was cut, not up to a
-/// skin fuller. Shows what a cutter did there, not what stock there was.
+/// What the toolpaths before operation `oi` of `setup` leave of a block of solid material, its
+/// sides along those of the first stock its own comes from, on a grid of `cell` mm, and that grid:
+/// wider when there would be more than `most` columns. `corners` are what the block holds for a
+/// grid (design coordinates). Small, so the grid can be far finer than the whole stock's; and each
+/// column is cut where its middle is, so a wall reads within half a cell of where it was cut, not
+/// up to a skin fuller. Shows what a cutter did there, not what stock there was.
 ///
 /// # Errors
 /// The simulation's refusal, or [`STOPPED`].
@@ -7286,22 +7287,26 @@ pub(super) fn block_before_operation(
     st: &ModelState,
     setup: &Setup,
     oi: usize,
-    corners: &[[f64; 3]],
-    cell: f64,
+    corners: &dyn Fn(f64) -> Vec<[f64; 3]>,
+    (cell, most): (f64, f64),
     stop: Stop<'_>,
-) -> std::result::Result<ProcessEnds, String> {
+) -> std::result::Result<(ProcessEnds, f64), String> {
     let mfg = &s.doc.manufacture;
     let si = mfg.setups.iter().position(|x| x.id == setup.id).ok_or("the setup is not in the program")?;
     let chain = stock_chain(mfg, si);
     let (made, _) = runs_before(s, st, &chain, si, oi, only_flag(stop))?;
     let mut first = chain.first().and_then(|k| mfg.setups.get(*k)).ok_or("the setup is not in the program")?.clone();
     let into = Frame::new(first.wcs.origin, first.wcs.x_axis, first.wcs.z_axis)?;
-    let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for c in corners {
-        let q = into.point_in(*c);
-        min = std::array::from_fn(|i| min[i].min(q[i]));
-        max = std::array::from_fn(|i| max[i].max(q[i]));
-    }
+    let mut cell = cell;
+    let (min, max) = loop {
+        let (min, max) = box_round(corners(cell).into_iter().map(|c| into.point_in(c)));
+        // The columns stand along the first setup's Z, whichever way the block's long side goes.
+        let columns = (max[0] - min[0]) / cell * ((max[1] - min[1]) / cell);
+        if columns.is_nan() || columns <= most {
+            break (min, max);
+        }
+        cell *= 1.01 * (columns / most).sqrt();
+    };
     first.operations.clear();
     // A hair smaller: a block a whole number of cells wide but for the last digit got a column more,
     // which put the first one's middle on the wall itself, and a tool that only met the wall was
@@ -7309,12 +7314,21 @@ pub(super) fn block_before_operation(
     let hair = 1e-6 * cell;
     let (min, max) = (min.map(|x| x + hair), max.map(|x| x - hair));
     first.stock = Stock::Box { min, max, tenon: None };
-    let setups: Vec<SetupRun<'_>> = made
+    let block: Vec<[f64; 3]> = box_corners(min, max).map(|c| into.point_out(c)).collect();
+    let near: Vec<Vec<Arc<Toolpath>>> = made
         .iter()
         .filter_map(|(k, runs)| {
+            let wcs = &mfg.setups.get(*k)?.wcs;
+            Some(runs.iter().map(|(t, tool, _)| near_block(t, tool, wcs, &block, cell)).collect())
+        })
+        .collect();
+    let setups: Vec<SetupRun<'_>> = made
+        .iter()
+        .zip(&near)
+        .filter_map(|((k, runs), near)| {
             let own = mfg.setups.get(*k)?;
             let setup = if own.id == first.id { &first } else { own };
-            Some(SetupRun { setup, operations: runs.iter().map(|(t, tool, _)| OperationRun { toolpath: t, tool }).collect() })
+            Some(SetupRun { setup, operations: runs.iter().zip(near).map(|((_, tool, _), t)| OperationRun { toolpath: t, tool }).collect() })
         })
         .collect();
     let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
@@ -7322,7 +7336,75 @@ pub(super) fn block_before_operation(
     if stopped(stop) {
         return Err(STOPPED.into());
     }
-    ends.map_err(|e| e.to_string())
+    ends.map(|ends| (ends, cell)).map_err(|e| e.to_string())
+}
+
+/// The box round `points`, its low and high corners.
+fn box_round(points: impl IntoIterator<Item = [f64; 3]>) -> ([f64; 3], [f64; 3]) {
+    points.into_iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(low, high), p| {
+        (std::array::from_fn(|i| low[i].min(p[i])), std::array::from_fn(|i| high[i].max(p[i])))
+    })
+}
+
+/// The eight corners of a box.
+fn box_corners(low: [f64; 3], high: [f64; 3]) -> impl Iterator<Item = [f64; 3]> {
+    (0..8).map(move |k| std::array::from_fn(|i| if k >> i & 1 == 0 { low[i] } else { high[i] }))
+}
+
+/// `t` (of a setup at `wcs`) without the moves whose tool stays clear of the block with the corners
+/// `block` (design coordinates): what it cuts of that block, and on a grid of `cell` mm, is the
+/// same. After a long 3D toolpath this is what a look at one spot costs.
+fn near_block(t: &Arc<Toolpath>, tool: &Tool, wcs: &Wcs, block: &[[f64; 3]], cell: f64) -> Arc<Toolpath> {
+    let near = || -> Option<Vec<Move>> {
+        let frame = solidcraft_cam_sim::process::plane_frame(wcs, t.work_plane).ok()?.inverse();
+        let wide = solidcraft_cam_sim::Cutter::from_tool(tool).ok()?.max_radius(|_| true) + cell;
+        let (low, high) = box_round(block.iter().map(|c| {
+            let q = frame.point(solidcraft_math::Vec3::new(c[0], c[1], c[2]));
+            [q.x, q.y, q.z]
+        }));
+        moves_near(&t.moves, [low[0] - wide, low[1] - wide], [high[0] + wide, high[1] + wide, high[2] + cell])
+    };
+    // A toolpath that can't be thinned out is run whole.
+    near().map_or_else(|| t.clone(), |moves| Arc::new(Toolpath { moves, control_profile: None, findings: Vec::new(), ..(**t).clone() }))
+}
+
+/// `moves` without those whose tip stays outside `low` to `high` seen along Z, or above it: the
+/// tool stands up from its tip, so it meets nothing in there. Where some are left out the tip goes
+/// up over the box, across and down to where the next one starts. `None` for a toolpath that tips
+/// its tool.
+fn moves_near(moves: &[Move], low: [f64; 2], high: [f64; 3]) -> Option<Vec<Move>> {
+    let upright = |m: &Move| m.axis[0].abs() + m.axis[1].abs() < 1e-9 && m.axis[2] > 0.0;
+    let mut out: Vec<Move> = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    let mut left_out = false;
+    for m in moves.iter().filter(|m| !m.kind.is_marker()) {
+        if !upright(m) {
+            return None;
+        }
+        let round = |from: [f64; 3]| match &m.kind {
+            MoveKind::Rapid | MoveKind::Linear => Some(box_round([from, m.to])),
+            MoveKind::Arc { center, .. } => {
+                let far = |p: [f64; 3]| (p[0] - center[0]).det_hypot(p[1] - center[1]).det_hypot(p[2] - center[2]);
+                let r = far(from).max(far(m.to));
+                Some(box_round([from, m.to, center.map(|c| c - r), center.map(|c| c + r)]))
+            }
+            _ => None,
+        };
+        let meets = |(a, b): ([f64; 3], [f64; 3])| (0..2).all(|i| b[i] >= low[i] && a[i] <= high[i]) && a[2] <= high[2];
+        if at.and_then(round).is_none_or(meets) {
+            if let (true, Some(from), Some(last)) = (left_out, at, out.last().map(|m| m.to)) {
+                let over = high[2].max(last[2]).max(from[2]);
+                let to = |to: [f64; 3]| Move { kind: MoveKind::Rapid, to, ..m.clone() };
+                out.extend([to([last[0], last[1], over]), to([from[0], from[1], over]), to(from)]);
+            }
+            left_out = false;
+            out.push(m.clone());
+        } else {
+            left_out = true;
+        }
+        at = Some(m.to);
+    }
+    Some(out)
 }
 
 /// The conservative stock at the end of what is `made` of `chain`'s setups, up to setup `asked`

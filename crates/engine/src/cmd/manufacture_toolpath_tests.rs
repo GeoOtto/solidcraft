@@ -3868,7 +3868,7 @@ fn tool_of(id: &str, number: u32, kind: &str, diameter: f64) -> Value {
     t
 }
 
-fn add_op_with(s: &mut Session, setup: &str, tool: &str, kind: Value) -> String {
+pub(crate) fn add_op_with(s: &mut Session, setup: &str, tool: &str, kind: Value) -> String {
     run(
         s,
         "cam.operation.create",
@@ -10540,4 +10540,63 @@ fn a_slot_that_runs_out_to_the_wall_is_milled_over_with_the_floor() {
             }
         }
     }
+}
+
+/// Verify Vera, 2026-12-25: a look at one spot of the bar ran every earlier toolpath whole. Without
+/// the moves that never come near it, the spot is cut just the same.
+#[test]
+fn a_block_is_cut_the_same_without_the_moves_that_stay_clear_of_it() {
+    use solidcraft_cam_sim::{OperationRun, ProcessOptions, SetupRun, run_ends};
+    let (s, _) = plate();
+    let mut setup = s.doc.manufacture.setups[0].clone();
+    setup.wcs = Wcs { origin: [3.0, -2.0, 1.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0], ..setup.wcs };
+    let tool = &s.doc.manufacture.tools[0];
+    let go = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0, role: Default::default() };
+    let mut moves = vec![go(MoveKind::Rapid, [-20.0, -20.0, 30.0])];
+    // Back and forth, stepping down, with an arc at each end and a rapid home between levels.
+    for level in 0..6 {
+        let z = 8.0 - 2.0 * f64::from(level);
+        for row in 0..12 {
+            let y = 4.0 * f64::from(row);
+            let (from, to) = if row % 2 == 0 { (0.0, 50.0) } else { (50.0, 0.0) };
+            moves.push(go(MoveKind::Linear, [from, y, z]));
+            moves.push(go(MoveKind::Linear, [to, y, z - 0.5]));
+            let arc = MoveKind::Arc { center: [to, y + 2.0, z - 0.5], normal: [0.0, 0.0, 1.0], ccw: row % 2 == 0 };
+            moves.push(go(arc, [to, y + 4.0, z - 0.5]));
+        }
+        moves.push(go(MoveKind::Rapid, [50.0, 48.0, 30.0]));
+        moves.push(go(MoveKind::Rapid, [-20.0, -20.0, 30.0]));
+    }
+    let whole = Arc::new(Toolpath {
+        operation: "o".into(),
+        tool: tool.id.clone(),
+        spindle_rpm: 0.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves,
+        findings: Vec::new(),
+        control_profile: None,
+    });
+    let cell = 0.2;
+    for (min, max) in [([-3.0, 20.0, -5.0], [-1.0, 24.0, 9.0]), ([20.0, 45.0, -5.0], [26.0, 50.0, 3.0]), ([24.0, 18.0, -20.0], [26.0, 20.0, 9.0])] {
+        let into = Frame::new(setup.wcs.origin, setup.wcs.x_axis, setup.wcs.z_axis).unwrap();
+        let block: Vec<[f64; 3]> = box_corners(min, max).map(|c| into.point_out(c)).collect();
+        let near = near_block(&whole, tool, &setup.wcs, &block, cell);
+        assert!(near.moves.len() < whole.moves.len(), "{} of {}", near.moves.len(), whole.moves.len());
+        setup.stock = Stock::Box { min, max, tenon: None };
+        let end = |t: &Toolpath| {
+            let run = [SetupRun { setup: &setup, operations: vec![OperationRun { toolpath: t, tool }] }];
+            let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
+            run_ends(&run, &[], &options, &|| false).unwrap().after_setup(&setup.id).unwrap().clone()
+        };
+        let cut = end(&whole);
+        assert!(cut == end(&near), "{min:?}");
+        assert!(cut != end(&Toolpath { moves: whole.moves[..1].to_vec(), ..(*whole).clone() }), "nothing cut it: {min:?}");
+    }
+    // Far off, all that is left is where it starts; a tool that tips is left whole.
+    let far = near_block(&whole, tool, &setup.wcs, &[[500.0, 500.0, 0.0]], cell);
+    assert_eq!(far.moves.len(), 1);
+    let mut tipped = (*whole).clone();
+    tipped.moves[5].axis = [0.6, 0.0, 0.8];
+    assert_eq!(near_block(&Arc::new(tipped), tool, &setup.wcs, &[[500.0, 500.0, 0.0]], cell).moves.len(), whole.moves.len());
 }

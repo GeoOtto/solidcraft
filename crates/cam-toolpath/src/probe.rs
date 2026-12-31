@@ -495,7 +495,10 @@ fn bounds(r: &Region2) -> Option<(Vec2, Vec2)> {
 /// A point of `outline` at least `r` inside its edges: the middle of the room left once the edges
 /// are moved in by `r` when it lies in that room, else a point on that room's edge. `None` when
 /// there is no such room.
-fn point_inside<K: Regions>(kernel: &K, outline: &[Region2], r: f64) -> Result<Option<Vec2>, ToolpathError> {
+///
+/// # Errors
+/// The region operation's refusal.
+pub fn point_inside<K: Regions>(kernel: &K, outline: &[Region2], r: f64) -> Result<Option<Vec2>, ToolpathError> {
     let room = offset_regions(kernel, outline, -r)?;
     for region in &room {
         let Some((lo, hi)) = bounds(region) else { continue };

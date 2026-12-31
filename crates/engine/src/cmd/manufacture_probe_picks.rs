@@ -22,6 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::place::{place, rigid};
 use solidcraft_cam_fixture::reversed;
@@ -31,7 +32,7 @@ use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::{Geometry, Loop2, Region2, Vec2};
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{
-    Finding, FindingKind, FixtureUse, Operation, OperationKind, PieceRead, Probe, ProbeAxis, ProbeKind, SawCut, Setup, Stock, Strategy, Tool,
+    Finding, FindingKind, FixtureUse, Operation, OperationKind, PieceRead, Probe, ProbeAxis, ProbeKind, Run, SawCut, Setup, Stock, Strategy, Tool,
     TypedStock, Vec3 as Point, Wcs, ZeroGeometry, ZeroPick,
 };
 use solidcraft_doc::naming::face_names;
@@ -613,6 +614,101 @@ impl<'a> Standing<'a> {
         reversed::looks_away(along.map(|x| x * outward), here, across)
     }
 
+    /// Adds what stands round the probe in every other vise the setup runs in (`Setup::runs`), as
+    /// seen from the vise the cycles are planned in: each copy is the same part in the same vise,
+    /// only moved, so what is near the probe there is what is near it here once that is moved
+    /// back. That is the library's fixtures, the design's fixture bodies, and the stock (as the
+    /// box it is before anything is cut) and parallels of the other copies. Each is named with the
+    /// vise the probe is in, so a line about it says where to look.
+    ///
+    /// Answers one finding for each vise that can't be placed, and for each fixture that can't be
+    /// read near the probe there: not checked.
+    ///
+    /// # Errors
+    /// [`STOPPED`] only.
+    fn keep_clear_in_other_vises(&self, s: &Session, around: &mut Around, stop: Stop<'_>) -> Result<Vec<FindingKind>, String> {
+        let runs = self.setup.runs();
+        // With no cycle to make, nothing goes near the other vises.
+        if runs.len() < 2 || around.idle {
+            return Ok(Vec::new());
+        }
+        let named = |r: &Run| format!("{} ({})", if r.use_id.is_empty() { "the setup's own place" } else { &r.use_id }, r.offset.name());
+        let placed = solidcraft_cam_fixture::place_setup(self.setup, fixture_stock_box(s, self.setup));
+        let motion = |r: &Run| {
+            let run = placed.as_ref().ok().and_then(|p| p.runs.iter().find(|x| x.fixture == r.use_id));
+            run.and_then(|x| rigid(&x.motion, "vise").ok())
+        };
+        // The holding vise's own place first: it does not move.
+        let places: Vec<_> = runs.iter().enumerate().map(|(i, r)| (r, (i > 0).then(|| motion(r)))).collect();
+        // What each copy has in it, as boxes: its stock before anything is cut, and the parallels
+        // under it.
+        let mut said = Vec::new();
+        let stock = super::manufacture_runs::stock_box_wcs(s, self.setup);
+        if stock.is_none() {
+            let reason = "how big its stock is isn't known, so the probe was not checked against it".to_string();
+            said.extend(runs.iter().skip(1).map(|r| FindingKind::FixtureUnchecked { fixture: r.use_id.clone(), reason: reason.clone() }));
+        }
+        let parallels = self.fixtures.iter().flat_map(|f| &f.parallels).map(|x| ("the parallel", x.min, x.max));
+        let copied: Vec<_> = stock.map(|(low, high)| ("the stock", low, high)).into_iter().chain(parallels).collect();
+        for (i, (run, moved)) in places.iter().enumerate() {
+            let back = match moved {
+                None => None,
+                Some(Some(m)) => Some(m.inverse()),
+                Some(None) => {
+                    let reason = "it could not be placed, so the probe was not checked there".to_string();
+                    said.push(FindingKind::FixtureUnchecked { fixture: run.use_id.clone(), reason });
+                    continue;
+                }
+            };
+            let seen = |q: Point| from_wcs(&self.setup.wcs, back.as_ref().map_or(q, |b| p(b.point(v(q)))));
+            let here = named(run);
+            // What is in the other copies, wherever the probe is.
+            for (k, (_, other)) in places.iter().enumerate().filter(|(k, _)| *k != i) {
+                let to = match other {
+                    None => None,
+                    Some(Some(m)) => Some(m),
+                    Some(None) => continue,
+                };
+                for (what, low, high) in &copied {
+                    let at = corners(*low, *high).map(|q| seen(to.map_or(q, |m| p(m.point(v(q))))));
+                    let name = format!("{what} in {}, probing in {here}", named(places[k].0));
+                    around.obstacles.extend(boxed(around.frame, at, ObstacleKind::Fixture, &name));
+                }
+            }
+            // The rest was looked at from the holding vise already.
+            let Some(back) = back else { continue };
+            let columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|d| p(back.vector(v(d))));
+            let shift = p(back.point(v([0.0; 3])));
+            let back = [
+                [columns[0][0], columns[0][1], columns[0][2], 0.0],
+                [columns[1][0], columns[1][1], columns[1][2], 0.0],
+                [columns[2][0], columns[2][1], columns[2][2], 0.0],
+                [shift[0], shift[1], shift[2], 1.0],
+            ];
+            // This vise stands where the holding one does once moved back: it is there already.
+            let library = self.fixtures.iter().flat_map(|f| &f.solids).filter(|x| x.fixture != run.use_id);
+            let library = library.map(|x| (x.fixture.clone(), x.body.clone(), Ok(x.solid.clone())));
+            let own = self.setup.fixture_bodies.iter().filter_map(|n| self.st.body(n));
+            let own = own.map(|b| (b.name.clone(), b.name.clone(), solidcraft_kernel::transform_matrix(&b.body, design_to_wcs(&self.setup.wcs))));
+            for (id, body, solid) in library.chain(own) {
+                if stopped(stop) {
+                    return Err(STOPPED.into());
+                }
+                let moved = solid.and_then(|x| solidcraft_kernel::transform_matrix(&x, back)).map_err(|e| e.to_string());
+                let added = moved
+                    .and_then(|x| self.placed(&format!("{body}, probing in {here}"), &x))
+                    .and_then(|b| around.add_exact(&b, ObstacleKind::Fixture));
+                let known = |k: &FindingKind| matches!(k, FindingKind::FixtureUnchecked { fixture, .. } if *fixture == id);
+                if let Err(why) = added
+                    && !said.iter().any(known)
+                {
+                    said.push(FindingKind::FixtureUnchecked { fixture: id, reason: format!("{why}, probing in {here}") });
+                }
+            }
+        }
+        Ok(said)
+    }
+
     /// The face `pick` names, as it stands now.
     ///
     /// # Errors
@@ -838,7 +934,7 @@ fn between(feature: ProbeFeature, (low, high): (f64, f64)) -> ProbeFeature {
     }
 }
 
-/// The most (mm; 1/32 in) a toolpath may have taken off a side of the bar for it to be
+/// The most (mm; 1/32 in) a toolpath may have taken off a side or the top of the bar for it to be
 /// probed still, with a red line that says how much: more, and that side of the bar is gone.
 const SKIMMED: f64 = 0.79375;
 
@@ -867,15 +963,16 @@ fn left_of(left: &StockLeft<'_>, feature: &ProbeFeature, reach: &Reach, skims: &
             // grid, or the same .010 in is said on one side and leaves nothing to probe on the next
             // (Bill on small-46, 2026-12-25).
             let most = skin.max(SKIMMED);
-            let Some(stands) = [INSIDE, skin, most + skin].into_iter().map(at).find(|spans| !spans.is_empty()) else { return Ok(None) };
+            let looks = [INSIDE, skin, most + skin].into_iter().map(|deep| (deep, at(deep)));
+            let Some((deep, stands)) = looks.into_iter().find(|(_, spans)| !spans.is_empty()) else { return Ok(None) };
             let Some(found) = tallest(&stands) else { return Ok(None) };
             let began = web_time::Instant::now();
-            let close = skims.close_up(&places, ends, (2.0 * skin).max(most + 2.0 * Skims::CELL));
+            let close = skims.close_up(&places, ends, (2.0 * skin).max(most + Skims::PAST * Skims::CELL));
             stage_times::print("probe: sides of the stock close up", began.elapsed().as_secs_f64());
             let close = match close {
                 Ok(close) => close,
                 Err(why) if why == STOPPED => return Err(why),
-                Err(_) => return Ok(Some((between(feature.clone(), found), Taken::Unread))),
+                Err(_) => return Ok(Some((between(feature.clone(), found), Taken::Unread(deep + skin)))),
             };
             let whole = close.iter().fold(stands, |spans, c| both(&spans, &c.whole));
             Ok(Some(match tallest(&whole).filter(fits) {
@@ -901,10 +998,33 @@ fn left_of(left: &StockLeft<'_>, feature: &ProbeFeature, reach: &Reach, skims: &
                 solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, &there, -wide).map_err(|e| e.to_string())
             };
             // A hole cut from under right up to the top still shows a skin over it: what stands at
-            // the top stands that much under it too.
-            let (top, under) = (at(z)?, at(z - left.floor_skin() - INSIDE)?);
-            let outline = Solidcore.region_boolean(&top, &under, BoolOp::Intersect, 1e-6).map_err(|e| e.to_string())?;
-            Ok((!outline.is_empty()).then_some((ProbeFeature::Top { z, outline }, Taken::By(Vec::new()))))
+            // the top stands that much under it too. As a wall is, a top that is gone is asked for
+            // deeper.
+            let skin = left.floor_skin();
+            let (mut outline, mut unread) = (Vec::new(), 0.0);
+            let most = skin.max(SKIMMED);
+            for deep in [0.0, skin, most + skin] {
+                unread = deep + skin;
+                let (top, under) = (at(z - deep)?, at(z - unread - INSIDE)?);
+                outline = Solidcore.region_boolean(&top, &under, BoolOp::Intersect, 1e-6).map_err(|e| e.to_string())?;
+                if !outline.is_empty() {
+                    break;
+                }
+            }
+            if outline.is_empty() {
+                return Ok(None);
+            }
+            let taken = match probe::point_inside(&Solidcore, &outline, reach.ball).map_err(|e| e.to_string())? {
+                Some(place) => match skims.top(place, z, (2.0 * skin).max(most + Skims::PAST * Skims::CELL)) {
+                    Ok(off) if off > most + Skims::CELL => return Ok(None),
+                    Ok(off) => Taken::By(vec![off]),
+                    Err(why) if why == STOPPED => return Err(why),
+                    Err(_) => Taken::Unread(unread),
+                },
+                // Too narrow for the ball: not touched, and said so by the strategy.
+                None => Taken::By(Vec::new()),
+            };
+            Ok(Some((ProbeFeature::Top { z, outline }, taken)))
         }
     }
 }
@@ -963,15 +1083,15 @@ fn upright(body: &Body, frame: &Frame, (x, y): (f64, f64), ends: (f64, f64)) -> 
 /// What the toolpaths before a probing took off a wall it touches.
 #[derive(Clone, Debug, PartialEq)]
 enum Taken {
-    /// At each of [`touches`], mm; 0 for nothing.
+    /// At each of [`touches`] (a top's one place), mm; 0 for nothing.
     By(Vec<f64>),
     /// Nothing that shows, but the wall is so long that less than this, mm, would not.
     LessThan(f64),
-    /// It could not be worked out.
-    Unread,
+    /// It could not be worked out, but it is no more than this, mm: where the simulated stock stands, and its skin.
+    Unread(f64),
 }
 
-/// Looks close up at the walls of a bar a probing touches (Verify Vera, 2026-12-25: .010 squared
+/// Looks close up at the sides of a bar a probing touches (Verify Vera, 2026-12-25: .010 squared
 /// off one side is less than the simulated stock's skin, so that side was taken for the bar's own
 /// and the zero went off by it with nothing said).
 struct Skims<'a> {
@@ -1012,6 +1132,8 @@ impl Skims<'_> {
     const BESIDE: f64 = 0.25;
     /// The most columns in one look: a very long wall is looked at in a wider grid.
     const COLUMNS: f64 = 500_000.0;
+    /// How many cells the block looked at goes on past what is looked at.
+    const PAST: f64 = 2.0;
 
     /// Each of `places` on a wall from `ends.0` to `ends.1`, `deep` into it: what is taken off
     /// deeper shows in the whole stock.
@@ -1030,16 +1152,21 @@ impl Skims<'_> {
             _ => touch.spots.clone(),
         };
         let (Some(first), Some(last)) = (spots.first(), spots.last()) else { return Err("nowhere to look".into()) };
-        let long = (last.0 - first.0).hypot(last.1 - first.1);
+        let long = (last.0 - first.0).det_hypot(last.1 - first.1);
         let rows = (deep / Self::CELL).ceil().max(1.0) + 1.0;
-        let cell = Self::CELL.max((long * rows * Self::CELL / Self::COLUMNS).sqrt());
+        let block = |cell: f64| -> Vec<Point> {
+            let deep = rows * cell;
+            // Past the first and last spot and the wall's ends, or those are the block's own ends,
+            // which the grid can fall short of. Nothing but the cutter is looked for there.
+            let past = Self::PAST * cell;
+            let along = past / long.max(cell);
+            let along = ((last.0 - first.0) * along, (last.1 - first.1) * along);
+            let sides = [(first.0 - along.0, first.1 - along.1), (last.0 + along.0, last.1 + along.1)];
+            let sides = sides.into_iter().flat_map(|q| [q, (q.0 + nx * deep, q.1 + ny * deep)]);
+            sides.flat_map(|q| [ends.0 - past, ends.1 + past].map(|z| self.frame.point_out([q.0, q.1, z]))).collect()
+        };
+        let (ends_of, cell) = block_before_operation(self.s, self.st, self.setup, self.oi, &block, (Self::CELL, Self::COLUMNS), self.stop)?;
         let deep = rows * cell;
-        // Past the first and last spot, or they stand on the block's own ends, where nothing does.
-        let past = 2.0 * cell / long.max(cell);
-        let past = ((last.0 - first.0) * past, (last.1 - first.1) * past);
-        let block = [(first.0 - past.0, first.1 - past.1), (last.0 + past.0, last.1 + past.1)].map(|q| [q, (q.0 + nx * deep, q.1 + ny * deep)]);
-        let corners: Vec<Point> = block.iter().flatten().flat_map(|q| [ends.0, ends.1].map(|z| self.frame.point_out([q.0, q.1, z]))).collect();
-        let ends_of = block_before_operation(self.s, self.st, self.setup, self.oi, &corners, cell, self.stop)?;
         let stock = ends_of.after_setup(&self.setup.id).ok_or("the simulation did not reach this setup")?;
         let near = StockLeft::new(stock, self.setup, self.work_plane)?;
         // Turned from the bar's own axes, the row of cells next to the wall is partly outside it.
@@ -1055,6 +1182,28 @@ impl Skims<'_> {
         let whole = looks.first().map(|(_, spans)| spans.clone()).unwrap_or_default();
         Ok(CloseUp { whole, looks, cell })
     }
+
+    /// How much was taken off a top at `z` where the ball comes down on it at `place`, mm, up to
+    /// `deep` under it.
+    ///
+    /// # Errors
+    /// As [`Skims::close_up`].
+    fn top(&self, place: Vec2, z: f64, deep: f64) -> Result<f64, String> {
+        let rows = (deep / Self::CELL).ceil().max(1.0) + 1.0;
+        let block = |cell: f64| -> Vec<Point> {
+            let (wide, past) = (Self::BESIDE + Self::PAST * cell, Self::PAST * cell);
+            let sides = [(-wide, -wide), (wide, -wide), (-wide, wide), (wide, wide)];
+            sides.iter().flat_map(|q| [z - rows * cell, z + past].map(|z| self.frame.point_out([place.x + q.0, place.y + q.1, z]))).collect()
+        };
+        let (ends_of, cell) = block_before_operation(self.s, self.st, self.setup, self.oi, &block, (Self::CELL, Self::COLUMNS), self.stop)?;
+        let stock = ends_of.after_setup(&self.setup.id).ok_or("the simulation did not reach this setup")?;
+        let near = StockLeft::new(stock, self.setup, self.work_plane)?;
+        let by = Self::BESIDE;
+        let spots = [(0.0, 0.0), (by, 0.0), (0.0, by), (-by, 0.0), (0.0, -by)].map(|q| near.upright(place.x + q.0, place.y + q.1));
+        let there = |at: f64| spots.iter().all(|spans| spans.iter().any(|x| x.0 <= at && at <= x.1));
+        let gone = (0..rows as usize).map(|k| (k as f64 + 0.5) * cell).take_while(|d| !there(z - d)).last();
+        Ok(gone.map_or(0.0, |d| d + cell / 2.0))
+    }
 }
 
 /// What to say of the sides of the bar in `taken`: one the toolpaths before cut a little is not
@@ -1064,11 +1213,11 @@ fn skimmed(probe: ProbeKind, taken: &[(String, ProbeFeature, Taken)]) -> Vec<Fin
     let walls: Vec<(ProbeFeature, Vec<f64>)> = taken.iter().map(|(_, f, t)| (f.clone(), known(t))).collect();
     let off = off_by(probe, &walls);
     let say = |((name, _, taken), off): (&(String, ProbeFeature, Taken), f64)| match taken {
-        Taken::Unread => {
+        Taken::Unread(most) => {
             let text = format!(
-                "Couldn't check whether the toolpaths before this one cut a little off the {name}. If they did, the zero is off by that much"
+                "Couldn't check whether the toolpaths before this one cut a little off the {name}. If they did, the zero is off by that much, up to {{}}"
             );
-            Some(FindingKind::ProbeWarning { why: text, lengths: Vec::new() })
+            Some(FindingKind::ProbeWarning { why: text, lengths: vec![*most] })
         }
         Taken::LessThan(least) => {
             let text = format!("The {name} is too long to check for a cut of less than {{}} by the toolpaths before this one");
@@ -1093,6 +1242,7 @@ fn off_by(probe: ProbeKind, targets: &[(ProbeFeature, Vec<f64>)]) -> Vec<f64> {
     targets
         .iter()
         .map(|(feature, taken)| match (feature, taken[..].as_ref()) {
+            (ProbeFeature::Top { .. }, [mine]) => *mine,
             (ProbeFeature::Cylinder { .. }, [a, b, c, d]) => {
                 let most = (a - c).abs().max((b - d).abs());
                 if most > SAME { most } else { 0.0 }
@@ -1420,6 +1570,7 @@ pub(super) fn read(
         let read = ids.filter(|id| solids.solids.iter().any(|x| x.fixture == *id) && !solids.unchecked.iter().any(|x| x.fixture == *id));
         g.probe_checked.extend(read.map(str::to_owned));
     }
+    said.extend(standing.keep_clear_in_other_vises(s, &mut around, stop)?);
     g.obstacles.extend(around.obstacles);
     said.extend(left.into_iter().map(|why| FindingKind::PickLeftOut { pick: String::new(), why }));
     Ok(said.into_iter().map(|kind| Finding { at, kind }).collect())

@@ -1199,7 +1199,7 @@ fn check_inner(
 }
 
 /// Probe `tool` as the check draws it: a ball on its stem, the shape of a lollipop mill.
-fn as_a_cutter(tool: &Tool) -> Tool {
+pub(super) fn as_a_cutter(tool: &Tool) -> Tool {
     use solidcraft_doc::manufacture::model::ToolKind;
     if tool.kind != ToolKind::Probe {
         return tool.clone();
