@@ -475,6 +475,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         Err(e) => return StockCheck::unchecked(format!("the stock could not be simulated: {e}")),
     };
     clock.lap("in-process stock simulated or kept");
+    let looks = std::time::Instant::now();
     let mut out = StockCheck { unchecked: missing_tools, notes: read_notes(&solids), ..StockCheck::default() };
     if !stock.complete {
         out.unchecked.push("the stock check was stopped before every toolpath was checked".into());
@@ -496,6 +497,12 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     // Rapids that read further in than one skin, and what a look of their own says of them.
     let over = done.map(|d| moves_with(d, |e| rapid_over_the_skin(e, margin(d.end.dexels.cell())))).unwrap_or_default();
     let mut at_rapids = cam_sim::CloserLook::default();
+    // Said as each look ends: they can be most of a check, and a check that is stopped or done over
+    // never gets to its own sums.
+    let said = |look: &str, asked: &BTreeMap<String, BTreeSet<usize>>, since: std::time::Instant| {
+        let moves: usize = asked.values().map(BTreeSet::len).sum();
+        solidcraft_cam_surface::stage_times::print(&format!("stock check: {look} ({moves} moves), since the stock was there"), since.elapsed().as_secs_f64());
+    };
     let sure = match (made.last(), done) {
         (Some((_, ops)), Some(d)) if !doubtful.is_empty() || !over.is_empty() => {
             let run = SetupRun { setup, operations: ops.iter().map(|(t, tool, _)| OperationRun { toolpath: t, tool }).collect() };
@@ -508,6 +515,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             // Stopped or not made: the lines stay "may touch", the safe side.
             let mut hits = cam_sim::sure_hits(&mut before, &run, &bodies, cell, inside, &doubtful, cancel).ok().flatten().unwrap_or_default();
             clock.lap("near hits looked at again");
+            said("near hits looked at again", &doubtful, looks);
             // The moves it is not certain of, with smaller cells just where they pass: a tool .030
             // in into a side can stand between two rows of a big plate's cells (Verify Vera,
             // 2026-12-24).
@@ -526,10 +534,12 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                         None => hits.push((op, events)),
                     }
                 }
+                said("near hits looked at closer", &left, looks);
             }
             if !over.is_empty() && inside <= RAPID_DRAWN_IN && !cancel() {
                 let look = cam_sim::sure_hits_at_rapids(&mut before, &run, &bodies, cell, inside, &over, cancel);
                 at_rapids = look.ok().flatten().unwrap_or_default();
+                said("rapids beside a wall looked at closest", &over, looks);
             }
             hits
         }

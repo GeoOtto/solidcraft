@@ -21,7 +21,7 @@ use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 use crate::SimError;
 use crate::cutter::{Cutter, SpindleRing, ToolPart};
 use crate::head::{Head, SpindleLow, SpindleShape};
-use crate::motion::spans_through;
+use crate::motion::{Span, spans_through};
 use crate::obstacle::Obstacle;
 use crate::sim::{Asked, Erosion, PartCheckOptions, SimEvent, SimOptions, SimReport, simulate_asked};
 use crate::stock::{DexelStock, First, MAX_COLUMNS, StockMesh};
@@ -1172,6 +1172,25 @@ fn take_earlier(earlier: &mut Earlier<'_>, setup: &SetupRun<'_>, stock: &mut InP
     true
 }
 
+/// The ways the `asked` moves go in the stock's `frame`, each with how wide the whole tool is;
+/// `None` where one of them leans or can't be followed, and all the stock is to be kept.
+fn asked_ways(setup: &SetupRun<'_>, frame: &Rigid3, asked: &BTreeMap<String, BTreeSet<usize>>) -> Option<Vec<(Span, f64)>> {
+    let mut out = Vec::new();
+    for op in &setup.operations {
+        let Some(moves) = asked.get(&op.toolpath.operation).filter(|m| !m.is_empty()) else { continue };
+        let tp = into_stock(op.toolpath, &setup.setup.wcs, frame).ok()?;
+        let wide = Cutter::from_tool(op.tool).ok()?.max_radius(|_| true);
+        let (spans, _) = spans_through(&tp, None, SimOptions::default().chord_tol).ok()?;
+        for s in spans.into_iter().filter(|s| moves.contains(&s.move_index)) {
+            if !(s.fixed_axis() && s.axis_from.x == 0.0 && s.axis_from.y == 0.0) {
+                return None;
+            }
+            out.push((s, wide));
+        }
+    }
+    Some(out)
+}
+
 /// [`sure_hits`] on the stock `from` ([`certain_stock`]), of a [`Window`] of it alone.
 #[allow(clippy::too_many_arguments)]
 fn sure_hits_in(
@@ -1192,6 +1211,9 @@ fn sure_hits_in(
     };
     let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
     let Some(mut stock) = start_stock_in(from, &|_| None, bodies, &options, window, cancel)? else { return Ok(None) };
+    if let Some(near) = asked_ways(setup, &stock.frame, asked) {
+        stock.dexels.keep_near(&near);
+    }
     if !take_earlier(earlier, setup, &mut stock, cancel) {
         return Ok(if cancel() { None } else { Some(out) });
     }

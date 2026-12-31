@@ -23,6 +23,9 @@ pub const STEP: f64 = 0.254;
 /// The longest tried, in [`STEP`]s (20 in).
 const MOST: u32 = 2000;
 
+/// How much wider a tapering holder is at the top of a band than at its bottom, at most, mm.
+const BAND: f64 = 0.5;
+
 /// A tool's holder, and the machine's spindle over it, to be set at any stick-out.
 pub(crate) struct Reach<'a> {
     /// The tool with its holder wider and lower by the clearance.
@@ -36,6 +39,8 @@ pub(crate) struct Reach<'a> {
     typed: f64,
     clearance: f64,
     radius: f64,
+    /// The holder in bands: how far over the tip each begins, and how wide it is at most.
+    bands: Vec<(f64, f64)>,
 }
 
 impl<'a> Reach<'a> {
@@ -50,6 +55,16 @@ impl<'a> Reach<'a> {
         let face = held.pieces().iter().filter(|(k, _)| *k == ToolPart::Holder).map(|(_, p)| p.h_range().0).reduce(f64::min)?;
         let least = (tool.flute_length / STEP - 1e-6).ceil();
         let radius = held.max_radius(|k| k == ToolPart::Holder);
+        let bands = held.pieces().iter().filter(|(k, _)| *k == ToolPart::Holder).flat_map(|(_, p)| {
+            let (h0, h1) = p.h_range();
+            let widens = (p.radius_at(h1) - p.radius_at(h0)).abs();
+            let n = (widens / BAND).ceil().clamp(1.0, 32.0);
+            (0..n as u32).map(move |k| {
+                let h = |k: u32| h0 + (h1 - h0) * f64::from(k) / n;
+                (h(k), p.max_radius_in(h(k), h(k + 1)))
+            })
+        });
+        let bands = bands.collect();
         (least >= 0.0 && least < f64::from(MOST)).then(|| Reach {
             held,
             face,
@@ -58,6 +73,7 @@ impl<'a> Reach<'a> {
             typed: tool.body_length.max(tool.flute_length),
             clearance,
             radius,
+            bands,
         })
     }
 
@@ -121,7 +137,13 @@ impl<'a> Reach<'a> {
                 return true;
             }
         }
-        (upright && strip.clear_along(&self.held, from, to, holder)) || strip.clear_swept(&self.held, from, to, axis, holder)
+        // Band by band first: a holder that widens upward clears a wall its widest is wide of only
+        // further up, and its exact sweep costs many times as much.
+        let clear_in_bands = |strip: &mut Strip<'_>| {
+            let low = from.z.min(to.z) - 1e-6;
+            self.bands.iter().all(|&(h, r)| strip.clear_round(from, to, r, low + h))
+        };
+        (upright && clear_in_bands(strip)) || strip.clear_swept(&self.held, from, to, axis, holder)
     }
 
     fn spindle_clears(&self, strip: &mut Strip<'_>, span: &Span, n: usize, rung: u32) -> bool {

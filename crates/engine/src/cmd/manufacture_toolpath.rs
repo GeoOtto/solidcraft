@@ -7431,7 +7431,9 @@ pub(crate) fn shown_stocks(
         part
     };
     let from = simulated_from(&s.doc.manufacture, made);
-    let mut options = ProcessOptions { cell, ..ProcessOptions::default() };
+    // A picture of the stock lists no hit: the check runs on its own and says them.
+    let sim = solidcraft_cam_sim::SimOptions { only_cut: true, ..Default::default() };
+    let mut options = ProcessOptions { cell, sim, ..ProcessOptions::default() };
     // How many of the last setup's toolpaths each stock at hand is cut with.
     let mut at_hand = Vec::new();
     if let Some((setups, runs)) = &from {

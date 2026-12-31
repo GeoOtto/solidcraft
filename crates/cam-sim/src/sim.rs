@@ -268,11 +268,16 @@ pub struct SimOptions {
     /// this far off the stock, mm. `None`: not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortest: Option<f64>,
+    /// Only cut, and look for no hit: for a picture of the stock, which is the same either way.
+    /// Its report lists what was left out and the volume, and says nothing about hits: an empty
+    /// list of events is no answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_cut: bool,
 }
 
 impl Default for SimOptions {
     fn default() -> Self {
-        SimOptions { collision_step: 0.25, chord_tol: 0.005, start: None, max_events: 1000, shortest: None }
+        SimOptions { collision_step: 0.25, chord_tol: 0.005, start: None, max_events: 1000, shortest: None, only_cut: false }
     }
 }
 
@@ -296,7 +301,7 @@ impl Unlisted {
 }
 
 /// What [`simulate`] found.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SimReport {
     /// Material removed, mm³.
     pub removed_volume: f64,
@@ -452,6 +457,10 @@ pub(crate) fn simulate_asked(
     let samples: Vec<usize> = spans.iter().map(|(_, n)| *n).collect();
     let spans: Vec<Span> = spans.into_iter().map(|(s, _)| s).collect();
     let spans = &spans[..];
+    if options.only_cut {
+        let removed_volume = shrunk.as_ref().map_or(Some(0.0), |c| stock.cut_all(c, spans, cancel)).ok_or(SimError::Stopped)?;
+        return Ok(SimReport { removed_volume, left_out, ..SimReport::default() });
+    }
     // A retract straight up right after a cut climbs out of the column the tool stood in: what it
     // stands in at the start is that pose's envelope, which the cut before it checked. Only the
     // new part is checked, the columns its shoulders and its top sweep from there up (Verify Vera,
@@ -543,9 +552,48 @@ pub(crate) fn simulate_asked(
         let mut rung = reach_out.as_ref().map_or(0, crate::reach::Reach::least);
         let mut own_cuts =
             cut_from.map(|(origin, at_start)| OwnCuts { spans, reach_y: &reach_y, shrunk: shrunk.as_ref(), band, origin, at_start, beside: None });
+        // Up to where the spans are already cut as one, and up to where they are to go one by one.
+        let (mut cut_to, mut single_to) = (0, 0);
         for (k, span) in spans.iter().enumerate() {
+            if k < cut_to {
+                continue;
+            }
             let (Some(&(lo, hi)), Some(&n)) = (reach_y.get(k), samples.get(k)) else { continue };
             let near = hi >= y0 && lo <= y1;
+            // The chords of an arc and other short level feeds are cut as one where that says all
+            // there is to say of them: nothing over the flutes meets the stock as it stands before
+            // the first of them cuts, and each of them only leaves less.
+            if near
+                && k >= single_to
+                && let Some(c) = &shrunk
+            {
+                let run = Strip::level_run(c, spans.get(k..).unwrap_or_default());
+                let run = spans.get(k..k + run).unwrap_or_default();
+                let run = match asked {
+                    Some(a) => run.get(..run.iter().take_while(|s| !a.moves.contains(&s.move_index)).count()).unwrap_or_default(),
+                    None => run,
+                };
+                let over = |strip: &mut Strip<'_>| {
+                    PARTS.into_iter().filter(|q| *q != ToolPart::Flutes).all(|q| run.iter().all(|s| strip.clear_along(&cutter, s.from, s.to, |p| p == q)))
+                };
+                if run.len() > 1 {
+                    let plain = middles.get(k..k + run.len()).is_none_or(|m| m.iter().all(Option::is_none))
+                        && !spindle.is_some_and(|(h, stands)| run.iter().any(|s| h.reaches(s, stands)))
+                        && (asked.is_some() || over(strip))
+                        && reach_out.as_ref().is_none_or(|r| {
+                            run.iter().zip(samples.get(k..).unwrap_or_default()).all(|(s, &n)| r.climb(strip, s, n, rung) == rung)
+                        });
+                    if plain {
+                        removed += strip.cut_level_run(c, run);
+                        cut_to = k + run.len();
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        continue;
+                    }
+                    single_to = k + run.len();
+                }
+            }
             // Before the move cuts, as the stock stands under the tool.
             if near
                 && let Some(Some(middle)) = middles.get(k)
@@ -673,7 +721,13 @@ pub(crate) fn simulate_asked(
                         let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
                         let key = (span.move_index, span.rapid, p);
                         // Only what reaches further in than the move's poses so far is looked for.
-                        let so_far = found.get(&key).map_or(0.0, |h| h.aside);
+                        let known = found.get(&key);
+                        let so_far = known.map_or(0.0, |h| h.aside);
+                        // One pose of the move in stock its own cut took is enough, and only a hit
+                        // within the skin at every pose is asked about; one pose out of a cut's
+                        // skin settles that for the move.
+                        let ask_own = known.is_none_or(|h| h.within && !h.own);
+                        let ask_skin = known.is_none_or(|h| h.skin != Skin::default());
                         // How far in from its side the part is comes with the first look at a tool
                         // standing straight up; one that leans is asked for again below.
                         let look = if upright && so_far < f64::INFINITY {
@@ -688,6 +742,7 @@ pub(crate) fn simulate_asked(
                             let within = inner.is_some() && inner_clear;
                             // Asked only where it can count: a narrow part on a feed move, within.
                             let own = within
+                                && ask_own
                                 && !span.rapid
                                 && narrow.get(p).copied().unwrap_or(false)
                                 && match (inner, began.as_ref()) {
@@ -696,7 +751,7 @@ pub(crate) fn simulate_asked(
                                 };
                             // Asked only where it can count: within, with the setup's first stock known.
                             let skin = match own_cuts.as_mut() {
-                                Some(o) if within => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
+                                Some(o) if within && ask_skin => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
                                 _ => Skin::default(),
                             };
                             let aside = if within || so_far == f64::INFINITY {

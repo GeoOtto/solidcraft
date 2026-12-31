@@ -544,6 +544,18 @@ impl DexelStock {
 
     /// [`DexelStock::cut_spans`], adding to `was` every column it changes as it was.
     pub(crate) fn cut_spans_noting(&mut self, cutter: &Cutter, spans: &[Span], cancel: &(dyn Fn() -> bool + Sync), was: Option<&mut Was>) -> f64 {
+        self.cut_spans_polled(cutter, spans, &mut || (), cancel, was)
+    }
+
+    /// That, with `poll` asked on the caller's own thread meanwhile.
+    fn cut_spans_polled(
+        &mut self,
+        cutter: &Cutter,
+        spans: &[Span],
+        poll: &mut dyn FnMut(),
+        cancel: &(dyn Fn() -> bool + Sync),
+        was: Option<&mut Was>,
+    ) -> f64 {
         let cell = self.cell;
         let reach = cutter.length();
         let wide = cutter.max_radius(|_| true) + 1e-6;
@@ -554,22 +566,75 @@ impl DexelStock {
             let r = if s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18 { wide } else { reach + wide };
             (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
         };
-        let removed = self.in_strips_noting(was, &mut || (), |strip| {
+        let removed = self.in_strips_noting(was, poll, |strip| {
             let (y0, y1) = strip.y_extent();
             let mut removed = 0.0;
-            for (k, span) in spans.iter().enumerate() {
-                if k % CANCEL_SPANS == 0 && cancel() {
-                    break;
+            let mut k = 0;
+            let mut asked = 0;
+            while let Some(span) = spans.get(k) {
+                if k >= asked {
+                    asked = k + CANCEL_SPANS;
+                    if cancel() {
+                        break;
+                    }
                 }
                 let (lo, hi) = reach_y(span);
                 if span.rapid || hi < y0 || lo > y1 {
+                    k += 1;
                     continue;
                 }
-                removed += strip.cut_span(cutter, span);
+                match spans.get(k..).map(|s| s.split_at(Strip::level_run(cutter, s))) {
+                    Some((run, _)) if run.len() > 1 => {
+                        removed += strip.cut_level_run(cutter, run);
+                        k += run.len();
+                    }
+                    _ => {
+                        removed += strip.cut_span(cutter, span);
+                        k += 1;
+                    }
+                }
             }
             removed
         });
         removed.into_iter().sum::<f64>() * cell * cell
+    }
+
+    /// [`DexelStock::cut_spans`] for a caller that can be asked to stop on its own thread alone:
+    /// `None` when it was, the stock then cut part way.
+    pub(crate) fn cut_all(&mut self, cutter: &Cutter, spans: &[Span], cancel: &dyn Fn() -> bool) -> Option<f64> {
+        let stop = AtomicBool::new(false);
+        let poll = &mut || {
+            if !stop.load(Ordering::Relaxed) && cancel() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let removed = self.cut_spans_polled(cutter, spans, poll, &|| stop.load(Ordering::Relaxed), None);
+        (!stop.load(Ordering::Relaxed)).then_some(removed)
+    }
+
+    /// Drops all the material but what stands within `radius` (each span's own) of one of `spans`,
+    /// seen from above: for a look that asks about those alone, which reads no other column.
+    pub(crate) fn keep_near(&mut self, spans: &[(Span, f64)]) {
+        let hair = self.cell;
+        self.in_strips(&mut || (), |strip| {
+            let ((r0, r1), nx) = (strip.rows(), strip.g.nx);
+            let mut near = Vec::new();
+            for j in r0..r1 {
+                let y = strip.g.center(0, j).1;
+                let mut keep = vec![false; nx];
+                for (s, radius) in spans {
+                    rows_of(std::slice::from_ref(s), y, radius + hair, &mut near);
+                    for &(a, b) in &near {
+                        let at = |x: f64| ((x - strip.g.x0) / strip.g.cell).clamp(0.0, nx as f64);
+                        keep.iter_mut().take(at(b).ceil() as usize + 1).skip(at(a).floor() as usize).for_each(|k| *k = true);
+                    }
+                }
+                let row = strip.columns.get_mut((j - r0) * nx..(j - r0 + 1) * nx).unwrap_or_default();
+                for (column, _) in row.iter_mut().zip(&keep).filter(|(_, keep)| !**keep) {
+                    *column = Column::Many(Vec::new());
+                }
+            }
+        });
     }
 
     /// Takes away everything the whole tool passes on `spans`, rapids too, shank and holder too:
@@ -1065,6 +1130,51 @@ impl Beside {
     }
 }
 
+/// The most spans of one [`Strip::level_run`], and how long it may be in the tool's radius: past
+/// that most of its box is far from any one of its columns.
+const RUN_SPANS: usize = 48;
+const RUN_LENGTH: f64 = 3.0;
+
+/// Where along the row at `y` a round of `radius` going along `run` comes, as stretches in X put in
+/// `out`, those that meet made one.
+fn rows_of(run: &[Span], y: f64, radius: f64, out: &mut Vec<(f64, f64)>) {
+    out.clear();
+    if !(radius > 0.0) {
+        return;
+    }
+    for s in run {
+        let (a, b) = (s.from, s.to);
+        let mut stretch = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut reaches = |x: f64| stretch = (stretch.0.min(x), stretch.1.max(x));
+        for p in [a, b] {
+            let half = radius * radius - (y - p.y) * (y - p.y);
+            if half >= 0.0 {
+                reaches(p.x - half.sqrt());
+                reaches(p.x + half.sqrt());
+            }
+        }
+        // The two sides of the way between, `radius` off it.
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let long = dx.hypot(dy);
+        if long > 0.0 && dy != 0.0 {
+            for side in [radius, -radius] {
+                let (nx, ny) = (-dy / long * side, dx / long * side);
+                let t = (y - a.y - ny) / dy;
+                if (0.0..=1.0).contains(&t) {
+                    reaches(a.x + nx + t * dx);
+                }
+            }
+        }
+        if stretch.0 > stretch.1 {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if stretch.0 <= last.1 && stretch.1 >= last.0 => *last = (last.0.min(stretch.0), last.1.max(stretch.1)),
+            _ => out.push(stretch),
+        }
+    }
+}
+
 /// How many cells away a column may stand for [`Strip::in_cut_skin`] to look at it.
 fn skin_cells(band: f64, cell: f64) -> usize {
     ((band + cell) / cell).ceil().min(64.0) as usize
@@ -1209,6 +1319,118 @@ impl Strip<'_> {
         removed
     }
 
+    /// How many of `spans`, from the first on, [`Strip::cut_level_run`] takes in one go: feeds of a
+    /// tool standing straight down, at one height, each short beside the tool, as the chords of an
+    /// arc are. 0 or 1 where there is nothing to gain.
+    pub(crate) fn level_run(cutter: &Cutter, spans: &[Span]) -> usize {
+        let (Some(first), bottom) = (spans.first(), cutter.bottom()) else { return 0 };
+        if !bottom.widen {
+            return 0;
+        }
+        let mut left = RUN_LENGTH * bottom.radius;
+        let mut at = first.from;
+        let goes_on = |s: &&Span| {
+            let long = (s.to - s.from).len();
+            left -= long;
+            let joined = s.from == at;
+            at = s.to;
+            joined
+                && !s.rapid
+                && s.axis_from == Vec3::Z
+                && s.axis_to == Vec3::Z
+                && s.from.z == first.from.z
+                && s.to.z == first.from.z
+                && long <= bottom.radius
+                && left >= 0.0
+        };
+        spans.iter().take(RUN_SPANS).take_while(goes_on).count()
+    }
+
+    /// Cuts the flutes along a [`Strip::level_run`] out of the strip, each column once: the run's
+    /// spans leave it as deep as the nearest of them does, the same heights to the last bit as one
+    /// span after the other ([`Strip::cut_vertical`]). An arc's chords pass over a column many
+    /// times, a wide tool's fifty times over.
+    pub(crate) fn cut_level_run(&mut self, cutter: &Cutter, run: &[Span]) -> f64 {
+        let crate::cutter::Bottom { radius, ref profile, lowest, .. } = *cutter.bottom();
+        let (Some(first), Some(flat)) = (run.first(), profile.first().filter(|st| st.rise == crate::cutter::Rise::Flat).map(|st| st.to)) else {
+            return run.iter().map(|s| self.cut_span(cutter, s)).sum();
+        };
+        let (z, flute) = (first.from.z, cutter.flute_length());
+        let level = z + lowest;
+        let (lo, hi) = run.iter().fold((first.from, first.from), |(lo, hi), s| (lo.min(s.to), hi.max(s.to)));
+        let round = Vec3::new(radius, radius, 0.0);
+        let Some((i0, i1, j0, j1)) = self.g.range(lo - round, hi + round, self.rows()) else { return 0.0 };
+        // How low the flutes come over a column on one span, as `cut_vertical` works it out.
+        let low = |s: &Span, x: f64, y: f64| -> Option<f64> {
+            let (dx, dy) = (s.to.x - s.from.x, s.to.y - s.from.y);
+            let (ex, ey) = (s.from.x - x, s.from.y - y);
+            let l2 = dx * dx + dy * dy;
+            let at = |t: f64| z + crate::cutter::bottom_in(profile, (ex + t * dx).hypot(ey + t * dy).min(radius)).unwrap_or(flute);
+            if l2 < 1e-24 {
+                return (ex * ex + ey * ey <= radius * radius).then(|| at(0.0));
+            }
+            let bq = ex * dx + ey * dy;
+            let disc = bq * bq - l2 * (ex * ex + ey * ey - radius * radius);
+            if disc < 0.0 {
+                return None;
+            }
+            let root = disc.sqrt();
+            let (t0, t1) = (((-bq - root) / l2).max(0.0), ((-bq + root) / l2).min(1.0));
+            if t0 > t1 {
+                return None;
+            }
+            let nearest = -bq / l2;
+            let ends = at(t0).min(at(t1));
+            Some(if nearest > t0 && nearest < t1 { ends.min(at(nearest)) } else { ends })
+        };
+        let mut live = Vec::new();
+        let mut read = None;
+        let (mut wide, mut full) = (Vec::new(), Vec::new());
+        let mut cut = Vec::with_capacity(1);
+        let mut removed = 0.0;
+        for j in j0..=j1 {
+            let tile_row = (j - self.j0) / TILE;
+            if read != Some(tile_row) {
+                read = Some(tile_row);
+                Tops::live(&mut self.tops.as_mut(), self.columns, tile_row, (i0, i1), level, false, &mut live);
+            }
+            if live.is_empty() {
+                continue;
+            }
+            let y = self.g.center(i0, j).1;
+            // Along this row: where the run comes at all, and where its flat end surely goes.
+            rows_of(run, y, radius + 1e-9, &mut wide);
+            rows_of(run, y, flat - 1e-9, &mut full);
+            for i in live.iter().flat_map(|&(a, b)| a..=b) {
+                if self.column(i, j).and_then(|c| c.last()).is_none_or(|top| top.1 <= level) {
+                    continue;
+                }
+                let x = self.g.center(i, j).0;
+                let within = |rows: &[(f64, f64)]| rows.iter().any(|&(a, b)| a <= x && x <= b);
+                let z_low = if within(&full) {
+                    Some(level)
+                } else if within(&wide) {
+                    let off = |s: &Span| {
+                        let (dx, dy, ex, ey) = (s.to.x - s.from.x, s.to.y - s.from.y, x - s.from.x, y - s.from.y);
+                        let l2 = dx * dx + dy * dy;
+                        let t = if l2 > 0.0 { ((ex * dx + ey * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                        (ex - t * dx).powi(2) + (ey - t * dy).powi(2)
+                    };
+                    let nearest = run.iter().map(off).fold(f64::INFINITY, f64::min);
+                    let near = nearest + 1e-6 * (1.0 + nearest);
+                    run.iter().filter(|s| off(s) <= near).filter_map(|s| low(s, x, y)).reduce(f64::min)
+                } else {
+                    None
+                };
+                let Some(z_low) = z_low else { continue };
+                cut.clear();
+                cut.push((z_low, z + flute));
+                removed += self.subtract(i, j, &mut cut);
+            }
+        }
+        removed
+    }
+
     /// The exact sweep of a vertical tool along a straight span: the tool pointing down, or up
     /// from below with `from_below`. From below everything is worked out in a stock turned upside
     /// down (every height with its sign changed), where the tool points down.
@@ -1321,7 +1543,15 @@ impl Strip<'_> {
         if low >= self.g.top {
             return true;
         }
-        let radius = cutter.max_radius(part) + 1e-5;
+        self.clear_round(a, b, cutter.max_radius(part), low)
+    }
+
+    /// Whether no column within `radius` of the way from `a` to `b` holds material above `low`.
+    pub(crate) fn clear_round(&mut self, a: Vec3, b: Vec3, radius: f64, low: f64) -> bool {
+        if low >= self.g.top {
+            return true;
+        }
+        let radius = radius + 1e-5;
         let wide = Vec3::new(radius, radius, 0.0);
         let Some((i0, i1, j0, j1)) = self.g.range(a.min(b) - wide, a.max(b) + wide, self.rows()) else { return true };
         let (dx, dy) = (b.x - a.x, b.y - a.y);
@@ -1449,14 +1679,22 @@ impl Strip<'_> {
             };
             now.is_some_and(|c| c != first && !c.iter().map(|&(a, b)| (a, b.min(real))).any(|(a, b)| a < b && a < z1 && b > z0 + floor))
         };
+        let Some(low) = cutter.lowest_z(tip, axis, part) else { return true };
+        let (stands, radius) = (axis.x == 0.0 && axis.y == 0.0, cutter.max_radius(part));
         let mut cut = Vec::new();
         for j in ja..=jb {
             for i in i0..=i1 {
                 let Some(col) = self.columns.get((j - r0) * nx + i) else { continue };
-                if col.is_empty() {
-                    continue;
+                // Passed over before solving for it, as in [`overlap_in`]: all of it below the
+                // pieces or above them, or beside a tool that stands straight up or down.
+                match (col.first(), col.last()) {
+                    (Some(&(bottom, _)), Some(&(_, top))) if top > low && bottom < hi.z => {}
+                    _ => continue,
                 }
                 let (x, y) = self.g.center(i, j);
+                if stands && (x - tip.x).powi(2) + (y - tip.y).powi(2) > radius * radius {
+                    continue;
+                }
                 cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
                 let Some(met) = met(&cut, col) else { continue };
                 let near = (j.saturating_sub(r)..=(j + r).min(ny.saturating_sub(1))).any(|jj| {

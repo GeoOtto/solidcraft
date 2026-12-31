@@ -151,6 +151,32 @@ fn a_holder_stacks_up_from_the_stick_out() {
     assert!(near(iv(&c, [0.0; 3], Z, 17.5, 0.0, ToolPart::Holder)[0].0, 35.0, 1e-12));
 }
 
+/// A holder's end is a solid flat, though the view drew it open round the shank: a pin that stands
+/// up beside the shank, all of it inside the nose's edge, is hit by the flat, in the stock, the part
+/// and a fixture (George, 2026-12-31).
+#[test]
+fn a_pin_that_stands_up_inside_the_holders_nose_is_hit_by_its_flat() {
+    let mut t = flat(10.0);
+    let segments = vec![HolderSegment { height: 40.0, lower_diameter: 50.0, upper_diameter: 50.0 }];
+    t.holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    // The holder starts 30 up the tool: 2 into a pin 32 tall, at 9 to 13 from the axis, with the
+    // shank's side at 5 and the nose's edge at 25. A pin 29 tall is clear of it by 1.
+    let down = path(vec![rapid([0.0, 0.0, 60.0]), line([0.0, 0.0, 0.0])]);
+    for (tall, hit) in [(32.0, true), (29.0, false)] {
+        let pin = CylinderSolid { center: Vec2::new(11.0, 0.0), radius: 2.0, z_min: -5.0, z_max: tall };
+        let mut stock = DexelStock::cylinder([11.0, 0.0, 0.0], 2.0, -5.0, tall, 0.25).unwrap();
+        let met = simulate(&down, &t, &mut stock, &SimOptions::default()).unwrap();
+        let holder = |k: &EventKind| *k == EventKind::StockCollision { part: ToolPart::Holder };
+        assert_eq!(met.first(holder).map(|e| near(e.depth, 2.0, 1e-6)), hit.then_some(true), "stock, {tall} tall: {:?}", met.events);
+        let options = PartCheckOptions::default();
+        let part = check_part(&down, &t, Some(&pin), None, &options).unwrap();
+        assert_eq!(part.events.iter().any(|e| near(e.depth, 2.0, 0.05)), hit, "part, {tall} tall: {:?}", part.events);
+        let held = check_part(&down, &t, None, Some(&pin), &options).unwrap();
+        assert_eq!(held.events.iter().any(|e| near(e.depth, 2.0, 0.05)), hit, "fixture, {tall} tall: {:?}", held.events);
+        assert!(part.left_out.is_empty() && held.left_out.is_empty());
+    }
+}
+
 #[test]
 fn tools_that_cannot_be_simulated_are_refused() {
     assert!(Cutter::from_tool(&tool(ToolKind::Probe, 6.0, 0.0, 10.0, 20.0, 6.0)).is_err());
@@ -7664,6 +7690,84 @@ fn the_shortest_stick_out_is_the_deepest_the_holder_would_go_plus_the_clearance(
     // No holder, or not asked: nothing said.
     assert!(ask(&short, 0.508, slot()).stick_out.is_none());
     assert!(simulate(&path(slot()), &held(&short, 30.0, 30.0), &mut block(), &SimOptions::default()).unwrap().stick_out.is_none());
+}
+
+/// A holder that widens upward beside a wall: only its wide end, further up, would meet the wall,
+/// which is asked band by band before its exact sweep.
+#[test]
+fn a_tapering_holders_shortest_stick_out_goes_by_how_wide_it_is_at_the_walls_height() {
+    let short = tool(ToolKind::FlatEndMill, 10.0, 0.0, 8.0, 30.0, 10.0);
+    let segments = vec![HolderSegment { height: 40.0, lower_diameter: 20.0, upper_diameter: 60.0 }];
+    let t = Tool { holder: Some(Holder { description: "h".into(), product_id: None, segments }), ..short };
+    // 12 off the block's end, 15 down from its top: the holder is that wide 4 over its face, so the
+    // face stands about 11 up.
+    let down = path(vec![rapid([112.0, 20.0, 40.0]), line([112.0, 20.0, 5.0]), line([112.0, 25.0, 5.0])]);
+    let run = |stick: f64, shortest: Option<f64>| {
+        let options = SimOptions { shortest, collision_step: 0.02, ..SimOptions::default() };
+        simulate(&down, &Tool { body_length: stick, ..t.clone() }, &mut block(), &options).unwrap()
+    };
+    let hit = |r: &SimReport| r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Holder })).is_some();
+    let shortest = run(30.0, Some(0.0)).stick_out.unwrap();
+    assert!((10.2..=11.3).contains(&shortest), "{shortest}");
+    assert!(!hit(&run(shortest, None)) && hit(&run(shortest - 0.254, None)), "{shortest}");
+}
+
+/// Short level feeds cut as one leave every column as they do one after the other, to the last bit,
+/// whatever the end of the tool and however the run turns.
+#[test]
+fn a_run_of_short_level_feeds_cut_as_one_leaves_the_same_stock_to_the_last_bit() {
+    let tools = [
+        tool(ToolKind::FlatEndMill, 12.0, 0.0, 30.0, 40.0, 12.0),
+        tool(ToolKind::BullNoseEndMill, 12.0, 1.5, 30.0, 40.0, 12.0),
+        tool(ToolKind::BallEndMill, 12.0, 6.0, 30.0, 40.0, 12.0),
+        tool(ToolKind::ChamferMill, 12.0, 0.0, 6.0, 40.0, 12.0),
+    ];
+    let mut moves = vec![rapid([-10.0, 10.0, 40.0]), line([-10.0, 10.0, 12.3])];
+    let mut at = Vec2::new(-10.0, 10.0);
+    for k in 0..400 {
+        // Curls both ways, a way straight back, one along a row and one across.
+        let turn = 0.07 * k as f64 * if (k / 60) % 2 == 0 { 1.0 } else { -1.3 };
+        let step = 0.3 + 0.9 * f64::from(k % 5);
+        let way = match k % 50 {
+            17 => Vec2::new(-1.0, 0.0),
+            31 => Vec2::new(0.0, 1.0),
+            _ => Vec2::new(turn.cos().abs() * 0.4 + 0.1, turn.sin()),
+        };
+        at += way * step;
+        moves.push(line([at.x, at.y, if k < 200 { 12.3 } else { 9.1 }]));
+    }
+    for t in &tools {
+        let cutter = Cutter::from_tool(t).unwrap();
+        let spans = crate::motion::spans(&path(moves.clone()), None, 0.005).unwrap();
+        let (mut one, mut run) = (block(), block());
+        let each: f64 = spans.iter().filter(|s| !s.rapid).map(|s| one.cut_spans(&cutter, std::slice::from_ref(s), &|| false)).sum();
+        let all = run.cut_spans(&cutter, &spans, &|| false);
+        assert!(one == run, "{:?}", t.kind);
+        assert!(all > 1000.0 && near(each, all, 1e-6), "{:?}: {each} {all}", t.kind);
+        assert!(spans.len() > 300 && crate::stock::Strip::level_run(&cutter, &spans[2..]) > 1, "{:?}: runs are made", t.kind);
+    }
+}
+
+/// The picture of the stock is cut without looking for hits: the same stock, the same volume and
+/// the same moves left out as a run that looks, and Stop still stops it.
+#[test]
+fn a_run_that_only_cuts_leaves_the_same_stock_and_stops_when_asked() {
+    let t = held(&tool(ToolKind::BullNoseEndMill, 10.0, 1.0, 8.0, 12.0, 14.0), 30.0, 12.0);
+    let bad = line([f64::NAN, 20.0, 5.0]);
+    let moves = vec![rapid([-10.0, 20.0, 40.0]), line([-10.0, 20.0, 4.0]), line([60.0, 22.0, 4.0]), bad, line([60.0, 30.0, 9.0]), line([90.0, 8.0, 2.0])];
+    let run = |only_cut: bool, stop: bool| {
+        let mut stock = block();
+        let options = SimOptions { only_cut, ..SimOptions::default() };
+        (crate::sim::simulate_eroded_from(&path(moves.clone()), &t, &mut stock, &options, Default::default(), None, &|| stop), stock)
+    };
+    let ((looked, a), (cut, b)) = (run(false, false), run(true, false));
+    let (looked, cut) = (looked.unwrap(), cut.unwrap());
+    assert!(a == b, "the same stock");
+    assert!(!looked.events.is_empty() && cut.events.is_empty());
+    assert_eq!(looked.left_out, cut.left_out);
+    assert!(near(looked.removed_volume, cut.removed_volume, 1e-6), "{} {}", looked.removed_volume, cut.removed_volume);
+    assert_eq!(cut.left_out.len(), 2, "the bad move and the one after it");
+    assert!(matches!(run(true, true).0, Err(SimError::Stopped)));
 }
 
 #[test]
