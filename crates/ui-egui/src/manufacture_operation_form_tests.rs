@@ -3886,7 +3886,7 @@ fn a_drill_too_big_for_a_hole_is_said_on_its_row_alone() {
     run(&mut app, "solid.cylinder", json!({"diameter": 5, "height": 20, "base": [32, 8, 0], "operation": "cut", "targets": ["Part"]}));
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
-    let mut drill = |app: &mut SolveApp, id: &str, size: f64| {
+    let drill = |app: &mut SolveApp, id: &str, size: f64| {
         let mut t = end_mill();
         (t["id"], t["number"], t["kind"], t["diameter"], t["shaft_diameter"]) = (json!(id), json!(7), json!("drill"), json!(size), json!(size));
         t["tip_angle"] = json!(118f64.to_radians());
@@ -8172,7 +8172,7 @@ fn a_saved_probing_keeps_its_type_until_its_faces_change() {
     assert_eq!(PROBE_KINDS[form.probe_kind], ProbeKind::Bore, "nothing was picked since it was read");
 }
 
-/// A drill no hole fits says which size it looked for and what to do, not "0 holes ... picked".
+/// A drill no hole fits says which size it looked for and what to do in its row's hover, not "0 holes ... picked".
 #[test]
 fn a_drill_that_fits_no_hole_says_so() {
     let (mut app, setup) = job();
@@ -8180,8 +8180,8 @@ fn a_drill_that_fits_no_hole_says_so() {
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
     form.tool = "em10".into();
     holes_for_tool(&mut app, &mut form);
-    let note = form.note.clone().unwrap_or_default();
-    assert!(form.geometry.is_empty() && note.starts_with("No hole here is 10 mm"), "{note}");
+    let said = &form.auto_holes_said;
+    assert!(form.geometry.is_empty() && form.note.is_none() && said.starts_with("No hole here is 10 mm"), "{:?} {said}", form.note);
 }
 
 /// Programming 2-sided plates by hand, 2026-12-25: looking straight down, a click on a hole's edge

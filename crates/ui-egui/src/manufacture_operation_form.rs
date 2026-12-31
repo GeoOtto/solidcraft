@@ -8011,10 +8011,13 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
             };
             tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string()
         });
+        // A tap with no pitch is for a person to put right.
+        if sizes.is_none() {
+            form.note = Some(tr!("ui.cam_op_tap_holes_no_pitch").to_string());
+        }
         // No hole its size is nothing wrong: the empty Holes row asks for them, and says this in its hover.
         form.auto_holes_said = match (tilted, sizes) {
-            (Some(_), _) => String::new(),
-            (None, None) => tr!("ui.cam_op_tap_holes_no_pitch").to_string(),
+            (Some(_), _) | (None, None) => String::new(),
             (None, Some((least, most))) if taps => {
                 tr!("ui.cam_op_no_hole_for_tap", size = &size, from = &limit(least), to = &limit(most)).to_string()
             }
