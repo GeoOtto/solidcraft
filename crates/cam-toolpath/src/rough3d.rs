@@ -1180,6 +1180,7 @@ fn rough_with<K: Regions + Sync>(
     let will_cut: Vec<Option<bool>> = match (remaining, spread) {
         (Some(r), Some(spread)) => {
             let flag = surface_stop.flag();
+            job.skins_ahead(r, spread, flag);
             let ask = |j: usize| {
                 let band = j.checked_sub(1).and_then(|i| zs.get(i)).copied();
                 zs.get(j).map(|&z| {
@@ -1784,6 +1785,8 @@ struct Skins(Vec<OfLevel>);
 struct OfLevel {
     /// Its area read off the stock alone, and what its passes sweep there; empty, nothing to cut.
     swept: std::sync::OnceLock<Option<(Vec<Region2>, Vec<Region2>)>>,
+    /// What it leaves of the stock on walls in its own band ([`Job::skins_own`]).
+    own: std::sync::OnceLock<Option<Vec<Region2>>>,
     off: std::sync::OnceLock<Option<SkinOff>>,
     /// The pieces of its area the skins over it would take most of ([`Job::cramped`]).
     cramped: std::sync::OnceLock<Vec<Region2>>,
@@ -2370,16 +2373,10 @@ impl<K: Regions + Sync> Job<'_, K> {
         Some((went, swept))
     }
 
-    /// What the levels down to the `j`th leave of the stock on walls, their area read off the stock alone:
-    /// it is the same whichever level is worked out first. The levels whose flutes, `flutes` long, reach all the way up a band
-    /// take what stands in it too.
-    fn skins_off(&self, r: &dyn Remaining, j: usize, flutes: f64, stop: solidcraft_cam_surface::Stop<'_>) -> Option<SkinOff> {
+    /// What the levels leave of the stock on walls in the `j`th level's own band ([`Job::skins_off`]).
+    fn skins_own(&self, r: &dyn Remaining, j: usize, flutes: f64, stop: solidcraft_cam_surface::Stop<'_>) -> Option<&Vec<Region2>> {
         let zs = &self.ways.zs;
-        let above = match j.checked_sub(1) {
-            Some(i) => Some(self.skins_off(r, i, flutes, stop)?),
-            None => None,
-        };
-        let work = || -> Option<SkinOff> {
+        let work = || -> Option<Vec<Region2>> {
             let (&z, band) = (zs.get(j)?, j.checked_sub(1).and_then(|i| zs.get(i)).copied());
             let by = r.closer().unwrap_or(r);
             let high = band.unwrap_or(self.s.top.max(by.top()?)).max(z);
@@ -2399,6 +2396,60 @@ impl<K: Regions + Sync> Job<'_, K> {
                     stands = crate::remaining::combine(self.kernel, &stands, swept, BoolOp::Cut).ok()?;
                 }
             }
+            Some(stands)
+        };
+        self.skins.0.get(j)?.own.get_or_init(work).as_ref()
+    }
+
+    /// Works out what the skins over the flutes need of each level, on every core: the first level asked needs
+    /// it of all of them, and the others would wait for it.
+    fn skins_ahead(&self, r: &dyn Remaining, spread: Spread<'_>, flag: Option<&std::sync::atomic::AtomicBool>) {
+        let zs = &self.ways.zs;
+        // The levels down to the last whose skins a level lower down is kept off.
+        let Some(last) = r
+            .top()
+            .filter(|_| self.wall_skin(r) > 0.0)
+            .and_then(|top| zs.iter().filter(|z| **z + self.s.flutes < top).filter_map(|z| self.band_over(*z)).max())
+        else {
+            return;
+        };
+        let mut t = Sums::start();
+        let stop = || flag.map_or(solidcraft_cam_surface::Stop::NEVER, solidcraft_cam_surface::Stop::on);
+        let on_all = |n: usize, work: &(dyn Fn(usize) + Sync)| {
+            spread(
+                n,
+                &|j| {
+                    work(j);
+                    LevelDone(Ok(LevelOut::default()))
+                },
+                &mut || {},
+            );
+        };
+        on_all(zs.len(), &|j| {
+            let _ = self.swept(r, j, stop());
+        });
+        self.sums.lap(&mut t, "skins on walls: what the levels sweep");
+        on_all(last + 1, &|j| {
+            let _ = self.skins_own(r, j, self.s.flutes, stop());
+        });
+        let _ = self.skins_off(r, last, self.s.flutes, stop());
+        self.sums.lap(&mut t, "skins on walls: what they leave");
+        on_all(zs.len(), &|j| {
+            let _ = self.cramped(r, j, stop());
+        });
+        self.sums.lap(&mut t, "skins on walls: the pieces under them");
+    }
+
+    /// What the levels down to the `j`th leave of the stock on walls, their area read off the stock alone:
+    /// it is the same whichever level is worked out first. The levels whose flutes, `flutes` long, reach all the way up a band
+    /// take what stands in it too.
+    fn skins_off(&self, r: &dyn Remaining, j: usize, flutes: f64, stop: solidcraft_cam_surface::Stop<'_>) -> Option<SkinOff> {
+        let above = match j.checked_sub(1) {
+            Some(i) => Some(self.skins_off(r, i, flutes, stop)?),
+            None => None,
+        };
+        let work = || -> Option<SkinOff> {
+            let stands = self.skins_own(r, j, flutes, stop)?.clone();
             if stands.is_empty()
                 && let Some(above) = &above
             {

@@ -6460,8 +6460,8 @@ pub fn bound_area(r: f64, ae: f64) -> f64 {
 
 /// What the plan could not do, for a person to see (George's rule: cut what is safe, name the
 /// rest), at height `z`: each piece with no room for the helix and each piece with floor the
-/// fronts did not reach (left uncut), each inside corner where the engagement or the uncut area
-/// is over the limit, and each stretch of path outside the corner zones whose engagement is over
+/// fronts did not reach (left uncut), each inside corner where the engagement is over the limit
+/// (with the uncut area there), and each stretch of path outside the corner zones whose engagement is over
 /// the limit by more than [`slow_tolerance`] (cut anyway, its feed slowed). Engagement is measured by [`measure`] at [`sample_spacing`], on every
 /// front and the finish ring, so no stretch longer than a sample is missed.
 pub fn findings<K: Regions>(kernel: &K, floor: &[Region2], plan: &Plan, r: f64, ae: f64, z: f64, stop: Stop) -> Result<Vec<Finding>, ToolpathError> {
@@ -6545,16 +6545,24 @@ fn findings_of<K: Regions>(
             round.filter_map(|at| by_cell.get(&at)).flatten().copied().filter(near).min()
         };
         let zones: Vec<Option<usize>> = samples.iter().map(|sm| in_zone(sm.at)).collect();
-        // Corners: the worst angle and the most uncut area of the samples in each zone. A rough outline
-        // has thousands of corners and as many samples by them on every front: each front lays the stock
-        // before it out once for all of its samples, whichever thread it is on.
-        let mut by_front: std::collections::BTreeMap<usize, Vec<(usize, &Sample)>> = std::collections::BTreeMap::new();
+        // Corners: the worst angle of the samples in each zone, and where it is over the limit the uncut
+        // area at that sample. A rough outline has thousands of corners and as many samples by them on
+        // every front, nearly all within the limit, and an area takes far longer than an angle.
+        let mut found: Vec<Option<&Sample>> = vec![None; corners.len()];
         for (sm, zone) in samples.iter().zip(&zones) {
-            if let Some(zone) = zone {
-                by_front.entry(sm.front).or_default().push((*zone, sm));
+            if let Some(worst) = zone.and_then(|i| found.get_mut(i))
+                && worst.is_none_or(|w| sm.angle > w.angle)
+            {
+                *worst = Some(sm);
             }
         }
-        let by_front: Vec<(usize, Vec<(usize, &Sample)>)> = by_front.into_iter().collect();
+        let bad: Vec<(Vec2, &Sample)> = corners.iter().zip(found).filter_map(|((c, _), w)| Some((*c, w.filter(|w| over(w.angle))?))).collect();
+        // Each front lays the stock before it out once for all of its samples, whichever thread it is on.
+        let mut by_front: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+        for (i, (_, sm)) in bad.iter().enumerate() {
+            by_front.entry(sm.front).or_default().push(i);
+        }
+        let by_front: Vec<(usize, Vec<usize>)> = by_front.into_iter().collect();
         let (floor_places, floor_sides) = if by_front.is_empty() {
             (Vec::new(), crate::engagement::SegGrid::new(1.0))
         } else {
@@ -6574,26 +6582,24 @@ fn findings_of<K: Regions>(
             let places: Vec<_> = before.iter().map(crate::place::Places::new).collect();
             let edge = sides_near(before, r);
             let mut areas = Vec::with_capacity(held.len());
-            for (_, sm) in held {
+            for (_, sm) in held.iter().filter_map(|i| bad.get(*i)) {
                 stop.check()?;
                 let (sides, places) = ([&floor_sides, &edge], [floor_places.as_slice(), &places]);
                 areas.push(crate::engagement::uncut_area_in_grids(kernel, [floor, before], sides, places, sm.at, r)?);
             }
             Ok(areas)
         });
-        let mut found = vec![(0.0f64, 0.0f64); corners.len()];
+        let mut there = vec![0.0f64; bad.len()];
         for ((_, held), areas) in by_front.iter().zip(areas) {
-            for ((corner, sm), area) in held.iter().zip(areas?) {
-                if let Some((worst, most)) = found.get_mut(*corner) {
-                    (*worst, *most) = (worst.max(sm.angle), most.max(area));
+            for (i, area) in held.iter().zip(areas?) {
+                if let Some(at) = there.get_mut(*i) {
+                    *at = area;
                 }
             }
         }
         let bound = bound_area(r, ae);
-        for ((c, _), (worst, most)) in corners.iter().zip(found) {
-            if over(worst) || most > bound * (1.0 + 1e-9) {
-                out.push(Finding { at: at3(*c), kind: FindingKind::CornerEngagement { angle: worst, area: most, bound_area: bound } });
-            }
+        for ((c, worst), area) in bad.iter().zip(there) {
+            out.push(Finding { at: at3(*c), kind: FindingKind::CornerEngagement { angle: worst.angle, area, bound_area: bound } });
         }
         // Stretches over the limit outside the zones, one finding each at its worst sample.
         let mut run: Option<(Sample, Sample, Sample)> = None; // first, last, worst

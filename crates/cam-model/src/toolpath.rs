@@ -89,7 +89,7 @@ pub enum FindingKind {
     /// toolpath cuts it anyway. No toolpath can avoid it there (a corner of angle `a` engages any
     /// tool that fills it by at least `pi - a`), so the strategy also reports the uncut area: `at`
     /// is the corner as the tool's centre reaches it, `angle` the worst engagement near it
-    /// (radians), `area` the most uncut floor inside the tool's disc there before that pass
+    /// (radians), `area` the uncut floor inside the tool's disc at that spot before that pass
     /// (mm²), and `bound_area` the area a straight side cut at the limit has in the disc
     /// (`r² acos(1 - ae/r) - (r - ae) sqrt(2 r ae - ae²)`).
     CornerEngagement { angle: f64, area: f64, bound_area: f64 },
