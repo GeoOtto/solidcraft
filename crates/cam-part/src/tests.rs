@@ -3882,3 +3882,72 @@ fn a_face_a_file_states_the_wrong_way_round_makes_no_clear_place_a_hit() {
         }
     }
 }
+
+/// A part that measures all it is asked, however little of it matters ([`Obstacle::signed_distances_above`]).
+struct AllMeasured<'a>(&'a crate::FacetSolid);
+
+impl Obstacle for AllMeasured<'_> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, solidcraft_cam_sim::ObstacleError> {
+        self.0.signed_distance(p)
+    }
+    fn signed_distance_over(&self, p: Vec3, want: f64) -> Result<f64, solidcraft_cam_sim::ObstacleError> {
+        self.0.signed_distance_over(p, want)
+    }
+    fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, solidcraft_cam_sim::ObstacleError> {
+        self.0.signed_distances(points)
+    }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), solidcraft_cam_sim::ObstacleError>> {
+        self.0.box_bounds(min, max)
+    }
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, solidcraft_cam_sim::ObstacleError>> {
+        self.0.min_over_disc(center, normal, radius)
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, solidcraft_cam_sim::ObstacleError>> {
+        self.0.misses_cylinder(base, axis, h0, h1, radius)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+}
+
+#[test]
+fn a_chamfer_checked_against_the_part_less_it_reads_the_same_with_the_part_measured_only_where_it_matters() {
+    // A chamfer mill on its chamfer stands in what the chamfer takes away, where the part was
+    // measured all the same: a part's three chamfers took most of its check's time.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let plate = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(50.0, 40.0, 12.0)).unwrap();
+    let hole = cylinder(Vec3::new(20.0, 20.0, -1.0), Vec3::Z, 9.0, 14.0).unwrap();
+    let body = solidcraft_kernel::boolean(&plate, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let facets = crate::FacetSolid::from_part(PartSolid::new(vec![through_step(&body, "0.01")]).unwrap(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let mill = Tool { kind: ToolKind::ChamferMill, tip_angle: Some(std::f64::consts::FRAC_PI_2), ..flat(6.35) };
+    let (leg, below) = (0.254, 1.0);
+    let outline = solidcraft_math::Region2 {
+        outer: solidcraft_math::Loop2::polygon(&[Vec2::ZERO, Vec2::new(50.0, 0.0), Vec2::new(50.0, 40.0), Vec2::new(0.0, 40.0)]),
+        holes: Vec::new(),
+    };
+    let round = solidcraft_math::Region2 { outer: solidcraft_math::Loop2::circle(Vec2::new(20.0, 20.0), 9.0), holes: Vec::new() };
+    let cut = solidcraft_cam_sim::EdgeChamfer::new(&[outline], &[round], 12.0, leg, leg).unwrap();
+    let z = 12.0 - leg - below;
+    let m = |kind, x: f64, y: f64, z: f64| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: [x, y, z], axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+    // Along a side and round a corner, then round the hole.
+    let path = |into: f64| {
+        let off = below - into;
+        let mut moves = vec![m(MoveKind::Rapid, 30.0, -off, 40.0)];
+        moves.extend([(30.0, -off), (50.0 + off, -off), (50.0 + off, 10.0)].map(|(x, y)| m(MoveKind::Linear, x, y, z)));
+        moves.extend([m(MoveKind::Linear, 50.0 + off, 10.0, 40.0), m(MoveKind::Rapid, 20.0, 20.0, 40.0)]);
+        let r = 9.0 - off;
+        moves.extend((0..=12).map(|k| {
+            let at = std::f64::consts::TAU / 24.0 * f64::from(k);
+            m(MoveKind::Linear, 20.0 + r * at.cos(), 20.0 + r * at.sin(), z)
+        }));
+        Toolpath { moves, ..wall_pass(0.0) }
+    };
+    for into in [0.0, 0.004, 0.05] {
+        let check = |solid: &dyn Obstacle| check_part(&path(into), &mill, Some(solid), None, &opts).unwrap();
+        let quick = check(&solidcraft_cam_sim::Less { solid: &facets, cut: &cut });
+        let whole = check(&solidcraft_cam_sim::Less { solid: &AllMeasured(&facets), cut: &cut });
+        assert_eq!(quick, whole, "{into}");
+        assert_eq!(!quick.events.is_empty(), into > base.tolerance, "{into}: {:?}", quick.events);
+    }
+}

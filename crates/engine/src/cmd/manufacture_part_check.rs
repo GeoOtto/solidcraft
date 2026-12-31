@@ -187,7 +187,16 @@ impl Obstacle for Framed<'_> {
         self.inner.signed_distances(&out)
     }
 
+    fn signed_distances_above(&self, points: &[Vec3], least: &[f64]) -> std::result::Result<Vec<f64>, ObstacleError> {
+        let out: Vec<Vec3> = points.iter().map(|&p| v(self.frame.point_out(a(p)))).collect();
+        self.inner.signed_distances_above(&out, least)
+    }
+
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<std::result::Result<(f64, f64), ObstacleError>> {
+        self.box_bounds_above(min, max, f64::NEG_INFINITY)
+    }
+
+    fn box_bounds_above(&self, min: Vec3, max: Vec3, least: f64) -> Option<std::result::Result<(f64, f64), ObstacleError>> {
         // The box, moved into the design, held in the axis-aligned box around it (the same box
         // when the frame turns by quarter turns): bounds over a box that holds it hold over it.
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -199,7 +208,7 @@ impl Obstacle for Framed<'_> {
                 hi[k] = hi[k].max(q[k]);
             }
         }
-        self.inner.box_bounds(v(lo), v(hi))
+        self.inner.box_bounds_above(v(lo), v(hi), least)
     }
 
     fn bounds(&self) -> (Vec3, Vec3) {

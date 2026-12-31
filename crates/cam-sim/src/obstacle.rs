@@ -40,6 +40,18 @@ pub trait Obstacle {
         points.iter().map(|&p| self.signed_distance(p)).collect()
     }
 
+    /// [`Obstacle::signed_distances`] for one that has no use for a distance of no more than
+    /// `least`, one for each of `points`: at such a point any value no more than `least` may be
+    /// given in its place. A solid that knows a distance roughly at once and exactly only by much
+    /// work ([`Less`], where most of the tool stands in what is taken away) spares that work. The
+    /// default asks [`Obstacle::signed_distances`].
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn signed_distances_above(&self, points: &[Vec3], _least: &[f64]) -> Result<Vec<f64>, ObstacleError> {
+        self.signed_distances(points)
+    }
+
     /// [`Obstacle::signed_distance`] at `p`, asked by a test that clears the tool when the
     /// distance is above `want`. A solid whose answer may sit below the true one by a margin (a
     /// part on facets) answers exactly where its own value is not above `want` but the true one
@@ -110,6 +122,16 @@ pub trait Obstacle {
     /// As [`Obstacle::signed_distance`].
     fn box_bounds(&self, _min: Vec3, _max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         None
+    }
+
+    /// [`Obstacle::box_bounds`] for one that has no use for a low end of no more than `least`: where
+    /// the one it gives is no more than that, any other that is no more may be given in its place.
+    /// The default asks [`Obstacle::box_bounds`].
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn box_bounds_above(&self, min: Vec3, max: Vec3, _least: f64) -> Option<Result<(f64, f64), ObstacleError>> {
+        self.box_bounds(min, max)
     }
 
     /// Why a gouge of `depth` is there, where the solid can say: the radius of an inside corner
@@ -1035,26 +1057,31 @@ impl<S: Obstacle + ?Sized, C: Obstacle + ?Sized> Less<'_, S, C> {
 
 impl<S: Obstacle + ?Sized, C: Obstacle + ?Sized> Obstacle for Less<'_, S, C> {
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
-        Ok(self.solid.signed_distance(p)?.max(-self.cut.signed_distance(p)?))
+        // What stands in `cut` is that far from what is left whatever `solid` says of it, once
+        // that is no more: `solid` is only asked for more than that (most of a chamfer mill on
+        // its chamfer: 4,000 asks of the exact part and 800,000 cells on one toolpath).
+        let gone = -self.cut.signed_distance(p)?;
+        let left = self.solid.signed_distances_above(&[p], &[gone])?;
+        left.first().map(|d| d.max(gone)).ok_or_else(|| ObstacleError::Failed("no distance for the point".into()))
     }
     fn signed_distance_over(&self, p: Vec3, want: f64) -> Result<f64, ObstacleError> {
         Ok(self.solid.signed_distance_over(p, want)?.max(-self.cut.signed_distance(p)?))
     }
     fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
-        let a = self.solid.signed_distances(points)?;
-        let b = self.cut.signed_distances(points)?;
-        Ok(a.into_iter().zip(b).map(|(a, b)| a.max(-b)).collect())
+        let gone: Vec<f64> = self.cut.signed_distances(points)?.into_iter().map(|d| -d).collect();
+        let left = self.solid.signed_distances_above(points, &gone)?;
+        Ok(left.into_iter().zip(gone).map(|(a, b)| a.max(b)).collect())
     }
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
         if self.clear_of_cut(min, max) {
             return self.solid.box_bounds(min, max);
         }
-        let a = match bounds_of(self.solid, min, max) {
-            Ok(a) => a,
-            Err(e) => return Some(Err(e)),
-        };
         let b = match bounds_of(self.cut, min, max) {
             Ok(b) => b,
+            Err(e) => return Some(Err(e)),
+        };
+        let a = match self.solid.box_bounds_above(min, max, -b.1).unwrap_or_else(|| bounds_of(self.solid, min, max)) {
+            Ok(a) => a,
             Err(e) => return Some(Err(e)),
         };
         Some(Ok((a.0.max(-b.1), a.1.max(-b.0))))

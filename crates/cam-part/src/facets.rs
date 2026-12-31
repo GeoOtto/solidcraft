@@ -1817,9 +1817,8 @@ impl Facets {
     /// The face holds the foot of the box's middle and none of its boundary comes within half the
     /// box's diagonal of that foot, so it holds the foot of every point of the box. A point is no
     /// further from the body's surface than from its foot, whichever side of it it is on.
-    fn along_a_flat(&self, m: &Member, lo: Vec3, hi: Vec3) -> Option<f64> {
+    fn along_a_flat(&self, m: &Member, t: usize, lo: Vec3, hi: Vec3) -> Option<f64> {
         let (mid, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
-        let t = self.nearest(mid).facet;
         let face = *self.on.get(t)? as usize;
         let SurfaceBound::Plane { origin, normal } = &m.bounds.get(face)?.surface else { return None };
         let up = normal.dot(mid - *origin);
@@ -1843,13 +1842,12 @@ impl Facets {
         low.is_finite().then_some(low)
     }
 
-    /// No more than the signed distance from any point of the box `lo..hi`, by the facet nearest to
+    /// No more than the signed distance from any point of the box `lo..hi`, by the facet `t`, nearest to
     /// its middle: a point is no deeper than it is far from that facet. How far a point is from a
     /// triangle has its most over a box at one of the box's corners (both are convex), so a long
     /// box beside a wall or a pocket's upright corner is bounded by how far it stands off, not by
     /// how long it is.
-    fn beside_a_facet(&self, lo: Vec3, hi: Vec3) -> f64 {
-        let t = self.nearest((lo + hi) * 0.5).facet;
+    fn beside_a_facet(&self, t: usize, lo: Vec3, hi: Vec3) -> f64 {
         if t >= self.triangles.len() {
             return f64::NEG_INFINITY;
         }
@@ -2673,11 +2671,18 @@ impl Obstacle for FacetSolid {
     }
 
     fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        self.signed_distances_above(points, &[])
+    }
+
+    fn signed_distances_above(&self, points: &[Vec3], least: &[f64]) -> Result<Vec<f64>, ObstacleError> {
         if let Some(p) = points.iter().find(|p| !p.is_finite()) {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
         let read: Vec<(Vec3, Reading)> = points.iter().map(|&p| (p, self.on_facets(p))).collect();
-        let mut out: Vec<f64> = read.iter().map(|(_, at)| self.settled(*at)).collect();
+        // The true distance is no more than the facets' high end: where that is no more than what
+        // is asked above, nothing else need be asked.
+        let enough = |i: usize, at: Reading| least.get(i).is_some_and(|least| at.high <= *least);
+        let mut out: Vec<f64> = read.iter().enumerate().map(|(i, (_, at))| if enough(i, *at) { at.low } else { self.settled(*at) }).collect();
         let open = |out: &[f64]| -> Vec<usize> { out.iter().enumerate().filter(|(_, d)| d.is_nan()).map(|(i, _)| i).collect() };
         let mut fill = |at: &[usize], ds: Vec<f64>| {
             for (&i, d) in at.iter().zip(ds) {
@@ -2765,6 +2770,10 @@ impl Obstacle for FacetSolid {
     }
 
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        self.box_bounds_above(min, max, f64::NEG_INFINITY)
+    }
+
+    fn box_bounds_above(&self, min: Vec3, max: Vec3, least: f64) -> Option<Result<(f64, f64), ObstacleError>> {
         if !(min.is_finite() && max.is_finite()) {
             return None;
         }
@@ -2774,6 +2783,11 @@ impl Obstacle for FacetSolid {
         let half = (max - min).len() * 0.5;
         let at = self.on_facets(centre);
         let mut low = at.low - half;
+        // No low end is more than the true distance at the centre, nor that than the facets' high
+        // end there: with no use for so little, none closer need be looked for.
+        if at.high <= least {
+            return Some(Ok((low, at.high + half)));
+        }
         if low < -self.gate {
             // The flat of a tool a hair past a floor: as deep all over, so its middle less its
             // reach clears no part of it until the parts are as small as the resolution, 100
@@ -2783,7 +2797,8 @@ impl Obstacle for FacetSolid {
                 if own >= -self.gate {
                     return least.min(own);
                 }
-                least.min(b.along_a_flat(m, min, max).map_or(own, |flat| own.max(flat)).max(b.beside_a_facet(min, max)))
+                let t = b.nearest(centre).facet;
+                least.min(b.along_a_flat(m, t, min, max).map_or(own, |flat| own.max(flat)).max(b.beside_a_facet(t, min, max)))
             });
         }
         let low = match self.exact.box_bounds(min, max) {
