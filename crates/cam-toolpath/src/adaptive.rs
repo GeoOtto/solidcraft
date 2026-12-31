@@ -456,7 +456,7 @@ fn plan_centres<K: Regions>(
     // way in, floor not reached, a ridge or a post left), that floor holds stock yet: the piece is
     // planned whole instead (Verify Vera, 2026-12-23).
     let mut made: Vec<Option<Result<Piece, ToolpathError>>> = made.into_iter().map(Some).collect();
-    let mut kept = Vec::with_capacity(whole_pieces.len());
+    let mut kept: Vec<Vec<Result<Piece, ToolpathError>>> = Vec::with_capacity(whole_pieces.len());
     for (piece, range) in whole_pieces.into_iter().zip(parts) {
         let of: Vec<_> = made.get_mut(range).into_iter().flatten().filter_map(Option::take).collect();
         let all_cut = |m: &Result<Piece, ToolpathError>| match m {
@@ -465,15 +465,17 @@ fn plan_centres<K: Regions>(
             Err(_) => false,
         };
         if of.len() > 1 && !of.iter().all(all_cut) {
-            kept.push(planned(piece, &|_| {}, air));
+            kept.push(vec![planned(piece, &|_| {}, air)]);
         } else {
-            kept.extend(of);
+            kept.push(of);
         }
     }
-    // In the pieces' order, as one after another would give it.
+    // What is come into from the air first, and only then what the tool must go down into the stock for:
+    // a closed pocket or hole. Otherwise in the pieces' order, as one after another would give it.
+    kept.sort_by_key(|of| !matches!(of.first(), Some(Ok(p)) if p.seed.is_some()));
     let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new(), asked_helix: None };
     let mut first_refusal = None;
-    for m in kept {
+    for m in kept.into_iter().flatten() {
         match m {
             Ok(p) => plan.pieces.push(p),
             Err(e @ ToolpathError::NoEntry { x, y, helix_diameter }) => {

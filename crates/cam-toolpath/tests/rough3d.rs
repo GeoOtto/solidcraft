@@ -938,6 +938,45 @@ fn off_line(p: Vec2, a: [f64; 3], b: [f64; 3]) -> f64 {
     p.dist(a + along * t)
 }
 
+/// A block with a closed pocket and a step open to the outside: at each height the step is cut first,
+/// from outside the stock, and only then does the tool ramp down into the pocket.
+#[test]
+fn what_is_open_to_the_outside_is_cut_before_a_closed_pocket() {
+    let block = |a: [f64; 3], b: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2])));
+    let less = |a, b| ok(solidcraft_kernel::ops::boolean(&a, &b, solidcraft_kernel::BoolOp::Cut)).expect("one body");
+    // The pocket is on either side: which area comes first must not hang on where it lies.
+    for side in [-1.0, 1.0] {
+        let along = |a: f64, b: f64| if side > 0.0 { (a, b) } else { (-b, -a) };
+        let ((pa, pb), (sa, sb)) = (along(-20.0, 10.0), along(25.0, 60.0));
+        let body = less(block([-28.0, -50.0, 0.0], [28.0, 50.0, 16.0]), block([-15.0, pa, 4.0], [15.0, pb, 20.0]));
+        let part = facets_of(&[&less(body, block([-40.0, sa, 4.0], [40.0, sb, 20.0]))], 0.01);
+        let tool = flat_tool(10.0);
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let stock = WideStock { half: 28.0 };
+        let s = Rough3d { bottom: 4.0, ..settings() };
+        for past in [5.0, 10.0] {
+            let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+            let area = [sides(28.0 + past, 50.0 + past)];
+            let got = rough_outside(&K, &part, &stack, cutter, &area, &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+            let in_pocket = |p: [f64; 3]| p[0].abs() < 15.0 && pa < p[1] && p[1] < pb;
+            let mut heights: Vec<f64> = level_cuts(&got.moves).iter().map(|c| c.1[2]).collect();
+            heights.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+            let mut seen = 0;
+            for z in heights {
+                let cuts: Vec<_> = level_cuts(&got.moves).into_iter().filter(|c| (c.1[2] - z).abs() < 1e-6).collect();
+                let (Some(pocket), Some(open)) = (cuts.iter().position(|c| in_pocket(c.1)), cuts.iter().rposition(|c| !in_pocket(c.1))) else {
+                    continue;
+                };
+                assert!(open < pocket, "at {z} the pocket is cut before the step, side {side}, {past} past");
+                seen += 1;
+            }
+            assert!(seen >= 2, "both are cut at only {seen} heights, side {side}, {past} past");
+            // The tool never ramps outside the pocket.
+            assert!(got.moves.iter().all(|m| m.role != MoveRole::Ramp || in_pocket(m.to)));
+        }
+    }
+}
+
 /// A step 4 wide down one whole side of an 80 square block, each side in turn: the tool comes down
 /// where the first pass starts, not at the far end of the air beside it to feed all the way back at
 /// every level (2026-12-24).
