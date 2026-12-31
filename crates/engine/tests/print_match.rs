@@ -4676,13 +4676,22 @@ fn a_print_read_again_keeps_what_was_okd_at_its_place() {
     let weld = json!({"number": 1, "page": 1, "kind": "note", "lines": ["SEAL ALL THE JOINTS BEFORE PAINT"], "box_mm": at(20.0)});
     let pages = json!([{"number": 1, "width_mm": 431.8, "height_mm": 279.4}]);
     let read = |callouts: Value| json!({"callouts": callouts, "pages": pages, "part": {"number": "2-99992", "revision": "A"}, "print": {"file": "b.pdf"}, "units": "in"});
-    let plane = run(&mut s, "print.to_model", read(json!([weld, dim(2, 2.362, 100.0), dim(3, 0.787, 200.0)])))["plane"].as_u64().unwrap();
+    let plane = run(&mut s, "print.to_model", read(json!([weld, dim(2, 2.362, 100.0), dim(3, 0.787, 200.0), dim(4, 9.87, 300.0)])))["plane"]
+        .as_u64()
+        .unwrap();
     run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2}]}));
+    // A size the part doesn't have, kept as a note: its words have the row's number.
+    run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 4}]}));
     let mut table = weld.clone();
     table["place"] = json!("table");
-    run(&mut s, "print.to_model", read(json!([table, dim(1, 2.362, 100.0), dim(2, 0.787, 200.0)])));
+    run(&mut s, "print.to_model", read(json!([table, dim(1, 2.362, 100.0), dim(2, 0.787, 200.0), dim(3, 9.87, 300.0)])));
     let rows: Vec<(u32, String, bool)> = s.doc.manufacture.prints[0].rows.iter().map(|r| (r.number, r.text.clone(), r.accepted)).collect();
-    assert_eq!(rows, [(1, "2.362".to_owned(), true), (2, "0.787".to_owned(), false)], "{rows:?}");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for row in [(1, "2.362".to_owned(), true), (2, "0.787".to_owned(), false), (3, "9.87".to_owned(), true)] {
+        assert!(rows.contains(&row), "{row:?} in {rows:?}");
+    }
+    let kept: Vec<&str> = s.doc.notes.iter().map(|n| n.text.as_str()).filter(|t| t.contains("9.87")).collect();
+    assert!(matches!(kept.as_slice(), [t] if t.starts_with("F3 ") && t.ends_with("(OK'd)")), "{kept:?}");
 }
 
 /// A callout's words put where a person dragged them stay there when the print is read again, go

@@ -9,7 +9,8 @@ use solidcraft_cam_sheet::features::{Feature, FeatureKind, FeatureList, FeatureS
 use solidcraft_doc::PlaneRef;
 use solidcraft_doc::annotations::{AnnotationPlane, PlaneSource, check_name};
 use solidcraft_doc::manufacture_print::{
-    MAX_CANDIDATE_PARTS, MAX_PRINT_ROWS, MAX_PRINTS, PrintCandidate, PrintFace, PrintRecord, PrintRow, PrintSize, PrintView, ToleranceFrom, is_sha256,
+    MAX_CANDIDATE_PARTS, MAX_PRINT_ROWS, MAX_PRINTS, PrintAnnotation, PrintCandidate, PrintFace, PrintRecord, PrintRow, PrintSize, PrintView,
+    ToleranceFrom, is_sha256,
 };
 use solidcraft_doc::notes::{MAX_NOTE_CHARS, Note};
 use solidcraft_kernel::api::record::Vec3;
@@ -259,6 +260,12 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let by_hand: Vec<PrintRow> =
         old_rows.iter().filter(|r| !(r.accepted || r.left_off) && r.size.as_ref().is_some_and(|z| z.by_hand)).cloned().collect();
     let mut rows: Vec<PrintRow> = old_rows.into_iter().filter(|r| r.accepted || r.left_off).collect();
+    for row in &rows {
+        let Some(PrintAnnotation::Note { id }) = row.annotation else { continue };
+        if let Some(note) = s.doc_mut().notes.iter_mut().find(|n| n.id == id) {
+            note.text = numbered(&note.text, row.number);
+        }
+    }
     rows.extend(off_rows);
     for ((number, anchor, text, from, size, printed), id) in wanted.into_iter().zip(note_ids) {
         s.doc_mut().notes.push(Note { id, anchor, text: text.clone(), hidden: false, component: 0, plane: Some(plane) });
@@ -482,6 +489,14 @@ fn plane_name(list: &FeatureList) -> String {
     match list.part.revision.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
         Some(rev) => format!("Print {} Rev {rev}", list.part.number),
         None => format!("Print {}", list.part.number),
+    }
+}
+
+/// A kept note's text under the number its row has now.
+fn numbered(text: &str, number: u32) -> String {
+    match text.split_once(' ') {
+        Some((head, rest)) if head.strip_prefix('F').is_some_and(|n| n.parse::<u32>().is_ok()) => format!("F{number} {rest}"),
+        _ => text.to_owned(),
     }
 }
 
