@@ -30,7 +30,7 @@ use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop, cusp};
 use solidcraft_cam_toolpath::finish_feed::{self, FeedTool, RawTop, StockTops, Unknown};
 use solidcraft_cam_toolpath::fixtures::{Fixtures, KeepOut};
-use solidcraft_cam_toolpath::floor_left::floor_left;
+use solidcraft_cam_toolpath::floor_left::{floor_left, floors_with_no_room};
 use solidcraft_cam_toolpath::keep_clear::{keep_moves_clear, raise_low_hops};
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
@@ -485,6 +485,14 @@ pub(crate) fn generate_3d_with(
                 found.insert(0, Finding { at: floor.at, kind: FindingKind::PickLeftOut { pick: String::new(), why } });
                 let much = FindingKind::note(rough3d::FLOOR_HIGH_NOTE, &[floor.left, floor.at[2]]);
                 found.insert(1, Finding { at: floor.at, kind: much });
+            }
+            // One the tool fits on nowhere has no level that could be missed: told, or a finish later
+            // runs into the stock over it with nothing said here.
+            if let Some(standing) = known
+                && let Some((n, at)) = floors_with_no_room(&Solidcore, part, &stack, cutter.radius, &regions, standing, &s, &got.moves, stop)
+                    .map_err(|e| e.to_string())?
+            {
+                found.push(Finding { at, kind: FindingKind::note(rough3d::no_room_note(n), &[at[2]]) });
             }
             if let Some(kind) = load_note {
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });

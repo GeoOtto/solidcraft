@@ -5627,12 +5627,14 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     let reads = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
             Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::SteepShallow3d { .. } => true,
-            // Rest roughing first in a setup that starts from its own stock clears that stock
+            // Rest roughing first to cut in a setup that starts from its own stock clears that stock
             // as ordinary roughing: the raw stock read as a rest area only adds little circles
             // round its edge skin. One whose stock is a body reads it: a predrilled block or a cored
             // casting has holes in it already (a plain box is roughed as a box, see [`box_body`]).
             Strategy::Adaptive3d { rest, .. } => {
-                *rest && (oi > 0 || matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. } | Stock::Body { .. })))
+                *rest
+                    && (!nothing_cut_before(mfg, si, oi)
+                        || matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. } | Stock::Body { .. })))
             }
             _ => starts_over_stock(st) || super::manufacture_over_stock::reads_stock(mfg, si, oi),
         },
@@ -5642,6 +5644,13 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
         return None;
     }
     Some(stock_chain(mfg, si))
+}
+
+/// Whether nothing before operation `oi` of setup `si` cuts there: it comes first, or only after
+/// ones that are off, that probe, or that hold typed lines, a stop or a tool check.
+fn nothing_cut_before(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> bool {
+    let before = mfg.setups.get(si).and_then(|su| su.operations.get(..oi)).unwrap_or_default();
+    before.iter().all(|o| o.suppressed || is_probe_op(mfg, o) || matches!(strategy_of(o), Some(Strategy::ManualNc(_))))
 }
 
 /// Whether the setup's stock is one body that is a plain box square to the setup's axes: every
@@ -7298,8 +7307,10 @@ fn surface_toolpath(
     let chain = mfg.find_operation(&op.id).filter(|_| !strategy.is_some_and(itself)).and_then(|(si, oi)| Some((si, oi, rest_chain(mfg, si, oi)?)));
     // The first roughing in a setup whose stock is a body reads that body's own shape; a body that is
     // a plain box is roughed as any box stock is.
-    let first_from_body = |oi: usize| oi == 0 && matches!(strategy, Some(Strategy::Adaptive3d { .. })) && matches!(setup.stock, Stock::Body { .. });
-    let chain = chain.filter(|(_, oi, _)| !(first_from_body(*oi) && box_body(st, setup)));
+    let first_from_body = |si: usize, oi: usize| {
+        nothing_cut_before(mfg, si, oi) && matches!(strategy, Some(Strategy::Adaptive3d { .. })) && matches!(setup.stock, Stock::Body { .. })
+    };
+    let chain = chain.filter(|(si, oi, _)| !(first_from_body(*si, *oi) && box_body(st, setup)));
     let before = match &chain {
         Some((si, oi, chain)) => match stock_before(s, st, chain, *si, *oi, stop) {
             Ok(made) => Ok(made),
@@ -7392,7 +7403,7 @@ fn surface_toolpath(
                 at,
                 kind: FindingKind::note(
                     match &chain {
-                        Some((_, oi, _)) if first_from_body(*oi) => {
+                        Some((si, oi, _)) if first_from_body(*si, *oi) => {
                             format!("The box around the stock body was roughed: its own shape could not be read ({why})")
                         }
                         _ => format!("Rest roughing could not read the stock left before it, so it clears everything inside the boundary ({why})"),
