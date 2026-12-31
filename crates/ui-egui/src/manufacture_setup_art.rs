@@ -253,14 +253,36 @@ pub(crate) fn jaws_plain(p: &Painter, at: Rect) {
     pen.slab((16.0, 38.0), (8.0, 26.0), pen.stock());
 }
 
-/// Teeth biting low on square stock.
+/// The stock picks: a spark on what the jaws hold.
+pub(crate) fn jaws_auto(p: &Painter, at: Rect) {
+    jaws_plain(p, at);
+    let pen = Pen::new(p, at);
+    let (x, y) = (27.0, 17.0);
+    for (wide, tall) in [(7.5, 2.0), (2.0, 7.5)] {
+        pen.face(&[(x - wide, y), (x, y - tall), (x + wide, y), (x, y + tall)], pen.t.form_primary);
+    }
+}
+
+/// Square stock down in a step whose edge leans over it.
 pub(crate) fn jaws_gripper(p: &Painter, at: Rect) {
     let pen = Pen::new(p, at);
-    pen.slab((5.0, 16.0), (12.0, 34.0), pen.metal(1));
-    pen.slab((38.0, 49.0), (12.0, 34.0), pen.metal(1));
-    pen.slab((16.0, 38.0), (4.0, 18.0), pen.stock());
-    pen.face(&[(16.0, 12.0), (20.0, 14.5), (16.0, 17.0)], pen.metal(0));
-    pen.face(&[(38.0, 12.0), (34.0, 14.5), (38.0, 17.0)], pen.metal(0));
+    pen.slab((5.0, 20.0), (14.0, 34.0), pen.metal(1));
+    pen.slab((34.0, 49.0), (14.0, 34.0), pen.metal(1));
+    pen.face(&[(5.0, 8.0), (15.0, 8.0), (11.0, 14.0), (5.0, 14.0)], pen.metal(1));
+    pen.face(&[(49.0, 8.0), (39.0, 8.0), (43.0, 14.0), (49.0, 14.0)], pen.metal(1));
+    pen.slab((15.0, 39.0), (2.0, 14.0), pen.stock());
+}
+
+/// The part in a pocket of its own shape.
+pub(crate) fn jaws_soft(p: &Painter, at: Rect) {
+    let pen = Pen::new(p, at);
+    for (out, inner, step) in [(5.0, 22.0, 14.0), (49.0, 32.0, 40.0)] {
+        let (a, b) = if out < inner { (out, inner) } else { (inner, out) };
+        pen.slab((a, b), (17.0, 34.0), pen.metal(0));
+        let (a, b) = if out < step { (out, step) } else { (step, out) };
+        pen.slab((a, b), (6.0, 17.0), pen.metal(0));
+    }
+    pen.slab((14.0, 40.0), (3.0, 17.0), pen.t.form_primary);
 }
 
 pub(crate) fn jaws_dovetail(p: &Painter, at: Rect) {

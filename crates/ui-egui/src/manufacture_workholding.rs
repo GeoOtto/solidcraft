@@ -15,7 +15,7 @@
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_fixture_files::fixture_read_from_design;
 use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
-use solidcraft_engine::cmd::manufacture_jaw_versions::{sides_of, without_picks};
+use solidcraft_engine::cmd::manufacture_jaw_versions::{sides_of, step_of, without_picks};
 use solidcraft_engine::cmd::manufacture_new_plate::only_in_design;
 use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
 use solidcraft_engine::cmd::manufacture_stock_holding::CUT_TO_SIZE;
@@ -226,7 +226,7 @@ impl WorkholdingFields {
 }
 
 /// How far the part goes into each soft jaw until another depth is typed, mm (1/8 in).
-const CUT_INTO: f64 = 3.175;
+pub(crate) const CUT_INTO: f64 = 3.175;
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
 pub(crate) fn plain_config() -> FixtureConfig {
@@ -1217,7 +1217,12 @@ fn grip_and_bed(doc: &Document, ui: &mut egui::Ui, u: &mut UseFields) {
             let up = if reads { crate::manufacture_window::tenths(doc, above) } else { "-".to_string() };
             // As deep as jaws turned round go, the stock sits on what is under them.
             let on_step = rise_of(u) > 0.0 && (above - rise_of(u)).abs() < TENTH;
-            let tip = if on_step { tr!("ui.cam.fix_on_step_tip") } else { tr!("ui.cam.fix_above_bed_tip") };
+            let tip = match (on_step, u.reversed) {
+                // Only one jaw is turned: nothing is under the stock at the other.
+                (true, 2 | 3) => tr!("ui.cam.fix_on_one_step_tip"),
+                (true, _) => tr!("ui.cam.fix_on_step_tip"),
+                _ => tr!("ui.cam.fix_above_bed_tip"),
+            };
             ui_kit::with_row_label_tooltip(ui, tip, |ui| {
                 let at = ui_kit::value_row(ui, tr!("ui.cam.fix_above_bed"), &up).rect;
                 crate::scenario::publish_target("cam:fix-above-bed", at);
@@ -1303,10 +1308,13 @@ pub(crate) fn as_in_library(u: &mut UseFields, lib: &FixtureDef) -> Vec<Frame> {
     let configs = std::mem::take(&mut u.def.configs);
     let were = std::mem::take(&mut u.def.stations);
     let named = u.jaw_set.checked_sub(1).and_then(|k| u.def.jaw_sets.get(k)).map(|j| j.name.clone());
+    let stepped = u.jaw_set.checked_sub(1).and_then(|k| u.def.jaw_sets.get(k)).is_some_and(|j| step_of(j).is_some());
     let jaws = sides_of(&u.def, named.as_deref()).map(|n| n.map(str::to_string));
     u.def = FixtureDef { configs, ..lib.clone() };
     // The jaws that were on go on again, as the library has them now.
-    if named.is_some() {
+    if stepped && jaw_pick::put_step(u) {
+        // A step cut in the vise's own jaws is cut again.
+    } else if named.is_some() {
         jaw_pick::put_on(u, [jaws[0].as_deref(), jaws[1].as_deref()]);
     }
     were
@@ -1450,25 +1458,11 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             ..new
         };
     }
-    if !u.def.jaw_sets.is_empty() {
-        jaw_pick::show(ui, u, &mut f.build.jaw, &folder);
-        if u.jaw_set == 0
-            && !u.plain_jaws
-            && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper)
-            && ui_kit::checkbox_row_with_help(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper, tr!("ui.cam.fix_gripper_tip"))
-        {
-            u.gripper = !u.gripper;
-        }
+    let holds = seated(&u.def) && u.def.slide.is_some() && !(u.table || u.idle);
+    if jaw_pick::is_vise(&u.def) || !u.def.jaw_sets.is_empty() {
+        jaw_pick::show(ui, doc, u, &mut f.build.jaw, &folder, holds);
     }
-    if seated(&u.def) && u.def.slide.is_some() && !(u.table || u.idle) {
-        if ui_kit::checkbox_row_with_help(ui, "cam_fix_cut", tr!("ui.cam.fix_cut"), u.cut, tr!("ui.cam.fix_cut_tip")) {
-            u.cut = !u.cut;
-            if u.cut && u.cut_into.trim().is_empty() {
-                (u.cut_into, u.cut_clearance) = (length_input::shown(doc, CUT_INTO), length_input::shown(doc, 0.0));
-                // Jaws cut to the part carry it on their own floor.
-                u.parallels = false;
-            }
-        }
+    if holds {
         if let Some(now) = jaws_changed.filter(|_| u.cut && u.jaws.is_some()) {
             match &now {
                 PieceNow::Lost(why) => ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Error("cam_fix_jaws_lost")),

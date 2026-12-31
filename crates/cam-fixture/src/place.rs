@@ -28,6 +28,8 @@ use crate::reversed;
 
 /// How far a frame's axes may be from unit length and square to each other.
 pub const FRAME_TOL: f64 = 1e-6;
+/// Half of 0.0001 in, mm: how far a typed grip can be off by its rounding.
+const HALF_TENTH: f64 = 0.00127 + FRAME_TOL;
 /// How far a tenon's height may differ from the dovetail fixture's, mm.
 pub const TENON_HEIGHT_TOL: f64 = 0.01;
 /// How far a tenon's flank angle may differ from the dovetail fixture's, radians (about 0.06°).
@@ -166,7 +168,9 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         let b = stock_bounds(stock, stock_box)?;
         let (set, picked) = pick_jaws(u, stock, &mut findings)?;
         sets[i] = set;
-        findings.extend(set.iter().flat_map(|s| crate::pair::mixes(&u.def, s)).map(|what| SetupFinding::JawsMixed { fixture: u.use_id().to_string(), what }));
+        findings.extend(
+            set.iter().flat_map(|s| crate::pair::mixes(&u.def, s)).map(|what| SetupFinding::JawsMixed { fixture: u.use_id().to_string(), what }),
+        );
         let seat = set.and_then(|s| s.seat).unwrap_or(seat);
         // A set picked for the stock holds it at its own seat, its whole bite: the grip and
         // parallels typed are for the plain jaws.
@@ -669,7 +673,8 @@ fn by_stock(
             }
             None => {
                 match (u.config.grip, &u.config.parallels) {
-                    (Some(asked), _) if asked > seat.jaw_height + FRAME_TOL => {
+                    // Held as deep as the jaws go above; a grip rounded to the shop's tenth is that deep.
+                    (Some(asked), _) if asked > seat.jaw_height + HALF_TENTH => {
                         findings.push(SetupFinding::GripTooDeep { fixture: id.to_string(), grip: asked, max: seat.jaw_height });
                     }
                     (_, Some(p)) if grip <= 0.0 => {
@@ -997,7 +1002,10 @@ fn pick_jaws<'a>(u: &'a FixtureUse, stock: &Stock, findings: &mut Vec<SetupFindi
         // Else jaws a person picked are never swapped: on dovetail stock what is wrong with them is said.
         let half = |s: &JawSet| crate::pair::mixes(&u.def, s).iter().any(|m| matches!(m, JawMix::DovetailOnOneSide | JawMix::DovetailsDiffer));
         if tenon && u.def.kind != FixtureKind::Dovetail && !set.is_some_and(|s| matches!(s.grips, JawGrip::Dovetail { .. }) || half(s)) {
-            findings.push(SetupFinding::TenonDoesNotFit { fixture: u.use_id().to_string(), reason: "the jaws picked for it are not dovetail jaws".into() });
+            findings.push(SetupFinding::TenonDoesNotFit {
+                fixture: u.use_id().to_string(),
+                reason: "the jaws picked for it are not dovetail jaws".into(),
+            });
         }
         return Ok((set, false));
     }
@@ -1033,11 +1041,14 @@ fn pick_jaws<'a>(u: &'a FixtureUse, stock: &Stock, findings: &mut Vec<SetupFindi
 }
 
 /// The dovetail entry of the very jaws `gripper` is: the same bodies of the same model.
-fn dovetail_of<'a>(def: &'a FixtureDef, gripper: &JawSet) -> Option<&'a JawSet> {
-    if gripper.grips != JawGrip::Gripper || gripper.pair.is_some() || gripper.fixed_bodies.is_empty() {
+#[must_use]
+pub fn dovetail_of<'a>(def: &'a FixtureDef, gripper: &JawSet) -> Option<&'a JawSet> {
+    let step = crate::pair::step_of(gripper);
+    // A step cut in the vise's own jaws names no bodies: they are the fixture's own.
+    if gripper.grips != JawGrip::Gripper || (step.is_none() && (gripper.pair.is_some() || gripper.fixed_bodies.is_empty())) {
         return None;
     }
-    def.jaw_sets.iter().filter(|s| s.pair.is_none() && matches!(s.grips, JawGrip::Dovetail { .. })).find(|s| {
+    def.jaw_sets.iter().filter(|s| s.pair == gripper.pair && matches!(s.grips, JawGrip::Dovetail { .. })).find(|s| {
         let same = s.model == gripper.model && s.fixed_bodies == gripper.fixed_bodies && s.moving_bodies == gripper.moving_bodies;
         same && s.seat.as_ref().is_some_and(|seat| seat_in_band(seat).is_ok())
     })

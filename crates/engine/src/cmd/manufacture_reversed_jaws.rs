@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use solidcraft_cam_fixture::edit::{FlatFace, HoleAxis};
+use solidcraft_cam_fixture::pair;
 use solidcraft_cam_fixture::place::rigid;
 use solidcraft_cam_fixture::reversed::{self, JawBody, JawHole};
 use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse, JawGrip, JawSet, JawsTurned, PartRole, ReversedJaws, SetupFinding};
@@ -95,7 +96,9 @@ fn version(folder: &Path, def: &FixtureDef, set: Option<&JawSet>) -> Option<Jaws
         let bodies: Vec<JawBody> = found.map(|b| jaw_body(&b.name, &b.body, to, along)).collect();
         reversed::turn_of(&bodies, &on, &seat, if moving { slide.axis.map(|a| -a) } else { slide.axis }).ok()
     };
-    let (fixed, moving) = (jaw(false), jaw(true));
+    // A step is cut along the edge that holds: turned round, it would face away from the stock.
+    let step = set.is_some_and(|s| pair::step_of(s).is_some());
+    let (fixed, moving) = if step { (None, None) } else { (jaw(false), jaw(true)) };
     Some(JawsTurned { set: set.map(|s| s.name.clone()), fixed, moving })
 }
 

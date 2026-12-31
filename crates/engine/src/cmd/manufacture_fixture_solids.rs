@@ -13,10 +13,12 @@
 //! [`MODELS_KEPT`] models read (up to [`MODELS_KEPT_BYTES`] of text) are kept by path and hash, so a check run again (each press of
 //! Post) imports none of them again; a file that changed has another hash and is read afresh.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub use solidcraft_cam_fixture::StockBox;
+use solidcraft_cam_fixture::pair::step_of;
 use solidcraft_cam_fixture::{PlacedParallel, place, place_runs};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
@@ -28,6 +30,7 @@ use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_files::Stamps;
+use super::manufacture_gripper_step::{cut_in as cut_step, jaw_with_step};
 use super::manufacture_same_part::same_part;
 
 /// Common volume over which a part body counts as reaching into the workholding, mm³.
@@ -711,6 +714,8 @@ fn solids_held(
         let mut mine = Vec::new();
         let mut of = Vec::new();
         let mut why = None;
+        // Which of its own jaws a gripper step was cut out of.
+        let mut stepped = [false; 2];
         for b in placed.bodies.iter().filter(|b| &b.fixture == id) {
             if cancel() {
                 why = Some(CANCELLED.to_string());
@@ -736,7 +741,21 @@ fn solids_held(
                 why = Some(format!("{what} has no body named {:?} (it has {})", b.body, names.join(", ")));
                 break;
             };
-            match solidcraft_kernel::transform_matrix(&found.body, frame_matrix(&b.frame)) {
+            let step = set.filter(|_| b.model.is_none()).and_then(|s| Some((s, jaw_with_step(&from.def, set, &b.body)?)));
+            let cut = step.map(|(s, moving)| cut_step(&from.def, s, moving, (&from.def.model.sha256, &b.body), &found.body).map(|c| (moving, c)));
+            let body = match cut {
+                None => Cow::Borrowed(&found.body),
+                Some(Err(e)) => {
+                    why = Some(e);
+                    break;
+                }
+                Some(Ok((moving, c))) => {
+                    stepped[usize::from(moving)] |= c.cut;
+                    let Some(left) = c.body else { continue };
+                    Cow::Owned(left)
+                }
+            };
+            match solidcraft_kernel::transform_matrix(&body, frame_matrix(&b.frame)) {
                 Ok(solid) => {
                     mine.push(FixtureSolid { fixture: id.clone(), body: b.body.clone(), solid });
                     of.push(b);
@@ -746,6 +765,9 @@ fn solids_held(
                     break;
                 }
             }
+        }
+        if why.is_none() && set.is_some_and(|s| step_of(s).is_some()) && stepped != [true; 2] {
+            why = Some(super::manufacture_gripper_step::MISSES.into());
         }
         // What a person changed in the design, for what the library has of it.
         let changed = !super::manufacture_fixture_from_file::changed_parts(u).is_empty();

@@ -776,6 +776,44 @@ fn two_different_jaws_are_each_read_from_their_own_file() {
     assert_eq!(high(Some("Low"), None), both("Moving", 40.0, "Soft fixed", 20.0));
 }
 
+/// A gripper step cut in the vise's own jaws comes out of both, and square stock sits down in it; a
+/// jaw with no metal there leaves the vise unchecked, by name.
+#[test]
+fn a_gripper_step_comes_out_of_the_vises_own_jaws() {
+    use solidcraft_cam_fixture::pair::{STEP, fit_step};
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
+    let stepped = |hash: &str| {
+        let mut def = vise(hash);
+        let jaw_set = fit_step(&mut def).ok();
+        assert!(jaw_set.is_some());
+        setup(stock.clone(), def, FixtureConfig { jaw_set, ..plain() })
+    };
+    let st = stepped(&hash);
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+    // The step leans back at 45 degrees, so it is .095 wider at its floor than at the jaw's top.
+    let out = STEP.deep * (STEP.back + STEP.deep / 2.0) * 120.0;
+    let jaw = |name: &str| &solids.solids.iter().find(|b| b.body == name).unwrap_or_else(|| panic!("no {name}")).solid;
+    for name in ["Fixed", "Moving"] {
+        let left = jaw(name).volume_at(0.0).unwrap();
+        assert!((120.0 * 20.0 * 40.0 - left - out).abs() < 1e-3, "{name}: {left}");
+    }
+    // The stock stands on the step's floor, its sides against the step's edge.
+    let [fixed, moving] = ["Fixed", "Moving"].map(|n| jaw(n).exact_bounds().unwrap());
+    assert!((fixed.max.z - (-30.0 + STEP.deep)).abs() < 1e-6, "{fixed:?}");
+    assert!((moving.min.y - fixed.max.y - (50.0 - 2.0 * STEP.back)).abs() < 1e-6, "{fixed:?} {moving:?}");
+    // Without the step it is other metal.
+    let whole = setup(stock.clone(), vise(&hash), plain());
+    assert_ne!(workholding_key(&st), workholding_key(&whole));
+
+    // The fixed jaw is 10 lower than the library says: nothing of it is where the step goes.
+    let low = write_vise_less(dir.path(), &[("Fixed", [-60, -20, 80], [120, 20, 10])]);
+    let solids = fixture_solids(&stepped(&low), Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.iter().any(|u| u.reason.contains("no metal where the gripper step")), "{:?}", solids.unchecked);
+}
+
 /// A vise's own jaw nut that reaches a little into the soft jaw's slot doesn't leave the whole vise
 /// unchecked: both are checked.
 #[test]

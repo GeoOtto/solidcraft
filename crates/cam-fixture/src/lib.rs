@@ -394,6 +394,12 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
             if let Some(f) = &p.moving_frame {
                 frame("jaw set's moving frame", f)?;
             }
+            if let Some(step) = &p.step {
+                positive("the step's depth", step.deep)?;
+                positive("how far back the step's edge is", step.back)?;
+                length("the step's depth", step.deep)?;
+                length("how far back the step's edge is", step.back)?;
+            }
         }
         if let Some(d) = j.grip_inset {
             // Below 0 the grip faces stand forward of the jaw faces (stepped soft jaws).

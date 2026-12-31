@@ -255,6 +255,20 @@ pub struct JawPair {
     pub moving_model: Option<ModelRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving_frame: Option<Frame>,
+    /// Both are the vise's own jaws with a gripper step cut in them, for a vise whose library lists
+    /// no gripper jaws (`cam_fixture::pair::gripper_step`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<JawStep>,
+}
+
+/// A step cut along the top inner edge of a jaw: the stock stands on its floor and is held by the
+/// edge at its top, which undercuts at 45 degrees. mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JawStep {
+    /// Its floor under the jaw's top.
+    pub deep: f64,
+    /// The edge behind the jaw's face.
+    pub back: f64,
 }
 
 impl JawSet {
@@ -459,9 +473,7 @@ impl HeldShape {
     #[must_use]
     pub fn same(&self, other: &HeldShape) -> bool {
         let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1e-3);
-        self.faces == other.faces
-            && near(self.size, other.size)
-            && (self.volume - other.volume).abs() <= 1e-6 * self.volume.abs().max(1.0)
+        self.faces == other.faces && near(self.size, other.size) && (self.volume - other.volume).abs() <= 1e-6 * self.volume.abs().max(1.0)
     }
 }
 
@@ -1202,10 +1214,27 @@ impl SetupFinding {
             // it is held by less (Verify Vera, 2026-12-25: with a floor).
             SetupFinding::GripTooShallow { grip, min, .. } => *grip < LEAST_GRIP || (min - GUESSED_GRIP).abs() > 1e-6,
             SetupFinding::JawsOnPartSides { .. } | SetupFinding::StockLeftWhereHeld { .. } | SetupFinding::JawsNotOnStockLeft { .. } => false,
-            SetupFinding::JointOnFirstPart { .. } | SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceBodyGone { .. } | SetupFinding::PieceBodyStays { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::ZeroWentWithStock { .. } | SetupFinding::OffsetPlaceDropped { .. } | SetupFinding::ModelFromDesign { .. } => false,
+            SetupFinding::JointOnFirstPart { .. }
+            | SetupFinding::JawSetPicked { .. }
+            | SetupFinding::ParallelsLeftOut { .. }
+            | SetupFinding::StockAboveBed { .. }
+            | SetupFinding::PieceEdited { .. }
+            | SetupFinding::PieceBodyGone { .. }
+            | SetupFinding::PieceBodyStays { .. }
+            | SetupFinding::PieceElsewhere { .. }
+            | SetupFinding::PreOpMissing { .. }
+            | SetupFinding::PreOpDiffers { .. }
+            | SetupFinding::ZeroFollowed { .. }
+            | SetupFinding::StockCaughtUp { .. }
+            | SetupFinding::ZeroWentWithStock { .. }
+            | SetupFinding::OffsetPlaceDropped { .. }
+            | SetupFinding::ModelFromDesign { .. } => false,
             SetupFinding::JawsMixed { what, .. } => !matches!(what, JawMix::LipOnOneSide | JawMix::Floors { .. }),
             SetupFinding::SoftJaws { what, .. } => {
-                matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
+                matches!(
+                    what,
+                    SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. }
+                )
             }
             SetupFinding::GripTooDeep { .. }
             | SetupFinding::ParallelsAboveJaws { .. }

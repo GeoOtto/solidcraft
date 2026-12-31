@@ -565,6 +565,9 @@ fn a_grip_or_parallels_the_jaws_have_no_room_for_are_placed_and_said() {
     assert_eq!(deep.findings, vec![SetupFinding::GripTooDeep { fixture: "vise".into(), grip: 41.5, max: 40.0 }]);
     let at_most = place(&[uses(vise(), config(QuarterTurn::R0, Some(40.0)))], &stock(), None).unwrap();
     assert!(at_most.findings.is_empty(), "{:?}", at_most.findings);
+    // One rounded up to the shop's tenth is as deep as they go, not deeper.
+    let rounded = place(&[uses(vise(), config(QuarterTurn::R0, Some(40.001)))], &stock(), None).unwrap();
+    assert_eq!((&rounded.bodies, rounded.findings), (&full.bodies, vec![]));
     for (high, by) in [(40.0, 0.0), (45.0, 5.0)] {
         let p = place(&[uses(vise(), with_parallels(QuarterTurn::R0, high, 3.0, 5.0))], &stock(), None).unwrap();
         assert_eq!(p.findings, vec![SetupFinding::ParallelsAboveJaws { fixture: "vise".into(), by }]);

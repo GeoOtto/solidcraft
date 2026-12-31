@@ -40,8 +40,31 @@ pub(crate) fn tiles(ui: &mut egui::Ui, id: impl egui::AsIdSalt, most: usize, lis
             ui.push_id(n, |ui| {
                 ui.columns(across, |cells| {
                     for (i, (cell, shown)) in cells.iter_mut().zip(line).enumerate() {
-                        if tile(cell, shown, false) {
+                        if tile(cell, shown, false, true) {
                             pressed = Some(n * across + i);
+                        }
+                    }
+                });
+            });
+        }
+    });
+    pressed
+}
+
+/// Small picture buttons, `across` on each line however narrow the form is; the place of the one
+/// pressed. The ones at the places in `off` are gray: they can't be pressed, and their hover says why.
+pub(crate) fn tile_lines(ui: &mut egui::Ui, id: impl egui::AsIdSalt, across: usize, list: &[Tile<'_>], off: &[usize]) -> Option<usize> {
+    let mut pressed = None;
+    ui.push_id(id, |ui| {
+        let gap = Tokens::get().space_4;
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        for (n, line) in list.chunks(across.max(1)).enumerate() {
+            ui.push_id(n, |ui| {
+                ui.columns(across.max(1), |cells| {
+                    for (i, (cell, shown)) in cells.iter_mut().zip(line).enumerate() {
+                        let place = n * across + i;
+                        if tile(cell, shown, true, !off.contains(&place)) {
+                            pressed = Some(place);
                         }
                     }
                 });
@@ -59,7 +82,7 @@ pub(crate) fn tile_line(ui: &mut egui::Ui, id: impl egui::AsIdSalt, list: &[Tile
         ui.spacing_mut().item_spacing.x = Tokens::get().space_4;
         ui.columns(list.len().max(1), |cells| {
             for (i, (cell, shown)) in cells.iter_mut().zip(list).enumerate() {
-                if tile(cell, shown, true) {
+                if tile(cell, shown, true, true) {
                     pressed = Some(i);
                 }
             }
@@ -93,15 +116,15 @@ fn tile_words(ui: &egui::Ui, label: &str, width: f32, ink: egui::Color32, small:
     ui.painter().layout_job(job)
 }
 
-fn tile(ui: &mut egui::Ui, tile: &Tile<'_>, small: bool) -> bool {
+fn tile(ui: &mut egui::Ui, tile: &Tile<'_>, small: bool, able: bool) -> bool {
     let on = tile.on;
     let t = Tokens::get();
     let icon = if small { t.space_16 * 2.0 } else { t.space_24 + t.space_16 };
     let size = vec2(ui.available_width(), icon + t.font_small * 2.0 + if small { t.space_4 } else { t.space_12 });
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, if able { egui::Sense::click() } else { egui::Sense::hover() });
     let fill = if on {
         t.selected_bg
-    } else if response.hovered() {
+    } else if able && response.hovered() {
         t.hover
     } else {
         t.control_fill
@@ -120,7 +143,10 @@ fn tile(ui: &mut egui::Ui, tile: &Tile<'_>, small: bool) -> bool {
     // By the drawn middle: words laid out about their own middle start left of it.
     let corner = words.center() - label.rect.center().to_vec2();
     ui.painter().with_clip_rect(words.intersect(ui.clip_rect())).galley(corner, label, ink);
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, tile.label));
+    if !able {
+        ui.painter().rect_filled(rect, t.control_radius, t.control_fill.gamma_multiply(0.7));
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, able && ui.is_enabled(), on, tile.label));
     crate::scenario::publish_target(&tile.target, rect);
     response.backing_on_hover_text(tile.about).clicked()
 }

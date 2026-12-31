@@ -420,6 +420,19 @@ fn two_picked_jaws_go_on_every_vise_of_the_setup_and_into_its_template() {
     let said = run(&mut c, "cam.setup.from_template", from)["findings"].clone();
     assert_eq!(said.as_array().unwrap().iter().filter(|f| f.as_str().unwrap().contains("pick them again")).count(), 2, "{said}");
     assert!(only_setup(&c).workholding.iter().all(|u| on(u).is_none()));
+    // A gripper step cut in the vise's own jaws goes the same way: the template says it, and cuts it again.
+    let mut stepped: FixtureDef = serde_json::from_value(one.clone()).unwrap();
+    let name = solidcraft_cam_fixture::pair::fit_step(&mut stepped).unwrap();
+    run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": uses(&json!(stepped), &name)}));
+    let has_step = |u: &FixtureUse| {
+        let set = u.config.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|j| &j.name == n));
+        set.is_some_and(|j| solidcraft_cam_fixture::pair::step_of(j).is_some())
+    };
+    assert!(only_setup(&s).workholding.iter().all(has_step), "{:?}", only_setup(&s).workholding);
+    run(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "Step"}));
+    let mut d = with_part(70.0);
+    assert_eq!(run(&mut d, "cam.setup.from_template", json!({"folder": path(&dir), "template": "step"}))["findings"], json!([]));
+    assert!(only_setup(&d).workholding.iter().all(has_step), "{:?}", only_setup(&d).workholding);
     // One set on both sides again: no pick of two is left on either.
     run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": uses(&one, "Step")}));
     assert!(only_setup(&s).workholding.iter().all(|u| u.def.jaw_sets.len() == 2 && u.config.jaw_set.as_deref() == Some("Step")));

@@ -11,6 +11,7 @@ use solidcraft_cam_fixture::place;
 use solidcraft_doc::manufacture::model::{FixtureDef, JawGrip, SetupFinding, Stock};
 
 use super::manufacture_fixture_solids::{frame_matrix, read_model_for_picture};
+use super::manufacture_gripper_step::{cut_in as cut_step, jaw_with_step};
 use crate::Session;
 
 /// One jaw version as the picker shows it.
@@ -39,7 +40,8 @@ pub struct JawVersions {
 }
 
 /// Two different jaws on one vise, as the setup form picks them.
-pub use solidcraft_cam_fixture::pair::{fit, sides_of, without_picks};
+pub use solidcraft_cam_fixture::pair::{NotCut, STEP, fit, fit_step, gripper_step, own_jaws_can_be_cut, sides_of, step_of, without_picks};
+pub use solidcraft_cam_fixture::place::dovetail_of;
 
 /// The jaw versions of fixture use `use_id` in the setup the form's parameters `params` make
 /// (as the preview takes them), each placed on that setup's stock.
@@ -128,9 +130,10 @@ pub fn jaw_version_picture(folder: &Path, def: &FixtureDef, set: Option<&str>) -
     let mut bodies: Vec<solidcraft_kernel::Body> = Vec::new();
     for part in &def.parts {
         for name in part.bodies.iter().filter(|n| !replaced(n)) {
-            if let Some(b) = vise.bodies.iter().find(|i| &i.name == name) {
-                bodies.push(b.body.clone());
-            }
+            let Some(b) = vise.bodies.iter().find(|i| &i.name == name) else { continue };
+            let cut = set.zip(jaw_with_step(def, set, name)).map(|(s, moving)| cut_step(def, s, moving, (&def.model.sha256, name), &b.body));
+            // One the step can't be cut in is drawn as it is: placing it says why.
+            bodies.extend(cut.and_then(Result::ok).map_or(Some(b.body.clone()), |c| c.body));
         }
     }
     for j in set.map(|j| solidcraft_cam_fixture::pair::halves(def, j)).unwrap_or_default() {

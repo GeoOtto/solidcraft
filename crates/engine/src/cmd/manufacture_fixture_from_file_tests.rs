@@ -187,6 +187,26 @@ fn a_jaw_changed_in_the_design_is_checked_as_it_is_and_slides() {
     assert!((b.min.y + origin[1] - y(&s)).abs() < 1e-6);
 }
 
+/// A gripper step is cut in the jaw as a person changed it, not in the one the library has.
+#[test]
+fn a_gripper_step_is_cut_in_a_jaw_changed_in_the_design_too() {
+    use solidcraft_cam_fixture::pair::{STEP, fit_step};
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[held("v", &def, open(70.0))]);
+    let moving = jaw(&s, &setup, true);
+    cut_an_end(&mut s, moving, "Moving");
+    let was = volume(&checked(&s, &setup, dir.path()), "Moving");
+    let mut on = uses(&s, &setup);
+    on[0].config.jaw_set = fit_step(&mut on[0].def).ok();
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": on}));
+    let solids = checked(&s, &setup, dir.path());
+    assert!(solids.unchecked.is_empty() && solids.solids.len() == 3, "{:?}", solids.unchecked);
+    // The end cut off before took up to 10 of the step's 120 along the jaw.
+    let out = STEP.deep * (STEP.back + STEP.deep / 2.0);
+    let gone = was - volume(&solids, "Moving");
+    assert!(gone > out * 110.0 - 1e-3 && gone < out * 120.0 + 1e-3, "{gone}");
+}
+
 #[test]
 fn a_body_added_in_the_moving_jaw_slides_with_it() {
     let (dir, mut s, def) = job();

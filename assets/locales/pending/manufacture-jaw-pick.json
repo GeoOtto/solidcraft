@@ -1,7 +1,5 @@
 {
   "en": {
-    "ui.cam.fix_jaw_both": "Same on both jaws",
-    "ui.cam.fix_jaw_both_tip": "What you pick goes on both jaws. Untick it to change only the one you clicked.",
     "ui.cam.fix_jaw_fixed": "Fixed jaw",
     "ui.cam.fix_jaw_moving": "Moving jaw",
     "ui.cam.fix_jaw_on": "{side}: {jaw}",
@@ -16,8 +14,6 @@
     "ui.cam.fix_jaws_own": "Vise's own"
   },
   "ar": {
-    "ui.cam.fix_jaw_both": "نفسه على الفكين",
-    "ui.cam.fix_jaw_both_tip": "ما تختاره يوضع على الفكين. ألغِ التحديد لتغيير الفك الذي نقرته فقط.",
     "ui.cam.fix_jaw_fixed": "الفك الثابت",
     "ui.cam.fix_jaw_moving": "الفك المتحرك",
     "ui.cam.fix_jaw_on": "{side}: {jaw}",
@@ -32,8 +28,6 @@
     "ui.cam.fix_jaws_own": "فك الملزمة نفسها"
   },
   "de": {
-    "ui.cam.fix_jaw_both": "Auf beiden Backen gleich",
-    "ui.cam.fix_jaw_both_tip": "Ihre Wahl kommt auf beide Backen. Abwählen, um nur die angeklickte zu ändern.",
     "ui.cam.fix_jaw_fixed": "Feste Backe",
     "ui.cam.fix_jaw_moving": "Bewegliche Backe",
     "ui.cam.fix_jaw_on": "{side}: {jaw}",
@@ -48,8 +42,6 @@
     "ui.cam.fix_jaws_own": "Eigene Backe"
   },
   "he": {
-    "ui.cam.fix_jaw_both": "אותו דבר בשתי הלסתות",
-    "ui.cam.fix_jaw_both_tip": "מה שבוחרים מורכב על שתי הלסתות. בטלו את הסימון כדי לשנות רק את זו שלחצתם עליה.",
     "ui.cam.fix_jaw_fixed": "לסת קבועה",
     "ui.cam.fix_jaw_moving": "לסת נעה",
     "ui.cam.fix_jaw_on": "{side}: {jaw}",
@@ -64,8 +56,6 @@
     "ui.cam.fix_jaws_own": "של המלחציים"
   },
   "ja": {
-    "ui.cam.fix_jaw_both": "両方の口金を同じにする",
-    "ui.cam.fix_jaw_both_tip": "選んだものが両方の口金に付きます。オフにすると、クリックした側だけを変更します。",
     "ui.cam.fix_jaw_fixed": "固定口金",
     "ui.cam.fix_jaw_moving": "可動口金",
     "ui.cam.fix_jaw_on": "{side}: {jaw}",
@@ -80,8 +70,6 @@
     "ui.cam.fix_jaws_own": "バイス付属"
   },
   "ko": {
-    "ui.cam.fix_jaw_both": "양쪽 조 모두 같게",
-    "ui.cam.fix_jaw_both_tip": "선택한 조가 양쪽에 모두 장착됩니다. 끄면 클릭한 쪽만 바뀝니다.",
     "ui.cam.fix_jaw_fixed": "고정 조",
     "ui.cam.fix_jaw_moving": "이동 조",
     "ui.cam.fix_jaw_on": "{side}: {jaw}",
@@ -96,8 +84,6 @@
     "ui.cam.fix_jaws_own": "바이스 자체 조"
   },
   "vi": {
-    "ui.cam.fix_jaw_both": "Giống nhau ở cả hai má",
-    "ui.cam.fix_jaw_both_tip": "Má bạn chọn được lắp ở cả hai bên. Bỏ chọn để chỉ đổi má bạn đã nhấp.",
     "ui.cam.fix_jaw_fixed": "Má cố định",
     "ui.cam.fix_jaw_moving": "Má di động",
     "ui.cam.fix_jaw_on": "{side}: {jaw}",
@@ -112,8 +98,6 @@
     "ui.cam.fix_jaws_own": "Má của ê tô"
   },
   "zh": {
-    "ui.cam.fix_jaw_both": "两侧钳口相同",
-    "ui.cam.fix_jaw_both_tip": "所选钳口会装在两侧。取消勾选则只更换您点击的那一侧。",
     "ui.cam.fix_jaw_fixed": "固定钳口",
     "ui.cam.fix_jaw_moving": "活动钳口",
     "ui.cam.fix_jaw_on": "{side}：{jaw}",

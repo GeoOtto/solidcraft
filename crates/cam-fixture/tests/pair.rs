@@ -1,7 +1,7 @@
 //! Two different jaws on one vise: hand-made jaws, every place worked out by hand.
 
-use solidcraft_cam_fixture::pair::{halves, pair, picked, put_on, sides_of, without_picks, words};
-use solidcraft_cam_fixture::{Placement, place};
+use solidcraft_cam_fixture::pair::{NotCut, STEP, fit_step, halves, pair, picked, put_on, sides_of, step_cut, without_picks, words};
+use solidcraft_cam_fixture::{Placement, check_fixture, place};
 use solidcraft_cam_model::{
     DovetailRule, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawMix, JawSet, ModelRef, PartRole, Seat, SetupFinding, Slide,
     Stock, StockAxis, Tenon,
@@ -206,4 +206,90 @@ fn a_pick_comes_apart_into_its_sides() {
         ]
     );
     assert_eq!(halves(&def, &def.jaw_sets[0]), [def.jaw_sets[0].clone()]);
+}
+
+/// A vise the library lists no gripper jaws for.
+fn plain_vise(centering: bool) -> FixtureUse {
+    let mut u = vise(centering);
+    u.def.jaw_sets.retain(|j| j.grips.is_plain());
+    u
+}
+
+fn step_on(u: &mut FixtureUse) -> JawSet {
+    let name = fit_step(&mut u.def).unwrap();
+    u.config.jaw_set = Some(name.clone());
+    u.def.jaw_sets.iter().find(|j| j.name == name).unwrap().clone()
+}
+
+/// The step's floor is .095 in under the jaws' top, and its edge .110 in behind their face: the
+/// stock stands on the one and is held by the other, in the vise's own jaws.
+#[test]
+fn a_gripper_step_in_the_vises_own_jaws_holds_square_stock() {
+    for centering in [false, true] {
+        let mut u = plain_vise(centering);
+        let set = step_on(&mut u);
+        let p = placed(&u);
+        assert_eq!(p.fixtures[0].jaw_set.as_deref(), Some("Gripper step"));
+        assert_eq!(p.fixtures[0].grip, Some(STEP.deep));
+        assert!((p.fixtures[0].opening.unwrap() - (60.0 - 2.0 * STEP.back)).abs() < EPS, "{:?}", p.fixtures);
+        // The jaws' top, 90 up in the model, is the step's depth over the stock's bottom.
+        assert!((at(&p, "Body").0[2] - (STEP.deep - 90.0)).abs() < EPS);
+        let mut slants = Vec::new();
+        for (moving, body, face, side) in [(false, "Fixed", 0.0, 0.0), (true, "Moving", 50.0, 60.0)] {
+            let (b, file) = at(&p, body);
+            assert_eq!(file, None);
+            let cut = step_cut(&u.def, &set, moving, 1.0).unwrap();
+            let face = if centering { face - 25.0 } else { face };
+            near([cut.at.x, cut.at.y, cut.at.z], [0.0, face, 90.0 - STEP.deep]);
+            // The edge, where the jaw stands now, is on the stock's side.
+            let edge = cut.at + cut.into * cut.corners[2][0] + cut.up * cut.corners[2][1];
+            assert!((b[1] + edge.y - side).abs() < EPS, "{body}: {}", b[1] + edge.y);
+            slants.push(cut.corners[1][0] - cut.corners[2][0] - cut.corners[2][1]);
+        }
+        assert!(slants.iter().all(|s| s.abs() < EPS), "45 degrees: {slants:?}");
+        assert!(mixes(&p).is_empty());
+    }
+}
+
+/// The same jaws hold dovetail stock by its slants, with nobody picking anything again.
+#[test]
+fn a_gripper_step_holds_a_dovetail_by_its_slants() {
+    let tenon = Tenon { width: 40.0, height: 2.032, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::X };
+    let stock = Stock::Box { min: [0.0; 3], max: [100.0, 60.0, 30.0], tenon: Some(tenon) };
+    let mut u = plain_vise(true);
+    step_on(&mut u);
+    let p = place(std::slice::from_ref(&u), &stock, None).unwrap();
+    assert_eq!(p.fixtures[0].jaw_set.as_deref(), Some("Gripper step, dovetail"));
+    // The edges meet the tenon at its top, 40 wide, level with the jaws' top.
+    assert!((p.fixtures[0].opening.unwrap() - (40.0 - 2.0 * STEP.back)).abs() < EPS);
+    assert!((at(&p, "Body").0[2] - (2.032 - 90.0)).abs() < EPS);
+    assert!(p.findings.iter().all(|f| !f.is_red()), "{:?}", p.findings);
+}
+
+#[test]
+fn a_step_stays_in_the_setup_and_comes_off_with_the_next_pick() {
+    let mut u = plain_vise(false);
+    let set = step_on(&mut u);
+    check_fixture(&u.def).unwrap();
+    assert!(without_picks(&u.def).jaw_sets.iter().all(|j| j.pair.is_none()));
+    assert!(halves(&u.def, &set).is_empty(), "no file of its own");
+    let said = words(&u, &set).unwrap();
+    assert!(said.contains("0.095") && said.contains("0.11"), "{said}");
+    let saved: JawSet = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+    assert_eq!(saved, set);
+    assert!(put_on(&mut u, None, None));
+    assert!(u.def.jaw_sets.iter().all(|j| j.pair.is_none()));
+}
+
+#[test]
+fn a_jaw_in_one_piece_with_the_vise_takes_no_step() {
+    let mut u = plain_vise(false);
+    u.def.parts[1].role = PartRole::Base;
+    assert_eq!(fit_step(&mut u.def), Err(NotCut::OnePiece));
+    let mut u = plain_vise(false);
+    u.def.seat.as_mut().unwrap().jaw_height = STEP.deep;
+    assert_eq!(fit_step(&mut u.def), Err(NotCut::TooLow));
+    u.def.seat = None;
+    assert_eq!(fit_step(&mut u.def), Err(NotCut::NoSeat));
+    assert!(u.def.jaw_sets.iter().all(|j| j.pair.is_none()));
 }

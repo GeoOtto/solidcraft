@@ -1,25 +1,29 @@
-//! Picking a vise's two jaws (George, 2026-12-30: "you put in the vice, and then you can pick the
-//! 2 vice jaws"): a box for each jaw on the vise's card, and a press on one lists the jaws the
-//! vise has, each by its picture. A pick goes on both jaws, or with that unticked on the one.
+//! Picking a vise's jaws. Every vise shows the same three picture buttons (George, 2026-12-31: "i want
+//! the automatic gripper and softjaw options for all vises"), then its own jaws and the ones the library
+//! has for it. With "Different jaw on each side" ticked, a box for each jaw (George, 2026-12-30: "you
+//! put in the vice, and then you can pick the 2 vice jaws") lists the jaws it can have.
 
-use solidcraft_engine::cmd::manufacture_jaw_versions::{fit, sides_of};
-use solidcraft_engine::doc::manufacture::model::{FixtureDef, JawGrip};
+use solidcraft_engine::cmd::manufacture_jaw_versions::{
+    NotCut, STEP, dovetail_of, fit, fit_step, gripper_step, own_jaws_can_be_cut, sides_of, step_of,
+};
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::manufacture::model::{FixtureDef, JawGrip, JawSet};
 
+use crate::length_input;
 use crate::manufacture_fixture_hover::What;
 use crate::manufacture_fixture_rows::{self as fixture_rows, Asked, Fixture};
 use crate::manufacture_page as page;
 use crate::manufacture_setup_art as art;
-use crate::manufacture_workholding::{TURNS, UseFields};
+use crate::manufacture_workholding::{CUT_INTO, TURNS, UseFields};
 use crate::ui_kit;
 
-/// The jaw whose list is open.
+/// The vise with "Different jaw on each side" ticked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Open {
     /// The vise, by its use id.
     pub id: String,
-    pub moving: bool,
-    /// What is picked goes on both jaws.
-    pub both: bool,
+    /// The jaw whose list is open: true for the moving one.
+    pub list: Option<bool>,
     /// The last two picked can't go on together.
     pub wrong: bool,
     /// The list still has to be scrolled into view: it opens under the boxes, often past the
@@ -27,74 +31,227 @@ pub struct Open {
     pub reveal: bool,
 }
 
-/// What the list offers.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Offer<'a> {
-    /// Gripper or dovetail jaws when the stock needs them.
+/// What a picture button or the list offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Offer<'a> {
+    /// Dovetail jaws when the stock needs them.
     Automatic,
+    /// The library's gripper jaws, or a gripper step cut in the vise's own.
+    Gripper,
+    /// Jaws cut to the part.
+    Soft,
     /// The jaws the model shows.
     Own,
     Set(&'a str),
 }
 
-/// Whether the stock can pick the jaws of `def`.
-fn can_pick(def: &FixtureDef) -> bool {
-    def.jaw_sets.iter().any(|j| !j.grips.is_plain())
+/// Whether `def` closes two jaws on the stock.
+pub(crate) fn is_vise(def: &FixtureDef) -> bool {
+    def.slide.is_some() && def.seat.is_some()
 }
 
-/// The jaws on `u` now, the fixed one and the moving one.
-fn on_now(u: &UseFields) -> [Offer<'_>; 2] {
-    match u.jaw_set.checked_sub(1).and_then(|k| u.def.jaw_sets.get(k)) {
-        Some(set) => sides_of(&u.def, Some(&set.name)).map(|n| n.map_or(Offer::Own, Offer::Set)),
-        None if can_pick(&u.def) && !u.plain_jaws => [Offer::Automatic; 2],
-        None => [Offer::Own; 2],
-    }
+/// Whether `def` can be left to pick its jaws by the stock.
+fn can_pick(def: &FixtureDef) -> bool {
+    is_vise(def) || def.jaw_sets.iter().any(|j| !j.grips.is_plain())
+}
+
+/// The jaws the library lists for `def`.
+fn listed(def: &FixtureDef) -> impl Iterator<Item = &JawSet> {
+    def.jaw_sets.iter().filter(|j| j.pair.is_none())
+}
+
+/// The library's gripper jaws: its first ones that say where stock sits.
+fn gripper(def: &FixtureDef) -> Option<&JawSet> {
+    listed(def).find(|j| j.grips == JawGrip::Gripper && j.seat.is_some())
+}
+
+/// The jaw set on `u` now, if one is picked.
+fn set_on(u: &UseFields) -> Option<&JawSet> {
+    u.jaw_set.checked_sub(1).and_then(|k| u.def.jaw_sets.get(k))
+}
+
+/// Whether `set` is what the Gripper button stands for: dovetail stock is held in the same jaws.
+fn is_gripper(def: &FixtureDef, set: &JawSet) -> bool {
+    step_of(set).is_some() || gripper(def).is_some_and(|g| g.name == set.name || dovetail_of(def, g).is_some_and(|d| d.name == set.name))
+}
+
+/// The library jaws on `u` now, the fixed one and the moving one; `None` for the vise's own.
+fn jaws_on(u: &UseFields) -> [Option<&str>; 2] {
+    set_on(u).map_or([None; 2], |set| sides_of(&u.def, Some(&set.name)))
+}
+
+/// The buttons that are lit on `u`: soft jaws can be cut from jaws of the library.
+fn lit(u: &UseFields) -> [Option<Offer<'_>>; 2] {
+    let blank = match (set_on(u), jaws_on(u)) {
+        (Some(set), _) if is_gripper(&u.def, set) => Some(Offer::Gripper),
+        (Some(_), [Some(a), Some(b)]) if a == b => Some(Offer::Set(a)),
+        (Some(_), _) => None,
+        (None, _) if u.gripper && !u.plain_jaws && gripper(&u.def).is_some() => Some(Offer::Gripper),
+        (None, _) if can_pick(&u.def) && !u.plain_jaws => Some(Offer::Automatic),
+        (None, _) => Some(Offer::Own),
+    };
+    if u.cut { [Some(Offer::Soft), blank.filter(|b| matches!(b, Offer::Set(_)))] } else { [blank, None] }
 }
 
 /// Puts jaw sets `jaws` on the fixed and the moving jaw (`None`: the jaw the model shows). False,
 /// with the jaws as they were, when the two can't go on together.
 pub(crate) fn put_on(u: &mut UseFields, [fixed, moving]: [Option<&str>; 2]) -> bool {
     let Some(name) = fit(&mut u.def, fixed, moving) else { return false };
-    u.jaw_set = name.and_then(|n| u.def.jaw_sets.iter().position(|j| j.name == n)).map_or(0, |k| k + 1);
-    u.plain_jaws = u.jaw_set == 0 && can_pick(&u.def);
+    wear(u, name.as_deref());
     true
 }
 
-/// Puts `offer` on one jaw of `u`, or on `both`.
-fn pick(u: &mut UseFields, offer: Offer<'_>, moving: bool, both: bool) -> bool {
-    let set = match offer {
-        Offer::Automatic => {
-            put_on(u, [None, None]);
-            u.plain_jaws = false;
-            return true;
-        }
-        Offer::Own => None,
-        Offer::Set(name) => Some(name),
-    };
-    let mut jaws = on_now(u).map(|o| if let Offer::Set(n) = o { Some(n.to_string()) } else { None });
-    if both {
-        jaws = [set, set].map(|n| n.map(str::to_string));
-    } else {
-        jaws[usize::from(moving)] = set.map(str::to_string);
+/// `u` holds with jaw set `name` of its own; `None`: the jaws the model shows.
+fn wear(u: &mut UseFields, name: Option<&str>) {
+    u.jaw_set = name.and_then(|n| u.def.jaw_sets.iter().position(|j| j.name == n)).map_or(0, |k| k + 1);
+    u.plain_jaws = u.jaw_set == 0 && can_pick(&u.def);
+    u.gripper = false;
+}
+
+/// Cuts the gripper step in the own jaws of `u`. False when they can't have one.
+pub(crate) fn put_step(u: &mut UseFields) -> bool {
+    let Ok(name) = fit_step(&mut u.def) else { return false };
+    wear(u, Some(&name));
+    true
+}
+
+/// The jaws of the library soft jaws are cut from on `u`: the plain ones on it, else the vise's own
+/// (`None`), else the first plain ones.
+fn blank(u: &UseFields) -> Result<Option<String>, NotCut> {
+    let plain = |j: &&JawSet| j.pair.is_none() && j.grips.is_plain() && j.seat.is_some();
+    if let Some(on) = set_on(u).filter(plain) {
+        return Ok(Some(on.name.clone()));
     }
+    match own_jaws_can_be_cut(&u.def) {
+        Ok(()) => Ok(None),
+        Err(why) => listed(&u.def).find(plain).map(|j| Some(j.name.clone())).ok_or(why),
+    }
+}
+
+/// Puts `offer` on both jaws of `u`. False, with `u` as it was, for one it can't have.
+pub(crate) fn pick(doc: &Document, u: &mut UseFields, offer: Offer<'_>) -> bool {
+    let mut cut = false;
+    let done = match offer {
+        Offer::Automatic => {
+            let done = put_on(u, [None, None]);
+            u.plain_jaws = false;
+            done
+        }
+        Offer::Own => put_on(u, [None, None]),
+        Offer::Gripper => match gripper(&u.def).map(|g| g.name.clone()) {
+            Some(name) => put_on(u, [Some(&name); 2]),
+            None => put_step(u),
+        },
+        Offer::Soft => match blank(u) {
+            Ok(name) => {
+                cut = true;
+                put_on(u, [name.as_deref(); 2])
+            }
+            Err(_) => false,
+        },
+        Offer::Set(name) => {
+            // Plain jaws picked while soft jaws are on are the ones to cut; a second press leaves them whole.
+            let plain = u.def.jaw_sets.iter().any(|j| j.name == name && j.grips.is_plain());
+            cut = u.cut && plain && jaws_on(u) != [Some(name); 2];
+            put_on(u, [Some(name); 2])
+        }
+    };
+    if done {
+        set_cut(doc, u, cut);
+    }
+    done
+}
+
+/// Cuts the jaws of `u` to the part, or leaves them whole.
+fn set_cut(doc: &Document, u: &mut UseFields, cut: bool) {
+    if cut && !u.cut {
+        if u.cut_into.trim().is_empty() {
+            (u.cut_into, u.cut_clearance) = (length_input::shown(doc, CUT_INTO), length_input::shown(doc, 0.0));
+        }
+        // Jaws cut to the part carry it on their own floor.
+        u.parallels = false;
+    }
+    u.cut = cut;
+}
+
+/// Puts library jaws `set` (`None`: the vise's own) on one jaw of `u`.
+fn pick_side(u: &mut UseFields, set: Option<&str>, moving: bool) -> bool {
+    let mut jaws = jaws_on(u).map(|n| n.map(str::to_string));
+    jaws[usize::from(moving)] = set.map(str::to_string);
     put_on(u, [jaws[0].as_deref(), jaws[1].as_deref()])
 }
 
+/// Why a button is gray.
+fn why_not(why: NotCut) -> &'static str {
+    match why {
+        NotCut::OnePiece => tr!("ui.cam.fix_jaws_one_piece"),
+        NotCut::NoSeat => tr!("ui.cam.fix_jaws_no_seat"),
+        NotCut::TooLow => tr!("ui.cam.fix_jaws_too_low"),
+    }
+}
+
 fn drawn(def: &FixtureDef, offer: Offer<'_>) -> fn(&egui::Painter, egui::Rect) {
-    let Offer::Set(name) = offer else { return art::jaws_plain };
-    match def.jaw_sets.iter().find(|j| j.name == name).map(|j| j.grips) {
-        Some(JawGrip::Gripper) => art::jaws_gripper,
-        Some(JawGrip::Dovetail { .. }) => art::jaws_dovetail,
-        _ => art::jaws_plain,
+    match offer {
+        Offer::Automatic => art::jaws_auto,
+        Offer::Gripper => art::jaws_gripper,
+        Offer::Soft => art::jaws_soft,
+        Offer::Own => art::jaws_plain,
+        Offer::Set(name) => match def.jaw_sets.iter().find(|j| j.name == name).map(|j| j.grips) {
+            Some(JawGrip::Gripper) => art::jaws_gripper,
+            Some(JawGrip::Dovetail { .. }) => art::jaws_dovetail,
+            _ => art::jaws_plain,
+        },
     }
 }
 
 fn called(offer: Offer<'_>) -> &str {
     match offer {
         Offer::Automatic => tr!("ui.cam.fix_jaws_auto_short"),
+        Offer::Gripper => tr!("ui.cam.fix_jaws_gripper"),
+        Offer::Soft => tr!("ui.cam.fix_jaws_soft"),
         Offer::Own => tr!("ui.cam.fix_jaws_own"),
         Offer::Set(name) => name,
     }
+}
+
+/// What a button's hover says of `offer` on `u`, or why it is gray. `holds`: the vise holds the stock.
+fn about(doc: &Document, u: &UseFields, offer: Offer<'_>, holds: bool) -> Result<String, &'static str> {
+    Ok(match offer {
+        Offer::Automatic => tr!("ui.cam.fix_jaws_auto_tip").to_string(),
+        Offer::Gripper => match gripper(&u.def) {
+            Some(set) => tr!("ui.cam.fix_jaws_gripper_tip", jaws = set.name.as_str()),
+            None => {
+                gripper_step(&u.def).map_err(why_not)?;
+                let [deep, back] = [STEP.deep, STEP.back].map(|mm| length_input::shown(doc, mm));
+                tr!("ui.cam.fix_jaws_step_tip", deep = deep.as_str(), back = back.as_str())
+            }
+        },
+        Offer::Soft => {
+            if !holds {
+                return Err(tr!("ui.cam.fix_jaws_not_holding"));
+            }
+            blank(u).map_err(why_not)?;
+            tr!("ui.cam.fix_cut_tip").to_string()
+        }
+        Offer::Own => tr!("ui.cam.fix_jaws_own_tip").to_string(),
+        Offer::Set(name) => tr!("ui.cam.fix_jaws_set_tip", jaws = name),
+    })
+}
+
+/// The buttons `u` shows, in their order: the three every vise has, then its own jaws and the
+/// library's, without the ones the Gripper button stands for.
+fn offers(def: &FixtureDef) -> Vec<Offer<'_>> {
+    let mut out = Vec::new();
+    if can_pick(def) {
+        out.push(Offer::Automatic);
+    }
+    let vise = is_vise(def);
+    if vise {
+        out.extend([Offer::Gripper, Offer::Soft]);
+    }
+    out.push(Offer::Own);
+    out.extend(listed(def).filter(|j| !(vise && is_gripper(def, j))).map(|j| Offer::Set(&j.name)));
+    out
 }
 
 /// What the two jaws are called: by the side they are on where both of them move.
@@ -106,16 +263,87 @@ fn sides(u: &UseFields) -> [String; 2] {
     }
 }
 
-/// The boxes of the two jaws of `u`, and the list of the one pressed.
-pub(crate) fn show(ui: &mut egui::Ui, u: &mut UseFields, open: &mut Option<Open>, folder: &str) {
-    let now = on_now(u);
-    let sides = sides(u);
+/// The jaws of `u`. `holds`: the vise holds the stock.
+pub(crate) fn show(ui: &mut egui::Ui, doc: &Document, u: &mut UseFields, open: &mut Option<Open>, folder: &str, holds: bool) {
     let id = u.use_id().to_string();
-    let is_open = |moving: bool| open.as_ref().is_some_and(|o| o.id == id && o.moving == moving);
+    let [fixed, moving] = jaws_on(u);
+    let differ = fixed != moving;
+    let each = differ || open.as_ref().is_some_and(|o| o.id == id);
+    if each {
+        one_each(ui, u, open, folder);
+    } else {
+        let def = u.def.clone();
+        let offers = offers(&def);
+        let lit = lit(u);
+        let on: Vec<bool> = offers.iter().map(|o| lit.contains(&Some(*o))).collect();
+        let about: Vec<Result<String, &str>> = offers.iter().map(|o| about(doc, u, *o, holds)).collect();
+        // One that is on is never gray: it still shows what the vise has.
+        let off: Vec<usize> = (0..offers.len()).filter(|&k| about[k].is_err() && !on[k]).collect();
+        let tiles: Vec<page::Tile<'_>> = offers
+            .iter()
+            .enumerate()
+            .map(|(k, offer)| page::Tile {
+                art: page::Art::Drawn(drawn(&def, *offer)),
+                label: called(*offer),
+                about: match &about[k] {
+                    Ok(tip) => tip,
+                    Err(why) => why,
+                },
+                on: on[k],
+                target: format!("cam:fix-jaws:{id}:{}", target(*offer)),
+            })
+            .collect();
+        if let Some(offer) = page::tile_lines(ui, "cam_fix_jaws", 3, &tiles, &off).and_then(|k| offers.get(k)) {
+            pick(doc, u, *offer);
+        }
+    }
+    // With no jaws of the library there is nothing to put on one side only.
+    if u.def.slide.is_none() || listed(&u.def).next().is_none() {
+        return;
+    }
+    if ui_kit::checkbox_row_with_help(ui, "cam_fix_jaw_each", tr!("ui.cam.fix_jaw_each"), each, tr!("ui.cam.fix_jaw_each_tip")) {
+        if each {
+            // The fixed jaw's goes on both.
+            if differ {
+                let fixed = jaws_on(u)[0].map(str::to_string);
+                put_on(u, [fixed.as_deref(); 2]);
+            }
+            *open = None;
+        } else {
+            *open = Some(Open { id, list: None, wrong: false, reveal: false });
+        }
+    }
+}
+
+/// A button's name for the control channel.
+fn target(offer: Offer<'_>) -> &str {
+    match offer {
+        Offer::Automatic => "automatic",
+        Offer::Gripper => "gripper",
+        Offer::Soft => "soft",
+        Offer::Own => "own",
+        Offer::Set(name) => name,
+    }
+}
+
+/// A box for each of the two jaws of `u`, and the list of the one pressed.
+fn one_each(ui: &mut egui::Ui, u: &mut UseFields, open: &mut Option<Open>, folder: &str) {
+    let id = u.use_id().to_string();
+    let sides = sides(u);
+    let def = u.def.clone();
+    let step = set_on(u).is_some_and(|s| step_of(s).is_some());
+    let automatic = lit(u)[0] == Some(Offer::Automatic);
+    let now = jaws_on(u).map(|n| match n {
+        Some(name) => Offer::Set(name),
+        None if step => Offer::Gripper,
+        None if automatic => Offer::Automatic,
+        None => Offer::Own,
+    });
+    let is_open = |moving: bool| open.as_ref().is_some_and(|o| o.id == id && o.list == Some(moving));
     let labels = [0, 1].map(|k: usize| tr!("ui.cam.fix_jaw_on", side = sides[k].as_str(), jaw = called(now[k])));
     let about = [0, 1].map(|k: usize| format!("{}\n{}", labels[k], tr!("ui.cam.fix_jaw_tip")));
     let tiles = [0, 1].map(|k: usize| page::Tile {
-        art: page::Art::Drawn(drawn(&u.def, now[k])),
+        art: page::Art::Drawn(drawn(&def, now[k])),
         label: &labels[k],
         about: &about[k],
         on: is_open(k == 1),
@@ -123,41 +351,31 @@ pub(crate) fn show(ui: &mut egui::Ui, u: &mut UseFields, open: &mut Option<Open>
     });
     if let Some(k) = page::tile_line(ui, "cam_fix_jaw_pair", &tiles) {
         let moving = k == 1;
-        *open = (!is_open(moving)).then(|| Open { id: id.clone(), moving, both: now[0] == now[1], wrong: false, reveal: true });
+        let list = (!is_open(moving)).then_some(moving);
+        *open = Some(Open { id: id.clone(), list, wrong: false, reveal: list.is_some() });
     }
-    let Some(o) = open.as_mut().filter(|o| o.id == id) else { return };
-    // A vise with no slide has one place for jaws: they go on together.
-    if u.def.slide.is_some() {
-        if ui_kit::checkbox_row_with_help(ui, "cam_fix_jaw_both", tr!("ui.cam.fix_jaw_both"), o.both, tr!("ui.cam.fix_jaw_both_tip")) {
-            o.both = !o.both;
-        }
-    } else {
-        o.both = true;
-    }
+    let Some((o, moving)) = open.as_mut().filter(|o| o.id == id).and_then(|o| o.list.map(|m| (o, m))) else { return };
     if o.wrong {
         ui_kit::text(ui, tr!("ui.cam.fix_jaw_wrong"), ui_kit::Text::Error("cam_fix_jaw_wrong"));
     }
     // The pictures are drawn from the jaws as the library has them.
-    let def = u.def.clone();
-    let mut offers = Vec::new();
-    if can_pick(&def) {
-        offers.push(Offer::Automatic);
-    }
-    offers.push(Offer::Own);
-    offers.extend(def.jaw_sets.iter().filter(|j| j.pair.is_none()).map(|j| Offer::Set(&j.name)));
-    let keys: Vec<String> = (0..offers.len()).map(|k| k.to_string()).collect();
-    let list: Vec<Fixture<'_>> = offers
+    let sets: Vec<Option<&str>> = std::iter::once(None).chain(listed(&def).map(|j| Some(j.name.as_str()))).collect();
+    let keys: Vec<String> = (0..sets.len()).map(|k| k.to_string()).collect();
+    let list: Vec<Fixture<'_>> = sets
         .iter()
         .zip(&keys)
-        .map(|(offer, key)| Fixture {
-            what: if let Offer::Set(name) = offer { What::Jaws(&def, name) } else { What::Library(&def) },
-            stand_in: drawn(&def, *offer),
-            key,
-            name: called(*offer),
-            part: "",
-            detail: String::new(),
-            starred: false,
-            menu: Vec::new(),
+        .map(|(set, key)| {
+            let offer = set.map_or(Offer::Own, Offer::Set);
+            Fixture {
+                what: set.map_or(What::Library(&def), |name| What::Jaws(&def, name)),
+                stand_in: drawn(&def, offer),
+                key,
+                name: called(offer),
+                part: "",
+                detail: String::new(),
+                starred: false,
+                menu: Vec::new(),
+            }
         })
         .collect();
     let top = ui.cursor().min;
@@ -166,12 +384,11 @@ pub(crate) fn show(ui: &mut egui::Ui, u: &mut UseFields, open: &mut Option<Open>
         ui.scroll_to_rect(egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.cursor().top())), None);
     }
     if let Some(Asked::Open(k)) = asked
-        && let Some(offer) = offers.get(k)
+        && let Some(set) = sets.get(k)
     {
-        if pick(u, *offer, o.moving, o.both) {
-            *open = None;
-        } else {
-            o.wrong = true;
+        o.wrong = !pick_side(u, *set, moving);
+        if !o.wrong {
+            o.list = None;
         }
     }
 }

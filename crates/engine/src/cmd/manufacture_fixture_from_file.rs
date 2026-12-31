@@ -25,6 +25,7 @@ use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_piece::{GONE, IN_DESIGN, PieceNow, keep, kept, rolled_back, stand};
 use super::manufacture_fixture_solids::{FixtureSolid, MAX_MODEL_TEXT, frame_matrix, read_model_for_picture};
+use super::manufacture_gripper_step::{cut_in as cut_step, jaw_with_step};
 use super::manufacture_same_part::same_part;
 use super::manufacture_soft_jaw_piece::has_cut_jaws;
 use super::manufacture_soft_jaws::jaws_of;
@@ -657,8 +658,14 @@ pub(super) fn put_in(mine: &mut Vec<FixtureSolid>, of: &[&PlacedBody], u: &Fixtu
             apart.then(|| "its jaw was changed in this design before the jaws were turned or fitted another way".to_string())
         });
         let model = part.model.as_ref().map(|m| kept(m).unwrap_or_else(|| Err("it was not read".into()))).transpose()?;
+        // A gripper step is cut in the jaw as it is now.
+        let set = stands.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|s| &s.name == n));
+        let step = set.and_then(|s| Some((s, part.names.iter().find_map(|n| jaw_with_step(&u.def, Some(s), n))?)));
         for (body, name) in model.iter().flat_map(|m| &m.bodies).zip(&part.bodies) {
-            let solid = solidcraft_kernel::transform_matrix(&body.body, frame_matrix(&at))
+            let sha = part.model.as_ref().map_or("", |m| m.sha256.as_str());
+            let cut = step.filter(|_| part.set.is_none()).map(|(s, moving)| cut_step(&u.def, s, moving, (sha, name), &body.body)).transpose()?;
+            let Some(solid) = cut.map_or(Some(body.body.clone()), |c| c.body) else { continue };
+            let solid = solidcraft_kernel::transform_matrix(&solid, frame_matrix(&at))
                 .map_err(|e| format!("body {name:?} can't be moved into place: {e}"))?;
             new.push(FixtureSolid { fixture: u.use_id().to_string(), body: name.clone(), solid });
         }
