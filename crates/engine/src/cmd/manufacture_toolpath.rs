@@ -10845,6 +10845,29 @@ pub fn shown_draft(s: &Session, setup: &str, draft: &Operation) -> Option<ShownT
     Some(shown_of(s, e))
 }
 
+/// What an open form's toolpath being made is made from ([`DraftFrom::of`]).
+pub struct DraftFrom {
+    key: (u64, String),
+    model: Arc<ModelState>,
+}
+
+impl DraftFrom {
+    /// For `draft` in `setup` as they and the design are now; `None` for a setup that is gone.
+    pub fn of(s: &Session, setup: &str, draft: &Operation) -> Option<DraftFrom> {
+        let mfg = with_draft(&s.doc.manufacture, setup, draft)?;
+        let key = key_in(s, &mfg, &draft.id, Files::held(s).stamps.as_deref())?;
+        Some(DraftFrom { key, model: s.world_state().ok()? })
+    }
+
+    /// Whether `now` would be the same toolpath: only what cuts nothing is different, as a name, a
+    /// note or a sketch started in the design. The toolpath made is looked at once more before it is
+    /// shown ([`shown_draft`]), so a yes too many only costs the time to make it again.
+    pub fn same(&self, now: &DraftFrom) -> bool {
+        let shape = |(name, body): (&String, &Body)| now.model.body(name).is_some_and(|b| same_part(&b.body, body));
+        self.key == now.key && (Arc::ptr_eq(&self.model, &now.model) || self.model.bodies.iter().map(|b| (&b.name, &b.body)).all(shape))
+    }
+}
+
 fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.toolpath";
     let r: ToolpathParams = crate::schema::read(CMD, p)?;

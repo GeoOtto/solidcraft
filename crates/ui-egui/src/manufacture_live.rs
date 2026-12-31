@@ -1,12 +1,12 @@
 //! Toolpaths made while an operation's form is open (George, 2026-12-09: "If the toolpath
 //! generation is fast enough, it should generate while you have the operation open. Not when
 //! saved."). A short pause after the last change to the form, its unsaved operation is made off
-//! the window's thread and drawn in place of the saved one; a new change stops that work and
-//! starts again from the form's newest values. Nothing is written to the design: OK saves the
+//! the window's thread and drawn in place of the saved one; a new change that the toolpath is made
+//! from stops that work and starts again from the form's newest values. Nothing is written to the design: OK saves the
 //! operation as usual, and the toolpath made for it is then already its own. The form never
 //! waits: a slow operation keeps its last toolpath drawn, faded, with how far the new one has got.
 
-use solidcraft_engine::cmd::manufacture_toolpath::{CutTime, ShownToolpath};
+use solidcraft_engine::cmd::manufacture_toolpath::{CutTime, DraftFrom, ShownToolpath};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::Operation;
 
@@ -57,6 +57,8 @@ pub(crate) struct Live {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct DraftJob {
     for_seen: String,
+    /// What it is made from.
+    from: Option<DraftFrom>,
     /// The worker making it; dropped, it stops.
     work: Generating,
 }
@@ -179,7 +181,7 @@ impl Live {
     /// As while the form's toolpath is being made (or not), without making one.
     #[cfg(test)]
     pub(crate) fn pretend_generating(&mut self, on: bool) {
-        self.job = on.then(|| DraftJob { for_seen: String::new(), work: Generating::pretend(&["draft"], 0.0).1 });
+        self.job = on.then(|| DraftJob { for_seen: String::new(), from: None, work: Generating::pretend(&["draft"], 0.0).1 });
     }
 
     /// Whether the form has a toolpath made or being made, to keep when it is saved.
@@ -247,14 +249,20 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     };
     let text = serde_json::to_string(&(&setup, &op, app.session.work_revision())).unwrap_or_default();
     if live.seen.as_ref().map(|s| &s.0) != Some(&text) {
-        live.seen = Some((text.clone(), setup, op, now));
         if let Some((_, current)) = &mut live.shown {
             *current = false;
         }
-        // Work on older values is of no use now.
-        if live.job.as_ref().is_some_and(|j| j.for_seen != text) {
-            live.job = None;
+        // Work on older values is of no use now, but for a change that cuts nothing: a name, or a
+        // sketch started in the design, started a long toolpath over (George's OP60, 2026-12-31).
+        if let Some(job) = live.job.as_mut().filter(|j| j.for_seen != text) {
+            let from = DraftFrom::of(&app.session, &setup, &op);
+            if job.from.as_ref().zip(from.as_ref()).is_some_and(|(was, now)| was.same(now)) {
+                job.for_seen.clone_from(&text);
+            } else {
+                live.job = None;
+            }
         }
+        live.seen = Some((text.clone(), setup, op, now));
     }
     // A vise's model file changed: the toolpath shown was made round the old one.
     let files = solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed();
@@ -336,7 +344,7 @@ fn start(app: &SolveApp, ctx: &egui::Context, setup: &str, op: &Operation, for_s
             solidcraft_engine::cmd::manufacture_toolpath::begin_generate_draft(&app.session, setup, op).map_err(|e| e.to_string())?.beside(beside);
         let work = crate::manufacture_generate::spawn(app, job, ctx);
         let work = work.ok_or_else(|| tr!("ui.cam.generate_lost").to_string())?;
-        Ok(Some(DraftJob { for_seen, work }))
+        Ok(Some(DraftJob { for_seen, from: DraftFrom::of(&app.session, setup, op), work }))
     }
     #[cfg(target_arch = "wasm32")]
     {

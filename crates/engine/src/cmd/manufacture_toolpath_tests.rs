@@ -2877,6 +2877,36 @@ fn a_setup_change_that_leaves_the_toolpaths_as_they_were_keeps_the_stock() {
     assert!(kept(&s) != stock && shown(&s) != picture, "a bigger blank");
 }
 
+/// A copied roughing put the 12 toolpaths after it in line to be made again (George's OP50,
+/// 2026-12-31). It leaves the same stock, so each is taken as it is once the copy is made; and
+/// all are current at once when the copy is deleted before that.
+#[test]
+fn a_copied_roughing_leaves_those_after_it_as_they_were() {
+    let (mut s, setup) = boss();
+    let mut small = end_mill("T2");
+    small["diameter"] = json!(4.0);
+    small["shaft_diameter"] = json!(4.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [small]}));
+    let mut first = boss_rough(true);
+    first["passes"]["bottom"] = json!(14.0);
+    let rough = add_op(&mut s, &setup, first);
+    let mut rest = boss_rough(true);
+    rest["optimal_load"] = json!(1.0);
+    rest["passes"]["stepover"] = json!(1.5);
+    let after = [add_op_with(&mut s, &setup, "T2", rest.clone()), add_op_with(&mut s, &setup, "T2", rest)];
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let was = after.each_ref().map(|o| current_toolpath(&s, o).unwrap());
+    assert!(!was[0].moves.is_empty());
+    let copy = run(&mut s, "cam.operation.duplicate", json!({"operation": rough}))["operation"].as_str().unwrap().to_string();
+    assert!(after.iter().all(|o| current_toolpath(&s, o).is_none()), "not known before the copy is made");
+    run(&mut s, "cam.operation.delete", json!({"operation": copy}));
+    assert!(after.iter().zip(&was).all(|(o, w)| current_toolpath(&s, o).is_some_and(|t| Arc::ptr_eq(&t, w))), "the copy deleted");
+    run(&mut s, "cam.operation.duplicate", json!({"operation": rough}));
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    // The copy finds nothing left to cut, and those after it say so: their moves are the same.
+    assert!(after.iter().zip(&was).all(|(o, w)| current_toolpath(&s, o).unwrap().moves == w.moves), "the copy made");
+}
+
 /// George, 2026-12-31: "when I changed something in the setup that didn't actually change anything, it
 /// had to redo all of the generation". Each change that leaves a toolpath current leaves it as it
 /// is made from nothing with that change; OK with nothing changed is none.

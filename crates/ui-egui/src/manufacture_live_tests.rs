@@ -210,6 +210,49 @@ fn stop_ends_the_forms_toolpath_and_a_change_starts_it_again() {
     assert!(done.tone != ui_kit::StatusTone::Error && done.then != Then::Stop, "{done:?}");
 }
 
+/// A new OP60's form started its long toolpath over 5 times while it was filled in, once as a sketch
+/// was started (George, 2026-12-31): what cuts nothing leaves the work alone, and it ends as the
+/// form's toolpath.
+#[test]
+fn a_change_that_cuts_nothing_leaves_the_forms_toolpath_being_made_alone() {
+    let mut h = Harness::new();
+    let (setup, mut draft) = faced(&mut h);
+    draft.cutting_feed = 1500.0;
+    let mut live = Live::default();
+    tick(&h.app, &h.ctx, &mut live, Some((setup.clone(), draft.clone())), 0.0);
+    let pretend = |live: &mut Live, h: &Harness, draft: &Operation| {
+        let from = DraftFrom::of(&h.app.session, &setup, draft);
+        let (held, work) = Generating::pretend(&["draft"], 0.0);
+        live.job = Some(DraftJob { for_seen: live.seen.as_ref().unwrap().0.clone(), from, work });
+        held
+    };
+    let _held = pretend(&mut live, &h, &draft);
+    draft.name = "Rough the pocket".into();
+    draft.note = "Check the chips".into();
+    tick(&h.app, &h.ctx, &mut live, Some((setup.clone(), draft.clone())), 0.1);
+    assert!(live.generating(), "a name and a note");
+    let revision = h.app.session.work_revision();
+    h.app.run("sketch.create", json!({"plane": "XY"})).unwrap();
+    assert!(h.app.session.work_revision() != revision);
+    tick(&h.app, &h.ctx, &mut live, Some((setup.clone(), draft.clone())), 0.2);
+    assert!(live.generating(), "a sketch in the design");
+    assert!(live.job.as_ref().map(|j| &j.for_seen) == live.seen.as_ref().map(|s| &s.0), "it is still the form's");
+    // What does cut, in the form and in the design.
+    draft.cutting_feed = 1600.0;
+    tick(&h.app, &h.ctx, &mut live, Some((setup.clone(), draft.clone())), 0.3);
+    assert!(!live.generating(), "a feed");
+    let _held = pretend(&mut live, &h, &draft);
+    h.app.run("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 9.0, "top": 2.0, "bottom": 0.0}})).unwrap();
+    tick(&h.app, &h.ctx, &mut live, Some((setup.clone(), draft.clone())), 0.4);
+    assert!(!live.generating(), "a bigger blank");
+    // Really made, and renamed on the way: shown, not made twice.
+    let mut now = 1.0;
+    tick_until(&h, &mut live, &(setup.clone(), draft.clone()), &mut now, PAUSE_S, |l| l.generating());
+    draft.name = "Rough it".into();
+    let made = (setup, draft);
+    tick_until(&h, &mut live, &made, &mut now, PAUSE_S, |l| l.shown().is_some_and(|(_, current)| current));
+}
+
 #[test]
 fn saved_operations_are_made_again_once_per_edit_after_the_pause() {
     let ctx = egui::Context::default();
@@ -282,7 +325,7 @@ fn a_new_operation_saved_keeps_the_toolpath_its_form_made() {
     tick(&h.app, &h.ctx, &mut live, Some(held.clone()), now);
     let work = mt::begin_generate_draft(&h.app.session, &setup, &draft).unwrap();
     let (_held, pretend) = Generating::pretend(&[mt::NEW_OPERATION], 0.3);
-    live.job = Some(DraftJob { for_seen: live.seen.as_ref().unwrap().0.clone(), work: pretend });
+    live.job = Some(DraftJob { for_seen: live.seen.as_ref().unwrap().0.clone(), from: None, work: pretend });
     let save = |h: &mut Harness, draft: &Operation| {
         let made = json!({"setup": setup, "tool": draft.tool, "name": "Face it", "kind": draft.kind, "spindle_rpm": draft.spindle_rpm,
             "cutting_feed": draft.cutting_feed, "plunge_feed": draft.plunge_feed, "coolant": draft.coolant});
@@ -476,7 +519,7 @@ fn the_saved_toolpaths_wait_while_the_open_forms_is_being_made() {
     assert!(!made(&h));
     let (tx, work) = Generating::pretend(&[mt::NEW_OPERATION], 0.3);
     let w = h.app.manufacture.as_mut().unwrap();
-    w.live.job = Some(DraftJob { for_seen: w.live.seen.as_ref().unwrap().0.clone(), work });
+    w.live.job = Some(DraftJob { for_seen: w.live.seen.as_ref().unwrap().0.clone(), from: None, work });
     h.frames_at_rest(4.0 * PAUSE_S, 0.05);
     let w = h.app.manufacture.as_ref().unwrap();
     assert!(w.live.generating() && !making::busy(&h.app), "one at a time");
@@ -523,7 +566,7 @@ fn saved_while_made(
     tick(&h.app, &h.ctx, &mut live, Some((setup.clone(), draft.clone())), 0.0);
     let work = mt::begin_generate_draft(&h.app.session, &setup, &draft).unwrap();
     let (tx, pretend) = Generating::pretend(&[mt::NEW_OPERATION], 0.3);
-    live.job = Some(DraftJob { for_seen: live.seen.as_ref().unwrap().0.clone(), work: pretend });
+    live.job = Some(DraftJob { for_seen: live.seen.as_ref().unwrap().0.clone(), from: None, work: pretend });
     let made = json!({"setup": setup, "tool": draft.tool, "name": "Face it", "kind": draft.kind, "spindle_rpm": draft.spindle_rpm,
         "cutting_feed": draft.cutting_feed, "plunge_feed": draft.plunge_feed, "coolant": draft.coolant});
     let id = h.app.run("cam.operation.create", made).unwrap()["operation"].as_str().unwrap().to_string();
@@ -643,7 +686,7 @@ fn saving_the_file_starts_no_toolpath_over() {
     let look = |h: &Harness, live: &mut Live, at: f64| tick(&h.app, &h.ctx, live, Some((setup.clone(), draft.clone())), at);
     look(&h, &mut live, 0.0);
     let (_tx, pretend) = Generating::pretend(&[mt::NEW_OPERATION], 0.3);
-    live.job = Some(DraftJob { for_seen: live.seen.as_ref().unwrap().0.clone(), work: pretend });
+    live.job = Some(DraftJob { for_seen: live.seen.as_ref().unwrap().0.clone(), from: None, work: pretend });
     save_file(&mut h, "Form.solidcraft");
     look(&h, &mut live, 0.1);
     assert!(live.job.is_some(), "goes on");
@@ -915,7 +958,7 @@ fn work_begun_before_the_panel_was_hidden_still_ends() {
     let made = making::pretend(&mut h.app, &[&saved.id], 0.3);
     let (_tx, form) = Generating::pretend(&[mt::NEW_OPERATION], 0.3);
     let w = h.app.manufacture.as_mut().unwrap();
-    w.live.job = Some(DraftJob { for_seen: w.live.seen.as_ref().unwrap().0.clone(), work: form });
+    w.live.job = Some(DraftJob { for_seen: w.live.seen.as_ref().unwrap().0.clone(), from: None, work: form });
     h.frame();
     assert!(making::making(&h.app, &saved.id) && making::making_any(&h.app));
     crate::manufacture_window::set_panel_visible(&mut h.app, false);
