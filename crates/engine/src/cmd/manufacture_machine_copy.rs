@@ -95,6 +95,7 @@ fn copy_for_machine(s: &mut Session, p: &Value) -> Result<Value> {
     for op in &mut next.operations {
         op.copy_of = Some(op.first_id().to_string());
     }
+    let called = super::manufacture_piece_names::of(&s.doc.manufacture);
     super::manufacture_machines::ensure(CMD, s, &r.machine)?;
     // One place typed for the other machine says nothing of this one.
     super::manufacture_on_machine::settle(s, &mut next, Some(&before));
@@ -126,6 +127,7 @@ fn copy_for_machine(s: &mut Session, p: &Value) -> Result<Value> {
     // A plate, a vise or soft jaws in the design stand in one setup: the copy gets its own.
     super::manufacture_fixture_piece::settle(CMD, s, &id, None)?;
     super::manufacture_stock_piece::settle(s, &id, None);
+    super::manufacture_piece_names::follow(s, &called);
     if let Some(x) = manufacture(s).setup_mut(&id) {
         for (fixture, jaws) in changed {
             let u = x.workholding.iter().find(|u| u.use_id() == fixture);

@@ -45,7 +45,8 @@ fn plate(id: &str, def: &FixtureDef, x: f64) -> FixtureUse {
         offset: None,
         idle: false,
         group: None,
-        joined: None, joint: None,
+        joined: None,
+        joint: None,
         piece: None,
         jaws: None,
     }
@@ -101,13 +102,50 @@ fn volume(solids: &FixtureSolids) -> f64 {
 }
 
 #[test]
+fn a_fixtures_component_is_called_after_its_op_until_a_person_names_it() {
+    let (_dir, mut s, def) = job();
+    let called = |s: &Session, id: u64| {
+        let c = s.doc.components.iter().find(|c| c.id == id).unwrap();
+        (c.name.clone(), only_place(s, id).unwrap().name.clone())
+    };
+    let named = |name: &str| (name.to_string(), format!("{name}:1"));
+    let ids = |s: &Session, setup: &str| uses(s, setup).iter().map(|u| u.piece.as_ref().unwrap().component).collect::<Vec<_>>();
+    let made = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"name": "OP50", "part_bodies": ["Part"], "workholding": [plate("p", &def, 0.0), plate("q", &def, 300.0)]}),
+    );
+    let setup = made["setup"].as_str().unwrap().to_string();
+    let [p, q] = ids(&s, &setup)[..] else { panic!("two plates") };
+    assert_eq!(called(&s, p), named("OP50, Ring plate"));
+    assert_eq!(called(&s, q), named("OP50, Ring plate 2"), "two in one op are told apart");
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "name": "OP60"}));
+    assert_eq!((called(&s, p), called(&s, q)), (named("OP60, Ring plate"), named("OP60, Ring plate 2")), "they follow the op");
+    // A name a person gave stays.
+    run(&mut s, "component.rename", json!({"component": q, "name": "Left plate"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "name": "OP70"}));
+    assert_eq!((called(&s, p).0, called(&s, q).0), ("OP70, Ring plate".into(), "Left plate".into()));
+    // One an earlier version made has the fixture's name alone: the next change of a setup says its op.
+    let c = s.doc_mut().components.iter_mut().find(|c| c.id == p).unwrap();
+    c.name = "Ring plate".into();
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "op_number": 80}));
+    assert_eq!(called(&s, p).0, "OP70, Ring plate");
+    // The next part in the op renames the first, and its fixtures with it.
+    let next = run(&mut s, "cam.setup.next_part", json!({"setup": setup}));
+    let first = s.doc.manufacture.setup(&setup).unwrap().name.clone();
+    assert_eq!(called(&s, p).0, format!("{first}, Ring plate"));
+    let (id, name) = (next["setup"].as_str().unwrap().to_string(), next["name"].as_str().unwrap().to_string());
+    assert_eq!(called(&s, ids(&s, &id)[0]).0, format!("{name}, Ring plate"));
+}
+
+#[test]
 fn a_new_plate_in_a_setup_is_a_hidden_component_and_one_undo_takes_both_back() {
     let (dir, mut s, def) = job();
     let before = s.doc.clone();
     let setup = create(&mut s, &[plate("p", &def, 300.0)]);
     let id = component(&s, &setup);
     let c = s.doc.components.iter().find(|c| c.id == id).unwrap();
-    assert_eq!(c.name, "Ring plate");
+    assert_eq!(c.name, "Setup 1, Ring plate");
     let names = bodies_named(&s, id);
     assert!(names.len() == 1 && !s.body_visible(&names[0]), "{names:?}: the setup draws it");
     assert_eq!(s.active_component, 0, "what is made next goes where it did");
@@ -333,7 +371,7 @@ fn a_plate_only_in_the_design_is_checked_and_goes_to_the_library_as_it_is_there(
     assert!(drawn.unchecked.is_empty() && drawn.solids.len() == 1, "{:?}", drawn.unchecked);
     let setup = create(&mut s, &[plate("t", &def, 300.0)]);
     let id = component(&s, &setup);
-    assert_eq!(s.doc.components.iter().find(|c| c.id == id).unwrap().name, "Trial");
+    assert_eq!(s.doc.components.iter().find(|c| c.id == id).unwrap().name, "Setup 2, Trial");
     let names = bodies_named(&s, id);
     assert!(names.len() == 1 && !s.body_visible(&names[0]), "{names:?}: the setup draws it");
     for folder in [Some(dir.path()), None] {
@@ -386,10 +424,8 @@ fn the_next_part_of_an_op_says_a_plate_came_without_its_hand_change() {
     let line = SetupFinding::PieceNotCopied { fixture: "p".into(), jaws: false, from: "OP50".into(), component: Some(copy) };
     assert_eq!(not_copied(&s), std::slice::from_ref(&line));
     assert!(line.is_red());
-    let words = solidcraft_cam_sheet::setup_finding(
-        &solidcraft_cam_sheet::by_name(&line, &uses(&s, &second)),
-        solidcraft_cam_sheet::DisplayUnits::Inches,
-    );
+    let words =
+        solidcraft_cam_sheet::setup_finding(&solidcraft_cam_sheet::by_name(&line, &uses(&s, &second)), solidcraft_cam_sheet::DisplayUnits::Inches);
     assert!(words.text.contains("Ring plate") && words.text.contains("in OP50 "), "{}", words.text);
     // Saved for something else it is still so.
     run(&mut s, "cam.setup.update", json!({"setup": second, "material_text": "17-4"}));
@@ -479,7 +515,7 @@ fn an_export_of_the_whole_design_leaves_the_setups_fixtures_out() {
         let design = s.doc.clone();
         for ((cmd, name), (files, _)) in WHOLE.iter().zip(&before) {
             let (now, reply) = written(&mut s, dir.path(), cmd, json!({"path": name}));
-            assert_eq!(reply["fixtures_left_out"], json!(["Ring plate", "Stock, Setup 1"]), "{cmd} {name}: {reply}");
+            assert_eq!(reply["fixtures_left_out"], json!(["Setup 1, Ring plate", "Stock, Setup 1"]), "{cmd} {name}: {reply}");
             let names = |files: &[(String, Vec<u8>)]| files.iter().map(|(n, b)| (n.clone(), b.len())).collect::<Vec<_>>();
             assert_eq!(names(&now), names(files), "{cmd} {name}, assembly {assembly}");
             assert!(now == *files, "{cmd} {name}, assembly {assembly}: the file isn't the one without the plate");
@@ -506,13 +542,13 @@ fn a_fixture_is_exported_when_it_is_named_or_the_design_itself_is_written() {
     show(&mut s, c);
     assert!(s.body_visible(&name));
     let (files, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step", "visible_only": true}));
-    assert_eq!(reply["fixtures_left_out"], json!(["Ring plate", "Stock, Setup 1"]));
+    assert_eq!(reply["fixtures_left_out"], json!(["Setup 1, Ring plate", "Stock, Setup 1"]));
     assert!(text(&files).contains("Part") && !text(&files).contains(&name));
     // Nor does writing its threads modelled, or a stamp, which is the design's own.
     let (_, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step", "stamp": true}));
     let stamp = reply["stamp"].clone();
     let (files, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step", "stamp": true, "model_threads": "all"}));
-    assert_eq!((&reply["fixtures_left_out"], &reply["stamp"]), (&json!(["Ring plate", "Stock, Setup 1"]), &stamp), "{reply}");
+    assert_eq!((&reply["fixtures_left_out"], &reply["stamp"]), (&json!(["Setup 1, Ring plate", "Stock, Setup 1"]), &stamp), "{reply}");
     assert!(stamp.is_object() && !text(&files).contains(&name));
     let (files, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.json"}));
     assert!(reply.get("fixtures_left_out").is_none() && text(&files).contains("Ring plate"));

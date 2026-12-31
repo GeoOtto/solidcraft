@@ -111,9 +111,8 @@ pub(super) fn settle(cmd: &str, s: &mut Session, setup: &Setup, u: &FixtureUse, 
                 jaws.component
             }
             _ => {
-                let part = setup.part_bodies.first().map_or(u.def.name.as_str(), String::as_str);
-                let called = (format!("{part} soft jaws"), format!("{part} soft jaw"));
-                in_the_design_itself(s, |s| bring_in(s, (&called.0, &called.1), cut.len(), &text, at)).ok()?
+                let called = super::manufacture_piece_names::soft_jaws(setup, &u.def.name);
+                in_the_design_itself(s, |s| bring_in(s, (&called, called.trim_end_matches('s')), cut.len(), &text, at)).ok()?
             }
         };
         let (made, _) = bodies_of(s, component).and_then(keep).ok()?;
@@ -200,8 +199,14 @@ pub(super) fn bodies_in(s: &Session, id: u64) -> usize {
 pub(super) fn bring_in(s: &mut Session, (name, body): (&str, &str), count: usize, text: &str, at: [[f64; 4]; 4]) -> Result<u64> {
     const CMD: &str = "cam.setup.update";
     let mut doc = (*s.doc).clone();
-    let kind =
-        FeatureKind::Import { file: name.to_string(), step: Arc::from(text), components: Vec::new(), skip: Vec::new(), records: None, body_index: None };
+    let kind = FeatureKind::Import {
+        file: name.to_string(),
+        step: Arc::from(text),
+        components: Vec::new(),
+        skip: Vec::new(),
+        records: None,
+        body_index: None,
+    };
     let feature = doc.add_feature(kind, Some(name))?;
     let component = doc.add_component(Some(name), 0)?;
     if let Some(o) = doc.occurrences.iter_mut().find(|o| o.component == component) {

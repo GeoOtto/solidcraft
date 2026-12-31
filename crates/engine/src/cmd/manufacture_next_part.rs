@@ -196,6 +196,7 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
     }
     mfg::check_workholding(&next.workholding, &next.stock).map_err(|e| bad(CMD, e))?;
     super::manufacture_on_machine::settle(s, &mut next, Some(&before));
+    let called = super::manufacture_piece_names::of(&s.doc.manufacture);
     let m = manufacture(s);
     // What started from this op's stock starts from what its new last part leaves.
     for x in &mut m.setups {
@@ -212,6 +213,7 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
     m.setups.insert(after + 1, next);
     // A plate or soft jaws made in the design stand in one setup: the new part gets its own.
     super::manufacture_fixture_piece::settle(CMD, s, &id, None)?;
+    super::manufacture_piece_names::follow(s, &called);
     if let Some(x) = manufacture(s).setup_mut(&id) {
         for (fixture, jaws) in changed {
             let u = x.workholding.iter().find(|u| u.use_id() == fixture);

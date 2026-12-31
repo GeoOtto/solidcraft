@@ -25,11 +25,6 @@ use crate::Session;
 /// What the stock's body is called, in the design and in its text.
 const BODY: &str = "Stock";
 
-/// What the component of setup `name`'s stock is called.
-fn called(name: &str) -> String {
-    format!("Stock, {name}")
-}
-
 /// Gives setup `setup_id` its stock as a component, writes it again where nobody changed it, or
 /// takes it out where the setup has no stock of its own any more. `before`: the setup as it was, or
 /// `None` for a new one; an older setup whose stock this step leaves alone gets none. Part of the
@@ -44,9 +39,6 @@ pub(super) fn settle(s: &mut Session, setup_id: &str, before: Option<&Setup>) {
     let Some(setup) = s.doc.manufacture.setup(setup_id).cloned() else { return };
     // Changed in Design it is a person's own, and the setup's stock.
     if setup.stock_typed.is_some() {
-        if let Some(piece) = &setup.stock_piece {
-            rename(s, piece.component, before.map(|b| called(&b.name)), &called(&setup.name));
-        }
         return;
     }
     if !setup.stock.is_typed() {
@@ -67,10 +59,9 @@ pub(super) fn settle(s: &mut Session, setup_id: &str, before: Option<&Setup>) {
     }
     let Some(text) = stock_text(&setup) else { return };
     let at = frame_matrix(&Frame { origin: setup.wcs.origin, x_axis: setup.wcs.x_axis, z_axis: setup.wcs.z_axis });
-    let name = called(&setup.name);
+    let name = super::manufacture_piece_names::stock(&setup.name);
     if let Some(piece) = &setup.stock_piece {
         stand(s, piece.component, at);
-        rename(s, piece.component, before.map(|b| called(&b.name)), &name);
         if import_of(s, piece.component).is_some_and(|(_, was)| *was == *text) {
             return;
         }
@@ -335,16 +326,6 @@ fn one_each(s: &mut Session, setup_id: &str) {
     let Some(mine) = setups.iter().find(|x| x.id == setup_id).and_then(|x| x.stock_piece.as_ref()) else { return };
     if setups.iter().any(|x| x.id != setup_id && x.stock_piece.as_ref().is_some_and(|p| p.component == mine.component)) {
         have(s, setup_id, None);
-    }
-}
-
-/// Calls the component after its setup again, unless a person gave it a name of their own.
-fn rename(s: &mut Session, component: u64, was: Option<String>, name: &str) {
-    let its = |c: &solidcraft_doc::Component| c.id == component && c.name != name && was.as_ref().is_some_and(|w| *w == c.name);
-    if s.doc.components.iter().any(its)
-        && let Some(c) = s.doc_mut().components.iter_mut().find(|c| c.id == component)
-    {
-        c.name = name.to_string();
     }
 }
 

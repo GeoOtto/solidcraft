@@ -899,10 +899,12 @@ pub(super) fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let id = new_id(s, "setup")?;
     setup.id = id.clone();
+    let called = super::manufacture_piece_names::of(&s.doc.manufacture);
     let said = offset_changed(&setup, was);
     manufacture(s).setups.push(setup);
     super::manufacture_fixture_piece::settle(CMD, s, &id, None)?;
     super::manufacture_stock_piece::settle(s, &id, None);
+    super::manufacture_piece_names::follow(s, &called);
     let out = super::manufacture_fixture_piece::not_in_design(s, &id, None);
     let mut reply = setup_reply(id, said);
     if !out.is_empty() {
@@ -1039,6 +1041,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     if holds {
         super::manufacture_soft_jaws::remember(&mut setup, s);
     }
+    let called = super::manufacture_piece_names::of(&s.doc.manufacture);
     let said = offset_changed(&setup, was);
     // Saving a setup whose zero followed another's takes that note off (Verify Vera on #630).
     setup.findings.retain(|f| {
@@ -1054,6 +1057,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         if setup == s.doc.manufacture.setups[i] && before.occurrences == s.doc.occurrences {
             return Err(bad(CMD, "nothing to change: give at least one field that differs"));
         }
+        super::manufacture_piece_names::follow(s, &called);
         let saved = SetupUpdated {
             setup: setup.id,
             offset_changed: said,
@@ -1101,6 +1105,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         let now = s.doc.manufacture.setup(&f.setup).cloned();
         super::manufacture_stock_piece::settle(s, &f.setup, now.as_ref());
     }
+    super::manufacture_piece_names::follow(s, &called);
     serde_json::to_value(SetupUpdated { setup: id, offset_changed: said, followed, feeds_filled, feeds_kept, not_in_design })
         .map_err(|e| bad(CMD, e.to_string()))
 }
@@ -1355,7 +1360,9 @@ fn setup_fixture_in_design(s: &mut Session, p: &Value) -> Result<Value> {
     let r: SetupFixtureRef = crate::schema::read(CMD, p)?;
     let i = setup_index(CMD, s, &r.setup)?;
     let setup = s.doc.manufacture.setups[i].id.clone();
+    let called = super::manufacture_piece_names::of(&s.doc.manufacture);
     let component = super::manufacture_fixture_piece::open_in_design(CMD, s, &setup, &r.fixture)?;
+    super::manufacture_piece_names::follow(s, &called);
     serde_json::to_value(SetupFixtureInDesign { setup, component }).map_err(|e| bad(CMD, e.to_string()))
 }
 

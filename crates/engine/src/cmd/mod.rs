@@ -383,6 +383,7 @@ pub mod manufacture_pick;
 mod manufacture_picked_top;
 mod manufacture_pictures;
 pub mod manufacture_piece_joint;
+mod manufacture_piece_names;
 pub mod manufacture_plane;
 pub mod manufacture_play_program;
 pub mod manufacture_playback;

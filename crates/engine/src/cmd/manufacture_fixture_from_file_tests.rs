@@ -106,7 +106,7 @@ fn a_picked_vise_stands_in_the_design_as_open_as_the_setup_has_it() {
     let p = piece(&s, &setup);
     assert_eq!((p.names.clone(), p.moving.len()), (vec!["Body".to_string()], 2));
     let c = |id: u64| s.doc.components.iter().find(|c| c.id == id).unwrap().clone();
-    assert_eq!(c(p.component).name, "Vise");
+    assert_eq!(c(p.component).name, "Setup 1, Vise");
     let (fixed, moving) = (jaw(&s, &setup, false), jaw(&s, &setup, true));
     assert_eq!(
         (c(fixed).name.as_str(), c(fixed).parent, c(moving).name.as_str(), c(moving).parent),

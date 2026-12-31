@@ -106,7 +106,7 @@ fn cut_jaws_are_a_hidden_component_and_one_undo_takes_them_back_with_the_setup()
     let (_dir, mut s, setup) = job();
     let piece = jaws(&s, &setup);
     let c = s.doc.components.iter().find(|c| c.id == piece.component).unwrap();
-    assert_eq!(c.name, "Part soft jaws");
+    assert_eq!(c.name, "Setup 1, Part soft jaws");
     let bodies = names(&s, piece.component);
     assert_eq!(bodies.len(), 2);
     assert!(bodies.iter().all(|b| !s.body_visible(b)), "{bodies:?}: the setup draws them");
