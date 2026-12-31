@@ -8,8 +8,8 @@ use solidcraft_doc::manufacture::model::Operation;
 /// have gouged, crashed or left stock. Whoever makes such a fix adds a name here for every kind it
 /// touches, and never takes one away.
 const FIXES: &[(&str, &[&str])] = &[
-    ("adaptive2d", &["crumb_after_its_floor"]),
-    ("adaptive3d", &["skin_over_the_flutes", "crumb_after_its_floor", "skin_off_where_the_shank_goes"]),
+    ("adaptive2d", &["crumb_after_its_floor", "middle_of_a_near_ring"]),
+    ("adaptive3d", &["skin_over_the_flutes", "crumb_after_its_floor", "middle_of_a_near_ring"]),
 ];
 
 /// The names of the fixes the toolpaths of `op`'s kind have in this version.

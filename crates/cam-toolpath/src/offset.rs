@@ -137,20 +137,15 @@ pub(crate) const ABOUT: f64 = 0.01;
 /// # Errors
 /// The kernel refused the region operation.
 pub(crate) fn grown_about<K: Regions>(kernel: &K, regions: &[Region2], d: f64) -> Result<Vec<Region2>, ToolpathError> {
-    match grown_unasked(regions, d) {
-        Some(g) => Ok(g),
-        None => offset_regions(kernel, regions, d),
+    if d.is_finite() && d > 0.0 && crate::geom2::check_regions(regions).is_ok() {
+        let quick = crate::remaining::grown_quick(regions, d)
+            .or_else(|| grown_over_slivers(regions, d, Stop::NEVER))
+            .or_else(|| grown_loosely(regions, d, Stop::NEVER));
+        if let Some(g) = quick {
+            return Ok(g);
+        }
     }
-}
-
-/// [`grown_about`] without the kernel, or `None` where only it can tell.
-pub(crate) fn grown_unasked(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
-    if !(d.is_finite() && d > 0.0) || crate::geom2::check_regions(regions).is_err() {
-        return None;
-    }
-    crate::remaining::grown_quick(regions, d)
-        .or_else(|| grown_over_slivers(regions, d, Stop::NEVER))
-        .or_else(|| grown_loosely(regions, d, Stop::NEVER))
+    offset_regions(kernel, regions, d)
 }
 
 /// Two sides nearer than this (mm), and not neighbours, make a pinch the quick offsets leave to
