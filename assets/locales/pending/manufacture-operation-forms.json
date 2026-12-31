@@ -344,7 +344,7 @@
     "ui.cam_op_tip_plunge_feed": "How fast the tool moves straight down into the material.",
     "ui.cam_op_tip_probe_clearance": "How far out from a boss or web the probe goes before dropping beside it, and how far off a face a surface touch starts.",
     "ui.cam_op_tip_probe_feed": "The feed for the probe's protected moves and touches. The spindle never turns and coolant stays off.",
-    "ui.cam_op_tip_probe_kind": "What the probe measures. The faces you pick set it: one wall, two walls, a corner, a hole. Change it here for an angle.",
+    "ui.cam_op_tip_probe_kind": "What the probe measures. The faces you pick set it: one wall, two walls, a corner, a hole, or a top with its sides. Change it here for an angle, or for the top and center together.",
     "ui.cam_op_tip_probe_null_band": "Errors within this much, plus or minus, leave the tool's offset alone. 0 corrects on any error.",
     "ui.cam_op_tip_probe_offset": "The probe sets this setup's own work offset, so the toolpaths after it cut from where the part really is. Change it in the setup.",
     "ui.cam_op_tip_probe_print": "Whether the probe prints each measurement to the control's printer or data port. Next feature numbers each measurement as the next feature of the same part; next component starts a new part, its first feature numbered 1. Off prints nothing.",
@@ -401,7 +401,11 @@
     "ui.cam_op_why_underneath": "That face points away from the tool. Pick faces the tool looks straight down on, or change Tool orientation.",
     "ui.cam_op_why_underside_for_walls": "That face is underneath: click a wall or an edge of what to cut.",
     "ui.cam_op_why_wall_edge_not_level": "That wall's edge isn't level to the tool: click the edge to cut along.",
-    "ui.cam_op_why_wall_two_loops": "That wall runs along more than one loop: click an edge of the one to cut."
+    "ui.cam_op_why_wall_two_loops": "That wall runs along more than one loop: click an edge of the one to cut.",
+    "ui.cam_op_probe_kind_by_pick": "Pick a face",
+    "ui.cam_op_probe_kind_none": "No one probing measures these together: take one out",
+    "ui.cam_op_probe_top_center": "Top and center (X, Y and Z)",
+    "ui.cam_op_probe_top_then": "Top, then {kind}"
   },
   "ar": {
     "cmd.cam.work_plane": "مستوى العمل",
@@ -748,7 +752,7 @@
     "ui.cam_op_tip_plunge_feed": "سرعة نزول الأداة مباشرة داخل المادة.",
     "ui.cam_op_tip_probe_clearance": "المسافة خارج البروز أو الجدار قبل أن ينزل المجسّ بجانبه، والمسافة عن الوجه التي يبدأ منها لمس السطح.",
     "ui.cam_op_tip_probe_feed": "تغذية حركات المجسّ المحمية واللمس. لا يدور المغزل ويبقى سائل التبريد مطفأ.",
-    "ui.cam_op_tip_probe_kind": "ما يقيسه المجسّ. تحدّده الأوجه التي تختارها: جدار، جداران، زاوية، ثقب. غيّره هنا لقياس ميل.",
+    "ui.cam_op_tip_probe_kind": "ما يقيسه المجسّ. تحدّده الأوجه التي تختارها: جدار، جداران، زاوية، ثقب، أو سطح علوي مع جوانبه. غيّره هنا لقياس ميل، أو لقياس السطح العلوي والمركز معًا.",
     "ui.cam_op_tip_probe_null_band": "الأخطاء ضمن هذا المقدار، زيادةً أو نقصانًا، لا تغيّر إزاحة الأداة. 0 يصحّح عند أي خطأ.",
     "ui.cam_op_tip_probe_offset": "يضبط المجسّ إزاحة العمل الخاصة بهذا الإعداد، فتقطع مسارات الأداة التالية من موضع القطعة الحقيقي. غيّرها في الإعداد.",
     "ui.cam_op_tip_probe_print": "هل يطبع المجس كل قياس على طابعة وحدة التحكم أو منفذ البيانات. الميزة التالية ترقّم كل قياس كميزة تالية للقطعة نفسها؛ المكوّن التالي يبدأ قطعة جديدة وترقّم أول ميزة فيها 1. الإيقاف لا يطبع شيئًا.",
@@ -805,7 +809,11 @@
     "ui.cam_op_why_underneath": "هذا الوجه متجه بعيدًا عن الأداة. اختر أوجهًا تنظر إليها الأداة مباشرة من الأعلى، أو غيّر اتجاه الأداة.",
     "ui.cam_op_why_underside_for_walls": "هذا الوجه من الأسفل: انقر جدارًا أو حافة لما تريد قطعه.",
     "ui.cam_op_why_wall_edge_not_level": "حافة هذا الجدار ليست مستوية بالنسبة للأداة: انقر الحافة التي تريد القطع على امتدادها.",
-    "ui.cam_op_why_wall_two_loops": "هذا الجدار يمتد على أكثر من حلقة: انقر حافة الحلقة التي تريد قطعها."
+    "ui.cam_op_why_wall_two_loops": "هذا الجدار يمتد على أكثر من حلقة: انقر حافة الحلقة التي تريد قطعها.",
+    "ui.cam_op_probe_kind_by_pick": "اختر وجهًا",
+    "ui.cam_op_probe_kind_none": "لا يوجد قياس واحد يقيس هذه معًا: أزل واحدًا منها",
+    "ui.cam_op_probe_top_center": "السطح العلوي والمركز (X وY وZ)",
+    "ui.cam_op_probe_top_then": "السطح العلوي، ثم {kind}"
   },
   "de": {
     "cmd.cam.work_plane": "Arbeitsebene",
@@ -1152,7 +1160,7 @@
     "ui.cam_op_tip_plunge_feed": "Wie schnell das Werkzeug senkrecht ins Material fährt.",
     "ui.cam_op_tip_probe_clearance": "Wie weit der Taster neben einem Zapfen oder Steg ausfährt, bevor er absenkt, und wie weit vor einer Fläche ein Antasten beginnt.",
     "ui.cam_op_tip_probe_feed": "Vorschub für die geschützten Bewegungen und das Antasten. Die Spindel dreht nie, Kühlmittel bleibt aus.",
-    "ui.cam_op_tip_probe_kind": "Was der Taster misst. Die gewählten Flächen legen es fest: eine Wand, zwei Wände, eine Ecke, eine Bohrung. Für einen Winkel hier ändern.",
+    "ui.cam_op_tip_probe_kind": "Was der Taster misst. Die gewählten Flächen legen es fest: eine Wand, zwei Wände, eine Ecke, eine Bohrung oder eine Oberseite mit ihren Seiten. Für einen Winkel oder für Oberseite und Mitte zusammen hier ändern.",
     "ui.cam_op_tip_probe_null_band": "Abweichungen innerhalb dieses Betrags (plus oder minus) lassen die Werkzeugkorrektur unverändert. 0 korrigiert bei jeder Abweichung.",
     "ui.cam_op_tip_probe_offset": "Der Taster setzt den Nullpunkt dieser Aufspannung, damit die folgenden Werkzeugwege dort schneiden, wo das Teil wirklich liegt. Änderbar in der Aufspannung.",
     "ui.cam_op_tip_probe_print": "Ob der Taster jede Messung an den Drucker oder die Datenschnittstelle der Steuerung ausgibt. Nächstes Merkmal zählt jede Messung als nächstes Merkmal desselben Teils; nächstes Bauteil beginnt ein neues Teil, sein erstes Merkmal mit 1. Aus gibt nichts aus.",
@@ -1209,7 +1217,11 @@
     "ui.cam_op_why_underneath": "Diese Fläche zeigt vom Werkzeug weg. Wählen Sie Flächen, auf die das Werkzeug gerade herabschaut, oder ändern Sie die Werkzeugausrichtung.",
     "ui.cam_op_why_underside_for_walls": "Diese Fläche liegt unten: Klicken Sie eine Wand oder eine Kante dessen, was geschnitten werden soll.",
     "ui.cam_op_why_wall_edge_not_level": "Die Kante dieser Wand liegt nicht waagerecht zum Werkzeug: Klicken Sie die Kante, entlang der geschnitten werden soll.",
-    "ui.cam_op_why_wall_two_loops": "Diese Wand verläuft entlang mehr als einer Schleife: Klicken Sie eine Kante der Schleife, die geschnitten werden soll."
+    "ui.cam_op_why_wall_two_loops": "Diese Wand verläuft entlang mehr als einer Schleife: Klicken Sie eine Kante der Schleife, die geschnitten werden soll.",
+    "ui.cam_op_probe_kind_by_pick": "Fläche wählen",
+    "ui.cam_op_probe_kind_none": "Keine Messung erfasst diese zusammen: eine entfernen",
+    "ui.cam_op_probe_top_center": "Oberseite und Mitte (X, Y und Z)",
+    "ui.cam_op_probe_top_then": "Oberseite, dann {kind}"
   },
   "he": {
     "cmd.cam.work_plane": "מישור עבודה",
@@ -1556,7 +1568,7 @@
     "ui.cam_op_tip_plunge_feed": "כמה מהר הכלי יורד ישר לתוך החומר.",
     "ui.cam_op_tip_probe_clearance": "כמה רחוק מבליטה או דופן המגשש יוצא לפני שהוא יורד לצדה, וכמה רחוק מפאה מתחילה נגיעה במשטח.",
     "ui.cam_op_tip_probe_feed": "ההזנה לתנועות המוגנות ולנגיעות. הציר לעולם לא מסתובב והקירור כבוי.",
-    "ui.cam_op_tip_probe_kind": "מה המגשש מודד. הפאות שבחרת קובעות: דופן, שתי דפנות, פינה, קדח. שנה כאן למדידת זווית.",
+    "ui.cam_op_tip_probe_kind": "מה המגשש מודד. הפאות שבחרת קובעות: דופן, שתי דפנות, פינה, קדח, או פני עליון עם הצדדים. שנה כאן למדידת זווית, או לפני העליון והמרכז יחד.",
     "ui.cam_op_tip_probe_null_band": "שגיאות בתוך הערך הזה, פלוס או מינוס, משאירות את היסט הכלי כמו שהוא. 0 מתקן בכל שגיאה.",
     "ui.cam_op_tip_probe_offset": "המגשש קובע את היסט העבודה של ההעמדה הזו, כך שמסלולי הכלי שאחריו חותכים ממקום החלק האמיתי. שנה אותו בהעמדה.",
     "ui.cam_op_tip_probe_print": "האם הגשש מדפיס כל מדידה למדפסת או ליציאת הנתונים של הבקר. המאפיין הבא ממספר כל מדידה כמאפיין הבא של אותו חלק; הרכיב הבא מתחיל חלק חדש, והמאפיין הראשון שלו ממוספר 1. כבוי לא מדפיס דבר.",
@@ -1613,7 +1625,11 @@
     "ui.cam_op_why_underneath": "הפאה הזו פונה הרחק מהכלי. בחרו פאות שהכלי מביט עליהן ישר מלמעלה, או שנו את כיוון הכלי.",
     "ui.cam_op_why_underside_for_walls": "הפאה הזו בצד התחתון: לחצו על דופן או על קצה של מה שיש לחתוך.",
     "ui.cam_op_why_wall_edge_not_level": "הקצה של הדופן הזו אינו מפולס ביחס לכלי: לחצו על הקצה שלאורכו יש לחתוך.",
-    "ui.cam_op_why_wall_two_loops": "הדופן הזו עוברת לאורך יותר מלולאה אחת: לחצו על קצה של הלולאה שיש לחתוך."
+    "ui.cam_op_why_wall_two_loops": "הדופן הזו עוברת לאורך יותר מלולאה אחת: לחצו על קצה של הלולאה שיש לחתוך.",
+    "ui.cam_op_probe_kind_by_pick": "בחרו פאה",
+    "ui.cam_op_probe_kind_none": "אין מדידה אחת שמודדת את אלה יחד: הסירו אחת",
+    "ui.cam_op_probe_top_center": "פני עליון ומרכז (X, ‏Y ו-Z)",
+    "ui.cam_op_probe_top_then": "פני עליון, ואז {kind}"
   },
   "ja": {
     "cmd.cam.work_plane": "作業平面",
@@ -1960,7 +1976,7 @@
     "ui.cam_op_tip_plunge_feed": "工具が材料へまっすぐ下りる速さ。",
     "ui.cam_op_tip_probe_clearance": "ボスやウェブの外へどれだけ出てから横に下りるか、面の測定をどれだけ離れて始めるか。",
     "ui.cam_op_tip_probe_feed": "プローブの保護移動と接触の送り。主軸は回らず、クーラントは止めたまま。",
-    "ui.cam_op_tip_probe_kind": "プローブが測るもの。選んだ面で決まります: 壁、2つの壁、コーナー、穴。角度を測るときはここで変更します。",
+    "ui.cam_op_tip_probe_kind": "プローブが測るもの。選んだ面で決まります: 壁、2つの壁、コーナー、穴、または上面とその側面。角度を測るとき、または上面と中心を一緒に測るときはここで変更します。",
     "ui.cam_op_tip_probe_null_band": "誤差がこの値以内（プラスマイナス）なら工具オフセットは変えません。0 はどんな誤差でも補正します。",
     "ui.cam_op_tip_probe_offset": "プローブはこのセットアップ自身のワーク座標を設定し、後のツールパスは部品の実際の位置から削ります。変更はセットアップで。",
     "ui.cam_op_tip_probe_print": "プローブが各測定をコントロールのプリンターまたはデータポートに出力するかどうか。次のフィーチャーは各測定を同じ部品の次のフィーチャーとして番号付けし、次の部品は新しい部品を始め、その最初のフィーチャーを 1 とします。オフは何も出力しません。",
@@ -2017,7 +2033,11 @@
     "ui.cam_op_why_underneath": "その面は工具と反対を向いています。工具が真上から見る面を選ぶか、工具の向きを変えてください。",
     "ui.cam_op_why_underside_for_walls": "その面は下向きです。削るものの壁かエッジをクリックしてください。",
     "ui.cam_op_why_wall_edge_not_level": "その壁のエッジは工具に対して水平ではありません。沿って削るエッジをクリックしてください。",
-    "ui.cam_op_why_wall_two_loops": "その壁は複数のループに沿っています。削るループのエッジをクリックしてください。"
+    "ui.cam_op_why_wall_two_loops": "その壁は複数のループに沿っています。削るループのエッジをクリックしてください。",
+    "ui.cam_op_probe_kind_by_pick": "面を選んでください",
+    "ui.cam_op_probe_kind_none": "これらをまとめて測る測定はありません: 1つ外してください",
+    "ui.cam_op_probe_top_center": "上面と中心（X、Y、Z）",
+    "ui.cam_op_probe_top_then": "上面、次に{kind}"
   },
   "ko": {
     "cmd.cam.work_plane": "작업 평면",
@@ -2364,7 +2384,7 @@
     "ui.cam_op_tip_plunge_feed": "공구가 재료 속으로 곧장 내려가는 속도입니다.",
     "ui.cam_op_tip_probe_clearance": "보스나 웹 바깥으로 얼마나 나가서 옆으로 내려가는지, 면 측정을 얼마나 떨어져서 시작하는지.",
     "ui.cam_op_tip_probe_feed": "프로브 보호 이동과 접촉 이송. 주축은 돌지 않고 절삭유는 꺼져 있습니다.",
-    "ui.cam_op_tip_probe_kind": "프로브가 측정하는 것. 고른 면으로 정해집니다: 벽 하나, 벽 두 개, 모서리, 구멍. 각도는 여기서 바꾸세요.",
+    "ui.cam_op_tip_probe_kind": "프로브가 측정하는 것. 고른 면으로 정해집니다: 벽 하나, 벽 두 개, 모서리, 구멍, 또는 윗면과 그 옆면. 각도를 재거나 윗면과 중심을 함께 잴 때 여기서 바꾸세요.",
     "ui.cam_op_tip_probe_null_band": "오차가 이 값 이내(플러스 마이너스)이면 공구 오프셋을 그대로 둡니다. 0이면 모든 오차를 보정합니다.",
     "ui.cam_op_tip_probe_offset": "프로브가 이 셋업의 공작물 좌표를 설정하므로 이후 공구 경로는 부품의 실제 위치에서 가공합니다. 셋업에서 바꾸세요.",
     "ui.cam_op_tip_probe_print": "프로브가 각 측정을 컨트롤의 프린터나 데이터 포트로 내보낼지 여부. 다음 형상은 각 측정을 같은 부품의 다음 형상으로 번호를 매기고, 다음 부품은 새 부품을 시작해 첫 형상을 1로 매깁니다. 끄기는 아무것도 내보내지 않습니다.",
@@ -2421,7 +2441,11 @@
     "ui.cam_op_why_underneath": "그 면은 공구 반대쪽을 향합니다. 공구가 바로 위에서 내려다보는 면을 고르거나 공구 방향을 바꾸세요.",
     "ui.cam_op_why_underside_for_walls": "그 면은 아래쪽을 향합니다. 가공할 부분의 벽이나 모서리를 클릭하세요.",
     "ui.cam_op_why_wall_edge_not_level": "그 벽의 모서리는 공구에 대해 수평이 아닙니다. 따라 가공할 모서리를 클릭하세요.",
-    "ui.cam_op_why_wall_two_loops": "그 벽은 둘 이상의 루프를 따라 이어집니다. 가공할 루프의 모서리를 클릭하세요."
+    "ui.cam_op_why_wall_two_loops": "그 벽은 둘 이상의 루프를 따라 이어집니다. 가공할 루프의 모서리를 클릭하세요.",
+    "ui.cam_op_probe_kind_by_pick": "면을 고르세요",
+    "ui.cam_op_probe_kind_none": "이것들을 한 번에 측정하는 방법이 없습니다: 하나를 빼세요",
+    "ui.cam_op_probe_top_center": "윗면과 중심(X, Y, Z)",
+    "ui.cam_op_probe_top_then": "윗면, 그다음 {kind}"
   },
   "vi": {
     "cmd.cam.work_plane": "Mặt phẳng gia công",
@@ -2768,7 +2792,7 @@
     "ui.cam_op_tip_plunge_feed": "Tốc độ dao đi thẳng xuống vào vật liệu.",
     "ui.cam_op_tip_probe_clearance": "Đầu dò ra xa vấu hoặc vách bao nhiêu trước khi hạ xuống bên cạnh, và bắt đầu chạm mặt cách mặt bao xa.",
     "ui.cam_op_tip_probe_feed": "Bước tiến cho các lần di chuyển có bảo vệ và lần chạm. Trục chính không quay, dung dịch tưới nguội luôn tắt.",
-    "ui.cam_op_tip_probe_kind": "Đầu dò đo gì. Các mặt bạn chọn quyết định: một vách, hai vách, một góc, một lỗ. Đổi ở đây để đo góc nghiêng.",
+    "ui.cam_op_tip_probe_kind": "Đầu dò đo gì. Các mặt bạn chọn quyết định: một vách, hai vách, một góc, một lỗ, hoặc mặt trên cùng các mặt bên. Đổi ở đây để đo góc nghiêng, hoặc đo mặt trên và tâm cùng lúc.",
     "ui.cam_op_tip_probe_null_band": "Sai số trong khoảng này, cộng hoặc trừ, thì giữ nguyên bù dao. 0 thì hiệu chỉnh với mọi sai số.",
     "ui.cam_op_tip_probe_offset": "Đầu dò đặt gốc phôi của chính lần gá này, để các đường chạy dao sau cắt từ vị trí thật của chi tiết. Đổi trong lần gá.",
     "ui.cam_op_tip_probe_print": "Đầu dò có in mỗi lần đo ra máy in hoặc cổng dữ liệu của bộ điều khiển hay không. Đặc điểm tiếp theo đánh số mỗi lần đo là đặc điểm kế tiếp của cùng chi tiết; chi tiết tiếp theo bắt đầu một chi tiết mới, đặc điểm đầu tiên đánh số 1. Tắt thì không in gì.",
@@ -2825,7 +2849,11 @@
     "ui.cam_op_why_underneath": "Mặt đó quay ra xa dao. Hãy chọn các mặt mà dao nhìn thẳng xuống, hoặc đổi hướng dao.",
     "ui.cam_op_why_underside_for_walls": "Mặt đó nằm ở mặt dưới: hãy bấm vào một thành hoặc một cạnh của phần cần cắt.",
     "ui.cam_op_why_wall_edge_not_level": "Cạnh của thành đó không nằm ngang so với dao: hãy bấm vào cạnh cần cắt dọc theo.",
-    "ui.cam_op_why_wall_two_loops": "Thành đó chạy dọc theo nhiều hơn một vòng: hãy bấm vào một cạnh của vòng cần cắt."
+    "ui.cam_op_why_wall_two_loops": "Thành đó chạy dọc theo nhiều hơn một vòng: hãy bấm vào một cạnh của vòng cần cắt.",
+    "ui.cam_op_probe_kind_by_pick": "Chọn một mặt",
+    "ui.cam_op_probe_kind_none": "Không có phép đo nào đo chung được các mặt này: hãy bỏ bớt một mặt",
+    "ui.cam_op_probe_top_center": "Mặt trên và tâm (X, Y và Z)",
+    "ui.cam_op_probe_top_then": "Mặt trên, rồi {kind}"
   },
   "zh": {
     "cmd.cam.work_plane": "工作平面",
@@ -3172,7 +3200,7 @@
     "ui.cam_op_tip_plunge_feed": "刀具垂直下刀进入材料的速度。",
     "ui.cam_op_tip_probe_clearance": "探头在凸台或腹板外侧多远处再下降，以及表面探测从离面多远处开始。",
     "ui.cam_op_tip_probe_feed": "探头受保护移动和接触的进给。主轴不转，冷却液保持关闭。",
-    "ui.cam_op_tip_probe_kind": "探头测量什么。由所选的面决定：一面壁、两面壁、拐角、孔。测角度时在此更改。",
+    "ui.cam_op_tip_probe_kind": "探头测量什么。由所选的面决定：一面壁、两面壁、拐角、孔，或顶面及其侧面。测角度或同时测顶面和中心时在此更改。",
     "ui.cam_op_tip_probe_null_band": "误差在此范围内（正负）时不改动刀具补偿。0 表示任何误差都修正。",
     "ui.cam_op_tip_probe_offset": "探头设定本装夹自己的工件坐标，之后的刀具路径按零件实际位置切削。在装夹中修改。",
     "ui.cam_op_tip_probe_print": "测头是否把每次测量输出到控制器的打印机或数据端口。下一特征把每次测量编为同一零件的下一个特征；下一零件开始一个新零件，其第一个特征编号为 1。关则不输出。",
@@ -3229,6 +3257,10 @@
     "ui.cam_op_why_underneath": "该面背向刀具。请选择刀具正对俯视的面，或更改刀具方向。",
     "ui.cam_op_why_underside_for_walls": "该面朝下：请点击要切削部分的侧壁或边。",
     "ui.cam_op_why_wall_edge_not_level": "该侧壁的边与刀具不水平：请点击要沿其切削的边。",
-    "ui.cam_op_why_wall_two_loops": "该侧壁沿多个环延伸：请点击要切削的那个环的边。"
+    "ui.cam_op_why_wall_two_loops": "该侧壁沿多个环延伸：请点击要切削的那个环的边。",
+    "ui.cam_op_probe_kind_by_pick": "请选择一个面",
+    "ui.cam_op_probe_kind_none": "没有一种测量能同时测这些面：请去掉一个",
+    "ui.cam_op_probe_top_center": "顶面和中心（X、Y 和 Z）",
+    "ui.cam_op_probe_top_then": "顶面，然后{kind}"
   }
 }

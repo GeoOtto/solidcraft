@@ -12192,7 +12192,9 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     // With Measure open a drawn toolpath takes the pick before what lies under it, so it alone
     // lights up; while the view moves under the pointer nothing on a toolpath does.
     let over_toolpath = crate::manufacture_toolpath_pick::measure_hover(app, ui.ctx(), &proj, over_view.filter(|_| !hover_frozen));
-    let cand = if hover_glyph.is_some() || over_toolpath { None } else { cand };
+    // Nor does the part while a probing's clicks go to the stock round it.
+    let on_stock = crate::manufacture_probe_pick::picks_stock(app);
+    let cand = if hover_glyph.is_some() || over_toolpath || on_stock { None } else { cand };
     // The view moved under a still pointer: the highlight under it stays on the face it
     // was on instead of going off (#2130). It is picked again when the gesture ends.
     if brush_pointer || picking_pivot || !(hover_frozen && inside) {
@@ -13710,9 +13712,10 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_toolpath_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_pick::paint_measure(app, &painter, &proj);
     crate::manufacture_setup::paint(app, &painter, &proj);
-    // Not the click that closes a menu lying over the view.
-    let probe_click = (resp.clicked() && !menu_click).then(|| resp.interact_pointer_pos()).flatten();
-    crate::manufacture_probe_pick::view(app, ui, &painter, &proj, probe_click);
+    // Not the click that closes a menu lying over the view, nor one on the view's own controls.
+    let probe_click = (resp.clicked() && inside && !menu_click).then(|| resp.interact_pointer_pos()).flatten();
+    let probe_over = resp.hover_pos().filter(|_| inside && !navigating);
+    crate::manufacture_probe_pick::view(app, ui, &painter, &proj, probe_click, probe_over);
     crate::manufacture_height_pick::view(app, ui.ctx(), &proj, probe_click);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);

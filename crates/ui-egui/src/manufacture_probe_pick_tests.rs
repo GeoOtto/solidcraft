@@ -164,3 +164,58 @@ fn the_side_clicked_on_the_stock_or_a_fixture_sets_what_is_measured() {
     frames(&mut app, &ctx, |o| !o.changed);
     assert_eq!(kind(&app), ProbeKind::SurfaceX);
 }
+
+/// With a side of the stock picked, Measure lists only what it can be measured as.
+/// And the top and the center together, from the list or by picking the faces.
+#[test]
+fn measure_lists_what_the_stock_picked_can_be_and_the_top_with_the_center() {
+    use crate::manufacture_operation_form::PROBE_KINDS;
+    let (mut app, ctx) = (on_the_fixture(), egui::Context::default());
+    let bar = open(&app).unwrap().1.stock.clone();
+    let kinds = |app: &SolveApp| -> Vec<ProbeKind> { open(app).unwrap().0.kinds_offered(Some(&bar)).into_iter().map(|i| PROBE_KINDS[i]).collect() };
+    let settle = |app: &mut SolveApp| {
+        while picks_mut(app).unwrap().changed {
+            refresh(app, Some(&ctx));
+        }
+    };
+    picks_mut(&mut app).unwrap().choose(STOCK);
+    let whole = kinds(&app);
+    assert!(whole.contains(&ProbeKind::RectBoss) && whole.contains(&ProbeKind::SurfaceZ) && !whole.contains(&ProbeKind::Bore), "{whole:?}");
+    picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock("+y"))));
+    settle(&mut app);
+    assert_eq!(kinds(&app), [ProbeKind::SurfaceY, ProbeKind::AngleY]);
+    assert!(open(&app).unwrap().0.top_and_center(Some(&bar)).is_none(), "a side is picked");
+    // The top beside it is no mistake: it is touched first.
+    picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock("+z"))));
+    settle(&mut app);
+    assert_eq!(kinds(&app), [ProbeKind::SurfaceY]);
+    // The top alone: with the center too, all five sides are picked, and back is the whole stock's top.
+    picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock("+y"))));
+    settle(&mut app);
+    assert_eq!(kinds(&app), [ProbeKind::SurfaceZ]);
+    let (picks, now) = open(&app).unwrap().0.top_and_center(Some(&bar)).unwrap();
+    assert!(!now);
+    form_mut(&mut app).unwrap().pick_top_and_center(picks, None);
+    settle(&mut app);
+    assert_eq!(PROBE_KINDS[open(&app).unwrap().0.probe_kind], ProbeKind::RectBoss);
+    let (picks, now) = open(&app).unwrap().0.top_and_center(Some(&bar)).unwrap();
+    assert!(now && picks_mut(&mut app).unwrap().picks.len() == 5);
+    form_mut(&mut app).unwrap().pick_top_and_center(picks, Some(0));
+    let form = open(&app).unwrap().0;
+    assert!(form.stock_alone() && PROBE_KINDS[form.probe_kind] == ProbeKind::SurfaceZ);
+}
+
+/// A saved web on a round bar, one lying down, keeps its type when its form opens.
+#[test]
+fn a_web_saved_on_a_round_bar_stays_a_web() {
+    use crate::manufacture_operation_form::PROBE_KINDS;
+    let mut app = on_the_fixture();
+    picks_mut(&mut app).unwrap().choose(STOCK);
+    let round = solidcraft_engine::doc::manufacture::model::Stock::Cylinder { center: [0.0; 3], radius: 20.0, z_min: 0.0, z_max: 50.0 };
+    let at = |k: ProbeKind| PROBE_KINDS.iter().position(|p| *p == k).unwrap();
+    let form = form_mut(&mut app).unwrap();
+    for (kind, stays) in [(ProbeKind::WebX, true), (ProbeKind::RectBoss, true), (ProbeKind::SurfaceX, false)] {
+        form.probe_kind = at(kind);
+        assert_eq!(form.kinds_offered(Some(&round)).contains(&at(kind)), stays, "{kind:?}");
+    }
+}

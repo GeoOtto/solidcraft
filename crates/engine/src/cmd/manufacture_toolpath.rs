@@ -1710,6 +1710,19 @@ impl ProbeFaces {
         probe::kind_for(&self.0)
     }
 
+    /// Every type that measures them together, the one [`Self::kind`] says first.
+    #[must_use]
+    pub fn kinds(&self) -> Vec<ProbeKind> {
+        probe::kinds_for(&self.0)
+    }
+
+    /// Whether a top is among them beside other faces: it is touched first, for Z.
+    #[must_use]
+    pub fn top_first(&self) -> bool {
+        let tops = self.0.iter().filter(|f| matches!(f, ProbeFeature::Top { .. })).count();
+        tops > 0 && tops < self.0.len()
+    }
+
     /// Whether `kind` measures them, or would with more of them picked.
     #[must_use]
     pub fn fit(&self, kind: ProbeKind) -> bool {
@@ -1732,6 +1745,69 @@ impl ProbeFaces {
 /// probing that measures them; `None` with one no probe measures.
 pub fn probe_faces(st: &ModelState, setup: &Setup, plane: Option<&super::manufacture_plane::Plane>, references: &[String]) -> Option<ProbeFaces> {
     ProbeFaces::on(setup, plane, references.iter().map(|r| locate(st, &setup.part_bodies, r, RefKind::Face).ok()))
+}
+
+/// The walls that stand round the top `reference` of a boss or a block, for measuring its middle with
+/// it: the four square to X and Y, or the round one. `None` where they don't all come up to that top,
+/// or where it is no top.
+pub fn walls_round_top(st: &ModelState, setup: &Setup, plane: Option<&super::manufacture_plane::Plane>, reference: &str) -> Option<Vec<String>> {
+    /// How far (mm, 1/4 in) a chamfer or a round may keep a wall from the top's edge, across and down.
+    const EDGE: f64 = 6.35;
+    const SAME: f64 = 1e-3;
+    let frame = super::manufacture_plane::frame_of(setup, plane)?;
+    let (b, top) = locate(st, &setup.part_bodies, reference, RefKind::Face).ok()?;
+    let ProbeFeature::Top { z, .. } = probe_shape(&frame, b, top, reference, false).ok()? else { return None };
+    let mut spans: std::collections::BTreeMap<u32, [(f64, f64); 3]> = std::collections::BTreeMap::new();
+    for (faces, points) in b.edge_points().iter() {
+        for p in points.iter().map(|p| frame.point_in(arr(*p))) {
+            for f in faces {
+                let of = spans.entry(*f).or_insert([(f64::INFINITY, f64::NEG_INFINITY); 3]);
+                of.iter_mut().zip(p).for_each(|(s, v)| *s = (s.0.min(v), s.1.max(v)));
+            }
+        }
+    }
+    let round = *spans.get(&u32::try_from(top).ok()?)?;
+    let middle = [0, 1].map(|i| (round[i].0 + round[i].1) / 2.0);
+    // Per side, the wall nearest to the top's edge, the longest of those in one plane.
+    let mut sides: [Option<(f64, f64, usize)>; 4] = [None; 4];
+    let mut boss: Option<(f64, usize)> = None;
+    for (f, span) in &spans {
+        let near = [0, 1].iter().all(|i| span[*i].0 <= round[*i].1 + EDGE && span[*i].1 >= round[*i].0 - EDGE);
+        let up_to_it = span[2].1 <= z + SAME && span[2].1 >= z - EDGE && span[2].0 < span[2].1 - SAME;
+        if !near || !up_to_it {
+            continue;
+        }
+        let f = *f as usize;
+        match probe_shape(&frame, b, f, "", false) {
+            Ok(ProbeFeature::Side { axis, outward, at, along, .. }) => {
+                let i = usize::from(axis == ProbeAxis::Y);
+                let off = if outward > 0.0 { at - round[i].1 } else { round[i].0 - at };
+                if !(-SAME..=EDGE).contains(&off) || along.0 > middle[1 - i] || along.1 < middle[1 - i] {
+                    continue;
+                }
+                let side = &mut sides[2 * i + usize::from(outward > 0.0)];
+                let long = along.1 - along.0;
+                if side.is_none_or(|(o, l, _)| off < o - SAME || (off < o + SAME && long > l)) {
+                    *side = Some((off, long, f));
+                }
+            }
+            Ok(ProbeFeature::Cylinder { center, diameter, internal: false, .. }) => {
+                let centered = (center.x - middle[0]).abs() <= SAME && (center.y - middle[1]).abs() <= SAME;
+                let off = [0, 1].map(|i| diameter - (round[i].1 - round[i].0));
+                if centered && off.iter().all(|o| (-SAME..=2.0 * EDGE).contains(o)) && boss.is_none_or(|(d, _)| diameter < d) {
+                    boss = Some((diameter, f));
+                }
+            }
+            _ => {}
+        }
+    }
+    let walls: Vec<usize> = match (sides, boss) {
+        ([Some(a), Some(b), Some(c), Some(d)], _) => [a, b, c, d].map(|s| s.2).into(),
+        (_, Some((_, f))) => vec![f],
+        _ => return None,
+    };
+    let names = solidcraft_doc::naming::face_names(b);
+    walls.into_iter().map(|f| names.get(f).map(|n| format!("{}::{n}", b.name))).collect()
 }
 
 /// A cylindrical face along the tool axis as a hole: its axis, top and depth in `frame`.

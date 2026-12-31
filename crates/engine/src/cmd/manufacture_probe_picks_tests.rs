@@ -1072,3 +1072,72 @@ fn a_side_or_corner_picked_on_the_part_is_probed_on_what_the_first_setup_left_of
         assert_eq!(on_part.moves, picked.moves, "{probe}");
     }
 }
+
+/// The top and the center of a rectangle in one toolpath. On the stock, on what an
+/// earlier setup left of it, and on the part round the top picked there.
+#[test]
+fn the_top_and_the_middle_are_probed_in_one_toolpath() {
+    use super::super::manufacture_toolpath::walls_round_top;
+    use solidcraft_doc::manufacture::model::ProbeCycle as C;
+    let side = |name: &str| ZeroPick::Stock { geometry: face(name) };
+    let all = ["-x", "+x", "-y", "+y", "+z"].map(side);
+    let measured = |t: &Toolpath| -> Vec<C> {
+        cycles(t).into_iter().map(|m| if let MoveKind::Probe { cycle, .. } = &m.kind { cycle.clone() } else { panic!("{m:?}") }).collect()
+    };
+    let dir = folder();
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    let t = probed(&mut s, "rect_boss", &all);
+    let (z, middle) = (probed(&mut s, "surface_z", &all[4..]), probed(&mut s, "rect_boss", &all[..4]));
+    assert_eq!(measured(&z), [C::Surface { axis: ProbeAxis::Z, target: 0.0 }]);
+    assert_eq!(measured(&t), [measured(&z), measured(&middle)].concat());
+    assert_eq!(measured(&t).len(), 3);
+    assert_eq!(faults(&t), Vec::<&FindingKind>::new());
+    // A size is measured on the sides alone, and says so.
+    let id = setup(&s).id.clone();
+    let kind = json!({"kind": "three_axis", "strategy": "probe", "probe": "rect_boss", "target": [], "picks": all, "update": {"set": "check_size", "tolerance": 0.1}});
+    let op = json!({"setup": id, "tool": "P", "kind": kind, "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"});
+    let op = run(&mut s, "cam.operation.create", op)["operation"].clone();
+    assert!(format!("{:?}", s.execute("cam.operation.generate", &json!({"operation": op}))).contains("the walls alone"));
+
+    // The part's top finds its own four walls.
+    let walls = |s: &Session| {
+        let top = part_faces(s, &[[0.0, 0.0, 1.0]]);
+        let round = walls_round_top(&s.world_state().unwrap(), setup(s), None, &top[0]);
+        (top, round)
+    };
+    let out = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
+    let (top, round) = walls(&s);
+    assert_eq!(round, Some(part_faces(&s, &out)));
+    assert_eq!(walls_round_top(&s.world_state().unwrap(), setup(&s), None, &round.unwrap()[0]), None, "a wall is no top");
+    drop(top);
+    // Also with a chamfer between them; not where a wall is gone round a corner.
+    run(&mut s, "solid.chamfer", json!({"body": "Part", "edges": [[30, 10, -5]], "distance": 2}));
+    assert_eq!(walls(&s).1, Some(part_faces(&s, &out)));
+
+    // After the flip, what the first setup left of the bar.
+    let (mut s, _, second) = flipped(10.0);
+    let (_, t) = probe_in(&mut s, &second, "rect_boss", json!({"picks": all}));
+    assert!(matches!(measured(&t)[..], [C::Surface { axis: ProbeAxis::Z, .. }, C::Web { axis: ProbeAxis::X, .. }, C::Web { axis: ProbeAxis::Y, .. }]), "{t:?}");
+    assert_eq!(faults(&t), Vec::<&FindingKind>::new());
+}
+
+/// A round boss's top finds its round wall, and a square one on a round blank its own four.
+#[test]
+fn a_top_finds_only_the_walls_that_come_up_to_it() {
+    use super::super::manufacture_toolpath::walls_round_top;
+    let dir = folder();
+    let mut s = job(blank(), None, dir.path());
+    // The part is 40 x 30 with its top at -5: a round boss on it, 10 tall.
+    run(&mut s, "solid.cylinder", json!({"radius": 8, "height": 10, "base": [30, 25, -5], "axis": [0, 0, 1], "operation": "join", "targets": ["Part"]}));
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = face_names(b);
+    let at = |z: f64| {
+        let is = |f: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - z).abs() < NEAR);
+        format!("Part::{}", names[(0..names.len()).find(is).unwrap()])
+    };
+    let wall = (0..names.len()).find(|f| matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Cylinder { .. }))).unwrap();
+    assert_eq!(walls_round_top(&st, setup(&s), None, &at(5.0)), Some(vec![format!("Part::{}", names[wall])]));
+    // The plate's own top, round the boss: the plate's four walls.
+    assert_eq!(walls_round_top(&st, setup(&s), None, &at(-5.0)).map(|w| w.len()), Some(4));
+}

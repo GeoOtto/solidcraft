@@ -248,6 +248,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_probe_pocket_x", "cam_pocket"),
     ("ui.cam_op_probe_pocket_y", "cam_pocket"),
     ("ui.cam_op_probe_rect_boss", "boss"),
+    ("ui.cam_op_probe_top_center", "cam_probe"),
     ("ui.cam_op_probe_rect_pocket", "cam_pocket"),
     ("ui.cam_op_probe_surface_x", "plane"),
     ("ui.cam_op_probe_surface_y", "plane"),
