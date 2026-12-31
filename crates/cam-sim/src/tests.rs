@@ -2041,8 +2041,19 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     // box: reading a body asks for the stop too, as often as it takes.)
     let mut boxed = s.clone();
     boxed.stock = SetupStockKind::Box { min: [-20.0, -20.0, 0.0], max: [20.0, 20.0, 30.0], tenon: None };
-    let runs_boxed = [SetupRun { setup: &boxed, operations: runs[0].operations.clone() }];
-    let whole = process::run(&runs_boxed, &[], &opts, &|| false).unwrap();
+    let whole = process::run(&[SetupRun { setup: &boxed, operations: runs[0].operations.clone() }], &[], &opts, &|| false).unwrap();
+    // The stop is asked for by the clock inside a toolpath, so how often it is differs from run to
+    // run: the second one is far longer than the first, never done before the stop comes in it.
+    let mut moves = vec![rapid([-30.0, 0.0, 40.0])];
+    for lap in 0..4000 {
+        for row in 0..20 {
+            let (y, z) = (2.0 * f64::from(row) - 20.0, 30.0 - 0.005 * f64::from(lap));
+            let x = if row % 2 == 0 { 30.0 } else { -30.0 };
+            moves.extend([line([-x, y, z]), line([x, y, z])]);
+        }
+    }
+    let long = Toolpath { operation: "b".into(), ..path(moves) };
+    let runs_boxed = [SetupRun { setup: &boxed, operations: vec![runs[0].operations[0], OperationRun { toolpath: &long, tool: &tool }] }];
     let mut one_done = 0;
     for n in 0.. {
         let calls = std::cell::Cell::new(0);
@@ -2051,17 +2062,16 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
             calls.get() > n
         };
         let p = process::run(&runs_boxed, &[], &opts, &stop).unwrap();
-        if p.complete {
-            break;
-        }
         // Stopped inside a toolpath or between two, no stock cut part way is ever given.
-        assert!(p.after("op1", "b").is_none(), "stopped at {n}");
+        assert!(!p.complete && p.after("op1", "b").is_none(), "stopped at {n}");
         if let Some(a) = p.after("op1", "a") {
             assert!(a == whole.after("op1", "a").unwrap(), "stopped at {n}");
             one_done += 1;
         }
+        if one_done == 3 {
+            break;
+        }
     }
-    assert!(one_done > 0);
     // A stock of several bodies is found by all their names, never by the first alone.
     let mut several = s.clone();
     several.stock = SetupStockKind::Body { body: "bar".into(), also: vec!["tab".into()], tenon: None };
