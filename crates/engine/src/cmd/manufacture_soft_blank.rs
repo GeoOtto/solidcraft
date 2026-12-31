@@ -7,6 +7,7 @@ use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
+use solidcraft_cam_fixture::pair::NotCut;
 use solidcraft_cam_fixture::place::frame_of;
 use solidcraft_cam_fixture::soft_blank::{self, JawExtent};
 use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse, JawBlank, JawSet, ModelRef, OwnJaw, PartRole};
@@ -101,6 +102,9 @@ pub(super) fn settle(s: &Session, workholding: &mut [FixtureUse]) {
 /// Said of a vise whose own jaws the soft ones can't take the place of.
 const NO_HARD_JAW: &str = "its own jaws can't be told from the rest of the vise, so no soft jaw can go in their place";
 
+/// Said of soft jaws too short to hold anything.
+const UNDER_FLOOR: &str = "soft jaws this tall end under the vise's floor, so they can't hold stock: make them taller";
+
 type Words<T> = std::result::Result<T, String>;
 
 /// Said of blanks on a vise whose model has none of the jaws they go in place of.
@@ -145,7 +149,7 @@ fn save(_s: &mut Session, p: &Value) -> Result<Value> {
     if blanks.iter().any(|b| b.own.is_none()) {
         return Err(bad(CMD, NO_HARD_JAW));
     }
-    let set = soft_blank::blank_set(&def, &blanks).map_err(|_| bad(CMD, NO_HARD_JAW))?;
+    let set = soft_blank::blank_set(&def, &blanks).map_err(|why| bad(CMD, if why == NotCut::UnderFloor { UNDER_FLOOR } else { NO_HARD_JAW }))?;
     solidcraft_cam_fixture::check_fixture(&FixtureDef { jaw_sets: vec![set.clone()], configs: Vec::new(), ..def.clone() })
         .map_err(|e| bad(CMD, e))?;
     let bodies = [block(&def, &set, false).map_err(|e| bad(CMD, e))?, block(&def, &set, true).map_err(|e| bad(CMD, e))?];

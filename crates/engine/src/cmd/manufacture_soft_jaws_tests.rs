@@ -200,7 +200,9 @@ fn a_blank_takes_the_hard_jaws_screws_off_and_leaves_what_it_bolts_to() {
         part.bodies.push(more.into());
     }
     put_blanks(dir.path(), &mut s, &mut setup, [[0.0; 3]; 2]);
-    let (solids, _) = cut_with_notes(dir.path(), &s, &setup);
+    let (solids, notes) = cut_with_notes(dir.path(), &s, &setup);
+    // The part never gets to the carrier, nor should it: only the blanks are cut.
+    assert!(!notes.iter().any(|n| matches!(n, SetupFinding::SoftJaws { what: SoftJawNote::NotReached { .. }, .. })), "{notes:?}");
     let mut there: Vec<&str> = solids.solids.iter().map(|b| b.body.as_str()).collect();
     there.sort_unstable();
     assert_eq!(there, ["Body", "Carrier", "Fixed", "Moving"], "{:?}", solids.unchecked);

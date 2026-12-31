@@ -94,6 +94,25 @@ impl RayFrame {
             .filter_map(|(i, triangle)| Some((self.hit(triangle?)?, i)))
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
+
+    /// [`Self::nearest`] of the hits `keep` keeps, by their distance along the ray: one pass, with
+    /// `keep` asked only of a hit in front of the best so far.
+    pub fn nearest_kept<P: Into<[f64; 3]>>(
+        &self,
+        triangles: impl Iterator<Item = Option<[P; 3]>>,
+        mut keep: impl FnMut(f64) -> bool,
+    ) -> Option<(f64, usize)> {
+        let mut best: Option<(f64, usize)> = None;
+        for (i, triangle) in triangles.enumerate() {
+            let Some(t) = triangle.and_then(|triangle| self.hit(triangle)) else {
+                continue;
+            };
+            if best.is_none_or(|(b, _)| t < b) && keep(t) {
+                best = Some((t, i));
+            }
+        }
+        best
+    }
 }
 
 #[cfg(test)]
@@ -111,6 +130,16 @@ mod tests {
             frame.nearest([None, Some(beside), Some(triangle)].into_iter()),
             Some((4.0, 2))
         );
+    }
+
+    #[test]
+    fn the_nearest_kept_hit_is_the_first_past_what_is_let_by() {
+        let frame = RayFrame::new([0.2, 0.2, 5.0], [0.0, 0.0, -1.0]).unwrap();
+        let at = |z: f64| Some([[0.0, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]]);
+        let stack = || [at(1.0), None, at(3.0), at(2.0), at(9.0)].into_iter();
+        assert_eq!(frame.nearest_kept(stack(), |_| true), frame.nearest(stack()));
+        assert_eq!(frame.nearest_kept(stack(), |t| t > 2.5), Some((3.0, 3)));
+        assert_eq!(frame.nearest_kept(stack(), |t| t > 4.5), None);
     }
 
     #[test]

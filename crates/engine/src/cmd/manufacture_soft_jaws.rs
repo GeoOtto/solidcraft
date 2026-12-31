@@ -242,7 +242,11 @@ pub fn cut_to_part(solids: &mut FixtureSolids, setup: &Setup, held: &Held, cance
             out.done.push(id.to_string());
             continue;
         }
-        let jaws = jaws_of(u, solids.fitted.iter().find(|(f, _)| f == id).map(|(_, j)| j.as_str()));
+        let fitted = solids.fitted.iter().find(|(f, _)| f == id).map(|(_, j)| j.as_str());
+        let jaws = jaws_of(u, fitted);
+        // With blanks on, the rest of a jaw is what carries them: nobody means to cut that.
+        let blanks = fitted.and_then(|n| u.def.jaw_sets.iter().find(|s| s.name == n)).and_then(solidcraft_cam_fixture::soft_blank::blanks_of);
+        let blanks = blanks.map(|b| b.iter().filter_map(|b| b.own.as_ref()?.takes.first().map(String::as_str)).collect::<Vec<_>>());
         let mut notes = Vec::new();
         if held.finished {
             notes.push(SoftJawNote::FinishedPart);
@@ -253,7 +257,7 @@ pub fn cut_to_part(solids: &mut FixtureSolids, setup: &Setup, held: &Held, cance
                 notes = said;
                 Ok(cut)
             }
-            None => cut_jaws(solids, id, &jaws, bodies, cut, &mut notes, cancel).inspect(|cut| {
+            None => cut_jaws(solids, id, (&jaws, blanks.as_deref()), bodies, cut, &mut notes, cancel).inspect(|cut| {
                 if let Some(asked) = asked {
                     asked.keep(cut, &notes);
                 }
@@ -423,11 +427,12 @@ fn metal_shared(a: &Body, b: &Body) -> Option<f64> {
     solidcraft_kernel::boolean(a, b, BoolOp::Intersect).ok()?.map_or(Some(0.0), |both| both.volume_at(0.0))
 }
 
-/// The cut jaws of fixture `id`, by where they are in `solids`.
+/// The cut jaws of fixture `id`, by where they are in `solids`: `jaws` are the bodies of its two
+/// jaws, and with soft blanks on, `blanks` the two of them the part is meant to reach.
 fn cut_jaws(
     solids: &FixtureSolids,
     id: &str,
-    jaws: &[&str],
+    (jaws, blanks): (&[&str], Option<&[&str]>),
     held: &[Body],
     cut: JawCut,
     notes: &mut Vec<SoftJawNote>,
@@ -467,6 +472,7 @@ fn cut_jaws(
                     notes.push(SoftJawNote::ThinBehind { jaw: s.body.clone(), left });
                 }
             }
+            _ if blanks.is_some_and(|b| !b.contains(&s.body.as_str())) => {}
             _ => notes.push(SoftJawNote::NotReached { jaw: s.body.clone() }),
         }
         out.push((k, jaw));

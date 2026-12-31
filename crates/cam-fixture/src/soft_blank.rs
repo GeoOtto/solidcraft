@@ -93,7 +93,7 @@ pub fn blank_set(def: &FixtureDef, blanks: &[JawBlank; 2]) -> Result<JawSet, Not
         let o = at.shift + axis * ((ahead[0] - ahead[1]) / 2.0);
         let (jaw_height, inset) = (tops[0].min(tops[1]), -f64::midpoint(ahead[0], ahead[1]));
         if jaw_height <= REACH {
-            return Err(NotCut::TooLow);
+            return Err(NotCut::UnderFloor);
         }
         set.seat =
             Some(Seat { frame: Frame { origin: [o.x, o.y, o.z], ..seat.frame }, jaw_height, jaw_width: Some(blanks[0].width.min(blanks[1].width)) });

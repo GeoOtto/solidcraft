@@ -148,6 +148,8 @@ pub enum NotCut {
     OnePiece,
     /// Its jaws are no higher than the step is deep.
     TooLow,
+    /// Soft jaws of these sizes don't come up past the floor the stock sits on.
+    UnderFloor,
 }
 
 /// Whether both of `def`'s own jaws are parts a person can take off and cut.

@@ -223,6 +223,20 @@ fn soft_jaws_take_the_sizes_typed_for_both_or_for_each() {
     let was = std::mem::replace(&mut u.blank[0][1].0, "two".into());
     frame(&mut u, true);
     assert!(config_of(&doc, &u).is_err() && now(&u)[0][1] == 50.8);
+    // So is a 0, which is no size; and one that ends under the vise's floor.
+    u.blank[0][1].0 = "0".into();
+    frame(&mut u, true);
+    assert_eq!(config_of(&doc, &u).unwrap_err(), tr!("ui.cam.fix_soft_no_size", typed = "0"));
+    let mut sunk = blanks_on(&u).unwrap().clone();
+    for own in sunk.iter_mut().filter_map(|b| b.own.as_mut()) {
+        own.bottom = -20.0;
+    }
+    let level = u.clone();
+    assert!(put_blanks(&mut u, &sunk));
+    u.blank[0][1].0 = "15 mm".into();
+    frame(&mut u, true);
+    assert_eq!(config_of(&doc, &u).unwrap_err(), tr!("ui.cam.fix_soft_under_floor"));
+    u = level;
     u.blank[0][1].0 = was;
     // A cleared one goes back to its size; pressed again, Soft jaws keep theirs.
     u.blank[0][0].0.clear();

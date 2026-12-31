@@ -5,7 +5,7 @@
 
 use serde_json::json;
 use solidcraft_engine::cmd::manufacture_jaw_versions::{
-    NotCut, STEP, blanks_of, dovetail_of, fit, fit_blanks, fit_step, gripper_step, own_jaws_can_be_cut, sides_of, step_of,
+    NotCut, STEP, blank_set, blanks_of, dovetail_of, fit, fit_blanks, fit_step, gripper_step, own_jaws_can_be_cut, sides_of, step_of,
 };
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
@@ -162,17 +162,24 @@ fn follow_sizes(doc: &Document, u: &mut UseFields) {
 /// The sizes typed on `u`, for the soft jaws on it.
 ///
 /// # Errors
-/// A box that doesn't read as a length.
+/// A box that doesn't read as a length above 0, or jaws too short to hold anything.
 pub(crate) fn typed_sizes(doc: &Document, u: &UseFields) -> Result<Option<[JawBlank; 2]>, String> {
     let Some(mut out) = blanks_on(u).cloned() else { return Ok(None) };
     for (b, boxes) in out.iter_mut().zip(&u.blank) {
         for (size, (typed, shown)) in [&mut b.thickness, &mut b.height, &mut b.width].into_iter().zip(boxes) {
             if typed != shown {
                 *size = if typed.trim().is_empty() { 0.0 } else { length_input::eval(doc, typed, Kind::Length).map_err(|e| e.to_string())? };
+                // An empty box is the usual size; a 0 in it is no size.
+                if !typed.trim().is_empty() && *size <= 0.0 {
+                    return Err(tr!("ui.cam.fix_soft_no_size", typed = typed.trim()));
+                }
             }
         }
     }
-    Ok(Some(out))
+    match blank_set(&u.def, &out) {
+        Err(why @ NotCut::UnderFloor) => Err(why_not(why).to_string()),
+        _ => Ok(Some(out)),
+    }
 }
 
 /// The size boxes of the soft jaws on `u`: one line for both, or with `each` one for each jaw.
@@ -337,6 +344,7 @@ fn why_not(why: NotCut) -> &'static str {
         NotCut::OnePiece => tr!("ui.cam.fix_jaws_one_piece"),
         NotCut::NoSeat => tr!("ui.cam.fix_jaws_no_seat"),
         NotCut::TooLow => tr!("ui.cam.fix_jaws_too_low"),
+        NotCut::UnderFloor => tr!("ui.cam.fix_soft_under_floor"),
     }
 }
 
