@@ -231,7 +231,8 @@ fn the_rest_of_a_setup_is_posted_as_a_try_that_says_what_runs_first() {
     // One that went to another folder too is still there to be run: its row stays.
     let m = manufacture(&mut s);
     let kept = m.nc_programs.iter_mut().find(|p| p.id == one).and_then(|p| p.last_post.as_mut()).unwrap();
-    kept.files[0] = kept.files[0].replace("OP50/", "machine/");
+    let file = std::path::Path::new(&kept.files[0]).file_name().unwrap();
+    kept.files[0] = gcode.join("machine").join(file).to_string_lossy().into_owned();
     (p["posted"], p["archived"]) = (r["posted"].clone(), r["archived"].clone());
     run(&mut s, "cam.program.posted", p);
     let left: Vec<&str> = s.doc.manufacture.nc_programs.iter().map(|p| p.id.as_str()).collect();
