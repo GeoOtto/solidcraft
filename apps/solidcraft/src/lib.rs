@@ -1935,7 +1935,7 @@ fn app_viewport(custom_titlebar: bool) -> Result<egui::ViewportBuilder, eframe::
         width: 64,
         height: 64,
     };
-    Ok(solidcraft_ui_egui::window_chrome::viewport(solidcraft_ui_egui::fork_options::APP_NAME, APP_ID, custom_titlebar).with_icon(icon))
+    Ok(solidcraft_ui_egui::window_chrome::viewport(solidcraft_ui_egui::fork_options::APP_TITLE, APP_ID, custom_titlebar).with_icon(icon))
 }
 
 /// The window's app id: it names the desktop entry, so it is the packages' reverse-DNS id.

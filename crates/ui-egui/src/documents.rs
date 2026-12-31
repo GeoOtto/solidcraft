@@ -4094,8 +4094,8 @@ impl WindowTitle {
         self.kernel = kernel.map(str::to_owned);
         // The kernel the designs are built on, when it is not solidcore (Preferences' Kernel).
         let app = match kernel {
-            Some(kernel) => format!("{} ({kernel})", crate::fork_options::APP_NAME),
-            None => crate::fork_options::APP_NAME.into(),
+            Some(kernel) => format!("{} ({kernel})", crate::fork_options::APP_TITLE),
+            None => crate::fork_options::APP_TITLE.into(),
         };
         Some(match name {
             Some(name) => {

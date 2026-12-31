@@ -38,6 +38,31 @@ pub const APP_NAME: &str = if PREVIEW {
     "SolidCraft"
 };
 
+/// Our own numbers, set here and nowhere else, with each version that goes out: the normal
+/// install's, then the Preview's, so anyone can tell which one they are on. SolidCraft's own number
+/// (`help::VERSION`) stays in About and in a report's details.
+macro_rules! release {
+    (normal) => {
+        "1.0"
+    };
+    (preview) => {
+        "74"
+    };
+}
+
+/// This build's own number.
+pub const RELEASE: &str = if PREVIEW { release!(preview) } else { release!(normal) };
+
+/// The program's name with its number, for the title bar, the application bar, About and the title
+/// of a bug report: "Millmold 1.0", "Millmold Preview 74". Without `shop-build` it is the name alone.
+pub const APP_TITLE: &str = if PREVIEW {
+    concat!("Millmold Preview ", release!(preview))
+} else if SHOP_BUILD {
+    concat!("Millmold ", release!(normal))
+} else {
+    APP_NAME
+};
+
 /// Whether this is the shop's Preview build (`preview`, which turns `shop-build` on too): new
 /// features to try before review. Its settings and data live in folders of their own
 /// (`solidcraft_engine::fork_folders`), and its name says "Preview".
@@ -59,7 +84,7 @@ pub(crate) const REPORT_GOES_TO: &str = "Send report puts this in the shop's bug
 
 /// "About <name>", translated where the name is SolidCraft's own.
 pub(crate) fn about_label() -> String {
-    if RENAMED { format!("About {APP_NAME}") } else { solidcraft_ui_text::tr_label("About SolidCraft").to_owned() }
+    if RENAMED { format!("About {APP_TITLE}") } else { solidcraft_ui_text::tr_label("About SolidCraft").to_owned() }
 }
 
 /// The shop's mark, Millennium Mold & Tool's blue "M" with the spindle (George's pick, 2026-12-06),
@@ -302,8 +327,12 @@ mod tests {
         // Upstream's tests look for "SolidCraft" in titles and menus; only the shop's build renames.
         if super::SHOP_BUILD {
             let name = if super::PREVIEW { "Millmold Preview" } else { "Millmold" };
-            assert_eq!((super::APP_NAME, super::about_label()), (name, format!("About {name}")));
+            // The shop's report box knows ours by "Millmold " with a digit right after it.
+            let title = format!("{name} {}", super::RELEASE);
+            assert_eq!((super::APP_NAME, super::APP_TITLE, super::about_label()), (name, title.as_str(), format!("About {title}")));
+            assert!(super::RELEASE.starts_with(|c: char| c.is_ascii_digit()));
         } else {
+            assert_eq!(super::APP_TITLE, super::APP_NAME);
             assert_eq!((super::APP_NAME, super::about_label().as_str()), ("SolidCraft", "About SolidCraft"));
         }
     }

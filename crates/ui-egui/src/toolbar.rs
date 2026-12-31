@@ -320,7 +320,7 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
                 items: Some(&preview_layout),
                 quick_ids: &quick_ids,
                 mark: &|painter, at| crate::fork_options::brand_mark(painter, at),
-                name: crate::fork_options::APP_NAME,
+                name: crate::fork_options::APP_TITLE,
                 leading: crate::parts_library::available(app).then_some(vec2(app_bar::ITEM_HEIGHT, app_bar::ITEM_HEIGHT)),
                 home: app_bar::BarButton { id: "home", icon: "home", tip: tr!(app, "ui.start_page"), enabled: idle, narrow: false, wide_only: false },
                 file: tr!(app, "ui.file"),
@@ -349,7 +349,8 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
                 search: search_in_header(app) && design_shown(app),
                 search_shortcut: palette_shortcut.as_deref(),
                 assistant: crate::agent_chat::app_bar_button_shown(app),
-                version: (app.header.version == VersionPlace::Header).then_some(app_bar::Version { text: &version, url: &url }),
+                // The shop's build shows its own number in its name instead.
+                version: (app.header.version == VersionPlace::Header && !crate::fork_options::SHOP_BUILD).then_some(app_bar::Version { text: &version, url: &url }),
                 handles: APP_BAR_HANDLES,
             };
             let measure = |text: &str| app_bar::chip_width(ui.ctx(), Some(text));

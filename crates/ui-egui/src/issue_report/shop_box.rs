@@ -65,9 +65,9 @@ pub(super) fn poll(draft: &mut Draft, ctx: &egui::Context) {
 fn payload(title: &str, body: &str, shot: Option<&egui::ColorImage>) -> Result<String, String> {
     use crate::help::VERSION;
     let commit = crate::help::commit();
-    let name = crate::fork_options::APP_NAME;
+    let name = crate::fork_options::APP_TITLE;
     let mut page = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>{name} bug report</title><h1>{}</h1><p>{name} {VERSION} ({commit})</p><pre>{}</pre>",
+        "<!doctype html><meta charset=\"utf-8\"><title>{name} bug report</title><h1>{}</h1><p>{name}, based on SolidCraft {VERSION} ({commit})</p><pre>{}</pre>",
         escape(title),
         escape(body)
     );
@@ -79,10 +79,10 @@ fn payload(title: &str, body: &str, shot: Option<&egui::ColorImage>) -> Result<S
     }
     let json = serde_json::json!({
         "kind": "bug",
-        "title": limited(&format!("{name} {VERSION}: {title}"), 200),
-        "text": limited(&format!("[{name} {VERSION}] {title}\n\n{body}"), MAX_TEXT),
-        "scriptVersion": limited(&format!("{name} {VERSION}"), 40),
-        "browser": format!("{name} {VERSION} ({commit}), {} {}", std::env::consts::OS, std::env::consts::ARCH),
+        "title": limited(&format!("{name}: {title}"), 200),
+        "text": limited(&format!("[{name}] {title}\nSolidCraft {VERSION} ({commit})\n\n{body}"), MAX_TEXT),
+        "scriptVersion": limited(name, 40),
+        "browser": format!("{name}, SolidCraft {VERSION} ({commit}), {} {}", std::env::consts::OS, std::env::consts::ARCH),
         "page": page,
         "screen": false,
     });
@@ -200,6 +200,9 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).expect("json");
         assert_eq!(v["kind"], "bug");
         assert_eq!(v["screen"], false);
+        // Our own number leads, and SolidCraft's is still told.
+        assert_eq!(v["title"], format!("{}: Pocket <fails>", crate::fork_options::APP_TITLE));
+        assert!(v["text"].as_str().is_some_and(|t| t.contains(crate::help::VERSION)));
         assert!(v["text"].as_str().is_some_and(|t| t.contains("It broke & stopped")));
         assert!(v["page"].as_str().is_some_and(|p| p.contains("Pocket &lt;fails&gt;") && !p.contains("<fails>")));
     }
