@@ -221,7 +221,7 @@ impl ProbePicks {
 }
 
 /// The open operation form's setup and choice, when a click goes to the stock or a fixture.
-fn open(app: &SolveApp) -> Option<(&OperationForm, &Setup)> {
+fn probe_form(app: &SolveApp) -> Option<(&OperationForm, &Setup)> {
     let Form::Operation(f) = app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?.form.as_ref()? else { return None };
     let shown = f.strategy == StrategyChoice::Probe && f.kept_kind.is_none() && !f.probe_on.on_part();
     shown.then(|| app.session.doc.manufacture.setup(&f.setup).map(|s| (&**f, s))).flatten()
@@ -241,7 +241,7 @@ fn picks_mut(app: &mut SolveApp) -> Option<&mut ProbePicks> {
 /// Reads the picks' faces again when the picks, the design or a fixture's file changed, on a worker
 /// thread with `ctx`. The last answer stays until the new one is there.
 fn refresh(app: &mut SolveApp, ctx: Option<&egui::Context>) {
-    let Some((f, setup)) = open(app) else { return };
+    let Some((f, setup)) = probe_form(app) else { return };
     let o = &f.probe_on;
     let s = &app.session;
     let by = serde_json::json!([o.on, s.cam_fixture_folder, fixture_files_changed(), o.picks, f.plane()]);
@@ -281,7 +281,7 @@ fn refresh(app: &mut SolveApp, ctx: Option<&egui::Context>) {
 
 /// Answers the clicks waiting on the fixtures, one after the other, on a worker thread with `ctx`.
 fn answer_clicks(app: &mut SolveApp, ctx: Option<&egui::Context>) {
-    while let Some((f, setup)) = open(app)
+    while let Some((f, setup)) = probe_form(app)
         && let Some(c) = f.probe_on.clicks.front().cloned()
     {
         // By its number alone: a click is about the design as it was when it was made.
@@ -306,13 +306,13 @@ fn answer_clicks(app: &mut SolveApp, ctx: Option<&egui::Context>) {
 /// Whether a click in the view picks a side of the stock: what is under the pointer in the design
 /// is then neither lit nor picked.
 pub(crate) fn picks_stock(app: &SolveApp) -> bool {
-    open(app).is_some_and(|(f, _)| f.probe_on.on == STOCK && f.pick_into == PickInto::Geometry)
+    probe_form(app).is_some_and(|(f, _)| f.probe_on.on == STOCK && f.pick_into == PickInto::Geometry)
 }
 
 /// Reads the stock's face under the pointer `at`, a body's on a worker thread with `ctx`.
 fn point_at(app: &mut SolveApp, ctx: Option<&egui::Context>, proj: &Proj, at: Option<egui::Pos2>) {
     let on_stock = picks_stock(app);
-    let Some((f, setup)) = open(app) else { return };
+    let Some((f, setup)) = probe_form(app) else { return };
     let mut under = f.probe_on.under.clone();
     match at.filter(|p| on_stock && !crate::shell::covered(app, *p)) {
         None => under.clear(),
@@ -371,7 +371,7 @@ pub(crate) fn view(
     clicked: Option<egui::Pos2>,
     over: Option<egui::Pos2>,
 ) {
-    if open(app).is_none() {
+    if probe_form(app).is_none() {
         return;
     }
     if let Some(p) = clicked.filter(|p| !crate::shell::covered(app, *p)) {
@@ -381,7 +381,7 @@ pub(crate) fn view(
     answer_clicks(app, Some(ui.ctx()));
     refresh(app, Some(ui.ctx()));
     point_at(app, Some(ui.ctx()), proj, over);
-    let Some((f, setup)) = open(app) else { return };
+    let Some((f, setup)) = probe_form(app) else { return };
     let o = &f.probe_on;
     let tk = Tokens::get();
     let draw = |lines: &[Line], stroke: Stroke| {
@@ -420,7 +420,7 @@ pub(crate) fn view(
 
 /// Takes a click at `p` in the view as a pick.
 fn click(app: &mut SolveApp, proj: &Proj, p: egui::Pos2) {
-    let Some((f, setup)) = open(app) else { return };
+    let Some((f, setup)) = probe_form(app) else { return };
     // The tool's tilt or a height being picked is a click on the part, as ever.
     if f.pick_into != PickInto::Geometry {
         return;

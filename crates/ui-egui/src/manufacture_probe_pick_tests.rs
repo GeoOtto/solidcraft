@@ -122,7 +122,7 @@ fn the_last_outlines_stay_until_the_new_ones_are_read() {
     frames(&mut app, &ctx, |o| o.seen.faces.len() == 1);
     let first = picks_mut(&mut app).unwrap().picks[0].clone();
     // A second pick: the first keeps its outline while both are read again, the second has none yet.
-    let side = probe_pick(&app.session, open(&app).unwrap().1, ProbeOn::Fixture, [200.0, 15.0, 10.0], [-1.0, 0.0, 0.0]).unwrap().unwrap();
+    let side = probe_pick(&app.session, probe_form(&app).unwrap().1, ProbeOn::Fixture, [200.0, 15.0, 10.0], [-1.0, 0.0, 0.0]).unwrap().unwrap();
     picks_mut(&mut app).unwrap().toggle(side.clone());
     refresh(&mut app, Some(&ctx));
     let o = picks_mut(&mut app).unwrap();
@@ -137,7 +137,7 @@ fn the_last_outlines_stay_until_the_new_ones_are_read() {
 fn the_side_clicked_on_the_stock_or_a_fixture_sets_what_is_measured() {
     let (mut app, ctx) = (on_the_fixture(), egui::Context::default());
     let kind = |app: &SolveApp| {
-        let (f, _) = open(app).unwrap();
+        let (f, _) = probe_form(app).unwrap();
         crate::manufacture_operation_form::PROBE_KINDS[f.probe_kind]
     };
     assert_eq!(kind(&app), ProbeKind::SurfaceZ);
@@ -170,11 +170,11 @@ fn the_side_clicked_on_the_stock_or_a_fixture_sets_what_is_measured() {
 #[test]
 fn a_body_as_stock_is_read_beside_the_window_and_a_new_tool_axis_asks_again() {
     let (mut app, ctx) = (on_the_fixture(), egui::Context::default());
-    let kind = |app: &SolveApp| crate::manufacture_operation_form::PROBE_KINDS[open(app).unwrap().0.probe_kind];
-    let setup = open(&app).unwrap().1.id.clone();
+    let kind = |app: &SolveApp| crate::manufacture_operation_form::PROBE_KINDS[probe_form(app).unwrap().0.probe_kind];
+    let setup = probe_form(&app).unwrap().1.id.clone();
     app.run("cam.setup.update", serde_json::json!({"setup": setup, "stock": {"kind": "body", "body": "Part"}})).unwrap();
     picks_mut(&mut app).unwrap().choose(STOCK);
-    let side = probe_pick(&app.session, open(&app).unwrap().1, ProbeOn::Stock, [20.0, 200.0, 10.0], [0.0, -1.0, 0.0]);
+    let side = probe_pick(&app.session, probe_form(&app).unwrap().1, ProbeOn::Stock, [20.0, 200.0, 10.0], [0.0, -1.0, 0.0]);
     picks_mut(&mut app).unwrap().take(ProbeOn::Stock, side);
     refresh(&mut app, Some(&ctx));
     let o = picks_mut(&mut app).unwrap();
@@ -196,8 +196,8 @@ fn a_body_as_stock_is_read_beside_the_window_and_a_new_tool_axis_asks_again() {
 fn measure_lists_what_the_stock_picked_can_be_and_the_top_with_the_center() {
     use crate::manufacture_operation_form::PROBE_KINDS;
     let (mut app, ctx) = (on_the_fixture(), egui::Context::default());
-    let bar = open(&app).unwrap().1.stock.clone();
-    let kinds = |app: &SolveApp| -> Vec<ProbeKind> { open(app).unwrap().0.kinds_offered(Some(&bar)).into_iter().map(|i| PROBE_KINDS[i]).collect() };
+    let bar = probe_form(&app).unwrap().1.stock.clone();
+    let kinds = |app: &SolveApp| -> Vec<ProbeKind> { probe_form(app).unwrap().0.kinds_offered(Some(&bar)).into_iter().map(|i| PROBE_KINDS[i]).collect() };
     let settle = |app: &mut SolveApp| {
         while picks_mut(app).unwrap().changed {
             refresh(app, Some(&ctx));
@@ -209,7 +209,7 @@ fn measure_lists_what_the_stock_picked_can_be_and_the_top_with_the_center() {
     picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock("+y"))));
     settle(&mut app);
     assert_eq!(kinds(&app), [ProbeKind::SurfaceY, ProbeKind::AngleY]);
-    assert!(open(&app).unwrap().0.top_and_center(Some(&bar)).is_none(), "a side is picked");
+    assert!(probe_form(&app).unwrap().0.top_and_center(Some(&bar)).is_none(), "a side is picked");
     // The top beside it is no mistake: it is touched first.
     picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock("+z"))));
     settle(&mut app);
@@ -218,15 +218,15 @@ fn measure_lists_what_the_stock_picked_can_be_and_the_top_with_the_center() {
     picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock("+y"))));
     settle(&mut app);
     assert_eq!(kinds(&app), [ProbeKind::SurfaceZ]);
-    let (picks, now) = open(&app).unwrap().0.top_and_center(Some(&bar)).unwrap();
+    let (picks, now) = probe_form(&app).unwrap().0.top_and_center(Some(&bar)).unwrap();
     assert!(!now);
     form_mut(&mut app).unwrap().pick_top_and_center(picks, None);
     settle(&mut app);
-    assert_eq!(PROBE_KINDS[open(&app).unwrap().0.probe_kind], ProbeKind::RectBoss);
-    let (picks, now) = open(&app).unwrap().0.top_and_center(Some(&bar)).unwrap();
+    assert_eq!(PROBE_KINDS[probe_form(&app).unwrap().0.probe_kind], ProbeKind::RectBoss);
+    let (picks, now) = probe_form(&app).unwrap().0.top_and_center(Some(&bar)).unwrap();
     assert!(now && picks_mut(&mut app).unwrap().picks.len() == 5);
     form_mut(&mut app).unwrap().pick_top_and_center(picks, Some(0));
-    let form = open(&app).unwrap().0;
+    let form = probe_form(&app).unwrap().0;
     assert!(form.stock_alone() && PROBE_KINDS[form.probe_kind] == ProbeKind::SurfaceZ);
 }
 
