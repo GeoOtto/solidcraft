@@ -48,6 +48,8 @@ surface_morph = { master = "morph", accent = "surface" }
 mesh_export = { master = "export", accent = "mesh" }
 mesh_import = { master = "import", accent = "mesh" }
 insert_step = "import"
+# A form's Save or Add button: the same check mark as Finish.
+check = "finish"
 
 # Legacy feature-history id for the same Split Body operation.
 split = "split_body"
