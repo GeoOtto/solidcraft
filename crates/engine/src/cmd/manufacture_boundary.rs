@@ -216,7 +216,7 @@ fn circle_round(st: &ModelState, machined: &[String], around: &BoundaryAround, f
     let (mut flat, mut z) = (Vec::new(), [f64::INFINITY, f64::NEG_INFINITY]);
     for body in &read {
         still_wanted(stop)?;
-        let (facets, bare, _) = super::manufacture_surface::facets_of(&[(body, Vec::new())], &seen, FINE_ROUND).map_err(why)?;
+        let (facets, bare, _) = super::manufacture_surface::facets_of(&[(body, Vec::new())], &seen, FINE_ROUND, None).map_err(why)?;
         if !bare.is_empty() {
             return Err(why(format!("{} faces could not be turned into facets", bare.len())));
         }
@@ -425,7 +425,7 @@ pub(super) fn outline_of(
     let sheets = faces_alone(st, machined, faces)?;
     let bodies: Vec<(&Body, Vec<usize>)> = sheets.iter().map(|b| (b, Vec::new())).collect();
     let seen = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| why(e.to_string()))?;
-    let (facets, bare, _) = super::manufacture_surface::facets_of(&bodies, &seen, bound).map_err(why)?;
+    let (facets, bare, _) = super::manufacture_surface::facets_of(&bodies, &seen, bound, None).map_err(why)?;
     if !bare.is_empty() {
         return Err(why(format!("{} of them could not be turned into facets", bare.len())));
     }

@@ -449,6 +449,26 @@ fn a_3d_strategy_without_tolerance_boundary_or_direction_reads_the_defaults() {
 }
 
 #[test]
+fn a_3d_strategy_saved_before_riding_over_holes_goes_down_as_it_did_and_writes_no_new_key() {
+    for kind in [r#""adaptive3d","optimal_load":1.0"#, r#""parallel3d","angle":0.5"#, r#""steep_shallow3d","slope":0.7"#] {
+        let read = |more: &str| serde_json::from_str::<Strategy>(&format!(r#"{{"strategy":{kind},"faces":[],{PASSES}{more}}}"#)).unwrap();
+        let over = |s: &Strategy| match s {
+            Strategy::Adaptive3d { cap_openings, cover_undrilled, .. }
+            | Strategy::Parallel3d { cap_openings, cover_undrilled, .. }
+            | Strategy::SteepShallow3d { cap_openings, cover_undrilled, .. } => (*cap_openings, *cover_undrilled),
+            other => panic!("{other:?}"),
+        };
+        let old = read("");
+        assert_eq!(over(&old), (None, false), "{kind}");
+        let written = serde_json::to_string(&old).unwrap();
+        assert!(!written.contains("cap_openings") && !written.contains("cover_undrilled"), "{written}");
+        let new = read(r#","cap_openings":25.4,"cover_undrilled":true"#);
+        assert_eq!(over(&new), (Some(25.4), true), "{kind}");
+        assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&new).unwrap()).unwrap(), new);
+    }
+}
+
+#[test]
 fn passes_and_the_steep_slope_have_no_default() {
     assert!(serde_json::from_str::<Strategy>(r#"{"strategy":"pencil3d","faces":[]}"#).is_err());
     assert!(serde_json::from_str::<Strategy>(&format!(r#"{{"strategy":"steep_shallow3d","faces":[],{PASSES}}}"#)).is_err());

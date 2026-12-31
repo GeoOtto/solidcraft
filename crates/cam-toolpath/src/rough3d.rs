@@ -300,6 +300,9 @@ pub const UNDER_FIXTURE_NOTE: &str = " is in the way of all there is to cut from
 /// [`UNDER_FIXTURE_NOTE`] where it is one level alone.
 const UNDER_FIXTURE_ONE: &str = " is in the way of all there is to cut at height {}";
 
+/// Once, at the first level that couldn't be worked out, with what stopped it.
+pub const LEVEL_NOT_WORKED_OUT: &str = "The program could not work out the level at height {}, so it is left. What stopped it: ";
+
 /// The note beside the red finding where a flat floor is left high.
 pub const FLOOR_HIGH_NOTE: &str = "Up to {} of stock is left on the flat floor at height {}";
 
@@ -647,7 +650,7 @@ enum Stands {
 }
 
 /// [`SLIVER_LEFT_NOTE`] once, for the most left on any level, and [`UNDER_FIXTURE_NOTE`] once for each
-/// fixture, over all the levels it is in the way of.
+/// fixture, over all the levels it is in the way of, and [`LEVEL_NOT_WORKED_OUT`] for the first level.
 fn said_once(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     for f in found {
@@ -656,6 +659,10 @@ fn said_once(found: Vec<Finding>) -> Vec<Finding> {
             out.push(f);
             continue;
         };
+        let unmade = |t: &str| t.starts_with(LEVEL_NOT_WORKED_OUT);
+        if unmade(text) && out.iter().any(|k| matches!(&k.kind, FindingKind::Note { text, .. } if unmade(text))) {
+            continue;
+        }
         let kept = out.iter_mut().find(|k| one_line(text) && matches!(&k.kind, FindingKind::Note { text: t, .. } if t == text));
         match kept {
             Some(kept) if text == SLIVER_LEFT_NOTE => {
@@ -2149,7 +2156,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             // One level that can't be worked out is left and named; the others are still cut.
             Err(Rough3dError::Toolpath(why)) if why.at_one_spot() => {
                 log::warn!("3D adaptive: the level at {z:.4} mm is left: {why}");
-                Ok(self.level_left(z, seed.is_some()))
+                Ok(self.level_left(z, seed.is_some(), &why))
             }
             made => made,
         }
@@ -2157,13 +2164,15 @@ impl<K: Regions + Sync> Job<'_, K> {
 
     /// The level at `z` left uncut, named where the boundary starts. A step-up level is only a finer
     /// pass, left as one no outline could clear.
-    fn level_left(&self, z: f64, step_up: bool) -> LevelOut {
+    fn level_left(&self, z: f64, step_up: bool, why: &ToolpathError) -> LevelOut {
         let first = self.boundary.iter().flat_map(Region2::loops).flat_map(|l| &l.segs).next().map(Seg2::start);
         let at = first.map_or([0.0, 0.0, z], |p| [p.x, p.y, z]);
         if step_up {
             return LevelOut { done: true, missed: Some(at), ..LevelOut::default() };
         }
-        LevelOut { findings: vec![Finding { at, kind: FindingKind::Unreached }], ..LevelOut::default() }
+        let why = why.to_string().replace(['{', '}'], "");
+        let said = FindingKind::note(format!("{LEVEL_NOT_WORKED_OUT}{why}"), &[z]);
+        LevelOut { findings: [FindingKind::Unreached, said].map(|kind| Finding { at, kind }).into(), ..LevelOut::default() }
     }
 
     fn level_made(
@@ -3896,9 +3905,10 @@ mod tests {
             let cut = [16.0, 12.0, 8.0]
                 .map(|z| got.moves.iter().filter(|m| m.role == solidcraft_cam_model::MoveRole::Cut && (m.to[2] - z).abs() < 1e-6).count() > 5);
             let red: Vec<f64> = got.findings.iter().filter(|f| f.kind == FindingKind::Unreached).map(|f| f.at[2]).collect();
-            (cut, red)
+            let why = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with(LEVEL_NOT_WORKED_OUT));
+            (cut, red, got.findings.iter().filter(why).count())
         };
-        assert_eq!(made(None), ([true; 3], vec![]));
-        assert_eq!(made(Some(12.0)), ([true, false, true], vec![12.0]));
+        assert_eq!(made(None), ([true; 3], vec![], 0));
+        assert_eq!(made(Some(12.0)), ([true, false, true], vec![12.0], 1));
     }
 }

@@ -7402,7 +7402,7 @@ fn going_straight_down_is_judged_on_the_stock_body_with_rest_off_too() {
         let (si, oi) = mfg.find_operation(&op).unwrap();
         let (su, stop) = (&mfg.setups[si], solidcraft_cam_surface::Stop::NEVER);
         let (o, tool) = (&su.operations[oi], mfg.tool("T1").unwrap());
-        crate::cmd::manufacture_surface::generate_3d_with(&st, &mfg.setups, su, o, tool, None, body, None, None, stop).unwrap().unwrap().0
+        crate::cmd::manufacture_surface::generate_3d_with(&st, &mfg.setups, su, o, tool, None, body, None, None, None, stop).unwrap().unwrap().0
     };
     let (boxed, wider) = (made(None), made(Some(&Block(60.0))));
     assert!(!straight_into_stock(&boxed), "it comes down beside the box: {:?}", boxed.findings);

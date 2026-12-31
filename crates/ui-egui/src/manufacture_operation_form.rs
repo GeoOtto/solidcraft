@@ -696,6 +696,11 @@ pub struct OperationForm {
     pub step_up: bool,
     pub fine_stepdown: String,
     pub flats: bool,
+    /// Parallel, Steep and Shallow, 3D Adaptive: pass over holes the stock still fills.
+    pub cover_undrilled: bool,
+    /// The same three: ride over openings in the part's top no wider than `cap_width`.
+    pub cap_holes: bool,
+    pub cap_width: String,
     /// Engrave a serial number the control counts (else the text).
     pub serial: bool,
     pub text: String,
@@ -895,6 +900,7 @@ pub struct Filled {
     pub bore_pitch: Option<String>,
     pub hole_from: Option<String>,
     pub hole_to: Option<String>,
+    pub cap_width: Option<String>,
     /// A thread mill's: shown in the boxes, saved as automatic while they still hold them.
     pub pitch: Option<String>,
     pub major: Option<String>,
@@ -904,11 +910,17 @@ pub struct Filled {
     pub teeth_per_step: Option<String>,
 }
 
+/// The widest opening a new 3D Adaptive rides over once ticked, as a share of its tool's diameter: any
+/// wider and the tool has room to rough it.
+const CAP_TOOLS: f64 = 2.0;
+/// The same for a 3D finish (mm, 1 in).
+const FINISH_CAP: f64 = 25.4;
+
 /// The boxes that follow a source as they stood before the rows were drawn
 /// ([`OperationForm::keep_typed`]).
 struct Followers {
     of: (String, StrategyChoice),
-    held: [Option<String>; 21],
+    held: [Option<String>; 22],
 }
 
 /// The bottoms of a form's picks.
@@ -1199,6 +1211,9 @@ impl OperationForm {
             step_up: true,
             fine_stepdown: len(0.508),
             flats: true,
+            cover_undrilled: true,
+            cap_holes: false,
+            cap_width: String::new(),
             face_ends: None,
             face_ends_tool: 0.0,
             serial: false,
@@ -1615,7 +1630,20 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest, fine_stepdown, flats } => {
+            Strategy::Adaptive3d {
+                faces,
+                passes,
+                optimal_load,
+                tolerance,
+                boundary,
+                surfaces,
+                rest,
+                fine_stepdown,
+                flats,
+                cap_openings,
+                cover_undrilled,
+            } => {
+                self.read_holes(doc, *cap_openings, *cover_undrilled);
                 self.optimal_load = len(*optimal_load);
                 self.rest_3d = *rest;
                 self.step_up = fine_stepdown.is_some();
@@ -1625,13 +1653,47 @@ impl OperationForm {
                 self.flats = *flats;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
-            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction, boundary_by, slope_from, slope_to } => {
+            Strategy::Parallel3d {
+                faces,
+                passes,
+                angle,
+                tolerance,
+                boundary,
+                surfaces,
+                direction,
+                boundary_by,
+                slope_from,
+                slope_to,
+                cap_openings,
+                cover_undrilled,
+            } => {
+                self.read_holes(doc, *cap_openings, *cover_undrilled);
                 self.boundary_by = *boundary_by;
                 self.read_slopes(*slope_from, *slope_to);
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cusp, overlap, shallow_angle, edge_band, boundary_by, slope_from, slope_to, shallow_passes, spiral } => {
+            Strategy::SteepShallow3d {
+                faces,
+                passes,
+                slope,
+                tolerance,
+                boundary,
+                surfaces,
+                direction,
+                cusp,
+                overlap,
+                shallow_angle,
+                edge_band,
+                boundary_by,
+                slope_from,
+                slope_to,
+                shallow_passes,
+                spiral,
+                cap_openings,
+                cover_undrilled,
+            } => {
+                self.read_holes(doc, *cap_openings, *cover_undrilled);
                 self.boundary_by = *boundary_by;
                 self.read_slopes(*slope_from, *slope_to);
                 self.shallow_passes = *shallow_passes;
@@ -2068,7 +2130,7 @@ impl OperationForm {
     }
 
     /// Every box that follows a source, with what it holds and what the form last put in it.
-    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 21] {
+    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 22] {
         let spacing = if self.is_adaptive() { &self.optimal_load } else { &self.stepover };
         let [rpm, cutting, plunge, stepdown, across] = &mut self.shop_filled;
         let f = &mut self.filled;
@@ -2086,6 +2148,7 @@ impl OperationForm {
             (&self.bore_pitch, &mut f.bore_pitch),
             (&self.hole_from, &mut f.hole_from),
             (&self.hole_to, &mut f.hole_to),
+            (&self.cap_width, &mut f.cap_width),
             (&self.radial_stock, &mut f.radial_stock),
             (&self.axial_stock, &mut f.axial_stock),
             (&self.pitch, &mut f.pitch),
@@ -2149,6 +2212,15 @@ impl OperationForm {
             && self.top.trim().is_empty()
         {
             drive(&mut self.top, &mut self.filled.top, t.clone(), typing);
+        }
+        // The widest opening to ride over: twice the tool in roughing, 1 in for a finish.
+        let cap = match self.strategy {
+            StrategyChoice::Adaptive3d => diameter.map(|d| d * CAP_TOOLS),
+            StrategyChoice::Parallel | StrategyChoice::SteepShallow => Some(FINISH_CAP),
+            _ => None,
+        };
+        if let Some(cap) = cap {
+            drive(&mut self.cap_width, &mut self.filled.cap_width, shown(cap), typing);
         }
         let Some(d) = diameter else { return };
         if self.strategy == StrategyChoice::Bore {
@@ -2782,6 +2854,7 @@ impl OperationForm {
             }
             StrategyChoice::Probe | StrategyChoice::ProbeGeometry => Strategy::Probe(self.probe(doc, geometry)?),
             StrategyChoice::Adaptive3d => {
+                let cap_openings = self.cap(doc)?;
                 let optimal_load = len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 // Each level is cleared at `passes.stepover` radial width: the load.
@@ -2807,9 +2880,12 @@ impl OperationForm {
                     rest: self.rest_3d,
                     fine_stepdown,
                     flats: self.flats,
+                    cap_openings,
+                    cover_undrilled: self.cover_undrilled,
                 }
             }
             StrategyChoice::Parallel => {
+                let cap_openings = self.cap(doc)?;
                 let angle = self
                     .eval(doc, &self.parallel_angle, ValueKind::Angle)
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_parallel_angle"), reason = &e.to_string()))?;
@@ -2827,6 +2903,8 @@ impl OperationForm {
                     boundary_by: self.boundary_by,
                     slope_from,
                     slope_to,
+                    cap_openings,
+                    cover_undrilled: self.cover_undrilled,
                 }
             }
             StrategyChoice::SteepShallow => {
@@ -2839,6 +2917,7 @@ impl OperationForm {
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
                 let SteepExtras { cusp, overlap, shallow_angle, edge_band } = self.steep_extras;
+                let cap_openings = self.cap(doc)?;
                 let (slope_from, slope_to) = self.slopes(doc)?;
                 Strategy::SteepShallow3d {
                     faces: geometry,
@@ -2857,6 +2936,8 @@ impl OperationForm {
                     slope_to,
                     shallow_passes: self.shallow_passes,
                     spiral: self.spiral,
+                    cap_openings,
+                    cover_undrilled: self.cover_undrilled,
                 }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
@@ -2982,6 +3063,29 @@ impl OperationForm {
                 None
             },
         })
+    }
+
+    /// What a saved toolpath does over the part's holes and openings.
+    fn read_holes(&mut self, doc: &Document, cap: Option<f64>, cover: bool) {
+        self.cover_undrilled = cover;
+        self.cap_holes = cap.is_some();
+        if let Some(w) = cap {
+            self.cap_width = length_input::shown(doc, w);
+            self.filled.cap_width = None;
+        }
+    }
+
+    /// The widest opening to ride over, when the box is ticked.
+    fn cap(&self, doc: &Document) -> Result<Option<f64>, String> {
+        if !self.cap_holes {
+            return Ok(None);
+        }
+        let bad = |reason: &str| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_cap_width"), reason = reason).to_string();
+        let w = self.eval(doc, &self.cap_width, ValueKind::Length).map_err(|e| bad(&e.to_string()))?;
+        if !(w.is_finite() && w > 0.0) {
+            return Err(bad(&trim_number(w)));
+        }
+        Ok(Some(w))
     }
 
     /// A 3D operation's tolerance, boundary and surface groups as the form describes them. A
@@ -3416,6 +3520,18 @@ impl OperationForm {
             None => {
                 if let Some(o) = p.as_object_mut() {
                     o.insert("setup".into(), json!(self.setup));
+                }
+                // Saved only when on, and a new one that says nothing starts with it on: no is said.
+                if matches!(self.strategy, StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow)
+                    && !self.cover_undrilled
+                    && let Some(kind) = p.get_mut("kind")
+                {
+                    // A tilted one holds its strategy inside.
+                    let tilted = kind.get("strategy").is_some_and(Value::is_object);
+                    let strategy = if tilted { kind.get_mut("strategy") } else { Some(kind) };
+                    if let Some(o) = strategy.and_then(Value::as_object_mut) {
+                        o.insert("cover_undrilled".into(), json!(false));
+                    }
                 }
                 Ok(("cam.operation.create", p))
             }
@@ -7470,6 +7586,15 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> 
             }
         } else if action(ui, "cam_op_boundary_pick", tr!("ui.cam_op_pick_faces"), tr!("ui.cam_op_tip_pick_faces")) {
             press = Press::PickInto(PickInto::Boundary);
+        }
+    }
+
+    // Flow's and Blend's passes stop at the faces' own edges: nothing to ride over.
+    if matches!(form.strategy, StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow) {
+        tip(ui, tr!("ui.cam_op_tip_cover_undrilled"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_cover_undrilled"), &mut form.cover_undrilled));
+        tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_cap_holes"), &mut form.cap_holes));
+        if form.cap_holes {
+            tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_cap_width"), &mut form.cap_width));
         }
     }
 
