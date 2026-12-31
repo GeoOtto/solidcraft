@@ -197,8 +197,7 @@ fn a_row_that_does_not_read_is_named_and_nothing_is_saved() {
 #[test]
 fn a_machines_line_says_its_travels_and_what_turns() {
     let _words = Harness::new();
-    let mut doc = Document::default();
-    doc.units = "in".into();
+    let doc = Document { units: "in".into(), ..Document::default() };
     let of = |id: &str| detail(&doc, &shop_machines().into_iter().find(|m| m.id == id).unwrap());
     assert!(of("haas-umc-750").ends_with("in, B and C"), "{}", of("haas-umc-750"));
     assert_eq!(of("mazak-vc-ez-16x"), "27.8 × 16.1 × 16.1 in, B and C");
