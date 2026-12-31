@@ -24,12 +24,12 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use solidcraft_cam_library as library;
 use solidcraft_doc::manufacture as mfg;
-use solidcraft_doc::manufacture::model::{Tool, ToolSource};
+use solidcraft_doc::manufacture::model::{Tool, ToolLibrary, ToolSource};
 
 use super::CommandSpec;
 use super::design_link::{resolve, same_file, stored};
 use super::manufacture::{manufacture, replace_tool};
-use super::manufacture_tools::{folder_path, load};
+use super::manufacture_tools::{folder_path, is_other_file, load};
 use crate::params::bad;
 use crate::schema::manufacture_tools::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -43,6 +43,7 @@ const TAKE: TypedContract<ToolMasterParams> = TypedContract::new();
 const SEND: TypedContract<ToolMasterParams> = TypedContract::new();
 const COPY: TypedContract<ToolLibraryCopyParams> = TypedContract::new();
 const DESIGN: TypedContract<ToolDesignLibraryParams> = TypedContract::new();
+const NEW: TypedContract<ToolLibraryNewParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.tools.drift", "Compare Tools With Their Libraries", crate::checked!("cam.tools.drift", drift_cmd))
@@ -76,6 +77,13 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&COPY)
         .output(output_schema_for::<ToolLibraryCopied>)
         .params("folder; from?: a library (left out: the job's tools, then linked to the copies); to: a library; tools: [id]; remove?: move instead of copy → tools (ids written), to, from, moved, backups. Writes the shared library files"),
+    CommandSpec::new("cam.tools.library_new", "New Tool Library", crate::checked!("cam.tools.library_new", new_cmd))
+        .icon("plus")
+        .contract(&NEW)
+        .output(output_schema_for::<ToolLibraryMade>)
+        .noundo()
+        .doc_only()
+        .params("folder; name: what the new library is called → library. Writes an empty library file into the shared folder; refused when it has one of that name"),
 ];
 
 /// How a job tool stands against its master, read now.
@@ -504,6 +512,28 @@ fn copy_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"tools": written, "to": r.to, "from": r.from, "moved": r.remove, "backups": backups}))
+}
+
+/// `cam.tools.library_new`: an empty tool library in the folder.
+fn new_cmd(_: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.tools.library_new";
+    let r: ToolLibraryNewParams = crate::schema::read(CMD, p)?;
+    let dir = folder_path(CMD, &r.folder)?;
+    let name = r.name.trim();
+    let file = mfg::library_file_name(name).map_err(|_| bad(CMD, "that name can't be a file's: use letters, numbers, spaces and dashes"))?;
+    if is_other_file(name) || is_design(name) {
+        return Err(bad(CMD, format!("the folder keeps something else as {name:?}; pick another name")));
+    }
+    // Two names that differ in capitals alone are one file on the shop's drive.
+    let there = std::fs::read_dir(&dir).map_err(|e| bad(CMD, format!("can't read the tool library folder: {e}")))?;
+    if there.flatten().any(|f| f.file_name().to_string_lossy().eq_ignore_ascii_case(&file)) {
+        return Err(bad(CMD, format!("there is a tool library called {name} already")));
+    }
+    let empty = library::write(&ToolLibrary { name: name.to_string(), source: None, tools: Vec::new() }).map_err(|e| bad(CMD, e.to_string()))?;
+    let path = dir.join(file);
+    solidcraft_io::vfs::check_new(&path.to_string_lossy()).map_err(|e| bad(CMD, e.to_string()))?;
+    solidcraft_io::safe_write::create_atomic(&path, empty.as_bytes()).map_err(|e| bad(CMD, format!("can't write the library {name:?}: {e}")))?;
+    Ok(json!({ "library": name }))
 }
 
 /// Where the library's copy is kept before a write: `backups/<name> <seconds>.json` in its folder.

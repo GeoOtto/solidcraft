@@ -161,6 +161,16 @@ pub fn supports_text_engraving(post: &str) -> bool {
     post == "haas-ngc"
 }
 
+/// The number of the post named `post`: raised when a change to what it writes is one to run in
+/// single block again, so a machine it was proved on asks for that once more.
+#[must_use]
+pub fn revision(post: &str) -> u32 {
+    match post {
+        "haas-ngc" | "mazak-smooth" => 1,
+        _ => 0,
+    }
+}
+
 /// Something the programmer must know about a posted program (George, 2026-12-08: "I want
 /// things to go through by default, the programmer takes all responsibility for what gets sent
 /// out"). A post never holds a program back for it: it posts and lists it, and the caller shows

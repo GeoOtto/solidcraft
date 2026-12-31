@@ -629,7 +629,7 @@ fn only_the_newest_dated_copies_are_kept() {
         std::fs::write(backups.join(format!("library 2000-01-01 {n:06}.json")), b"{}").unwrap();
     }
     std::fs::write(backups.join("notes.txt"), b"mine").unwrap();
-    keep_dated(&library, b"old").unwrap();
+    keep_dated(&library, "library", b"old").unwrap();
     let names: Vec<String> = std::fs::read_dir(&backups).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names.iter().filter(|n| n.starts_with("library ")).count(), BACKUPS_KEPT);
     // The oldest went; the new one and a file of someone else's stay.

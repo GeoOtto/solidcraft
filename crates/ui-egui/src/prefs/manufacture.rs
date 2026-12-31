@@ -152,6 +152,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui_kit::settings_form(ui, labels, |ui| {
                 folder_row(ui, app, "prefs.manufacture.tool_library", "cam_tool_library", |p| &mut p.cam_tool_library);
                 folder_row(ui, app, "prefs.manufacture.fixture_library", "cam_fixture_library", |p| &mut p.cam_fixture_library);
+                folder_row(ui, app, "prefs.manufacture.machine_library", "cam_machine_library", |p| &mut p.cam_machine_library);
                 folder_row(ui, app, "prefs.manufacture.customers_folder", "cam_customers_folder", |p| &mut p.cam_customers_folder);
                 let tip = help(app, "prefs.manufacture.shop_site");
                 ui_kit::settings_row_help(ui, tr!(app, "prefs.manufacture.shop_site"), &tip, |ui| {

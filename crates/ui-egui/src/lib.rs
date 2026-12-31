@@ -256,6 +256,8 @@ mod manufacture_jaw_pick;
 mod manufacture_joint_make;
 mod manufacture_label_icons;
 mod manufacture_live;
+mod manufacture_machine_library;
+mod manufacture_machine_shelf;
 mod manufacture_making;
 pub mod manufacture_manual_form;
 pub mod manufacture_material;
@@ -4240,6 +4242,7 @@ impl SolveApp {
                 | "cam.tools.import"
                 | "cam.tools.library"
                 | "cam.fixtures.library"
+                | "cam.machines.library"
         ) || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);

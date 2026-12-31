@@ -148,6 +148,7 @@ pub mod manufacture_import_compare;
 pub mod manufacture_inspect;
 pub mod manufacture_job;
 pub mod manufacture_job_import;
+pub mod manufacture_machine_library;
 pub mod manufacture_machines;
 pub mod manufacture_materials;
 pub mod manufacture_nc_program;

@@ -146,6 +146,22 @@ pub struct ToolLibraryCopied {
     pub backups: Vec<String>,
 }
 
+/// Make an empty shared tool library.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ToolLibraryNewParams {
+    /// The shared tool library folder's path.
+    pub folder: String,
+    /// What it is called: its file's name, without `.json`.
+    pub name: String,
+}
+
+/// The library made, by the name a machine or a tool's link has it by.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ToolLibraryMade {
+    pub library: String,
+}
+
 /// Another job's file read as a tool library.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]

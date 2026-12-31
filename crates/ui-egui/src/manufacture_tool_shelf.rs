@@ -5,6 +5,7 @@
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_machine_library::ShopList;
 use solidcraft_engine::cmd::manufacture_tool_files::ToolFiles;
 use solidcraft_engine::doc::manufacture::model::Machine;
 
@@ -238,12 +239,6 @@ fn names_of(m: &Machine) -> [&str; 3] {
     [&m.id, &m.name, solidcraft_engine::cmd::machine_shown_name(&m.id, &m.name)]
 }
 
-/// The shop's machines.
-fn shop() -> &'static [Machine] {
-    static SHOP: OnceLock<Vec<Machine>> = OnceLock::new();
-    SHOP.get_or_init(solidcraft_engine::cmd::shop_machines)
-}
-
 /// Where a library's tools go in a list for `machine`; the lower first. The shop names its
 /// libraries after the machine and whether the tools are in it ("500 - In Machine - 500", "VM3-A",
 /// "_VF2ss"), so a part of the name with a number in it that is in the machine's own name makes it
@@ -257,7 +252,8 @@ pub(crate) fn rank(library: &str, machine: Option<&Machine>) -> u8 {
         return 0;
     }
     let own = named_in(library, names_of(machine));
-    let its = own > 0 && !shop().iter().any(|m| m.id != machine.id && named_in(library, names_of(m)) > own);
+    let more = |m: &Machine| m.id != machine.id && named_in(library, names_of(m)) > own;
+    let its = own > 0 && !SHOP.with_borrow(|shop| shop.machines.iter().any(|l| more(&l.machine)));
     let word = |w: &str| library.split(|c: char| !c.is_alphanumeric()).any(|p| p.eq_ignore_ascii_case(w));
     match (its, word("in"), word("out")) {
         (false, ..) => OTHER,
@@ -271,7 +267,17 @@ pub(crate) fn rank(library: &str, machine: Option<&Machine>) -> u8 {
 /// set up for a spindle, a length and a pocket `machine` doesn't have.
 pub(crate) fn elsewhere(library: &str, machine: Option<&Machine>) -> bool {
     let Some(here) = machine else { return false };
-    rank(library, machine) == OTHER && shop().iter().any(|m| m.id != here.id && rank(library, Some(m)) != OTHER)
+    let its = |m: &Machine| m.id != here.id && rank(library, Some(m)) != OTHER;
+    rank(library, machine) == OTHER && SHOP.with_borrow(|shop| shop.machines.iter().any(|l| its(&l.machine)))
+}
+
+thread_local! {
+    static SHOP: std::cell::RefCell<Arc<ShopList>> = std::cell::RefCell::new(Arc::new(ShopList::built_in()));
+}
+
+/// The shop's machines as listed now, for [`rank`] and [`elsewhere`].
+pub(crate) fn machines_are(list: Option<&Arc<ShopList>>) {
+    SHOP.replace(list.map_or_else(|| Arc::new(ShopList::built_in()), Arc::clone));
 }
 
 /// [`rank`] of a library that isn't the machine's.

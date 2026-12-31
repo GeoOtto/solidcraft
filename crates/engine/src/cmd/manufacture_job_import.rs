@@ -297,7 +297,7 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
             Some(m) if program.machines.iter().any(|x| x.id == m) => Some(m),
             // A new design has no machines yet: one of the shop's is added, as picking it on the
             // setup does.
-            Some(m) => match super::manufacture_machines::shop_machines().into_iter().find(|x| x.id == m) {
+            Some(m) => match super::manufacture_machine_library::machines_of(s).into_iter().find(|x| x.id == m) {
                 Some(shop) if program.machines.len() < mfg::MAX_MACHINES => {
                     program.machines.push(shop);
                     Some(m)

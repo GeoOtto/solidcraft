@@ -1663,6 +1663,10 @@ pub struct Session {
     /// setups' library fixtures to keep the tool clear of them. `None`: library fixtures are not
     /// read and are named as unchecked. Not saved; kept when another design is opened.
     pub cam_fixture_folder: Option<String>,
+    /// The shop's machine list as last read (`cam.machines.library`, or the window's own reading);
+    /// `None` until then, and setups are given the built-in machines. Not saved; kept when another
+    /// design is opened.
+    pub cam_machines: Option<std::sync::Arc<cmd::manufacture_machine_library::ShopList>>,
     /// Whether a window reads the fixture library's files beside itself after each change
     /// (`cmd::manufacture_fixture_files::begin_read`), so what only draws never reads them. Off in
     /// a copy of the session: work off the window's thread reads them itself.
@@ -2799,6 +2803,7 @@ impl Session {
             project_construction: false,
             cam_job: Default::default(),
             cam_fixture_folder: None,
+            cam_machines: None,
             cam_fixture_files_beside: false,
             disabled_plugins: Default::default(),
             plugin_limits: plugin::default_host_limits(),
@@ -2948,6 +2953,7 @@ impl Session {
         let project_construction = self.project_construction;
         let cam_job = if self.keeps_cam_job(&fresh) { std::mem::take(&mut self.cam_job) } else { Default::default() };
         let cam_fixture_folder = self.cam_fixture_folder.take();
+        let cam_machines = self.cam_machines.take();
         let validation = self.validation();
         let single_surface_analysis = self.single_surface_analysis;
         let disabled_plugins = self.disabled_plugins.clone();
@@ -3000,6 +3006,7 @@ impl Session {
         self.cam_job = cam_job;
         self.follow_part_folder(None);
         self.cam_fixture_folder = cam_fixture_folder;
+        self.cam_machines = cam_machines;
         // The user's, like `auto_project`: the commands that open a design evaluate it under it
         // already (`Session::opened_validating`).
         self.set_validation(validation);
@@ -6679,6 +6686,7 @@ impl Session {
             project_construction: self.project_construction,
             cam_job: self.cam_job.clone(),
             cam_fixture_folder: self.cam_fixture_folder.clone(),
+            cam_machines: self.cam_machines.clone(),
             cam_fixture_files_beside: false,
             disabled_plugins: self.disabled_plugins.clone(),
             plugin_limits: self.plugin_limits,
@@ -6876,6 +6884,7 @@ impl Session {
             deferred_dirty: false,
             cam_job: self.cam_job.clone(),
             cam_fixture_folder: self.cam_fixture_folder.clone(),
+            cam_machines: self.cam_machines.clone(),
             cam_fixture_files_beside: false,
             doc: Arc::clone(&self.doc),
             model: Model::default(),

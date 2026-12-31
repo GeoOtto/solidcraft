@@ -25,6 +25,7 @@ pub mod cusp;
 pub mod feeds;
 pub mod linked;
 pub mod lookup;
+pub mod machines;
 pub mod materials;
 pub mod merge;
 pub mod shop_defaults;

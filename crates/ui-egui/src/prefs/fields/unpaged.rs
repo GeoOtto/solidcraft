@@ -69,6 +69,9 @@ macro_rules! unpaged_preferences {
             /// The folder each machine reads its programs from, by the machine's id: where Post puts a
             /// try. Picked in the program form the first time something is posted for that machine.
             cam_machine_folders: std::collections::BTreeMap<String, String> = Default::default();
+            /// The machine library folder (`machines.json`; a local folder or a share such as K:); empty:
+            /// none chosen, and the shop's PCs then use its own.
+            cam_machine_library: String = String::new();
             /// The person's own starting values for new toolpaths and setups, set by a right-click on a
             /// form's box and listed under Preferences > Manufacture > My defaults, which resets them
             /// one by one or all together; the page's Defaults, which is the shop's, leaves them.

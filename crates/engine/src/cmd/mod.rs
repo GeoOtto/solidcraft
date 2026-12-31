@@ -364,6 +364,7 @@ mod manufacture_looks;
 mod manufacture_machine_check;
 pub mod manufacture_machine_copy;
 pub mod manufacture_machine_folder;
+pub mod manufacture_machine_library;
 mod manufacture_machines;
 mod manufacture_materials;
 pub mod manufacture_memory;
@@ -1141,6 +1142,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture_import_compare::COMMANDS.iter());
     v.extend(manufacture_inspect::COMMANDS.iter());
     v.extend(manufacture_job_import::COMMANDS.iter());
+    v.extend(manufacture_machine_library::COMMANDS.iter());
     v.extend(manufacture_machines::COMMANDS.iter());
     v.extend(manufacture_feeds::COMMANDS.iter());
     v.extend(manufacture_materials::COMMANDS.iter());

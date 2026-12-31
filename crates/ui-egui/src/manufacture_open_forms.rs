@@ -61,7 +61,13 @@ fn on(form: &Form) -> Option<On<'_>> {
         Form::Setup(f) => f.editing.as_deref().map(On::Setup),
         Form::Operation(f) => f.editing.as_deref().map(On::Toolpath),
         Form::Manual(f) => f.editing.as_deref().map(On::Toolpath),
-        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) | Form::BringOver(_) | Form::DeleteVersion(_) => None,
+        Form::SaveTemplate(_)
+        | Form::Fixtures(_)
+        | Form::Machines(_)
+        | Form::Program(_)
+        | Form::Change(_)
+        | Form::BringOver(_)
+        | Form::DeleteVersion(_) => None,
     }
 }
 
@@ -72,7 +78,13 @@ fn waits(form: &Form) -> bool {
     match form {
         Form::Setup(_) | Form::Manual(_) => true,
         Form::Operation(f) => f.editing.is_some() || !(f.choosing == Choosing::First || f.nothing_picked()),
-        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) | Form::BringOver(_) | Form::DeleteVersion(_) => false,
+        Form::SaveTemplate(_)
+        | Form::Fixtures(_)
+        | Form::Machines(_)
+        | Form::Program(_)
+        | Form::Change(_)
+        | Form::BringOver(_)
+        | Form::DeleteVersion(_) => false,
     }
 }
 
@@ -98,6 +110,14 @@ impl OpenForms {
     fn next(&mut self) -> u64 {
         self.count += 1;
         self.count
+    }
+
+    /// The machine `id` was just added for the setup whose Machine list asked: it is that setup's now.
+    pub(crate) fn give_machine(&mut self, id: &str) {
+        let asked = self.waiting.iter_mut().filter_map(|w| if let Form::Setup(f) = &mut w.form { Some(f) } else { None });
+        if let Some(f) = asked.into_iter().find(|f| f.list.waits) {
+            f.machine = Some(id.to_string());
+        }
     }
 
     /// After a command: those whose setup or toolpath is gone are closed.
@@ -238,9 +258,13 @@ fn saved(doc: &Document, form: &Form) -> Saved {
         Form::Setup(f) => Saved(None, f.editing.as_deref().and_then(|id| of_setup(id, true))),
         Form::Operation(f) => Saved(toolpath(&f.editing), of_setup(&f.setup, false)),
         Form::Manual(f) => Saved(toolpath(&f.editing), of_setup(&f.setup, false)),
-        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) | Form::BringOver(_) | Form::DeleteVersion(_) => {
-            Saved(None, None)
-        }
+        Form::SaveTemplate(_)
+        | Form::Fixtures(_)
+        | Form::Machines(_)
+        | Form::Program(_)
+        | Form::Change(_)
+        | Form::BringOver(_)
+        | Form::DeleteVersion(_) => Saved(None, None),
     }
 }
 
@@ -250,7 +274,13 @@ fn sent(doc: &Document, form: &Form) -> String {
         Form::Setup(f) => format!("{:?}", crate::manufacture_window::setup_params(doc, f)),
         Form::Operation(f) => format!("{:?}", f.command(doc)),
         Form::Manual(f) => format!("{:?}", f.save(doc)),
-        Form::SaveTemplate(_) | Form::Fixtures(_) | Form::Program(_) | Form::Change(_) | Form::BringOver(_) | Form::DeleteVersion(_) => String::new(),
+        Form::SaveTemplate(_)
+        | Form::Fixtures(_)
+        | Form::Machines(_)
+        | Form::Program(_)
+        | Form::Change(_)
+        | Form::BringOver(_)
+        | Form::DeleteVersion(_) => String::new(),
     }
 }
 
@@ -274,6 +304,7 @@ fn line_of(app: &SolveApp, form: &Form) -> (&'static str, String, String) {
         Form::Manual(f) => ("cam_manual_nc", tr!("cmd.cam.operation.manual_nc").to_string(), setup(&f.setup)),
         Form::SaveTemplate(f) => ("cam_setup", tr!("cmd.cam.setup.save_template").to_string(), setup(&f.setup)),
         Form::Fixtures(_) => ("cam_setup", tr!("ui.cam.fixlib_heading").to_string(), String::new()),
+        Form::Machines(_) => ("cam_machine", tr!("ui.cam.machlib_heading").to_string(), String::new()),
         Form::Program(f) => ("cam_post", tr!("ui.cam.nc.title").to_string(), setup(&f.setup)),
         Form::Change(f) => ("cam_setup", f.title(), String::new()),
         Form::BringOver(f) => ("copy", tr!("cmd.cam.setup.bring_over").to_string(), f.setups.get(f.to).map(|id| setup(id)).unwrap_or_default()),

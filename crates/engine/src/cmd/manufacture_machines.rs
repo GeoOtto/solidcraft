@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use solidcraft_doc::manufacture::model::Machine;
 
 use super::CommandSpec;
+use super::manufacture_machine_library::{machines_of, newer_in_list};
 use crate::params::bad;
 use crate::schema::manufacture_machines::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -22,7 +23,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("→ machines: [{id, name, in_program, travel: [x, y] mm, null when not known}] (the program's first, then the shop's not in it)"),
+        .params("→ machines: [{id, name, in_program, travel: [x, y] mm, null when not known, newer: true when the shop's list has it changed}] (the program's first, then the shop's not in it)"),
     CommandSpec::new("cam.machine.add", "Add Machine", crate::checked!("cam.machine.add", add))
         .icon("import")
         .contract(&ADD)
@@ -33,7 +34,7 @@ pub static COMMANDS: &[CommandSpec] = &[
 /// What the shop calls a machine, as the screen says it (the kinematics crate's names).
 pub use solidcraft_cam_kinematics::shown_name as machine_shown_name;
 
-/// The shop's machines in list order: the Haas UMC-750 first (most of the shop's work is 5-axis,
+/// The machines that come with the app, in list order: the Haas UMC-750 first (most of the shop's work is 5-axis,
 /// George 2026-12-05), the UMC-500, the Haas verticals (VF-2SS first), then the Mazak.
 pub fn shop_machines() -> Vec<Machine> {
     let mut machines = vec![solidcraft_cam_kinematics::umc_750(), solidcraft_cam_kinematics::umc_500()];
@@ -53,7 +54,7 @@ pub(super) fn for_resource(s: &Session, resource: &str, cells: &std::collections
         return Vec::new();
     }
     let mut out: Vec<(String, String)> = Vec::new();
-    for m in s.doc.manufacture.machines.iter().cloned().chain(shop_machines()) {
+    for m in s.doc.manufacture.machines.iter().cloned().chain(machines_of(s)) {
         let mut named = m.proshop_resources.iter().chain(cells.get(&m.id).into_iter().flatten());
         if !out.iter().any(|(id, _)| *id == m.id) && named.any(|c| short(c) == wanted) {
             out.push((m.id, m.name));
@@ -64,7 +65,7 @@ pub(super) fn for_resource(s: &Session, resource: &str, cells: &std::collections
 
 /// Whether `id` names a machine of the program or of the shop.
 pub(super) fn known(s: &Session, id: &str) -> bool {
-    s.doc.manufacture.machines.iter().any(|m| m.id == id) || shop_machines().iter().any(|m| m.id == id)
+    s.doc.manufacture.machines.iter().any(|m| m.id == id) || machines_of(s).iter().any(|m| m.id == id)
 }
 
 /// Make sure the program has machine `id`, copying it from the shop's when it is one of those.
@@ -73,7 +74,7 @@ pub(super) fn ensure(cmd: &str, s: &mut Session, id: &str) -> Result<bool> {
     if s.doc.manufacture.machines.iter().any(|m| m.id == id) {
         return Ok(false);
     }
-    let Some(m) = shop_machines().into_iter().find(|m| m.id == id) else {
+    let Some(m) = machines_of(s).into_iter().find(|m| m.id == id) else {
         return Err(bad(cmd, format!("`machine`: no machine {id:?} in the program or the shop's machines")));
     };
     if s.doc.manufacture.machines.len() >= solidcraft_doc::manufacture::MAX_MACHINES {
@@ -90,17 +91,19 @@ pub(super) fn default_for_new_setup(s: &Session) -> Option<String> {
     m.setups.iter().rev().find_map(|x| x.machine.clone()).or_else(|| m.machines.first().map(|x| x.id.clone()))
 }
 
-fn listed(m: &Machine, in_program: bool) -> Value {
-    json!({ "id": m.id, "name": machine_shown_name(&m.id, &m.name), "in_program": in_program, "travel": [m.travel('X'), m.travel('Y')] })
+fn listed(m: &Machine, in_program: bool, newer: bool) -> Value {
+    let name = machine_shown_name(&m.id, &m.name);
+    json!({ "id": m.id, "name": name, "in_program": in_program, "travel": [m.travel('X'), m.travel('Y')], "newer": newer })
 }
 
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let _: MachinesShopParams = crate::schema::read("cam.machines.shop", p)?;
     let program = &s.doc.manufacture.machines;
-    let mut machines: Vec<Value> = program.iter().map(|m| listed(m, true)).collect();
-    for m in shop_machines() {
+    let newer = |m: &Machine| s.cam_machines.as_ref().is_some_and(|l| newer_in_list(l, m));
+    let mut machines: Vec<Value> = program.iter().map(|m| listed(m, true, newer(m))).collect();
+    for m in machines_of(s) {
         if !program.iter().any(|x| x.id == m.id) {
-            machines.push(listed(&m, false));
+            machines.push(listed(&m, false, false));
         }
     }
     Ok(json!({ "machines": machines }))

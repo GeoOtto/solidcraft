@@ -70,6 +70,8 @@ pub struct SetupForm {
     pub machine: Option<String>,
     /// The Machine row's choices, `(id, name)`: the program's machines, then the shop's.
     pub machines: Vec<(String, String)>,
+    /// What the Machine row knows of the shop's list, and a press on its last line.
+    pub(crate) list: MachineList,
     /// How far X and Y of each of them travel, mm, by its id; `None` for one not known.
     pub travels: std::collections::BTreeMap<String, [Option<f64>; 2]>,
     /// A new setup's Template row.
@@ -97,6 +99,19 @@ pub struct SetupForm {
     pub(crate) models_beside: u64,
 }
 
+/// The shop's machine list as a setup's Machine row last read it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MachineList {
+    /// The list `machines` was read from.
+    read: Option<Option<std::sync::Arc<solidcraft_engine::cmd::manufacture_machine_library::ShopList>>>,
+    /// The program's machines the list has changed since, by id.
+    newer: Vec<String>,
+    /// Add a machine was just pressed.
+    pub(crate) add: bool,
+    /// The setup waits for the machine being added.
+    pub(crate) waits: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum Form {
     Setup(Box<SetupForm>),
@@ -104,6 +119,8 @@ pub enum Form {
     SaveTemplate(Box<crate::manufacture_templates::SaveTemplateForm>),
     /// The fixture library: its list, and one fixture being edited.
     Fixtures(Box<crate::manufacture_fixture_library::LibraryForm>),
+    /// The machine library: its list, and one machine being added or changed.
+    Machines(Box<crate::manufacture_machine_library::MachinesForm>),
     /// A Manual NC entry: a stop, dwell, note, typed lines or tool break check (plan "Manual NC
     /// finish").
     Manual(Box<crate::manufacture_manual_form::ManualForm>),
@@ -353,6 +370,11 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
                 w.open_form(Form::Fixtures(Box::default()));
             }
         }
+        "cam.machines.library" => {
+            if let Some(w) = &mut app.manufacture {
+                w.open_form(Form::Machines(Box::default()));
+            }
+        }
         _ => {}
     }
 }
@@ -571,10 +593,18 @@ fn machine_choices(app: &mut SolveApp) -> Vec<(String, String)> {
 /// The Machine row's choices, read once. A new setup starts on the last setup's machine, else on
 /// No machine: none is ever picked for the person (George, 2026-12-23).
 fn load_machines(app: &mut SolveApp, f: &mut SetupForm) {
-    if !f.machines.is_empty() {
+    let same = |read: &Option<_>, now: &Option<_>| match (read, now) {
+        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if !f.machines.is_empty() && f.list.read.as_ref().is_some_and(|read| same(read, &app.session.cam_machines)) {
         return;
     }
+    f.list.read = Some(app.session.cam_machines.clone());
     if let Ok(answer) = app.session.execute("cam.machines.shop", &json!({})) {
+        let newer = answer["machines"].as_array().into_iter().flatten().filter(|m| m["newer"] == true);
+        f.list.newer = newer.filter_map(|m| Some(m["id"].as_str()?.to_string())).collect();
         f.travels = answer["machines"]
             .as_array()
             .into_iter()
@@ -599,11 +629,30 @@ fn machine_row(ui: &mut egui::Ui, f: &mut SetupForm) {
     }
     let mut names = vec![tr!("ui.cam.machine_none")];
     names.extend(f.machines.iter().map(|(_, name)| name.as_str()));
+    let add = names.len();
+    names.push(tr!("ui.cam.machine_add"));
     let mut pick = f.machines.iter().position(|(id, _)| *id == current).map_or(0, |i| i + 1);
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.machine_tip"), |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam.machine"), "cam_setup_machine", &mut pick, &names);
     });
+    if pick == add {
+        f.list.add = true;
+        return;
+    }
     f.machine = Some(pick.checked_sub(1).and_then(|i| f.machines.get(i)).map(|(id, _)| id.clone()).unwrap_or_default());
+}
+
+/// The line under the Machine row when the shop's list has the program's machine changed, and the
+/// button that takes it over. A program keeps its machine as it was made with until then.
+fn newer_machine_line(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, error: &mut Option<String>) {
+    let Some(id) = f.machine.clone().filter(|id| f.list.newer.contains(id)) else { return };
+    ui_kit::status_line(ui, tr!("ui.cam.machine_newer"), ui_kit::StatusTone::Warning);
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.machine_update"), "refresh", true, false).clicked() {
+        match app.run("cam.machine.update", json!({ "machine": id })) {
+            Ok(_) => f.list.read = None,
+            Err(e) => *error = Some(e),
+        }
+    }
 }
 
 /// What stands under the Machine row when the stock is longer than the picked machine travels. It
@@ -851,6 +900,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
         // 2026-12-06): the machine is the last setup's.
         machine: last["machine"].as_str().map(str::to_string),
         machines: Vec::new(),
+        list: MachineList::default(),
         travels: Default::default(),
         template: crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::MachineFirst),
     }
@@ -999,6 +1049,7 @@ pub(crate) fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> Set
         refit: s["stock_rule"].is_object(),
         machine: Some(s["machine"].as_str().unwrap_or_default().to_string()),
         machines: Vec::new(),
+        list: MachineList::default(),
         travels: Default::default(),
         template: Default::default(),
         material: crate::manufacture_material::edit_fields(s),
@@ -1148,6 +1199,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     // The workers below copy the session as it is now, so it has the fixture folder first; another
     // folder makes the toolpaths out of date without an edit, so live updates look again.
     let folder_changed = crate::manufacture_workholding::sync_fixture_folder(&mut app.session, &app.preferences);
+    crate::manufacture_machine_shelf::tick(app, ctx);
     // The forms' starting values are at hand before one opens.
     SHOP_DEFAULTS.with(|c| c.borrow_mut().refresh(app.preferences.cam_tool_library.trim(), read_shop_file));
     // So does a vise's model file found changed.
@@ -1319,6 +1371,7 @@ pub(crate) fn form_title(app: &SolveApp) -> String {
         Some(Form::BringOver(_)) => tr!("cmd.cam.setup.bring_over").to_string(),
         Some(Form::DeleteVersion(_)) => tr!("cmd.cam.setup.delete").to_string(),
         Some(Form::Fixtures(_)) => tr!("ui.cam.fixlib_heading").to_string(),
+        Some(Form::Machines(_)) => tr!("ui.cam.machlib_heading").to_string(),
         Some(Form::Manual(f)) => crate::manufacture_versions::titled(app, tr!("cmd.cam.operation.manual_nc"), &f.setup),
         Some(Form::Program(f)) => crate::manufacture_versions::titled(app, tr!("ui.cam.nc.title"), &f.setup),
         Some(Form::Change(f)) => f.title(),
@@ -1421,6 +1474,7 @@ pub(crate) fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     // Every form scrolls in the same place: another one opens at its top, not where the last was left.
     let top = std::mem::take(&mut w.opened);
     let mut to_setup = None;
+    let mut add_machine = false;
     let pressed = with_pinned_checks(ui, "cam_form", top, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
         // Every form's headings and field labels carry their picture (George, 2026-12-17).
         let icons = crate::manufacture_label_icons::for_label;
@@ -1434,6 +1488,8 @@ pub(crate) fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
                     if f.vises_read.is_none() {
                         w.to_design = f.workholding.to_design.take().map(|fixture| (f.editing.clone(), fixture));
                     }
+                    add_machine = open && std::mem::take(&mut f.list.add);
+                    f.list.waits = add_machine;
                     w.form = open.then_some(Form::Setup(f));
                 }
                 Some(Form::Operation(mut f)) => {
@@ -1449,6 +1505,13 @@ pub(crate) fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
                     w.form = crate::manufacture_versions::delete_form(app, ui, &f, &mut run, &mut w.error).then_some(Form::DeleteVersion(f))
                 }
                 Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
+                Some(Form::Machines(mut f)) => {
+                    let open = crate::manufacture_machine_library::show(app, ui, &mut f);
+                    if let Some(id) = f.made.take() {
+                        w.open_forms.give_machine(&id);
+                    }
+                    w.form = open.then_some(Form::Machines(f));
+                }
                 Some(Form::Manual(mut f)) => {
                     w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
                 }
@@ -1490,6 +1553,9 @@ pub(crate) fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     if w.form.is_none() {
         w.error = None;
+    }
+    if add_machine {
+        w.open_form(Form::Machines(Box::new(crate::manufacture_machine_library::MachinesForm::add_one())));
     }
     if let Some(setup) = to_setup {
         row_action(app, &program, &mut w, RowAction::EditSetup(setup), &mut run);
@@ -1758,6 +1824,7 @@ pub(crate) fn keep_form(doc: &solidcraft_engine::doc::Document, form: Form) -> O
         Form::BringOver(f) => f.stands(&doc.manufacture).then_some(Form::BringOver(f)),
         Form::DeleteVersion(f) => has(&f.setup).then_some(Form::DeleteVersion(f)),
         Form::Fixtures(f) => Some(Form::Fixtures(f)),
+        Form::Machines(f) => Some(Form::Machines(f)),
         Form::Program(f) => {
             let kept = f.editing.as_deref().is_none_or(|id| doc.manufacture.nc_programs.iter().any(|p| p.id == id));
             (kept && has(&f.setup)).then_some(Form::Program(f))
@@ -4262,6 +4329,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     page::pair(ui, f, machine_row, |ui, f| {
         ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, tr!("ui.cam.on_machine_hint"));
     });
+    newer_machine_line(app, ui, f, error);
     let size = f.drawn().and_then(stock_size);
     for line in long_stock_lines(&app.session.doc, f, size) {
         ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning);
@@ -4352,6 +4420,16 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
 /// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].
 fn footer_id() -> egui::Id {
     egui::Id::unique("cam_form_footer")
+}
+
+/// Buttons in the strip at the bottom of a form drawn by [`with_pinned_buttons`], or where `ui` is
+/// when it has none.
+pub(crate) fn in_the_strip<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let Some(rect) = ui.ctx().data(|d| d.get_temp::<egui::Rect>(footer_id())) else { return ui.horizontal(add).inner };
+    let inner = rect.shrink2(egui::vec2(0.0, ui_kit::row_height() * 0.3));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    child.set_clip_rect(rect);
+    child.horizontal(add).inner
 }
 
 /// A form's fields scroll in `add`, above a strip at the panel's bottom where [`form_buttons`]
@@ -4573,19 +4651,7 @@ fn form_buttons_after(
     error: &mut Option<String>,
 ) -> (bool, bool) {
     let (mut open, mut firsts) = (true, false);
-    // Inside [`with_pinned_buttons`] the buttons sit in its bottom strip, not after the fields.
-    let pinned = ui.ctx().data(|d| d.get_temp::<egui::Rect>(footer_id()));
-    let mut child;
-    let ui = match pinned {
-        Some(rect) => {
-            let inner = rect.shrink2(egui::vec2(0.0, ui_kit::row_height() * 0.3));
-            child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            child.set_clip_rect(rect);
-            &mut child
-        }
-        None => ui,
-    };
-    ui.horizontal(|ui| {
+    in_the_strip(ui, |ui| {
         if let Some((words, icon, on)) = first {
             let button = ui_kit::icon_label_button(ui, words, icon, on, false);
             crate::scenario::publish_target("cam:form-first", button.rect);

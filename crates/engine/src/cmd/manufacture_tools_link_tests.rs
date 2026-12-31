@@ -355,3 +355,23 @@ fn a_library_name_a_windows_share_would_take_for_a_device_is_never_written() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing was written");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_new_tool_library_is_empty_and_never_takes_the_place_of_one() {
+    let dir = folder("new");
+    let shop = dir.to_string_lossy().to_string();
+    let mut s = Session::default();
+    let made = run(&mut s, "cam.tools.library_new", json!({"folder": shop, "name": " VF-3 No. 2 "}));
+    assert_eq!(made["library"], "VF-3 No. 2");
+    assert!(library_tools(&dir, "VF-3 No. 2").is_empty());
+    // Tools go in it as in any other.
+    write_library(&dir, "Old", vec![tool("a", 3, "1/2 end mill", 12.7)]);
+    run(&mut s, "cam.tools.library_copy", json!({"folder": shop, "from": "Old", "to": "VF-3 No. 2", "tools": ["a"]}));
+    assert_eq!(library_tools(&dir, "VF-3 No. 2").len(), 1);
+    for name in ["VF-3 No. 2", "vf-3 no. 2", "old", "", "a/b", "shop-defaults"] {
+        assert!(s.execute("cam.tools.library_new", &json!({"folder": shop, "name": name})).is_err(), "{name:?}");
+    }
+    assert_eq!(library_tools(&dir, "VF-3 No. 2").len(), 1, "the one there keeps its tools");
+    assert!(s.execute("cam.tools.library_new", &json!({"folder": dir.join("gone").to_string_lossy(), "name": "New"})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

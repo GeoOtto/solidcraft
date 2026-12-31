@@ -237,6 +237,29 @@ pub(crate) fn new_plate(p: &Painter, at: Rect) {
     pen.p.line_segment([pen.at(42.0, 6.0), pen.at(54.0, 6.0)], plus);
 }
 
+/// A mill on its base: the table, and the head hanging from the column behind it.
+fn mill_blocks(on_table: &[Block]) -> Vec<Block> {
+    let mut list = vec![
+        ([0.0, 0.0, 0.0], [16.0, 9.0, 2.2], Of::Dark),
+        ([1.2, 2.0, 2.2], [14.8, 8.0, 3.2], Of::Steel),
+        ([5.1, 0.0, 2.2], [10.9, 2.2, 12.0], Of::Steel),
+    ];
+    list.extend_from_slice(on_table);
+    list.extend([([5.4, 2.2, 7.6], [10.6, 5.4, 11.6], Of::Steel), ([7.0, 3.2, 5.8], [9.0, 4.8, 7.6], Of::Dark)]);
+    list
+}
+
+pub(crate) fn mill(p: &Painter, at: Rect) {
+    blocks(p, at, &mill_blocks(&[]));
+}
+
+/// The same with a table that turns, between its two bearings.
+pub(crate) fn mill_that_turns(p: &Painter, at: Rect) {
+    let turns =
+        [([1.0, 3.0, 2.2], [2.6, 7.5, 5.2], Of::Dark), ([2.6, 3.6, 3.4], [13.4, 7.0, 4.4], Of::Blue), ([13.4, 3.0, 2.2], [15.0, 7.5, 5.2], Of::Dark)];
+    blocks(p, at, &mill_blocks(&turns));
+}
+
 /// Two vises on one riser, kept as one fixture.
 pub(crate) fn saved(p: &Painter, at: Rect) {
     let mut list = vec![([0.0; 3], [20.0, 8.0, 4.0], Of::Steel)];

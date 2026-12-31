@@ -1725,6 +1725,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         names.name = filing::parse_program_name(typed).name.filter(|n| !n.part.is_empty() && n.to_string() == *typed);
     }
     warnings.extend(names.notes);
+    let runs_on = setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == *id));
+    warnings.extend(runs_on.and_then(|m| super::manufacture_machine_library::unproved_line(s, m)));
     (w.progress)(OutputStep::Toolpaths);
     let (shared, mut left_out) = made_toolpaths(s, &setup)?;
     let toolpaths: Vec<Toolpath> = shared.iter().map(|(_, t)| Toolpath::clone(t)).collect();

@@ -35,6 +35,8 @@ pub(crate) enum What<'a> {
         id: &'a str,
         picture: u64,
     },
+    /// A machine: its kind's drawing is all there is to show.
+    Machine,
 }
 
 impl What<'_> {
@@ -43,6 +45,7 @@ impl What<'_> {
             What::Library(def) => format!("{folder}|{}", picture_key(def, None)),
             What::Jaws(def, set) => format!("{folder}|{}", picture_key(def, Some(set))),
             What::Saved { id, picture } => format!("{folder}|{id}|{picture:x}"),
+            What::Machine => String::new(),
         }
     }
 }
@@ -88,6 +91,9 @@ enum Now {
 /// Shows the picture of `what`, called `name`, a fixture of the library in `folder`, while the
 /// pointer is on `on`: beside the list, so the fixtures under it still show.
 pub(crate) fn show(ui: &egui::Ui, on: &egui::Response, folder: &str, what: What<'_>, name: &str) {
+    if matches!(what, What::Machine) {
+        return;
+    }
     let ctx = ui.ctx().clone();
     let mut tooltip = egui::Tooltip::for_enabled(on);
     let list = egui::Rect::from_x_y_ranges(ui.clip_rect().x_range(), on.rect.y_range());
@@ -114,6 +120,9 @@ pub(crate) fn show(ui: &egui::Ui, on: &egui::Response, folder: &str, what: What<
 pub(crate) fn paint(ui: &egui::Ui, area: egui::Rect, folder: &str, what: What<'_>, stand_in: fn(&egui::Painter, egui::Rect)) {
     if !ui.is_rect_visible(area) {
         return;
+    }
+    if matches!(what, What::Machine) {
+        return stand_in(ui.painter(), area.shrink(area.height() * 0.06));
     }
     let now = LITTLE.with_borrow_mut(|p| p.look(ui.ctx(), folder, what, Some(SMALL)));
     let Now::Drawn(texture) = now else {
@@ -198,6 +207,7 @@ fn start(ctx: &egui::Context, folder: &str, what: What<'_>, side: Option<u32>) -
             let id = id.to_string();
             Box::new(move || pictures::built(&folder, &id))
         }
+        What::Machine => return Picture::None,
     };
     let work = move || {
         let mut image = image::load_from_memory(&draw()?).ok()?.to_rgba8();

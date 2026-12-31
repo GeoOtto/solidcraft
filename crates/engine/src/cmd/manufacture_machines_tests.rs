@@ -49,7 +49,7 @@ fn the_shop_list_has_every_machine_once_and_the_program_first() {
     assert_eq!(listed["machines"].as_array().map(Vec::len), Some(shop.len()));
     let travel = shop[shop.len() - 1].travel('X').zip(shop[shop.len() - 1].travel('Y')).map(|(x, y)| [x, y]);
     assert!(travel.is_some());
-    assert_eq!(listed["machines"][0], json!({"id": last, "name": shop[shop.len() - 1].name, "in_program": true, "travel": travel}));
+    assert_eq!(listed["machines"][0], json!({"id": last, "name": shop[shop.len() - 1].name, "in_program": true, "travel": travel, "newer": false}));
 }
 
 #[test]

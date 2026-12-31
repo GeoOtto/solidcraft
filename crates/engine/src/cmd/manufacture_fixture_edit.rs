@@ -401,15 +401,33 @@ pub(super) fn remove_stale_temps(file: &Path, ext: &str) {
     }
 }
 
-/// Write `text` as the library: to a temp file of this save's own, a last look that the file is
-/// still `before`, the old file copied to [`BACKUP_FILE`], then the temp renamed over it. Where
-/// the rename is refused (some WebDAV mounts will not rename over a file), the text is written
-/// into the file itself and read back.
+/// Write `text` as the library ([`save_over`]).
 pub(crate) fn write_text(cmd: &str, folder: &str, before: &Option<Vec<u8>>, text: &str, disk: &Disk<'_>) -> Result<Wrote> {
-    use std::io::Write as _;
     let path = library_path(cmd, folder)?;
-    remove_stale_temps(&path, "saving");
-    let tmp = temp_beside(&path, "saving");
+    let backup = path.with_file_name(BACKUP_FILE);
+    save_over(cmd, &Shared { path: &path, backup: &backup, dated: "library", read: &|| library_bytes(cmd, &path) }, before, text, disk)
+}
+
+/// A file in a folder every PC saves to.
+pub(super) struct Shared<'a> {
+    pub path: &'a Path,
+    /// Where the file as it was before the last save is kept.
+    pub backup: &'a Path,
+    /// What the names of its copies in [`BACKUPS_FOLDER`] start with.
+    pub dated: &'a str,
+    /// Its bytes as they are now; `None` when there is no file.
+    pub read: &'a dyn Fn() -> Result<Option<Vec<u8>>>,
+}
+
+/// Write `text` as `file`: to a temp file of this save's own, a last look that the file is
+/// still `before`, the old file copied to its backup and into [`BACKUPS_FOLDER`], then the temp
+/// renamed over it. Where the rename is refused (some WebDAV mounts will not rename over a file),
+/// the text is written into the file itself and read back.
+pub(super) fn save_over(cmd: &str, file: &Shared<'_>, before: &Option<Vec<u8>>, text: &str, disk: &Disk<'_>) -> Result<Wrote> {
+    use std::io::Write as _;
+    let path = file.path;
+    remove_stale_temps(path, "saving");
+    let tmp = temp_beside(path, "saving");
     let written = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()));
     let gone = |e: String| {
         let _ = std::fs::remove_file(&tmp);
@@ -418,43 +436,51 @@ pub(crate) fn write_text(cmd: &str, folder: &str, before: &Option<Vec<u8>>, text
     if let Err(e) = written {
         return Err(gone(format!("can't save {path:?}: {e}")));
     }
-    if &library_bytes(cmd, &path)? != before {
+    let changed = || (file.read)().map(|now| now != *before).inspect_err(|_| drop(std::fs::remove_file(&tmp)));
+    if changed()? {
         let _ = std::fs::remove_file(&tmp);
         return Ok(Wrote::ChangedMeanwhile);
     }
+    let kept = file.backup.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if let Some(old) = before {
-        std::fs::write(path.with_file_name(BACKUP_FILE), old).map_err(|e| gone(format!("can't keep the old library as {BACKUP_FILE}: {e}")))?;
-        keep_dated(&path, old).map_err(gone)?;
+        std::fs::write(file.backup, old).map_err(|e| gone(format!("can't keep the old file as {kept}: {e}")))?;
+        keep_dated(path, file.dated, old).map_err(gone)?;
+        // The backups take a moment on a shared drive.
+        if changed()? {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(Wrote::ChangedMeanwhile);
+        }
     }
-    if (disk.rename)(&tmp, &path).is_ok() {
+    if (disk.rename)(&tmp, path).is_ok() {
         return Ok(Wrote::Done);
     }
     let _ = std::fs::remove_file(&tmp);
-    (disk.write)(&path, text.as_bytes()).map_err(|e| bad(cmd, format!("can't save {path:?}: {e} (the old library is in {BACKUP_FILE})")))?;
-    match library_bytes(cmd, &path)? {
+    (disk.write)(path, text.as_bytes()).map_err(|e| bad(cmd, format!("can't save {path:?}: {e} (the old file is in {kept})")))?;
+    match (file.read)()? {
         Some(now) if now == text.as_bytes() => Ok(Wrote::Done),
-        _ => Err(bad(cmd, format!("{path:?} did not read back as saved; the old library is in {BACKUP_FILE}"))),
+        _ => Err(bad(cmd, format!("{path:?} did not read back as saved; the old file is in {kept}"))),
     }
 }
 
 /// Keep `old` (the library as it was before this save) in [`BACKUPS_FOLDER`] beside `library`,
-/// named by the time, and keep only the newest [`BACKUPS_KEPT`] there.
-fn keep_dated(library: &Path, old: &[u8]) -> std::result::Result<(), String> {
+/// named `name` and the time, and keep only the newest [`BACKUPS_KEPT`] of that name there.
+fn keep_dated(library: &Path, name: &str, old: &[u8]) -> std::result::Result<(), String> {
     let Some(dir) = library.parent().map(|d| d.join(BACKUPS_FOLDER)) else { return Ok(()) };
     std::fs::create_dir_all(&dir).map_err(|e| format!("can't make the backups folder {dir:?}: {e}"))?;
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let stamp = utc_stamp(secs);
-    let mut file = dir.join(format!("library {stamp}.json"));
+    let mut file = dir.join(format!("{name} {stamp}.json"));
     for n in 2..=99 {
         if !file.exists() {
             break;
         }
-        file = dir.join(format!("library {stamp} ({n}).json"));
+        file = dir.join(format!("{name} {stamp} ({n}).json"));
     }
-    std::fs::write(&file, old).map_err(|e| format!("can't keep the old library as {file:?}: {e}"))?;
+    std::fs::write(&file, old).map_err(|e| format!("can't keep the old file as {file:?}: {e}"))?;
     // Names sort by time: the oldest beyond the kept number are removed. Never fails the save.
+    let ours = format!("{name} ");
     let mut dated: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("library "))).collect())
+        .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&ours))).collect())
         .unwrap_or_default();
     dated.sort();
     let extra = dated.len().saturating_sub(BACKUPS_KEPT);

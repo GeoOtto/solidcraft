@@ -23,7 +23,8 @@ fn a_library_goes_with_the_machine_its_name_says() {
     assert!(of("haas-vm-3-2013", "VM3") && of("haas-vm-3-2017", "VM3"));
     // Each library of the shop's is one machine's only.
     for library in ["500 - In Machine - 500", "750 - Out Machine - 750", "EZ16X - In Machine - 16X", "VM3-A", "VM3-B", "VM6", "VF9", "_VF2ss"] {
-        let its: Vec<&str> = shop().iter().filter(|m| rank(library, Some(m)) != OTHER).map(|m| m.id.as_str()).collect();
+        let its: Vec<String> =
+            solidcraft_engine::cmd::shop_machines().into_iter().filter(|m| rank(library, Some(m)) != OTHER).map(|m| m.id).collect();
         assert_eq!(its.len(), 1, "{library}: {its:?}");
     }
     assert!(of("mazak-vc-ez-16x", "EZ16X - Out Machine -16X"));
