@@ -2757,7 +2757,7 @@ fn a_dovetail_that_doesnt_fit_is_said_and_jaws_with_no_way_round_stay_as_made() 
         0.095 * 25.4,
     ));
     crate::manufacture_fixture_build::add(&doc, &mut f.workholding, &def);
-    f.stock.kind = crate::manufacture_stock::index_of(StockType::RelativeDovetail);
+    f.stock.kind = crate::manufacture_stock::index_of(crate::manufacture_stock::StockType::RelativeDovetail);
     let panel = Panel::new(340.0);
     let mut line = |h: &mut Harness, f: &mut SetupForm, width: &str| {
         f.stock.tenon_width = width.into();

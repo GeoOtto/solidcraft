@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureLibrary, FixtureUse, Setup, SetupFinding, Stock};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureLibrary, Setup, SetupFinding, Stock};
 
 use super::CommandSpec;
 use super::manufacture_fixture_solids::newer_in;

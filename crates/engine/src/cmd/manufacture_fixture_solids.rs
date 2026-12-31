@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub use solidcraft_cam_fixture::StockBox;
-use solidcraft_cam_fixture::pair::step_of;
 use solidcraft_cam_fixture::{PlacedParallel, place, place_runs};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
