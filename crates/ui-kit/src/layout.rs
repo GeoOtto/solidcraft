@@ -705,14 +705,22 @@ pub fn with_row_label_tooltip<R>(ui: &mut Ui, tip: &str, add: impl FnOnce(&mut U
         // drags still reach them, and their own tooltips, asked for first, win.
         let over = ui.interact(rect, drawn.response.id.with("sc_row_tip"), egui::Sense::hover());
         let pointer = ui.ctx().pointer_hover_pos();
+        // Where the box was laid out, not `read_response`: working out a response takes the keyboard
+        // from the box on a click elsewhere, one on its own number pad included.
         let typing = ui
             .ctx()
             .memory(|memory| memory.focused())
             .filter(|id| egui::TextEdit::load_state(ui.ctx(), *id).is_some())
-            .and_then(|id| ui.ctx().read_response(id))
+            .and_then(|id| ui.ctx().viewport(|v| v.this_pass.widgets.get(id).or_else(|| v.prev_pass.widgets.get(id)).copied()))
             .is_some_and(|field| pointer.is_some_and(|at| field.rect.contains(at)));
         if !typing {
-            super::container::hover_text_and(&over, tip, following(ui));
+            match following(ui) {
+                Some(line) => super::container::hover_text_and(&over, tip, Some(line)),
+                // A long one opens clear of a dialog's Cancel and OK.
+                None => {
+                    over.backing_on_hover_help(tip);
+                }
+            }
         }
     }
     drawn.inner
