@@ -63,6 +63,10 @@ fn from_template_opens_the_setup_form_filled_in() {
     assert_eq!(p["wcs"]["z_axis"], json!([0.0, -1.0, 0.0]), "{p}");
     assert_eq!(p["wcs"]["offset"], json!({"kind": "standard", "number": 55}), "{p}");
     assert_eq!(p["machine"], "haas-umc-750", "{p}");
+    // Nor is the machine that was picked before kept: the template is not for that one.
+    let mut picked = f.clone();
+    crate::manufacture_templates::fill(&mut h.app, &mut picked, "umc-500-a").unwrap();
+    assert_eq!(picked.machine.as_deref(), Some(""));
     // Nothing is made until Save.
     assert!(h.app.session.doc.manufacture.setups.is_empty());
     h.app.run("cam.setup.create", p).unwrap();

@@ -190,8 +190,14 @@ fn a_missing_fixture_or_machine_is_a_finding_and_the_setup_is_still_made() {
     assert!(findings[2].contains("stands on"), "{made}");
     assert_eq!(s.doc.manufacture.setups.len(), 1);
     assert!(only_setup(&s).workholding.is_empty());
-    // The template's machine is not known and the program has none: no machine is guessed.
+    // The template's machine is not known: no machine is guessed.
     assert_eq!(only_setup(&s).machine, None);
+    // Not the program's own either, once it has one.
+    let mut other = with_part(40.0);
+    run(&mut other, "cam.setup.create", json!({"machine": "haas-umc-750"}));
+    run(&mut other, "cam.setup.from_template", json!({"folder": path(&dir), "template": "umc-750-a"}));
+    let on: Vec<_> = other.doc.manufacture.setups.iter().map(|x| x.machine.as_deref()).collect();
+    assert_eq!(on, [Some("haas-umc-750"), None]);
     // Both fixtures left out stay on the setup, for its sheet and simulation.
     use solidcraft_doc::manufacture::model::SetupFinding;
     assert_eq!(

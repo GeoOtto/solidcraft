@@ -281,8 +281,9 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
     let machine = match &t.machine {
         Some(m) if super::manufacture_machines::known(s, m) => Some(m.clone()),
         Some(m) => {
-            findings.push(format!("machine {m:?} is not in the program or the shop's machines: the setup gets the default machine"));
-            None
+            // No machine rather than a guessed one: nothing blank, and nobody posts for the wrong one.
+            findings.push(format!("the template's machine, {m}, is not in the machine library: pick the machine this setup runs on"));
+            Some(String::new())
         }
         None => None,
     };
