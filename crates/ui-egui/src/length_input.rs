@@ -204,6 +204,14 @@ pub(crate) fn shown(doc: &Document, mm: f64) -> String {
     format!("{} {unit}", if text == "-0" || text.is_empty() { "0" } else { text })
 }
 
+/// [`shown`] in tenths (0.0001 in, else 0.001 mm), up to the next one: for a box that starts at a
+/// measured size and must never read smaller than it.
+pub(crate) fn shown_up(doc: &Document, mm: f64) -> String {
+    let step = if unit(doc) == "in" { 0.00254 } else { 0.001 };
+    // Float noise is no reason for one more.
+    shown(doc, (mm / step - 1e-4).ceil() * step)
+}
+
 /// A computed length written into an editable field that is saved as it stands, in the design's
 /// unit: twelve decimals with trailing zeros dropped, so the saved value is the computed one to
 /// well under a nanometre and float noise such as 2.8000000000000003 never shows (#6794).

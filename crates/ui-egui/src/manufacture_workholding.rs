@@ -202,6 +202,8 @@ pub struct WorkholdingFields {
     pub last_stock: bool,
     /// The vises whose jaws hold the part's own sides, and by how much, mm, as last drawn.
     pub on_sides: Vec<(String, f64)>,
+    /// How far each vise's jaws are open, mm, as last drawn: what a typed opening starts from.
+    pub openings: Vec<(String, f64)>,
     /// What the last setup leaves where a vise is placed on the finished part, as last drawn.
     pub left_on: Vec<SetupFinding>,
     /// Whether the last setup's toolpaths cut the sides a vise would hold to size; `None` while
@@ -1231,8 +1233,18 @@ fn grip_and_bed(doc: &Document, ui: &mut egui::Ui, u: &mut UseFields) {
     );
 }
 
+/// The row went from way of closing `was` to the one now in `u`. A typed opening starts as far open
+/// as the vise is right then, `now` mm, else as its model is drawn (George, 2026-12-31: "It should
+/// just show what it was automatically doing, so I can adjust it from there").
+fn opening_picked(doc: &Document, u: &mut UseFields, was: usize, now: Option<f64>) {
+    u.opening_follows &= u.opening == was;
+    if let Some(slide) = u.def.slide.filter(|_| u.opening == 1 && was != 1) {
+        u.opening_value = length_input::shown_up(doc, now.filter(|mm| mm.is_finite()).unwrap_or(slide.model_opening));
+    }
+}
+
 /// How far the jaws are open: closed on the stock, typed, or on the part.
-fn opening_rows(ui: &mut egui::Ui, u: &mut UseFields, last_stock: bool) {
+fn opening_rows(doc: &Document, ui: &mut egui::Ui, u: &mut UseFields, last_stock: bool, now: Option<f64>) {
     if u.def.slide.is_none() {
         return;
     }
@@ -1240,7 +1252,7 @@ fn opening_rows(ui: &mut egui::Ui, u: &mut UseFields, last_stock: bool) {
     let kinds = if last_stock { &kinds[..] } else { &kinds[..2] };
     let was = (u.opening, u.opening_value.clone());
     ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, kinds);
-    u.opening_follows &= u.opening == was.0;
+    opening_picked(doc, u, was.0, now);
     if u.opening == 1 {
         ui_kit::expr_row(ui, tr!("ui.cam.fix_opening_value"), &mut u.opening_value);
     }
@@ -1643,8 +1655,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let can_save = library_def.is_some() && !f.folder.is_empty();
     let (shop_height, stock_up) = (&f.parallels_height, (f.stock_height, f.bar_under));
     let sides = (f.on_sides.iter().find(|(id, _)| id == u.use_id()).map(|(_, by)| *by), f.left_on.as_slice());
+    let now_open = f.openings.iter().find(|(id, _)| id == u.use_id()).map(|(_, mm)| *mm);
     if opening_out {
-        opening_rows(ui, u, last_stock);
+        opening_rows(doc, ui, u, last_stock, now_open);
     }
     if u.holds() {
         parallels = jaw_rows(doc, ui, u, shop_height, stock_up, sides, &own, shop.as_ref());
@@ -1652,7 +1665,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     ui_kit::section(ui, "cam_fix_more", tr!("ui.cam.fix_more"), false, |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam.fix_turn"), "cam_fix_turn", &mut u.turn, &TURN_NAMES);
         if !opening_out {
-            opening_rows(ui, u, last_stock);
+            opening_rows(doc, ui, u, last_stock, now_open);
         }
         if own_offset && !offset_out {
             offset_row(ui, u, &taken);

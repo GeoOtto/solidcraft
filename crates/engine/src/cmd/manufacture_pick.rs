@@ -185,6 +185,8 @@ pub struct Preview {
     /// The vises that must open further to hold the stock than they are listed to, or are opened
     /// to a typed length that is not on it.
     pub open_too_far: Vec<SetupFinding>,
+    /// How far each vise's jaws are open, by what the setup knows it by, mm.
+    pub openings: Vec<(String, f64)>,
     /// Of those, the ones (by what the setup knows them by) that open wide enough with jaws
     /// reversed: which (the fixed one, the moving one), and how wide that is, mm.
     pub wide_reversed: Vec<(String, [bool; 2], f64)>,
@@ -292,6 +294,7 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
         out.joined = setup.findings.iter().chain(&placed.findings).filter(|f| of_a_joint(f)).cloned().collect();
         out.piece_joints = super::manufacture_piece_joint::points(&setup, &placed);
         let too_far = |f: &&SetupFinding| matches!(f, SetupFinding::OpeningOutOfRange { .. } | SetupFinding::OpeningNotOnStock { .. });
+        out.openings = placed.fixtures.iter().filter_map(|f| Some((f.id.clone(), f.opening?))).collect();
         out.open_too_far = placed.findings.iter().filter(too_far).cloned().collect();
         let of_reversed = |f: &&SetupFinding| matches!(f, SetupFinding::JawsNotReversed { .. } | SetupFinding::OpeningTooSmall { .. });
         out.reversed = placed.findings.iter().filter(of_reversed).cloned().collect();

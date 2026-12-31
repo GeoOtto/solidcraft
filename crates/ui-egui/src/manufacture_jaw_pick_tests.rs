@@ -74,6 +74,8 @@ fn a_button_puts_jaws_on_both_sides_and_each_side_can_have_its_own() {
         draw(&ctx, &mut h, Vec::new());
     }
     assert_eq!((config(&h).jaw_set, config(&h).plain_jaws), (None, false), "the stock picks until a person does");
+    let open = rows(&h).openings.clone();
+    assert!(matches!(&open[..], [(id, mm)] if *id == rows(&h).uses[0].use_id() && *mm > 0.0), "what a typed opening starts from: {open:?}");
     let id = rows(&h).uses[0].use_id().to_string();
     let button = |name: &str| format!("cam:fix-jaws:{id}:{name}");
     assert!(crate::scenario::handle_at(&button("Lips")).is_none(), "the Gripper button is these");

@@ -68,6 +68,32 @@ fn parallels_and_an_opening_are_sent_in_millimetres() {
     assert!(config_of(&doc, &u).is_err());
 }
 
+/// George, 2026-12-31: "When I change the jar opening from closed on part to typed dimension, it's
+/// blank. It should just show what it was automatically doing, so I can adjust it from there."
+#[test]
+fn a_typed_opening_starts_as_far_open_as_the_vise_is() {
+    let doc = inch_doc();
+    let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
+    for (now, shows) in [
+        (Some(101.6), "4 in"),
+        // Never less than the stock is wide, or the jaws would be said to be inside it.
+        (Some(100.0), "3.9371 in"),
+        (None, "1.9686 in"),
+    ] {
+        // Also over one typed before, which was for another opening.
+        (u.opening, u.opening_value) = (1, "9 in".into());
+        opening_picked(&doc, &mut u, 0, now);
+        assert_eq!(u.opening_value, shows);
+        assert!(
+            matches!(config_of(&doc, &u).unwrap().opening, Opening::Value { mm } if now.is_none_or(|now| (now - 1e-6..now + 0.0026).contains(&mm)))
+        );
+    }
+    // Left typed, it is the person's.
+    u.opening_value = "5 in".into();
+    opening_picked(&doc, &mut u, 1, Some(101.6));
+    assert_eq!(u.opening_value, "5 in");
+}
+
 #[test]
 fn a_saved_setup_keeps_its_name_only_while_left_as_saved() {
     let doc = inch_doc();
@@ -566,7 +592,8 @@ fn opening_a_saved_setup_moves_no_vise() {
             offset: None,
             idle: false,
             group: None,
-            joined: None, joint: None,
+            joined: None,
+            joint: None,
             piece: None,
             jaws: None,
         }];
@@ -627,7 +654,8 @@ fn a_saved_setup_keeps_the_components_its_fixtures_are() {
         offset: None,
         idle: false,
         group: None,
-        joined: None, joint: None,
+        joined: None,
+        joint: None,
         piece: piece(3, None),
         jaws: piece(4, Some(50.0)),
     };
