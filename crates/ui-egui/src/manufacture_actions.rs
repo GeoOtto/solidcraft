@@ -981,10 +981,25 @@ fn output_params(app: &SolveApp, setup: &str) -> Value {
     })
 }
 
-/// Runs `cam.post`: it always writes the program (unless stopped) and lists what the checks
-/// found in red.
+/// The red lines the background check found on `setup` as it is now, or `None` when no check that
+/// ran to its end holds for its current design and toolpaths (one stopped or failed says nothing).
+pub(crate) fn found_for_post(app: &SolveApp, setup: &str) -> Option<Vec<String>> {
+    let at = revision(app, setup);
+    let c = &app.manufacture_actions.check;
+    let every = app.preferences.cam_check_every_operation;
+    let files = fixture_files_of(at.0);
+    c.last_of(setup).filter(|d| d.finished && is_current(d, setup, at, c.now_of(setup), every, files)).map(|d| d.outcome.alerts.clone())
+}
+
+/// Runs `cam.post`, which never waits on the part and stock checks: what the background check
+/// found on these same toolpaths goes on the program's sheet, and with no such check the post says
+/// in red that they were not checked.
 fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
     let mut params = output_params(app, setup);
+    params["skip_checks"] = json!(true);
+    if let Some(found) = found_for_post(app, setup) {
+        params["found"] = json!(found);
+    }
     if let Some(path) = &path {
         params["path"] = json!(path);
     } else {
