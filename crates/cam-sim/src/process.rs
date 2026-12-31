@@ -834,7 +834,7 @@ pub fn sure_hits_closer(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<SureHits>, SimError> {
     let look =
-        closer_look(earlier, setup, bodies, cell, inside, asked, &Finer { cell: CLOSER_CELL, columns: CLOSER_COLUMNS, part: |_| true }, cancel)?;
+        closer_look(earlier, setup, bodies, cell, inside, asked, &Finer { cell: CLOSER_CELL, columns: CLOSER_COLUMNS, together: f64::INFINITY, part: |_| true }, cancel)?;
     Ok(look.map(|seen| seen.hits))
 }
 
@@ -857,19 +857,23 @@ pub fn sure_hits_at_rapids(
 ) -> Result<Option<CloserLook>, SimError> {
     // Only as wide as what is asked about: a big holder's round is too much for cells this small.
     let part = |p| matches!(p, ToolPart::Flutes | ToolPart::Shank);
-    closer_look(earlier, setup, bodies, cell, inside, asked, &Finer { cell: RAPID_CELL, columns: RAPID_COLUMNS, part }, cancel)
+    closer_look(earlier, setup, bodies, cell, inside, asked, &Finer { cell: RAPID_CELL, columns: RAPID_COLUMNS, together: RAPID_TOGETHER, part }, cancel)
 }
 
 /// The cell [`sure_hits_at_rapids`] looks with where it can, mm (.002 in), and the most columns in
 /// all of its windows.
 const RAPID_CELL: f64 = 0.0508;
 const RAPID_COLUMNS: f64 = 4_000_000.0;
+/// Two rapids beside each other are looked at in one window only while its cells are no wider than
+/// this, mm: past .003 in what the look doesn't find counts for nothing.
+const RAPID_TOGETHER: f64 = 0.06;
 
-/// How a closer look is taken: its cells where they come to no more than `columns` in all, and the
-/// parts of the tool its windows are as wide as.
+/// How a closer look is taken: its cells where they come to no more than `columns` in all, the
+/// widest cells two windows may go together at, and the parts of the tool its windows are as wide as.
 struct Finer {
     cell: f64,
     columns: f64,
+    together: f64,
     part: fn(ToolPart) -> bool,
 }
 
@@ -981,13 +985,13 @@ fn closer_windows(
             last = Some(match last {
                 Some((m, l)) if m == s.move_index => (m, l.with(&w)),
                 Some((_, l)) => {
-                    add_window(&mut windows, l.within(&whole));
+                    add_window(&mut windows, l.within(&whole), finer.together);
                     (s.move_index, w)
                 }
                 None => (s.move_index, w),
             });
         }
-        add_window(&mut windows, last.and_then(|(_, l)| l.within(&whole)));
+        add_window(&mut windows, last.and_then(|(_, l)| l.within(&whole)), finer.together);
     }
     // The columns shared out: a small window has all it wants, the big ones what is left.
     windows.sort_by(|a, b| a.area().total_cmp(&b.area()));
@@ -1010,12 +1014,15 @@ fn closer_windows(
 }
 
 /// `window` put among `windows`: into the one it adds the least to where the two together are no
-/// bigger than apart, and past [`CLOSER_WINDOWS`] the two that go together best are made one.
-fn add_window(windows: &mut Vec<Window>, window: Option<Window>) {
+/// bigger than apart and have cells no wider than `together`, and past [`CLOSER_WINDOWS`] the two
+/// that go together best are made one.
+fn add_window(windows: &mut Vec<Window>, window: Option<Window>, together: f64) {
     let Some(mut new) = window else { return };
     let added = |a: &Window, b: &Window| a.with(b).area() - a.area() - b.area();
+    // One inside the other costs it nothing.
+    let fine = |a: &Window, b: &Window| a.with(b).area() <= (together * together * CLOSER_WINDOW).max(1.001 * a.area().max(b.area()));
     // A window that grew may now go together with another.
-    while let Some(k) = windows.iter().position(|w| added(w, &new) <= 0.0) {
+    while let Some(k) = windows.iter().position(|w| added(w, &new) <= 0.0 && fine(w, &new)) {
         new = windows.swap_remove(k).with(&new);
     }
     windows.push(new);

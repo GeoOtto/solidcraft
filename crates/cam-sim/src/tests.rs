@@ -7948,6 +7948,22 @@ fn where_two_cuts_meet_at_a_lifts_edge_the_closer_look_says_whether_anything_is_
         let hit = seen.hits.iter().any(|(op, e)| op == "lift" && e.iter().any(|e| e.move_index == 3));
         assert!(hit == real && seen.cell < 0.06 && seen.through.contains("lift"), "{short}: {seen:?}");
     }
+    // Two lifts of a 50 mm cutter side by side, one look each: in one window the cells would be too wide.
+    let wide = flat(50.0);
+    let lifts = vec![
+        rapid([20.0, 20.0, 5.0]),
+        line([20.0, 20.0, -5.0]),
+        rapid([20.0, 20.0, 5.0]),
+        rapid([65.0, 20.0, 5.0]),
+        line([65.0, 20.0, -5.0]),
+        rapid([65.0, 20.0, 5.0]),
+    ];
+    let ops = [named("lift", lifts)];
+    let s = on(SetupStockKind::Box { min: [-100.0, -100.0, -20.0], max: [200.0, 200.0, 0.0], tenon: None });
+    let run = SetupRun { setup: &s, operations: ops.iter().map(|toolpath| OperationRun { toolpath, tool: &wide }).collect() };
+    let asked = std::iter::once(("lift".to_string(), std::collections::BTreeSet::from([2, 5]))).collect();
+    let seen = crate::sure_hits_at_rapids(&mut Earlier::new(&[]), &run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap();
+    assert!(seen.hits.is_empty() && seen.through.contains("lift") && seen.cell < 0.06, "{seen:?}");
     // Where what may be gone counts as gone, or no cells are finer, nothing found says nothing.
     let ops = lift_at_a_cusp(4.0, 0.0, 0);
     let tenon = solidcraft_cam_model::Tenon { width: 20.0, height: 1.0, angle: 0.26, along: solidcraft_cam_model::StockAxis::X };
