@@ -71,13 +71,19 @@ pub(crate) fn settle(app: &mut SolveApp, program: &serde_json::Value, form: &mut
             }
         }
         Some(Picked::Shop(tool)) => {
-            let before = form.tool.clone();
-            take_library_tool(app, program, form, tool);
-            if form.tool != before {
-                form.tool_lent = app.session.doc.manufacture.tool(&form.tool).cloned();
-            }
+            lend(app, program, form, tool);
         }
         Some(Picked::Job(_) | Picked::Edit(_)) | None => {}
+    }
+}
+
+/// Puts the form on a tool of the shop's nobody picked. One that can't go in the job leaves the
+/// form's own tool, which is not lent: closing the form never takes it out.
+fn lend(app: &mut SolveApp, program: &serde_json::Value, form: &mut OperationForm, tool: serde_json::Value) {
+    let before = form.tool.clone();
+    take_library_tool(app, program, form, tool);
+    if form.tool != before {
+        form.tool_lent = app.session.doc.manufacture.tool(&form.tool).cloned();
     }
 }
 
@@ -123,8 +129,7 @@ pub(crate) fn drill_for_holes(app: &mut SolveApp, program: &serde_json::Value, f
     let shop = form.library.tools.clone();
     let its = offered(&shop, p, machine, form.strategy, free).into_iter().filter(|(rank, _)| *rank <= IN_MACHINE);
     if let Some((_, t)) = its.min_by_key(|(rank, t)| (*rank, t.tool.number)) {
-        take_library_tool(app, program, form, crate::manufacture_tool_picker::linked(&t.record, &t.library));
-        form.tool_lent = app.session.doc.manufacture.tool(&form.tool).cloned();
+        lend(app, program, form, crate::manufacture_tool_picker::linked(&t.record, &t.library));
         return;
     }
     let size = crate::length_input::shown(&doc, size);

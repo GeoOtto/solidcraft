@@ -11,6 +11,7 @@ fn a_unit_comes_off_only_a_number_that_is_multiplied() {
         ("2 in*(diameter - .1)", "2*(diameter - .1)"),
         ("stick-out*0.9 in - .05 in", "stick-out*0.9 - .05 in"),
         ("diameter*0.5 in + 0.1 in*diameter", "diameter*0.5 + 0.1*diameter"),
+        ("(diameter*0.5 in) + 0.1 in*(diameter + 1)", "(diameter*0.5) + 0.1*(diameter + 1)"),
     ] {
         assert_eq!(bare(typed).as_deref(), Some(read), "{typed}");
     }
@@ -23,6 +24,8 @@ fn a_unit_comes_off_only_a_number_that_is_multiplied() {
         "2 in * 3 in",
         "2 in*3",
         "0.5 in*diameter*0.5 in",
+        "diameter*0.5 in*(diameter + 1)*0.5 in",
+        "(diameter*0.5 in + 1)*0.5 in",
         "diameter*2 in^2",
         "* in",
         "é*2 é",

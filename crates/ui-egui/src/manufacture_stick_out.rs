@@ -187,6 +187,8 @@ pub(crate) fn give(app: &mut SolveApp, form: &mut OperationForm, sizes: [f64; 2]
     let Some(params) = resized(&was, sizes) else { return Ok(()) };
     app.run("cam.tools.add", params)?;
     if let Some(now) = app.session.doc.manufacture.tool(&form.tool).cloned() {
+        // The stepdown the tool gave goes by its new flutes.
+        form.follow_tool(&app.session.doc, &was, &now);
         match form.tool_sizes.changed.iter_mut().find(|(first, _)| first.id == now.id) {
             Some((_, last)) => *last = now,
             None => form.tool_sizes.changed.push((was, now)),

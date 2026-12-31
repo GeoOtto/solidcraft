@@ -347,6 +347,28 @@ fn a_new_drilling_takes_the_drill_of_the_holes_picked() {
     assert!(note.is_some_and(|n| n.contains('6')), "it says there is none");
 }
 
+/// A tool of the shop's that can't go in the job leaves the job's own, which stays in the job when
+/// the form is closed.
+#[test]
+fn a_tool_that_cant_go_in_the_job_leaves_the_jobs_own() {
+    let folder = Folder::new("refused");
+    let mut h = folder.window(json!({"machine": "haas-umc-500"}));
+    h.app.run("cam.tools.add", json!({"tools": [tool("small", 3, "drill")]})).unwrap();
+    start(&mut h, StrategyChoice::Drill);
+    let mut bad = tool("bad", 11, "drill");
+    bad["diameter"] = json!(-1.0);
+    let program = crate::manufacture_window::program(&mut h.app);
+    let mut f = form(&mut h).clone();
+    lend(&mut h.app, &program, &mut f, bad);
+    assert_eq!((f.tool.as_str(), &f.tool_lent), ("small", &None));
+    assert!(f.note.is_some(), "it says why");
+    *form(&mut h) = f;
+    h.frames(3);
+    crate::manufacture_window::close_form(&mut h.app);
+    h.frames(3);
+    assert_eq!(job(&h), ["small"]);
+}
+
 /// A thread's hole drawn at its tap drill's size is drilled at that size; one drawn at the screw's
 /// is not, so no drill is taken for it.
 #[test]

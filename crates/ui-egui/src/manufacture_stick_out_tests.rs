@@ -304,3 +304,30 @@ fn an_opened_tool_has_the_shortest_under_its_stick_out() {
     assert_eq!((lines[at].2.as_str(), lines[at + 1].1, &lines[at + 1].2), ("60", tr!("ui.cam_tools_shortest_stick_out"), &said));
     assert_eq!(crate::manufacture_tools::list::size_lines(doc, &t, ToolKind::FlatEndMill, None).len(), lines.len() - 1, "a tool not in use");
 }
+
+/// A stepdown the tool gave goes by the flutes typed; one typed by hand stays.
+#[test]
+fn the_stepdown_the_tool_gave_follows_the_new_flutes() {
+    let (mut h, setup, _) = job();
+    crate::manufacture_window::open(&mut h.app);
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let new = OperationForm::new(&h.app.session.doc, &program, &setup, crate::manufacture_operation_form::StrategyChoice::Pocket);
+    let mm = |h: &Harness| {
+        let Some(Form::Operation(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { panic!("the form is open") };
+        crate::length_input::eval(&h.app.session.doc, &f.stepdown, solidcraft_engine::doc::expr::Kind::Length).unwrap()
+    };
+    for (typed, then) in [(None, 0.8), (Some("0.7 mm"), 0.7)] {
+        let mut form = new.clone();
+        if let Some(typed) = typed {
+            form.stepdown = typed.into();
+        }
+        h.app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+        h.frames(3);
+        assert!(typed.is_some() || mm(&h) > 1.0, "{} with the long flutes", mm(&h));
+        type_sizes(&mut h, ["60", "0.8"]);
+        assert_eq!(tool(&h.app).flute_length, 0.8);
+        assert!((mm(&h) - then).abs() < 1e-3, "{} for {then}", mm(&h));
+        h.app.manufacture.as_mut().unwrap().form = None;
+        h.frames(3);
+    }
+}

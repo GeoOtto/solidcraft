@@ -71,7 +71,22 @@ fn bare_factors(text: &str, unit: &str) -> Option<String> {
         }
     }
     // Two units in one product were both meant: that is no slip.
-    let one_product = |a: usize, b: usize| !(a..b).any(|i| matches!(part(Some(i)), Some(Part::Sign('+' | '-'))));
+    // A plus or minus tells two products apart only outside the parentheses between them.
+    let one_product = |a: usize, b: usize| {
+        let (mut depth, mut lowest, mut apart) = (0i32, 0i32, false);
+        for i in a..b {
+            match part(Some(i)) {
+                Some(Part::Sign('(')) => depth = depth.saturating_add(1),
+                Some(Part::Sign(')')) => depth = depth.saturating_sub(1),
+                Some(Part::Sign('+' | '-')) if depth <= lowest => apart = true,
+                _ => {}
+            }
+            if depth < lowest {
+                (lowest, apart) = (depth, false);
+            }
+        }
+        !apart
+    };
     if off.is_empty() || off.windows(2).any(|w| matches!(w, [(a, _), (b, _)] if one_product(*a, *b))) {
         return None;
     }
