@@ -361,7 +361,7 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
         "ui.cam.casting_remove_picked_tip",
         Picture::Two([("ui.cam_pic.before", |p| casting_fill(p, false)), ("ui.cam_pic.filled", |p| casting_fill(p, true))]),
     ),
-    ("ui.cam.fix_jaw_both_tip", Picture::Two([(forms::OFF, |p| jaw_sides(p, false)), (forms::ON, |p| jaw_sides(p, true))])),
+    ("ui.cam.fix_jaw_each_tip", Picture::Two([(forms::OFF, |p| jaw_sides(p, true)), (forms::ON, |p| jaw_sides(p, false))])),
     ("ui.cam.fix_jaw_tip", Picture::One(jaw_kinds)),
     ("ui.cam.fix_jaws_again_tip", Picture::Two([("ui.cam_pic.blank", |p| soft_jaws(p, false)), ("ui.cam_pic.cut_to_part", |p| soft_jaws(p, true))])),
     ("ui.cam.fix_joint_tip", JOINS),

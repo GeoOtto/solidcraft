@@ -7753,6 +7753,14 @@ fn a_probe_measures_what_the_faces_picked_say() {
 #[test]
 fn a_top_of_the_part_brings_its_walls_for_the_center() {
     let (mut app, setup) = job();
+    let mut probe = end_mill();
+    for (key, value) in [("id", json!("probe6")), ("number", json!(24)), ("kind", json!("probe")), ("diameter", json!(6.0))] {
+        probe[key] = value;
+    }
+    for offset in ["length_offset", "diameter_offset"] {
+        probe[offset] = json!(24);
+    }
+    run(&mut app, "cam.tools.add", json!({"tools": [probe]}));
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Probe);
     form.pick_into = PickInto::Geometry;
