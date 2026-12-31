@@ -1367,7 +1367,7 @@ fn the_top_and_the_middle_are_probed_in_one_toolpath() {
     assert_eq!(walls_round_top(&s.world_state().unwrap(), setup(&s), None, &round.unwrap()[0]), None, "a wall is no top");
     drop(top);
     // Also with a chamfer between them; not where a wall is gone round a corner.
-    run(&mut s, "solid.chamfer", json!({"edges": [[30, 10, -5]], "distance": 2}));
+    run(&mut s, "solid.chamfer", json!({"body": "Part", "edges": [[30, 10, -5]], "distance": 2}));
     assert_eq!(walls(&s).1, Some(part_faces(&s, &out)));
 
     // After the flip, what the first setup left of the bar.
