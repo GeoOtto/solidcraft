@@ -57,6 +57,13 @@ impl Stamps {
     pub(crate) fn model(&self, path: &str) -> &str {
         self.models.get(path).map_or("not read", String::as_str)
     }
+
+    /// The stamp of model file `path` where something was read from it: what nobody could read says
+    /// nothing of what it holds.
+    pub(crate) fn told(&self, path: &str) -> Option<&str> {
+        // One found by its fingerprint has its own path before its stamp.
+        self.models.get(path).map(String::as_str).filter(|stamp| ![MISSING, UNREADABLE].iter().any(|b| stamp.ends_with(b)))
+    }
 }
 
 /// The model files fixture `u` can put on the table: its own, and each jaw set's that has one.

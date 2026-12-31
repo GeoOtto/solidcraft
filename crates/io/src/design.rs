@@ -1366,7 +1366,7 @@ fn hash_container_content<R: Read + Seek>(reader: &mut PackageReader<R>, documen
     let mut hash = Sha256::new();
     hash.update(b"container\0");
     hash.update(provenance::sha256(document));
-    let mut names: Vec<(String, usize)> = reader.indexed_part_names().into_iter().filter(|(name, _)| provenance::is_authoritative(name)).collect();
+    let mut names: Vec<(String, usize)> = reader.indexed_part_names().into_iter().filter(|(name, _)| provenance::is_of_the_design(name)).collect();
     names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     for (name, index) in names {
         hash.update((name.len() as u64).to_le_bytes());

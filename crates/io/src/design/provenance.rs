@@ -274,6 +274,13 @@ pub(super) fn is_authoritative(name: &str) -> bool {
     name != "document.json" && name != "container.json" && !name.starts_with("cache/") && !name.starts_with("provenance/")
 }
 
+/// Whether an authoritative entry says something of the design, for its content's fingerprint. The
+/// toolpaths kept in a file (the engine's `manufacture_saved_toolpaths`) are signed with the rest, but
+/// they are what the design makes: made, or made again, they leave the design as it was.
+pub(super) fn is_of_the_design(name: &str) -> bool {
+    is_authoritative(name) && !name.starts_with("plugins/cam-made/")
+}
+
 /// The SHA-256 of `bytes`, as the manifest and the chain use it.
 pub(super) fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
@@ -709,7 +716,7 @@ fn manifest_content_sha256(manifest: &Manifest) -> std::result::Result<[u8; 32],
     let mut hash = Sha256::new();
     hash.update(b"container\0");
     hash.update(digest_of(&manifest.document, "the document digest")?);
-    let mut parts: Vec<&PartEntry> = manifest.parts.iter().collect();
+    let mut parts: Vec<&PartEntry> = manifest.parts.iter().filter(|p| is_of_the_design(&p.name)).collect();
     parts.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     for part in parts {
         hash.update((part.name.len() as u64).to_le_bytes());
