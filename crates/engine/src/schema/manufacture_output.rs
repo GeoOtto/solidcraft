@@ -175,6 +175,15 @@ pub struct PostParams {
     /// As `cam.simulate`'s `check_every_operation`.
     #[serde(default)]
     pub check_every_operation: bool,
+    /// Post without running the part and stock checks: the program is written at once. With
+    /// `found` the lines are what a check already found on these same toolpaths; without it
+    /// nothing was checked, which is said in red.
+    #[serde(default)]
+    pub skip_checks: bool,
+    /// With `skip_checks`: the red lines a check found on these toolpaths (`cam.simulate`'s
+    /// `alerts`), put first in `alerts` and on the sheet. Empty: checked and nothing found.
+    #[serde(default)]
+    pub found: Option<Vec<String>>,
     /// Dimensions on the setup sheet, its warnings too, in both units, the design's first:
     /// `0.4724" [12.000 mm]`. Without it: true.
     #[serde(default)]

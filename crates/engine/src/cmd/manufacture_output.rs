@@ -12,7 +12,8 @@
 //! `G-Code` folder, and each setup's program and sheet go in its `OP<n>` folder inside it, which
 //! is made when missing. The sheet folder itself is never made: a missing one is refused.
 
-use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -56,7 +57,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<PostResult>)
         .noundo()
         .read_only()
-        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one) → folder, program, sheet, lines, warnings"),
+        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one); skip_checks?: write at once with no part and stock check; found?: [red lines] a check found on these toolpaths (cam.simulate's alerts) → folder, program, sheet, lines, warnings"),
     CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
         .icon("cam_program")
         .contract(&JOB)
@@ -1152,6 +1153,51 @@ fn hit_lines(hits: Vec<SimulationIssue>, cut_short: bool) -> Vec<(bool, String)>
     out
 }
 
+/// What Post says in red when it was asked to leave the part and stock checks out and no check
+/// had run on its toolpaths.
+pub const NOT_CHECKED_AT_POST: &str = "the part and the stock were not checked: posted without waiting for the check (Simulate checks them)";
+
+/// The most lines of a caller's `found` that Post keeps, and the most characters of each.
+const MAX_FOUND_LINES: usize = 200;
+const MAX_FOUND_CHARS: usize = 1000;
+
+/// The lines of a caller's `found` that Post keeps: all of them, or past [`MAX_FOUND_LINES`] the
+/// ones of a hit on a rapid first, with a last line that says how many are not listed.
+fn found_kept(mut found: Vec<String>) -> Vec<String> {
+    let more = found.len().saturating_sub(MAX_FOUND_LINES);
+    if more > 0 {
+        found.sort_by_key(|l| !l.starts_with(RAPID));
+        found.truncate(MAX_FOUND_LINES);
+    }
+    let mut kept: Vec<String> = found.into_iter().map(|l| l.chars().take(MAX_FOUND_CHARS).collect()).collect();
+    if more > 0 {
+        kept.push(format!("{more} more red lines of the check are not listed here: see them in Simulate"));
+    }
+    kept
+}
+
+/// `lines` with each kept once, in order. A line a check found and the post says again is the same
+/// line though the check's has one unit and the post's may have two: the fuller one is kept.
+fn once_each(lines: Vec<String>, units: SheetUnits) -> Vec<String> {
+    let mut at: HashMap<String, usize> = HashMap::with_capacity(lines.len());
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    for l in lines {
+        match at.entry(units.first_alone(&l)) {
+            Entry::Occupied(e) => {
+                let kept = &mut out[*e.get()];
+                if kept.len() < l.len() {
+                    *kept = l;
+                }
+            }
+            Entry::Vacant(e) => {
+                e.insert(out.len());
+                out.push(l);
+            }
+        }
+    }
+    out
+}
+
 /// The red lines at the top of a Simulate or Post result and of the setup sheet: everything that
 /// once held a post (hits, what was not checked, operations left out). Nothing is held for them
 /// any more (George, 2026-12-08); they are said first, in red, so they are read: the hits first,
@@ -1470,12 +1516,21 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     }
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
-    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
-    // The stock check too: a rapid through material, or the shank or holder in it, is said in red
-    // like a gouge (Verify Vera, 2026-12-06).
-    let stock = stock_issues(s, &setup, &shared, w, units);
-    let stock_hits = worst_first(stock.holding().cloned().collect());
-    unchecked.extend(stock.unchecked);
+    // What a check found before is a list with its worst first: said ahead of the rest.
+    let mut found_first: Vec<String> = Vec::new();
+    let (part_hits, part_notes, mut unchecked, stock_hits, stock_notes) = if r.skip_checks {
+        // Not checked here: what a check already found on these toolpaths, or that none did.
+        found_first = found_kept(r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]));
+        (Vec::new(), Vec::new(), found_first.clone(), Vec::new(), Vec::new())
+    } else {
+        let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
+        // The stock check too: a rapid through material, or the shank or holder in it, is said in
+        // red like a gouge.
+        let stock = stock_issues(s, &setup, &shared, w, units);
+        let stock_hits = worst_first(stock.holding().cloned().collect());
+        unchecked.extend(stock.unchecked);
+        (hits, notes, unchecked, stock_hits, stock.notes)
+    };
     unchecked.extend(on_machine.unchecked);
     // A vise's typed offset place that disagrees with where it stands (several parts per run).
     unchecked.extend(super::manufacture_machine_check::places_off_spacing(s, &setup, units));
@@ -1493,17 +1548,21 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         unchecked.push(line);
     }
     warnings.extend(super::manufacture_own_model::in_place_lines(&setup, &shared));
-    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes).chain(on_machine.notes).chain(drilling.notes));
+    warnings.splice(0..0, part_notes.into_iter().chain(stock_notes).chain(on_machine.notes).chain(drilling.notes));
     // That it is a try is read first, before any of them.
     warnings.splice(0..0, try_mark.map(tries::try_line));
+    let all_alerts = |unchecked: &[String]| {
+        let own = alerts_of(&part_hits, &stock_hits, unchecked, &left_out, &post_notes);
+        once_each(found_first.iter().cloned().chain(own).collect(), units)
+    };
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
     // responsibility for what gets sent out"): what once held it is said in red at the top.
-    let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
+    let alerts = all_alerts(&unchecked);
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
     // is written, since the person asked it to stop.
     if (w.cancel)() {
         unchecked.push("stopped before the program was written".into());
-        let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
+        let alerts = all_alerts(&unchecked);
         let out = PostResult {
             setup: setup.id,
             folder: folder.to_string_lossy().into_owned(),

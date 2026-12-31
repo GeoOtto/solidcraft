@@ -949,3 +949,48 @@ fn a_post_with_many_problems_leaves_one_red_line_and_lists_each_hit_once() {
     let (words, red) = crate::manufacture_warnings::summary(found_counts(&h.app, "s")).unwrap();
     assert!(red && words.contains("31") && words.contains("20"), "{words}");
 }
+
+/// A post takes the background check's lines only from one that ran to its end: stopped or failed
+/// it found nothing either way, so the post must say the part was not checked, never look clean.
+#[test]
+fn a_post_takes_nothing_from_a_check_that_was_stopped_or_failed() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = (h.app.session.uid, h.app.session.work_revision());
+    let start = |h: &mut crate::scenario::Harness| {
+        let (run, tx) = waiting("cam.simulate");
+        h.app.manufacture_actions.check = Check::default();
+        h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+        tx
+    };
+    assert_eq!(found_for_post(&h.app, "s"), None, "never checked");
+    // Finished: what it found, and an empty list when it found nothing.
+    let tx = start(&mut h);
+    tx.send(Ok(json!({"issues": [], "checked": true, "alerts": ["a line"]}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(found_for_post(&h.app, "s"), Some(vec!["a line".to_string()]));
+    let tx = start(&mut h);
+    tx.send(Ok(json!({"issues": [], "checked": true, "alerts": []}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(found_for_post(&h.app, "s"), Some(Vec::new()));
+    // The full check asked for since: the short one is not taken for it.
+    h.app.preferences.cam_check_every_operation = true;
+    assert_eq!(found_for_post(&h.app, "s"), None);
+    h.app.preferences.cam_check_every_operation = false;
+    // Still running, stopped, failed, and lost without an answer.
+    let _tx = start(&mut h);
+    assert_eq!(found_for_post(&h.app, "s"), None);
+    check_stopped(&mut h.app, &ctx);
+    assert!(h.app.manufacture_actions.check.done.is_some());
+    assert_eq!(found_for_post(&h.app, "s"), None);
+    let tx = start(&mut h);
+    tx.send(Err("it broke".into())).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert!(h.app.manufacture_actions.check.done.is_some());
+    assert_eq!(found_for_post(&h.app, "s"), None);
+    drop(start(&mut h));
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert!(h.app.manufacture_actions.check.done.is_some());
+    assert_eq!(found_for_post(&h.app, "s"), None);
+}

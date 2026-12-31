@@ -3086,3 +3086,52 @@ fn a_list_of_stock_hits_cut_short_says_how_many_how_deep_the_worst_is_and_where(
     // Never nothing said of what is left out.
     assert!(line(&[], 7).unwrap().contains("7 places where the tool may meet the stock are not listed"));
 }
+
+/// Post asked to leave the part and stock checks out (the Manufacture panel's Post): it writes at once, puts what a check
+/// already found first in red and on the sheet, each line once, and with nothing found by any
+/// check says in red that nothing was checked.
+#[test]
+fn a_post_that_leaves_the_checks_out_writes_at_once_and_carries_what_was_found() {
+    let (mut s, setup, _) = session_with_part("OP20");
+    with_machine(&mut s, &setup);
+    let dir = scratch("skip-checks");
+    let path = dir.join("a.nc");
+    let found = "a tool meets the part or a fixture in 1 place (the first: Face, move 3: the tool cuts into the part)";
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "skip_checks": true, "found": [found, found]}));
+    assert_eq!(r["held"], json!(false), "{r}");
+    assert!(path.is_file(), "written");
+    let alerts: Vec<&str> = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(alerts.iter().filter(|a| **a == found).count(), 1, "said once: {alerts:?}");
+    assert!(r["part_hits"].as_array().unwrap().is_empty() && r["stock_hits"].as_array().unwrap().is_empty(), "{r}");
+    let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap();
+    assert!(sheet.contains(&format!("WARNING: {found}")), "{sheet}");
+    // Nothing found by any check: said in red, and written all the same.
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "skip_checks": true}));
+    let alerts: Vec<&str> = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(alerts.contains(&super::NOT_CHECKED_AT_POST), "{alerts:?}");
+    // A check that found nothing: no red line of its own.
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "skip_checks": true, "found": []}));
+    assert!(!r["alerts"].as_array().unwrap().iter().any(|a| a.as_str() == Some(super::NOT_CHECKED_AT_POST)), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_checks_red_lines_handed_to_post_keep_the_rapids_when_the_list_is_cut() {
+    let mut found: Vec<String> = (0..250).map(|k| format!("Op {k}, move 1: the shank rubs")).collect();
+    assert_eq!(super::found_kept(found[..200].to_vec()), found[..200], "nothing cut, nothing moved");
+    found.push("RAPID through stock: Op 250, move 2".into());
+    let kept = super::found_kept(found);
+    assert_eq!((kept.len(), kept[0].as_str()), (201, "RAPID through stock: Op 250, move 2"));
+    assert!(kept[200].starts_with("51 more red lines"), "{}", kept[200]);
+}
+
+/// The check's lines are in the design's unit alone and the post's own in both: one of each is one line.
+#[test]
+fn a_line_said_in_one_unit_and_in_two_is_said_once() {
+    let units = SheetUnits { first: DisplayUnits::Inches, dual: true };
+    let both = "the drill stops 0.1000 in [2.540 mm] short".to_string();
+    let alone = units.first_alone(&both);
+    assert_ne!(alone, both);
+    let lines = vec![alone, "other".to_string(), both.clone(), "other".to_string()];
+    assert_eq!(super::once_each(lines, units), [both, "other".to_string()]);
+}
