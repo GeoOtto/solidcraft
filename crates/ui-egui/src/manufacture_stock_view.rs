@@ -486,9 +486,10 @@ impl State {
         !short_of_memory() && self.triangles() + biggest <= MOST_KEPT_TRIANGLES
     }
 
-    /// Of the kept stocks that still hold for `operation`, the one cut with the most toolpaths.
+    /// Of the kept stocks that still hold for `operation`, the one cut with the most toolpaths; none
+    /// for a setup in several vises, whose copies may stand elsewhere since.
     fn kept_up_to(&self, operation: &str) -> Option<&Arc<ShownStock>> {
-        let (_, now) = self.toolpaths.as_ref().filter(|(asked, _)| asked.2 == operation)?;
+        let (_, now) = self.toolpaths.as_ref().filter(|(asked, now)| asked.2 == operation && now.tells_all())?;
         let held = self.kept.iter().filter_map(|k| now.held_up_to(&k.from).map(|n| (n, &k.stock)));
         held.max_by_key(|(n, _)| *n).map(|(_, stock)| stock)
     }

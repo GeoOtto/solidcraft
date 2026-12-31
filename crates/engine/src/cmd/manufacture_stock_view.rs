@@ -20,7 +20,7 @@ use solidcraft_kernel::Body;
 
 use super::manufacture_same_part::same_part;
 use super::manufacture_stock_check::{ReadStock, read_notes, stock_shapes, stock_solid};
-use super::manufacture_toolpath::{CurrentRun, Frame, current_cut, current_made, current_toolpath_in, is_probing, shown_stocks, toolpath_until};
+use super::manufacture_toolpath::{CurrentRun, Frame, current_cut, current_made, current_toolpath_in, is_probing, setup_of_stock, shown_stocks, tool_of_stock, toolpath_until};
 use crate::Session;
 
 /// The most triangles drawn for a stock; a finer stock is worked out again on a coarser grid.
@@ -289,7 +289,7 @@ pub fn stock_toolpaths(s: &Session, operation: &str) -> StockToolpaths {
         let live = |k: usize| mfg.setups.get(k).into_iter().flat_map(move |su| cut_before(su, (k == si).then_some(oi)));
         // Every setup's own stock first: a change to one is a change to all that is cut from it.
         for su in chain.iter().filter_map(|k| mfg.setups.get(*k)) {
-            (&su.id, serde_json::to_string(&(&su.stock, &su.wcs)).ok()).hash(&mut h);
+            setup_of_stock(su).hash(&mut h);
             out.several |= su.runs().len() > 1;
             out.bodies.extend(su.stock.bodies().iter().filter_map(|b| st.as_deref()?.body(b).map(|m| m.body.clone())));
         }
@@ -299,9 +299,7 @@ pub fn stock_toolpaths(s: &Session, operation: &str) -> StockToolpaths {
                 out.missing = true;
                 break;
             };
-            // The tool it is cut with, but for its link to a library.
-            let tool = mfg.tool(&o.tool).map(|t| Tool { source: None, ..t.clone() });
-            (&o.id, cut, serde_json::to_string(&tool).ok()).hash(&mut h);
+            (&o.id, cut, mfg.tool(&o.tool).and_then(tool_of_stock)).hash(&mut h);
             out.steps.push(h.finish());
             out.operations.push(o.id.clone());
         }

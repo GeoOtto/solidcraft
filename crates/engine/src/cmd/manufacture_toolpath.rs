@@ -6998,7 +6998,7 @@ struct KeptStock {
     session: u64,
     /// The setup the stock is before an operation of.
     setup: String,
-    /// Each setup of the chain whole, its operations left out, as text.
+    /// What the stock reads of each setup of the chain ([`setup_of_stock`]), as text.
     setups: Vec<String>,
     /// The stock bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
@@ -7580,14 +7580,95 @@ fn kept_run(
     Ok((stock, all.saturating_sub(from_kept)))
 }
 
-/// What a stock of `made` is made from, as a [`KeptStock`] holds it: each setup whole but for its
-/// name and operations ([`without_name`]), and those simulated. `None` when a part of it cannot be written out.
+/// What the simulation reads of a tool, written out: which it is, its shape down to its shank and
+/// holder, and whether it cuts at its center. Its number, what it is called, bought as, fed at and
+/// linked to take nothing off. Every field is named, so a new one has to be put on one side or the other.
+pub(super) fn tool_of_stock(tool: &solidcraft_doc::manufacture::model::Tool) -> Option<String> {
+    use solidcraft_doc::manufacture::model::{Holder, Tool};
+    let Tool {
+        id,
+        kind,
+        diameter,
+        corner_radius,
+        tip_angle,
+        flute_length,
+        shoulder_length,
+        body_length,
+        overall_length,
+        shaft_diameter,
+        neck_diameter,
+        shaft,
+        taper_angle,
+        centre_cutting,
+        thread_pitch,
+        thread_teeth,
+        profile_angle,
+        tip_diameter,
+        holder,
+        number: _,
+        length_offset: _,
+        diameter_offset: _,
+        flutes: _,
+        description: _,
+        vendor: _,
+        product_id: _,
+        material: _,
+        coolant: _,
+        manual_tool_change: _,
+        presets: _,
+        extra: _,
+        source: _,
+    } = tool;
+    let holder = holder.as_ref().map(|Holder { segments, description: _, product_id: _ }| segments);
+    let cuts = (kind, diameter, corner_radius, tip_angle, flute_length, taper_angle, centre_cutting, tip_diameter);
+    let thread = (thread_pitch, thread_teeth, profile_angle);
+    let over = (shoulder_length, body_length, overall_length, shaft_diameter, neck_diameter, shaft, holder);
+    serde_json::to_string(&(id, cuts, thread, over)).ok()
+}
+
+/// What the simulation reads of a setup besides its operations, written out: which it is, the
+/// stock it starts from and where its zero and axes are. Its machine's spindle goes with the
+/// options. What holds the stock, the machine's offsets and the part change a stock only through
+/// the toolpaths, and those are compared move by move. Every field is named, as in [`tool_of_stock`].
+pub(super) fn setup_of_stock(setup: &Setup) -> Option<String> {
+    use solidcraft_doc::manufacture::model::Wcs;
+    let Setup {
+        id,
+        stock,
+        wcs: Wcs { origin, x_axis, z_axis, offset: _ },
+        name: _,
+        op_number: _,
+        machine: _,
+        zero_from: _,
+        made_by: _,
+        offset_place: _,
+        run_on: _,
+        run_order: _,
+        stock_rule: _,
+        stock_piece: _,
+        stock_typed: _,
+        copy_of: _,
+        fixture_bodies: _,
+        workholding: _,
+        fixture_links: _,
+        fixture_avoid: _,
+        part_bodies: _,
+        operations: _,
+        material: _,
+        material_text: _,
+        findings: _,
+    } = setup;
+    serde_json::to_string(&(id, stock, origin, x_axis, z_axis)).ok()
+}
+
+/// What a stock of `made` is made from, as a [`KeptStock`] holds it: what is read of each setup
+/// ([`setup_of_stock`]), and those simulated. `None` when a part of it cannot be written out.
 fn simulated_from(mfg: &solidcraft_doc::manufacture::Manufacture, made: &[(usize, Vec<CurrentRun<'_>>)]) -> Option<(Vec<String>, Vec<SimulatedRuns>)> {
     let mut setups = Vec::new();
     let mut runs = Vec::new();
     for (k, ops) in made {
-        setups.push(serde_json::to_string(&without_name(mfg.setups.get(*k)?)).ok()?);
-        let run = ops.iter().map(|(t, tool, id)| Some(((*id).to_string(), serde_json::to_string(tool).ok()?, t.clone())));
+        setups.push(setup_of_stock(mfg.setups.get(*k)?)?);
+        let run = ops.iter().map(|(t, tool, id)| Some(((*id).to_string(), tool_of_stock(tool)?, t.clone())));
         runs.push(run.collect::<Option<Vec<_>>>()?);
     }
     Some((setups, runs))

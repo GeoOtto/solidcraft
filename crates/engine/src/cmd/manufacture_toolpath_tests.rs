@@ -2768,6 +2768,55 @@ fn the_stock_before_a_rest_is_kept_while_nothing_before_it_changes_and_made_agai
     assert!(below > 0.1 * full && below < full, "rest {below} vs full {full}");
 }
 
+/// George (2026-12-31): "when I changed something in the setup that didn't actually change anything,
+/// it had to redo all of the generation and the stock". Whatever else a setup says, the same moves
+/// in the same blank leave the same stock: nothing is cut again.
+#[test]
+fn a_setup_change_that_leaves_the_toolpaths_as_they_were_keeps_the_stock() {
+    use solidcraft_doc::manufacture::model::{FixtureAvoid, WorkOffset};
+    let (mut s, setup) = boss();
+    add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let kept = |s: &Session| stocks().iter().filter(|e| e.session == s.uid).map(|e| Arc::as_ptr(&e.ends) as usize).collect::<Vec<_>>();
+    let shown = |s: &Session| crate::cmd::manufacture_stock_view::stock_toolpaths(s, &rest);
+    let (stock, picture) = (kept(&s), shown(&s));
+    assert!(!stock.is_empty() && picture.is_cut());
+    type Change = fn(&mut Setup);
+    let changes: [(&str, Change); 6] = [
+        ("op number", |su| su.op_number = Some(60)),
+        ("work offset", |su| su.wcs.offset = WorkOffset::Standard { number: 57 }),
+        ("material", |su| su.material_text = Some("6061".into())),
+        ("fixture clearance", |su| su.fixture_avoid = Some(FixtureAvoid { radial: 9.0, axial: 9.0 })),
+        ("made by", |su| su.made_by = Some("elsewhere".into())),
+        ("name", |su| su.name = "OP60".into()),
+    ];
+    for (what, change) in changes {
+        Arc::make_mut(&mut s.doc_mut().manufacture).setups.iter_mut().for_each(change);
+        run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        assert_eq!(kept(&s), stock, "{what}: the stock was cut again");
+        assert!(shown(&s) == picture, "{what}: the picture was cut again");
+    }
+    // What a tool is called, was bought as and is numbered.
+    let tools = |s: &mut Session, change: fn(&mut solidcraft_doc::manufacture::model::Tool)| {
+        Arc::make_mut(&mut s.doc_mut().manufacture).tools.iter_mut().for_each(change);
+    };
+    tools(&mut s, |t| {
+        (t.description, t.vendor, t.product_id) = ("Rougher".into(), Some("Shop".into()), Some("1".into()));
+        (t.number, t.length_offset, t.diameter_offset) = (44, 44, 44);
+    });
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert!(kept(&s) == stock && shown(&s) == picture, "a tool's description and number cut nothing");
+    // Its shape, the blank and where the part stands in it do count.
+    tools(&mut s, |t| t.body_length += 1.0);
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert!(kept(&s) != stock && shown(&s) != picture, "a longer tool");
+    let (stock, picture) = (kept(&s), shown(&s));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 3.0, "top": 1.0, "bottom": 0.0}}));
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert!(kept(&s) != stock && shown(&s) != picture, "a bigger blank");
+}
+
 /// Verify Vera (2026-12-24): with machines picked, the setup after one never went on from its kept
 /// stock, since the one asked for has both setups' spindles.
 #[test]
