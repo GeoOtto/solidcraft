@@ -198,7 +198,8 @@ fn tool_scene(of: &ToolOf) -> GpuScene {
     sc
 }
 
-/// One part of the tool: its profile turned about the axis, round to the eye, and closed at its top.
+/// One part of the tool: its profile turned about the axis, round to the eye, and closed at both ends,
+/// so a holder's nose is the flat it is on the machine and not a ring round the shank.
 fn turned(sc: &mut GpuScene, tool: &Tool, profile: &[[f64; 2]], colour: Color32) {
     let colour = sc.color(c4(colour));
     let (u, w) = across(tool.axis);
@@ -208,8 +209,10 @@ fn turned(sc: &mut GpuScene, tool: &Tool, profile: &[[f64; 2]], colour: Color32)
             u * a.det_cos() + w * a.det_sin()
         })
         .collect();
+    let end = profile.first().filter(|p| p[1] > 0.0).map(|p| [[p[0], 0.0], *p]);
     let close = profile.last().filter(|p| p[1] > 0.0).map(|p| [*p, [p[0], 0.0]]);
-    for pair in profile.windows(2).chain(close.as_ref().map(|c| c.as_slice())) {
+    let ends = end.iter().chain(&close).map(|c| c.as_slice());
+    for pair in profile.windows(2).chain(ends) {
         let &[p, q] = pair else { continue };
         let (up, wider) = (q[0] - p[0], q[1] - p[1]);
         let l = (up * up + wider * wider).sqrt();

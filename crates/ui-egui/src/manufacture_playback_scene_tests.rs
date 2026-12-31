@@ -2,7 +2,7 @@ use super::*;
 use solidcraft_viewport_gpu::view::TRI_SIZE;
 
 fn tool(tip: Vec3) -> Tool {
-    let outline = ToolOutline { flutes: vec![[0.0, 0.0], [0.0, 3.0], [20.0, 3.0]], shank: vec![[20.0, 4.0], [40.0, 4.0]], holder: Vec::new() };
+    let outline = ToolOutline { flutes: vec![[0.0, 0.0], [0.0, 3.0], [20.0, 3.0]], shank: vec![[20.0, 4.0], [40.0, 4.0]], holder: vec![[40.0, 12.0], [60.0, 12.0]] };
     Tool { tip, axis: Vec3::new(0.0, 0.0, 1.0), outline }
 }
 
@@ -32,7 +32,7 @@ fn a_frame_of_the_playback_makes_only_what_changed() {
 }
 
 #[test]
-fn the_tool_is_solid_and_closed_at_its_top() {
+fn the_tool_is_solid_and_closed_at_both_ends() {
     let of = ToolOf {
         tool: Some(tool(Vec3::ZERO)),
         machine: None,
@@ -42,8 +42,9 @@ fn the_tool_is_solid_and_closed_at_its_top() {
         ppp: 1.0,
     };
     let sc = tool_scene(&of);
-    // The flutes: the flat end, the side and the top; the shank: its side and its top.
-    assert_eq!(sc.tris.len(), TRI_SIZE * 6 * TOOL_SIDES * 5);
+    // The flutes: the flat end, the side and the top; the shank and the holder: the same three, the
+    // holder's end a whole flat (George, 2026-12-31: "the end of the holder is not modeled").
+    assert_eq!(sc.tris.len(), TRI_SIZE * 6 * TOOL_SIDES * 9);
     assert!(sc.trans.is_empty() && sc.skin.is_empty() && sc.overlay.is_empty());
     // Its tail goes with it: a line a piece, the rapids dashed.
     let p = |x: f64| Vec3::new(x, 0.0, 0.0);
