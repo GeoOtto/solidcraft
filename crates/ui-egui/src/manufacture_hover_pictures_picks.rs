@@ -389,8 +389,6 @@ const COLOUR: Picture = Picture::Two([("ui.cam_pic.click_face", |p| by_colour(p,
 const CLEARED: Picture =
     Picture::Two([("ui.cam_pic.before", |p| faces(p, [true, true, false], false)), ("ui.cam_pic.none", |p| faces(p, [false; 3], false))]);
 const BROKEN: Picture = Picture::Two([("ui.cam_pic.goes_on", |p| setter(p, false)), ("ui.cam_pic.stops", |p| setter(p, true))]);
-const CORRECTS: Picture =
-    Picture::Two([("ui.cam_pic.corrects", |p| tolerance_zone(p, true)), ("ui.cam_pic.left_alone", |p| tolerance_zone(p, false))]);
 const CORRECTS_OR_STOPS: Picture =
     Picture::Two([("ui.cam_pic.corrects", |p| tolerance_zone(p, true)), ("ui.cam_pic.stops", |p| tolerance_zone(p, false))]);
 const HEIGHT: Picture = Picture::Two([(forms::SMALL, |p| height_from(p, 16.0)), (forms::BIG, |p| height_from(p, 58.0))]);
