@@ -2314,6 +2314,27 @@ fn along_walls<K: Regions>(
             segs.insert(0, s);
             way = level.over_to(*at, from, near)?;
         }
+        let r = level.r;
+        // All the way round, as a hole's wall is, it can begin anywhere on it.
+        if way.is_none() && segs.first().zip(segs.last()).is_some_and(|(a, b)| a.start().dist(b.end()) < TOL) {
+            let round = std::mem::take(&mut segs);
+            for (i, t) in round.iter().enumerate().flat_map(|(i, s)| {
+                let n = (s.length() / (0.15 * r)).ceil().max(1.0) as usize;
+                (0..n).map(move |k| (i, k as f64 / n as f64))
+            }) {
+                from = round[i].point_at(t);
+                way = level.over_to(*at, from, near)?;
+                if way.is_some() {
+                    segs.extend((t > 0.0).then(|| round[i].part(t, 1.0)));
+                    segs.extend(round[i + usize::from(t > 0.0)..].iter().chain(&round[..i]).copied());
+                    segs.extend((t > 0.0).then(|| round[i].part(0.0, t)));
+                    break;
+                }
+            }
+            if segs.is_empty() {
+                segs = round;
+            }
+        }
         let Some((mut link, lifted)) = way.filter(|w| most.is_none() || !w.1) else {
             missed.push(segs);
             continue;
