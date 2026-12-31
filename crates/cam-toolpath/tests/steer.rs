@@ -637,7 +637,7 @@ fn the_feeds_do_not_change_which_way_a_level_is_cut() {
         }
         // Said where the tool runs full width, and nowhere else.
         assert!(notes.len() == usize::from(case.name.starts_with("slot")), "{}: {notes:?}", case.name);
-        assert!(notes.iter().all(|n| n.starts_with(steer::FULL_WIDTH_NOTE) && n.ends_with('%')), "{notes:?}");
+        assert!(notes.iter().all(|n| n.starts_with(steer::FULL_WIDTH_NOTE) && n.contains('%')), "{notes:?}");
         notes.iter().for_each(|n| println!("{n}"));
     }
 }

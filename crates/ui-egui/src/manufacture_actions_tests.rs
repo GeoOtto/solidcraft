@@ -1099,7 +1099,7 @@ fn red_lines_of_two_toolpaths_stay_two_lines() {
     };
     let found = Found::new(&o, None);
     let lines = found.lines("in");
-    assert_eq!(found.counts(), crate::manufacture_warnings::Counts { red: 7, other: 0 });
+    assert_eq!(found.counts(), crate::manufacture_warnings::Counts { red: 7, other: 0, quiet: 0 });
     assert_eq!((lines.len(), lines[0].size, lines[0].at), (7, Some(0.254), Some([0.254, 0.0, 0.0])), "a red line has its hit's depth and place");
     let groups = crate::manufacture_warnings::fold(lines);
     assert_eq!(groups.iter().map(|g| g.lines.len()).collect::<Vec<_>>(), [1, 1, 1, 1, 1, 2], "{groups:?}");

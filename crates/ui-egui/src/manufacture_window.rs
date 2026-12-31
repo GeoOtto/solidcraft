@@ -2147,7 +2147,15 @@ impl Marks {
                 ui.painter().circle_stroke(at, Self::DOT, egui::Stroke::new(1.0, colour));
             }
             let spot = egui::Rect::from_center_size(at, egui::Vec2::splat(4.0 * Self::DOT));
-            ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), egui::Sense::hover()).on_hover_ui(|ui| with_why(ui, &words));
+            // What is normal for the toolpath has no number on its row: the dot opens its list.
+            let sense = if self.own.quiet > 0 { egui::Sense::click() } else { egui::Sense::hover() };
+            let mut mark = ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), sense).on_hover_ui(|ui| with_why(ui, &words));
+            if self.own.quiet > 0 {
+                mark = mark.on_hover_text(tr!("ui.cam.warnings.details_row", count = &self.own.quiet.to_string()));
+            }
+            if mark.clicked() {
+                asked = Some(RowList::Own);
+            }
             Some(spot)
         } else {
             None

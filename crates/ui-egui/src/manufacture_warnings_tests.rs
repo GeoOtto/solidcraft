@@ -34,7 +34,7 @@ fn georges_list_of_twenty_three_folds_to_a_few_lines_the_worst_first() {
         at: Vec3::new(0.0, 0.0, 0.0),
         kind: FindingKind::FixtureUnchecked { fixture: "vise".into(), reason: "no model".into() },
     });
-    assert_eq!(finding_counts(&found), Counts { red: 1, other: 15 });
+    assert_eq!(finding_counts(&found), Counts { red: 1, other: 13, quiet: 2 });
     let not_made = ShownFinding { at: Vec3::new(0.0, 0.0, 0.0), kind: FindingKind::NotMade { why: "nothing to cut".into(), lengths: Vec::new() } };
     assert_eq!(finding_lines(&[not_made], "in")[0].at, None, "a toolpath that was not made has no place to show");
     let groups = fold(finding_lines(&found, "in"));
@@ -63,8 +63,8 @@ fn lines_fold_only_when_they_say_the_same() {
 #[test]
 fn the_panels_line_counts_problems_in_red_and_warnings_apart() {
     crate::i18n::install();
-    let of = |red, other| summary(Counts { red, other });
-    assert_eq!(of(0, 0), None);
+    let of = |red, other| summary(Counts { red, other, quiet: 3 });
+    assert_eq!(of(0, 0), None, "what is normal for a toolpath has no line");
     assert_eq!(of(0, 2), Some((tr!("ui.cam.findings_count", count = "2").to_string(), false)));
     assert_eq!(of(1, 0), Some((tr!("ui.cam.warnings.problems", count = "1").to_string(), true)));
     assert_eq!(of(1, 1), Some((tr!("ui.cam.warnings.problems_and_warnings", problems = "1", warnings = "1").to_string(), true)));
@@ -86,6 +86,43 @@ fn a_places_line_shows_it_and_a_folded_one_opens() {
     open.insert(groups[0].key.clone());
     let all = shown(&mut open);
     assert!(["94", "80", "69"].iter().all(|a| all.iter().any(|w| w.contains(a))), "{all:?}");
+}
+
+/// What is normal for a toolpath: a roughing's holes still to drill, and stock beside a vise.
+fn normal() -> [ShownFinding; 2] {
+    [
+        ("9 holes not drilled yet were passed over (the widest {})", vec![16.05]),
+        ("vise keeps the tool off some of the stock, which is left there from height {} to {}", vec![0.0, -20.0]),
+    ]
+    .map(|(text, lengths)| ShownFinding { at: Vec3::new(1.0, 2.0, 3.0), kind: FindingKind::note(text, &lengths) })
+}
+
+#[test]
+fn what_is_normal_is_in_no_count_and_gray_under_details() {
+    crate::i18n::install();
+    let mut found = normal().to_vec();
+    assert_eq!(finding_counts(&found), Counts { red: 0, other: 0, quiet: 2 });
+    assert_eq!(summary(finding_counts(&found)), None, "a toolpath with nothing else says nothing");
+    found.push(corner(94.0, 1.0));
+    let lines = finding_lines(&found, "in");
+    assert_eq!(Counts::of_lines(&lines), Counts { red: 0, other: 1, quiet: 2 }, "the same count from the lines as from the findings");
+    let quiet: Vec<Line> = lines.into_iter().filter(|l| l.quiet).collect();
+    assert!(quiet.iter().all(|l| l.tone() == ui_kit::StatusTone::Dim && l.at.is_some()), "gray, and each can still be shown: {quiet:?}");
+
+    let ctx = egui::Context::default();
+    let mut open = BTreeSet::new();
+    let shown = |first_open: bool, open: &mut BTreeSet<String>| {
+        words(&ctx, |ui| {
+            details(ui, 0, quiet.clone(), first_open, open);
+        })
+    };
+    let says = |all: &[String], what: &str| all.iter().any(|w| w.contains(what));
+    let closed = shown(false, &mut open);
+    assert!(says(&closed, "Details: 2") && !says(&closed, "9 holes"), "under a warning it is one line: {closed:?}");
+    let alone = shown(true, &mut open);
+    assert!(says(&alone, "Details: 2") && says(&alone, "9 holes") && says(&alone, "vise keeps"), "alone it is open: {alone:?}");
+    open.insert(DETAILS.to_string());
+    assert!(says(&shown(false, &mut open), "9 holes"), "a click opens it");
 }
 
 #[test]

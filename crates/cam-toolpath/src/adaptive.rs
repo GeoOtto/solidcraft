@@ -6134,7 +6134,7 @@ pub(crate) fn slow_factor(limit: f64, angle: f64) -> f64 {
 }
 
 /// The feed is never cut below this share of the cutting feed.
-pub const SLOW_MIN: f64 = 0.2;
+pub const SLOW_MIN: f64 = solidcraft_cam_model::level::LEAST_FEED;
 
 /// Feed factors are rounded down to steps of this share.
 const SLOW_STEP: f64 = 0.05;

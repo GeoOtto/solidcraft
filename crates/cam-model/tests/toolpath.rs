@@ -1,6 +1,6 @@
 //! How a toolpath's findings are written and read.
 
-use solidcraft_cam_model::{Coolant, Finding, FindingKind, Toolpath};
+use solidcraft_cam_model::{Coolant, Finding, FindingKind, Level, Toolpath};
 
 fn path(findings: Vec<Finding>) -> Toolpath {
     Toolpath {
@@ -217,7 +217,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::Other,
     ];
     for k in &holds {
-        assert!(k.holds_post(), "{k:?} holds");
+        assert!(k.holds_post() && k.level() == Level::Red, "{k:?} holds");
     }
     let warns = [
         FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 },
@@ -233,7 +233,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::ManualPassThrough { lines: 2, moves: true },
     ];
     for k in &warns {
-        assert!(!k.holds_post(), "{k:?} posts with a warning");
+        assert!(!k.holds_post() && k.level() != Level::Red, "{k:?} posts with a warning");
     }
     // A finding read from a newer file holds: nothing says it is safe.
     let json = r#"{"operation":"op","tool":"t","spindle_rpm":1000.0,"coolant":"flood","work_plane":null,"moves":[],

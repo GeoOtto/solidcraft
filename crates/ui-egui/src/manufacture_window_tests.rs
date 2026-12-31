@@ -971,7 +971,7 @@ fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave(
     use crate::manufacture_tree_row::Row;
     use crate::manufacture_actions::OpCheck;
     use crate::manufacture_warnings::Counts;
-    let marks = |check, found, before, red, other| Marks { check: Some(check), found, before, own: Counts { red, other } };
+    let marks = |check, found, before, red, other| Marks { check: Some(check), found, before, own: Counts { red, other, quiet: 0 } };
     let drawn = |m: &Marks| {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 200.0));

@@ -582,4 +582,9 @@ fn a_click_on_a_findings_mark_finds_its_toolpath_and_place() {
     assert_eq!(found(Some("two"), on(a)).map(|m| m.0).as_deref(), Some("two"));
     assert_eq!(found(Some("one"), on(a)).map(|m| m.0).as_deref(), Some("one"));
     assert_eq!(found(None, on(b) + egui::vec2(FINDING_REACH + 1.0, 0.0)), None);
+    // What is normal for a toolpath has no mark: nothing is drawn there, so nothing takes the click.
+    let mut calm = with("calm", &[a]);
+    calm.findings = std::sync::Arc::new(vec![ShownFinding { at: a, kind: FindingKind::note("Retract raised to {}, over the stock left", &[5.0]) }]);
+    assert_eq!(marked(&calm).count(), 0);
+    assert_eq!(mark_at(&[calm], None, &proj, on(a)), None);
 }

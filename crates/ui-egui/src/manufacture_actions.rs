@@ -1972,7 +1972,7 @@ impl<'a> Found<'a> {
     }
 
     fn counts(&self) -> crate::manufacture_warnings::Counts {
-        crate::manufacture_warnings::Counts { red: self.alerts.len() + self.hits.len(), other: self.notes.len() }
+        crate::manufacture_warnings::Counts { red: self.alerts.len() + self.hits.len(), other: self.notes.len(), quiet: 0 }
     }
 
     fn lines(&self, unit: &str) -> Vec<crate::manufacture_warnings::Line> {
@@ -2007,7 +2007,7 @@ pub(crate) fn found_lines(app: &SolveApp, setup: &str) -> Vec<crate::manufacture
 /// How many lines [`found_lines`] gives.
 fn found_counts(app: &SolveApp, setup: &str) -> crate::manufacture_warnings::Counts {
     let [a, b] = found(app, setup).map(|f| f.counts());
-    crate::manufacture_warnings::Counts { red: a.red + b.red, other: a.other + b.other }
+    crate::manufacture_warnings::Counts { red: a.red + b.red, other: a.other + b.other, quiet: a.quiet + b.quiet }
 }
 
 #[cfg(test)]

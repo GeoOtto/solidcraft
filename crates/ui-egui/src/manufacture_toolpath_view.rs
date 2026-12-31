@@ -21,7 +21,7 @@ use crate::SolveApp;
 use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Proj;
 use solidcraft_engine::cmd::manufacture_toolpath::{CutTime, DisplayPath, ShownFinding, ShownRole, ShownToolpath, shown_toolpaths};
-use solidcraft_engine::doc::manufacture::model::{FindingKind, SkipReason};
+use solidcraft_engine::doc::manufacture::model::{FindingKind, Level, SkipReason};
 use solidcraft_theme::Tokens;
 
 /// Points drawn on the processor for all toolpaths in one frame at most; past it the rest waits
@@ -635,7 +635,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             draw_axis(painter, proj, at, axis, Stroke::new(look.cut, shade(t.text)));
         }
         let mark = if picked.is_none() || picked.as_deref() == Some(tp.operation.as_str()) { t.warning } else { faded(t.warning) };
-        for f in tp.findings.iter() {
+        for f in marked(tp) {
             draw_finding(painter, proj, f, Stroke::new(2.0, mark));
         }
     }
@@ -656,6 +656,12 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     crate::manufacture_toolpath_pick::paint(painter, proj, &toolpaths);
 }
 
+/// The findings of `tp` with a mark in the view: not those that are normal for it, which are only
+/// in its list.
+fn marked(tp: &ShownToolpath) -> impl Iterator<Item = &ShownFinding> {
+    tp.findings.iter().filter(|f| f.kind.level() != Level::Quiet)
+}
+
 /// Radius of a finding's mark on screen, points.
 const FINDING_MARK: f32 = 7.0;
 
@@ -669,7 +675,7 @@ fn mark_at(toolpaths: &[ShownToolpath], picked: Option<&str>, proj: &Proj, p: Po
         let away = proj.to_screen(f.at)?.distance(p);
         (away <= FINDING_REACH).then(|| (away.round(), picked != Some(tp.operation.as_str())))
     };
-    let marks = toolpaths.iter().flat_map(|tp| tp.findings.iter().filter_map(move |f| Some((near(tp, f)?, tp, f))));
+    let marks = toolpaths.iter().flat_map(|tp| marked(tp).filter_map(move |f| Some((near(tp, f)?, tp, f))));
     let (_, tp, f) = marks.min_by(|((a, x), ..), ((b, y), ..)| a.total_cmp(b).then(x.cmp(y)))?;
     Some((tp.operation.clone(), [f.at.x, f.at.y, f.at.z]))
 }

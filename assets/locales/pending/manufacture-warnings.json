@@ -1,5 +1,8 @@
 {
   "en": {
+    "ui.cam.warnings.details": "Details: {count}",
+    "ui.cam.warnings.details_row": "Details: {count}. Click to see them.",
+    "ui.cam.warnings.details_tip": "Normal for this toolpath: click to read them",
     "ui.cam.warnings.first_of": "{text} ({count} like this)",
     "ui.cam.warnings.fold": "Fold",
     "ui.cam.warnings.list_all": "List",
@@ -12,5 +15,55 @@
     "ui.cam.warnings.show_tip": "Click to see where it is",
     "ui.cam.warnings.title": "Warnings: {name}",
     "ui.cam.warnings.worst_of": "{text} (and {count} more like it)"
+  },
+  "ar": {
+    "ui.cam.warnings.details": "التفاصيل: {count}",
+    "ui.cam.warnings.details_row": "التفاصيل: {count}. انقر لعرضها.",
+    "ui.cam.warnings.details_tip": "أمر عادي لمسار الأداة هذا: انقر لقراءتها"
+  },
+  "de": {
+    "ui.cam.warnings.details": "Details: {count}",
+    "ui.cam.warnings.details_row": "Details: {count}. Zum Anzeigen klicken.",
+    "ui.cam.warnings.details_tip": "Normal für diese Werkzeugbahn: zum Lesen klicken"
+  },
+  "es": {
+    "ui.cam.warnings.details": "Detalles: {count}",
+    "ui.cam.warnings.details_row": "Detalles: {count}. Haga clic para verlos.",
+    "ui.cam.warnings.details_tip": "Normal en esta trayectoria: haga clic para leerlos"
+  },
+  "fr": {
+    "ui.cam.warnings.details": "Détails : {count}",
+    "ui.cam.warnings.details_row": "Détails : {count}. Cliquez pour les voir.",
+    "ui.cam.warnings.details_tip": "Normal pour ce parcours d'outil : cliquez pour les lire"
+  },
+  "he": {
+    "ui.cam.warnings.details": "פרטים: {count}",
+    "ui.cam.warnings.details_row": "פרטים: {count}. לחצו כדי לראות אותם.",
+    "ui.cam.warnings.details_tip": "רגיל במסלול כלי זה: לחצו כדי לקרוא"
+  },
+  "it": {
+    "ui.cam.warnings.details": "Dettagli: {count}",
+    "ui.cam.warnings.details_row": "Dettagli: {count}. Fai clic per vederli.",
+    "ui.cam.warnings.details_tip": "Normale per questo percorso utensile: fai clic per leggerli"
+  },
+  "ja": {
+    "ui.cam.warnings.details": "詳細: {count}",
+    "ui.cam.warnings.details_row": "詳細: {count}。クリックして表示します。",
+    "ui.cam.warnings.details_tip": "このツールパスでは通常のことです。クリックして読みます"
+  },
+  "ko": {
+    "ui.cam.warnings.details": "세부 정보: {count}",
+    "ui.cam.warnings.details_row": "세부 정보: {count}. 클릭하여 봅니다.",
+    "ui.cam.warnings.details_tip": "이 공구 경로에서는 정상입니다. 클릭하여 읽습니다"
+  },
+  "vi": {
+    "ui.cam.warnings.details": "Chi tiết: {count}",
+    "ui.cam.warnings.details_row": "Chi tiết: {count}. Nhấp để xem.",
+    "ui.cam.warnings.details_tip": "Bình thường với đường chạy dao này: nhấp để đọc"
+  },
+  "zh": {
+    "ui.cam.warnings.details": "详细信息：{count}",
+    "ui.cam.warnings.details_row": "详细信息：{count}。单击查看。",
+    "ui.cam.warnings.details_tip": "对此刀具路径属正常情况：单击阅读"
   }
 }

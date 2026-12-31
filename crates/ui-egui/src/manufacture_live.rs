@@ -134,14 +134,15 @@ impl Live {
         if let Some(line) = crate::manufacture_warnings::why_empty(&path.findings, unit) {
             return Some(Checks { line, then: Then::Show, tone: ui_kit::StatusTone::Error, cut_time: None });
         }
-        let red = lines.iter().filter(|l| l.red).count();
-        Some(match crate::manufacture_warnings::summary(crate::manufacture_warnings::Counts { red, other: lines.len() - red }) {
+        let counts = crate::manufacture_warnings::Counts::of_lines(lines);
+        Some(match crate::manufacture_warnings::summary(counts) {
             Some((line, red)) => {
                 Checks { line, then: Then::Show, tone: if red { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Warning }, cut_time: None }
             }
             None => Checks {
                 line: tr!("ui.cam.generated_in", time = &crate::manufacture_toolpath_view::time_text(path.generate_time_s)).to_string(),
-                then: Then::Nothing,
+                // What is normal for it is behind the button, with nothing said of it here.
+                then: if counts.quiet > 0 { Then::Show } else { Then::Nothing },
                 tone: ui_kit::StatusTone::Dim,
                 cut_time: None,
             },

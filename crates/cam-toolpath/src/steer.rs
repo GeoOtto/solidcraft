@@ -3004,7 +3004,7 @@ fn cleared<K: Regions>(
     })?;
     // Said once a level, at the first of them, with the slowest feed of all.
     if let Some((Some(at), slowest)) = full.filter(|f| f.1 < 1.0) {
-        findings.push(Finding { at: v3(at, 0.0), kind: FindingKind::note(format!("{FULL_WIDTH_NOTE}{:.0}%", 100.0 * slowest), &[]) });
+        findings.push(Finding { at: v3(at, 0.0), kind: FindingKind::note(full_width_words(slowest), &[]) });
     }
     told.passes = cut.iter().filter(|c| !c.0.link && c.0.down.is_none()).count();
     told.links = cut.iter().filter(|c| c.0.link && !c.0.lifted && !c.0.points.is_empty()).count();
@@ -3165,6 +3165,16 @@ fn over_ridges<K: Regions>(
 
 /// What is said of a pass cut full width along a narrow gap; how far its feed is slowed follows.
 pub const FULL_WIDTH_NOTE: &str = "The tool runs full width down a narrow gap here, with the feed slowed to as little as ";
+
+/// What follows it where the feed is as slow as it is ever made: the bite may ask for less, so it
+/// is not one of the sentences [`solidcraft_cam_model::level::QUIET_NOTES`] has.
+const AT_THE_SLOWEST: &str = ", the slowest it is made. The cut may still be heavier there than asked: a smaller tool or stepdown makes it lighter";
+
+/// [`FULL_WIDTH_NOTE`] with the least share of the cutting feed, `slowest`.
+fn full_width_words(slowest: f64) -> String {
+    let more = if slowest <= crate::adaptive::SLOW_MIN + 1e-9 { AT_THE_SLOWEST } else { "" };
+    format!("{FULL_WIDTH_NOTE}{:.0}%{more}", 100.0 * slowest)
+}
 
 /// The part of `area` farthest from the walls stock stands along: up to `half` to either side of
 /// its middle. Empty where no wall is, no middle that far from one, or one farther than `room`.

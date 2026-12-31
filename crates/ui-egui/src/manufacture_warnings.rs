@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use solidcraft_engine::cmd::manufacture_toolpath::ShownFinding;
-use solidcraft_engine::doc::manufacture::model::FindingKind;
+use solidcraft_engine::doc::manufacture::model::{FindingKind, Level};
 
 use crate::{SolveApp, tr, ui_kit};
 
@@ -131,6 +131,8 @@ pub(crate) struct Line {
     pub(crate) text: String,
     /// A real problem; the others are things to know.
     pub(crate) red: bool,
+    /// Normal, or taken care of already: in no count, and listed gray under Details.
+    pub(crate) quiet: bool,
     /// How bad, against others that say the same.
     pub(crate) size: Option<f64>,
     /// Where in the design, mm.
@@ -149,13 +151,13 @@ pub(crate) struct Line {
 
 impl Line {
     pub(crate) fn words(text: &str, red: bool) -> Self {
-        Self { text: text.to_string(), red, size: None, at: None, mark: None, named: 0, sort: String::new(), leads: false }
+        Self { text: text.to_string(), red, quiet: false, size: None, at: None, mark: None, named: 0, sort: String::new(), leads: false }
     }
 
     /// A line of the check or of Post, which starts with the name of its toolpath.
     pub(crate) fn of_toolpath(text: String, size: Option<f64>, at: Option<[f64; 3]>) -> Self {
         let named = text.find(", move ").or_else(|| text.find(": ")).unwrap_or(0);
-        Self { text, red: true, size, at, mark: at, named, sort: String::new(), leads: false }
+        Self { text, red: true, quiet: false, size, at, mark: at, named, sort: String::new(), leads: false }
     }
 
     /// The line goes with the others of `sort`.
@@ -184,7 +186,11 @@ fn fold_key(line: &Line) -> String {
         return format!("={}", line.sort);
     }
     let (name, words) = line.text.split_at_checked(line.named).unwrap_or(("", &line.text));
-    let mut key = String::from(if line.red { "!" } else { "" });
+    let mut key = String::from(match (line.red, line.quiet) {
+        (true, _) => "!",
+        (_, true) => "~",
+        _ => "",
+    });
     key.push_str(name);
     let mut chars = words.chars().peekable();
     let mut in_number = false;
@@ -279,14 +285,16 @@ fn has_place(kind: &FindingKind) -> bool {
 }
 
 /// A toolpath's findings as lines, lengths in `unit`. Red is what [`FindingKind::holds_post`]
-/// ranks as work not done or not checked; a corner over the limit is not.
+/// ranks as work not done or not checked; a corner over the limit is not. What is normal for a
+/// toolpath ([`Level::Quiet`]) is among them, marked so.
 pub(crate) fn finding_lines(findings: &[ShownFinding], unit: &str) -> Vec<Line> {
     let length = |mm: f64| solidcraft_engine::doc::display_units::format_length(mm, unit, 3);
     findings
         .iter()
         .map(|f| Line {
             text: crate::manufacture_toolpath_view::finding_text_with(&f.kind, &length),
-            red: f.kind.holds_post(),
+            red: f.kind.level() == Level::Red,
+            quiet: f.kind.level() == Level::Quiet,
             size: size_of(&f.kind),
             at: Some([f.at.x, f.at.y, f.at.z]).filter(|p| has_place(&f.kind) && p.iter().all(|x| x.is_finite())),
             mark: Some([f.at.x, f.at.y, f.at.z]),
@@ -302,15 +310,38 @@ pub(crate) fn finding_lines(findings: &[ShownFinding], unit: &str) -> Vec<Line> 
 pub(crate) struct Counts {
     pub(crate) red: usize,
     pub(crate) other: usize,
+    /// The ones that are only there for whoever looks: no panel shows how many.
+    pub(crate) quiet: usize,
+}
+
+impl Counts {
+    fn of(levels: impl Iterator<Item = Level>) -> Self {
+        levels.fold(Self::default(), |mut c, level| {
+            match level {
+                Level::Red => c.red += 1,
+                Level::Yellow => c.other += 1,
+                Level::Quiet => c.quiet += 1,
+            }
+            c
+        })
+    }
+
+    pub(crate) fn of_lines(lines: &[Line]) -> Self {
+        Self::of(lines.iter().map(|l| match (l.red, l.quiet) {
+            (true, _) => Level::Red,
+            (_, true) => Level::Quiet,
+            _ => Level::Yellow,
+        }))
+    }
 }
 
 /// How many lines [`finding_lines`] gives.
 pub(crate) fn finding_counts(findings: &[ShownFinding]) -> Counts {
-    let red = findings.iter().filter(|f| f.kind.holds_post()).count();
-    Counts { red, other: findings.len() - red }
+    Counts::of(findings.iter().map(|f| f.kind.level()))
 }
 
-/// The one short line a panel keeps for a list, and whether it is red. None with no lines.
+/// The one short line a panel keeps for a list, and whether it is red. None with no lines but quiet
+/// ones.
 pub(crate) fn summary(counts: Counts) -> Option<(String, bool)> {
     match (counts.red, counts.other) {
         (0, 0) => None,
@@ -324,10 +355,16 @@ fn tone(red: bool) -> ui_kit::StatusTone {
     if red { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Warning }
 }
 
+impl Line {
+    fn tone(&self) -> ui_kit::StatusTone {
+        if self.quiet && !self.red { ui_kit::StatusTone::Dim } else { tone(self.red) }
+    }
+}
+
 /// A line of words that can be clicked: `tip` says what the click does.
-fn clicked(ui: &mut egui::Ui, text: &str, red: bool, tip: &str) -> (bool, egui::Rect) {
+fn clicked(ui: &mut egui::Ui, text: &str, tone: ui_kit::StatusTone, tip: &str) -> (bool, egui::Rect) {
     let r =
-        ui_kit::status_line(ui, text, tone(red)).interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+        ui_kit::status_line(ui, text, tone).interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
     (r.clicked(), r.rect)
 }
 
@@ -347,7 +384,7 @@ pub(crate) fn summary_line(app: &SolveApp, ui: &mut egui::Ui, of: Of, counts: Co
 
 /// [`summary_line`] with the words given.
 pub(crate) fn summary_words(app: &SolveApp, ui: &mut egui::Ui, of: Of, words: &str, red: bool) -> bool {
-    let (open_it, rect) = clicked(ui, words, red, tr!("ui.cam.warnings.open_tip"));
+    let (open_it, rect) = clicked(ui, words, tone(red), tr!("ui.cam.warnings.open_tip"));
     crate::scenario::publish_target(
         &match &of {
             Of::Operation(op) => format!("cam:warnings:{op}"),
@@ -436,6 +473,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, mut popup: Popup) {
         close(ctx);
         return;
     };
+    let (quiet, lines): (Vec<Line>, Vec<Line>) = lines.into_iter().partition(|l| l.quiet && !l.red);
     let groups = fold(lines);
     if popup.reveal > 0 {
         let folded = groups.iter().filter(|g| g.lines.len() > 1 && g.lines.iter().any(|l| l.mark.is_some() && l.mark == popup.spot));
@@ -465,6 +503,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, mut popup: Popup) {
                             go = Some(at);
                         }
                     }
+                    go = details(ui, groups.len(), quiet, groups.is_empty(), &mut popup.open).or(go);
                 },
             );
         });
@@ -477,6 +516,40 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, mut popup: Popup) {
         app.frame_bounds(crate::manufacture_actions::hit_view(at));
     }
     ctx.data_mut(|d| d.insert_temp(popup_id(), popup));
+}
+
+/// Set while the Details under a list are not as they first show.
+const DETAILS: &str = "details";
+
+/// What is normal for this toolpath, under one gray line that opens it: there for whoever looks.
+/// Closed under warnings, `first_open` where there is nothing else to see.
+/// `from` is how many groups stand over it. The place asked for, when one was clicked.
+fn details(ui: &mut egui::Ui, from: usize, quiet: Vec<Line>, first_open: bool, open: &mut BTreeSet<String>) -> Option<[f64; 3]> {
+    if quiet.is_empty() {
+        return None;
+    }
+    let shown = first_open != open.contains(DETAILS);
+    let mut toggle = false;
+    ui.horizontal(|ui| {
+        let words = if shown { tr!("ui.cam.warnings.fold") } else { tr!("ui.cam.warnings.list_all") };
+        let button = ui_kit::button(ui, words, ui_kit::Button::Small);
+        crate::scenario::publish_target("cam:warnings-details", button.rect);
+        let words = tr!("ui.cam.warnings.details", count = &quiet.len().to_string());
+        toggle = button.clicked() | clicked(ui, &words, ui_kit::StatusTone::Dim, tr!("ui.cam.warnings.details_tip")).0;
+    });
+    if toggle && !open.remove(DETAILS) {
+        open.insert(DETAILS.to_string());
+    }
+    if !shown {
+        return None;
+    }
+    let mut go = None;
+    ui.indent("cam_warnings_details", |ui| {
+        for (i, g) in fold(quiet).iter().enumerate() {
+            go = group_rows(ui, from + i, g, open, &mut Clicked { mark: None, reveal: false }).or(go);
+        }
+    });
+    go
 }
 
 /// The mark whose lines stand out in the list, and whether the next of them is still to be scrolled to.
@@ -498,7 +571,7 @@ fn group_rows(ui: &mut egui::Ui, i: usize, group: &Group, open: &mut BTreeSet<St
         let words = if is_open { tr!("ui.cam.warnings.fold") } else { tr!("ui.cam.warnings.list_all") };
         let button = ui_kit::button(ui, words, ui_kit::Button::Small);
         crate::scenario::publish_target(&format!("cam:warnings-fold:{i}"), button.rect);
-        toggle = button.clicked() | clicked(ui, &head_text(group), first.red, tr!("ui.cam.warnings.list_tip")).0;
+        toggle = button.clicked() | clicked(ui, &head_text(group), first.tone(), tr!("ui.cam.warnings.list_tip")).0;
     });
     if toggle && !open.remove(&group.key) {
         open.insert(group.key.clone());
@@ -522,13 +595,13 @@ fn line_row(ui: &mut egui::Ui, line: &Line, shown: &mut Clicked) -> Option<[f64;
     let behind = ui.painter().add(egui::Shape::Noop);
     let row = ui.scope(|ui| {
         let Some(at) = line.at else {
-            ui_kit::status_line(ui, &line.text, tone(line.red));
+            ui_kit::status_line(ui, &line.text, line.tone());
             return None;
         };
         let mut go = false;
         ui.horizontal(|ui| {
             let button = ui_kit::button(ui, tr!("manufacture.output.show_hit"), ui_kit::Button::Small);
-            go = button.clicked() | clicked(ui, &line.text, line.red, tr!("ui.cam.warnings.show_tip")).0;
+            go = button.clicked() | clicked(ui, &line.text, line.tone(), tr!("ui.cam.warnings.show_tip")).0;
         });
         go.then_some(at)
     });

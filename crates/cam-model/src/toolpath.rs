@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::Vec3;
+use crate::{Level, Vec3};
 
 /// The moves for one operation, in its setup's WCS.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -402,67 +402,10 @@ impl FindingKind {
     /// cutting is only slowed, warned of or left out post with their warning (George's rule:
     /// toolpaths default to a toolpath).
     ///
-    /// Every kind is listed without a catch-all, so a new kind must choose here (Verify Vera,
-    /// 2026-12-07).
+    /// Every kind chooses in [`Self::level`].
     #[must_use]
     pub fn holds_post(&self) -> bool {
-        match self {
-            Self::FixtureUnchecked { .. }
-            | Self::HeightUnresolved { .. }
-            | Self::EditSkipped { .. }
-            // Rebuilt from another program's job: red until compared with the source's toolpath
-            // and every gap is seen. Under George's rule (2026-12-08) they still post.
-            | Self::ImportGap { .. }
-            | Self::ImportNotCompared
-            | Self::ImportOriginalActive { .. }
-            | Self::ImportCutsDeeper { .. }
-            | Self::ImportLeavesMore { .. }
-            | Self::ImportCompareCoarse { .. }
-            | Self::ProbeCycleLeftOut { .. }
-            | Self::ProbeEmptyFixture
-            | Self::ProbeTurnedJaw { .. }
-            | Self::ProbeNearFixture { .. }
-            | Self::ProbeWarning { .. }
-            | Self::ScribeLineLeftOut { .. }
-            | Self::EngraveCharsLeftOut { .. }
-            | Self::ZeroPicksMoved { .. }
-            | Self::StockChangeBroken { .. }
-            // Imported toolpaths: shown red at the top until checked as the design is now. Under
-            // George's rule (2026-12-08) they still post; the programmer takes the responsibility.
-            | Self::LockedNotChecked
-            | Self::LockedModelChanged { .. }
-            | Self::LockedMovesMissing
-            | Self::LockedHolderUnproved { .. }
-            | Self::NotMade { .. }
-            | Self::PickLeftOut { .. }
-            | Self::LeftUncut { .. }
-            | Self::CoreLeft { .. }
-            | Self::ChamferWidthUnconfirmed { .. }
-            | Self::HoleNotOpen { .. }
-            | Self::DeeperThanFlutes { .. }
-            | Self::StockNotRoughed { .. }
-            | Self::StraightIntoStock { .. }
-            | Self::PartNotKept { .. }
-            | Self::ModelBodyLeftOut { .. }
-            | Self::PartBlocked { .. }
-            | Self::DrillsIntoFixture { .. }
-            | Self::DrillsIntoPart { .. }
-            | Self::WiderThanHole { .. }
-            | Self::DeepFirstCut { .. }
-            | Self::AngleProbeNotFirst { .. }
-            | Self::Other => true,
-            Self::ManualPassThrough { .. }
-            | Self::CornerEngagement { .. }
-            | Self::EngagementOverLimit { .. }
-            | Self::NoEntry { .. }
-            | Self::Unreached
-            | Self::TooNarrow { .. }
-            | Self::EditLeftUncut { .. }
-            | Self::Note { .. }
-            | Self::FixtureBlocked { .. }
-            | Self::HolderLimited { .. }
-            | Self::RestSkipped { .. } => false,
-        }
+        self.level() == Level::Red
     }
 }
 

@@ -749,7 +749,7 @@ enum Stands {
 
 /// The feed, in percent, a [`crate::steer::FULL_WIDTH_NOTE`] line says.
 fn full_width_share(text: &str) -> Option<u32> {
-    text.strip_prefix(crate::steer::FULL_WIDTH_NOTE)?.strip_suffix('%')?.parse().ok()
+    text.strip_prefix(crate::steer::FULL_WIDTH_NOTE)?.split_once('%')?.0.parse().ok()
 }
 
 /// [`SLIVER_LEFT_NOTE`], [`COARSE_NOTE`], [`WALL_SKIN_NOTE`], [`MAY_RUB_NOTE`], [`STEERED_LEVELS_NOTE`],
