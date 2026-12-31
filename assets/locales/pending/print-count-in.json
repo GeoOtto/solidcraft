@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.print_rows.sheet_count_in_tip": "Is this a dimension of the part? Press it: the print is read again and it gets its own line and tag."
+  },
+  "ar": {
+    "ui.print_rows.sheet_count_in_tip": "هل هذا بُعد من أبعاد القطعة؟ اضغط عليه: تُقرأ الرسمة من جديد ويحصل على سطره ووسمه."
+  },
+  "de": {
+    "ui.print_rows.sheet_count_in_tip": "Ist das ein Maß des Teils? Drauf drücken: Die Zeichnung wird neu gelesen, und es bekommt eine eigene Zeile und Nummer."
+  },
+  "he": {
+    "ui.print_rows.sheet_count_in_tip": "האם זו מידה של החלק? לחצו עליה: השרטוט ייקרא שוב והיא תקבל שורה ותג משלה."
+  },
+  "ja": {
+    "ui.print_rows.sheet_count_in_tip": "これは部品の寸法ですか？押すと図面を読み直し、専用の行と番号が付きます。"
+  },
+  "ko": {
+    "ui.print_rows.sheet_count_in_tip": "부품의 치수인가요? 누르면 도면을 다시 읽고 자체 줄과 번호가 생깁니다."
+  },
+  "vi": {
+    "ui.print_rows.sheet_count_in_tip": "Đây có phải kích thước của chi tiết không? Nhấn vào: bản vẽ được đọc lại và nó có dòng và số riêng."
+  },
+  "zh": {
+    "ui.print_rows.sheet_count_in_tip": "这是零件的尺寸吗？点按它：重新读取图纸，它会有自己的行和编号。"
+  }
+}

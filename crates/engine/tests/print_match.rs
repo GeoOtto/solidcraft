@@ -4667,6 +4667,32 @@ fn what_is_no_dimension_stays_off_the_list_and_a_size_is_said_as_printed() {
     assert!(s.doc.manufacture.prints[0].rows.iter().any(|r| r.text.contains("FARSIDE")));
 }
 
+/// A size that stands in a table or the title block is a dimension once a person says so: the print
+/// read again matches it and gives it a balloon, and the rest of the table stays aside.
+#[test]
+fn a_text_of_the_title_block_said_to_be_a_dimension_gets_its_balloon() {
+    let mut s = drilled_block();
+    let at = |x: f64| json!([[x, 100], [x + 10.0, 103]]);
+    let dim = |n: u64, v: f64, x: f64, place: &str| json!({"number": n, "page": 1, "kind": "dimension", "value": v, "places": 3, "place": place, "lines": [format!("{v}")], "box_mm": at(x)});
+    let read = json!({"callouts": [dim(1, 0.787, 100.0, "drawing"), dim(2, 2.362, 200.0, "title_block"), dim(3, 2.362, 300.0, "table")], "pages": [{"number": 1, "width_mm": 431.8, "height_mm": 279.4}],
+        "part": {"number": "2-99991"}, "print": {"file": "c.pdf"}, "units": "in"});
+    let plane = run(&mut s, "print.to_model", read.clone())["plane"].as_u64().unwrap();
+    let listed = |s: &mut Session| run(s, "print.rows", json!({}))["prints"][0].clone();
+    let before = listed(&mut s);
+    assert_eq!((before["rows"].as_array().unwrap().len(), before["aside"].as_array().unwrap().len()), (1, 2), "{before}");
+    assert!(s.execute("print.count_in", &json!({"plane": plane, "index": 0, "text": "9.999"})).is_err(), "not what stands there");
+    let index = before["aside"].as_array().unwrap().iter().position(|a| a["from"] == "title_block").unwrap();
+    run(&mut s, "print.count_in", json!({"plane": plane, "index": index, "text": "2.362"}));
+    assert_eq!(listed(&mut s)["aside"][index]["counted_in"], true);
+    run(&mut s, "print.to_model", read.clone());
+    let after = listed(&mut s);
+    let rows = after["rows"].as_array().unwrap();
+    assert!(rows.len() == 2 && rows[1]["text"] == "2.362" && rows[1]["status"] == "matched", "{after}");
+    assert!(after["aside"].as_array().unwrap().len() == 1 && after["aside"][0]["from"] == "table", "the same words elsewhere stay: {after}");
+    run(&mut s, "print.to_model", read);
+    assert_eq!(listed(&mut s)["rows"].as_array().unwrap().len(), 2, "and every time after");
+}
+
 /// Read again, an OK'd row keeps its OK though the numbers round it have moved.
 #[test]
 fn a_print_read_again_keeps_what_was_okd_at_its_place() {
@@ -4692,6 +4718,23 @@ fn a_print_read_again_keeps_what_was_okd_at_its_place() {
     }
     let kept: Vec<&str> = s.doc.notes.iter().map(|n| n.text.as_str()).filter(|t| t.contains("9.87")).collect();
     assert!(matches!(kept.as_slice(), [t] if t.starts_with("F3 ") && t.ends_with("(OK'd)")), "{kept:?}");
+}
+
+/// Two callouts with the same words side by side, listed the other way round when the print is read
+/// again: the OK stays with the one it was given to, the nearest, not the first one near enough.
+#[test]
+fn of_two_alike_side_by_side_the_nearest_keeps_its_ok() {
+    let mut s = drilled_block();
+    let dim = |n: u64, x: f64| json!({"number": n, "page": 1, "kind": "dimension", "value": 2.362, "places": 3, "lines": ["2.362"], "box_mm": [[x, 100.0], [x + 10.0, 103.0]]});
+    let read = |callouts: Value| {
+        json!({"callouts": callouts, "pages": [{"number": 1, "width_mm": 431.8, "height_mm": 279.4}],
+        "part": {"number": "2-99990"}, "print": {"file": "d.pdf"}, "units": "in"})
+    };
+    let plane = run(&mut s, "print.to_model", read(json!([dim(1, 100.0), dim(2, 100.3)])))["plane"].as_u64().unwrap();
+    run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2}]}));
+    run(&mut s, "print.to_model", read(json!([dim(1, 100.3), dim(2, 100.0)])));
+    let ok: Vec<(u32, bool)> = s.doc.manufacture.prints[0].rows.iter().map(|r| (r.number, r.accepted)).collect();
+    assert!(ok.len() == 2 && ok.contains(&(1, true)) && ok.contains(&(2, false)), "{ok:?}");
 }
 
 /// A callout's words put where a person dragged them stay there when the print is read again, go

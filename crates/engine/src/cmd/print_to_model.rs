@@ -57,11 +57,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     // never merged into the old rows.
     let records = &s.doc.manufacture.prints;
     let same_part = |r: &PrintRecord| r.part == key.part && r.revision == key.revision;
-    // A missing SHA-256 on either side can't tell two prints apart: that is the same print.
-    let found = records
-        .iter()
-        .position(|r| same_part(r) && r.sha256 == key.sha256)
-        .or_else(|| records.iter().position(|r| same_part(r) && (r.sha256.is_none() || key.sha256.is_none())));
+    let found = key.record(records);
     let changed_print = found.is_none() && records.iter().any(|r| same_part(r) && r.sha256.is_some() && key.sha256.is_some());
     let mut plane_name = plane_name(&list);
     if changed_print {
@@ -326,6 +322,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     }
     rows.sort_by_key(|r| r.number);
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
+    let counted_in = found.map(|i| s.doc.manufacture.prints[i].counted_in.clone()).unwrap_or_default();
     let print_lines = found.is_some_and(|i| s.doc.manufacture.prints[i].print_lines);
     let record = PrintRecord {
         part: key.part,
@@ -341,6 +338,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         print_lines,
         ordinates,
         aside,
+        counted_in,
     };
     let prints = &mut super::manufacture::manufacture(s).prints;
     let index = found.unwrap_or(prints.len());
@@ -456,7 +454,7 @@ fn face_of(v: &Value) -> Option<PrintFace> {
 }
 
 /// A print's key: its part, revision, file name (no folder) and SHA-256.
-struct PrintKey {
+pub(super) struct PrintKey {
     part: String,
     revision: Option<String>,
     file: String,
@@ -465,10 +463,24 @@ struct PrintKey {
 
 impl PrintKey {
     fn of(list: &FeatureList) -> Self {
-        let file = list.print.file.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
-        let revision = list.part.revision.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(str::to_owned);
-        let sha256 = list.print.sha256.as_deref().map(str::to_ascii_lowercase).filter(|h| is_sha256(h));
-        PrintKey { part: list.part.number.clone(), revision, file, sha256 }
+        Self::new(&list.part.number, list.part.revision.as_deref(), &list.print.file, list.print.sha256.as_deref())
+    }
+
+    pub(super) fn new(part: &str, revision: Option<&str>, file: &str, sha256: Option<&str>) -> Self {
+        let file = file.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
+        let revision = revision.map(str::trim).filter(|r| !r.is_empty()).map(str::to_owned);
+        let sha256 = sha256.map(str::to_ascii_lowercase).filter(|h| is_sha256(h));
+        PrintKey { part: part.trim().to_owned(), revision, file, sha256 }
+    }
+
+    /// The record of this print: the same part, revision and file contents. A missing SHA-256 on
+    /// either side can't tell two prints apart: that is the same print.
+    pub(super) fn record(&self, records: &[PrintRecord]) -> Option<usize> {
+        let same_part = |r: &PrintRecord| r.part == self.part && r.revision == self.revision;
+        records
+            .iter()
+            .position(|r| same_part(r) && r.sha256 == self.sha256)
+            .or_else(|| records.iter().position(|r| same_part(r) && (r.sha256.is_none() || self.sha256.is_none())))
     }
 }
 

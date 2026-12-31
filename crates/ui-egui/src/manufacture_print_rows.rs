@@ -45,6 +45,7 @@ pub(crate) use list::{state_colour, tag_colour};
 pub const PRINT_ROWS: &str = "print.rows";
 const ACCEPT: &str = "print.accept";
 const LEAVE_OFF: &str = "print.leave_off";
+const COUNT_IN: &str = "print.count_in";
 pub(crate) const MOVE_WORDS: &str = "print.move_words";
 const ZERO_MOVE: &str = "print.zero_move";
 const READ: &str = "print.read";
@@ -876,6 +877,13 @@ enum Ask {
     /// The face picked so far is all there is: a round one's own size.
     MeasureNow,
     MeasureCancel,
+    /// A text of the title block or a table is a dimension: said so, and the print read again.
+    CountIn {
+        plane: u64,
+        index: usize,
+        text: String,
+        units: &'static str,
+    },
     /// "Point at face" given up (its button pressed again).
     PointCancel,
     ZeroMove {
@@ -1050,6 +1058,14 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
                     });
                 }
             });
+            return;
+        }
+        Ask::CountIn { plane, index, text, units } => {
+            if reading() {
+                return;
+            }
+            app.run(COUNT_IN, json!({"plane": plane, "index": index, "text": text}));
+            run_ask(app, card, Ask::ReadIn { plane, units });
             return;
         }
         Ask::ReadIn { plane, units } => {

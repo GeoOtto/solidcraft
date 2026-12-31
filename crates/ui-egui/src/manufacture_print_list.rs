@@ -321,7 +321,7 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
         ui,
         |ui| {
             list(app, ui, card, print, plane, &rows, &len, &unit, &mut out);
-            sheet_text(ui, card, print, plane, &general);
+            sheet_text(ui, card, &mut out.ask, print, plane, &general);
         },
     );
     // Accept all stays at the panel's bottom, as a form's Save does.
@@ -343,9 +343,10 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
 }
 
 /// What the print says that is no dimension of the part, folded away under the list: its general
-/// notes, a press on one opening its line, then its tables, revisions and title block.
-fn sheet_text(ui: &mut egui::Ui, card: &mut Card, print: &Value, plane: u64, general: &[&Value]) {
-    let aside: Vec<&Value> = print["aside"].as_array().into_iter().flatten().collect();
+/// notes, a press on one opening its line, then its tables, revisions and title block, where a
+/// press on a line with a number says it is a dimension after all.
+fn sheet_text(ui: &mut egui::Ui, card: &mut Card, ask: &mut Option<Ask>, print: &Value, plane: u64, general: &[&Value]) {
+    let aside: Vec<(usize, &Value)> = print["aside"].as_array().into_iter().flatten().enumerate().collect();
     let count = general.len() + aside.len();
     if count == 0
         || !crate::manufacture_rows::fold(ui, "print_rows_sheet", Some("drawing_print"), tr!("ui.print_rows.sheet_text"), &count.to_string(), false)
@@ -364,10 +365,21 @@ fn sheet_text(ui: &mut egui::Ui, card: &mut Card, print: &Value, plane: u64, gen
         ("label", tr!("ui.print_rows.sheet_labels")),
         ("title_block", tr!("ui.print_rows.sheet_title_block")),
     ] {
-        let texts: Vec<&str> = aside.iter().filter(|a| a["from"] == from).filter_map(|a| a["text"].as_str()).collect();
-        if !texts.is_empty() {
-            ui_kit::text(ui, heading, ui_kit::Text::Inline);
-            ui_kit::text(ui, &texts.join("\n"), ui_kit::Text::Note("print_rows_aside"));
+        let texts: Vec<(usize, &str)> =
+            aside.iter().filter(|(_, a)| a["from"] == from).filter_map(|(n, a)| Some((*n, a["text"].as_str()?))).collect();
+        if texts.is_empty() {
+            continue;
+        }
+        ui_kit::text(ui, heading, ui_kit::Text::Inline);
+        for (index, text) in texts {
+            let said = ui_kit::text(ui, text, ui_kit::Text::Note("print_rows_aside"));
+            if !text.chars().any(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if tip(said.interact(egui::Sense::click()), tr!("ui.print_rows.sheet_count_in_tip")).clicked() {
+                let units = if print["units"] == "mm" { "mm" } else { "in" };
+                *ask = Some(Ask::CountIn { plane, index, text: text.to_owned(), units });
+            }
         }
     }
 }

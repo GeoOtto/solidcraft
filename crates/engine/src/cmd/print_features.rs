@@ -221,7 +221,8 @@ pub(super) fn match_ahead(copy: &mut Session, p: &Value) -> Result<()> {
         *last = None;
     }
     let (document, doc, revision) = (copy.document_id.clone(), std::sync::Arc::downgrade(&copy.doc), copy.revision);
-    let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad("print.match", e.to_string()))?;
+    let mut params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad("print.match", e.to_string()))?;
+    count_in(copy, &mut params);
     let asked = match_params(&params);
     let matched = print_match(copy, &asked)?;
     if let Ok(mut last) = MATCH_AHEAD.lock() {
@@ -242,6 +243,30 @@ fn matched_ahead(s: &Session, asked: &Value) -> Option<Value> {
     last.take_if(same).map(|ahead| ahead.matched)
 }
 
+/// Puts the texts a person said are dimensions (`print.count_in`) among the callouts on the
+/// drawing, wherever on the sheet they stand; returns which those are.
+fn count_in(s: &Session, params: &mut PrintFeaturesParams) -> Vec<usize> {
+    let key = super::print_to_model::PrintKey::new(
+        &params.part.number,
+        params.part.revision.as_deref(),
+        &params.print.file,
+        params.print.sha256.as_deref(),
+    );
+    let records = &s.doc.manufacture.prints;
+    let Some(said) = key.record(records).map(|i| &records[i].counted_in).filter(|said| !said.is_empty()) else { return Vec::new() };
+    let mut counted = Vec::new();
+    for (n, raw) in params.callouts.iter_mut().enumerate() {
+        let c: CalloutIn = serde_json::from_value(raw.clone()).unwrap_or_default();
+        let placed: Placed = serde_json::from_value(raw.clone()).unwrap_or_default();
+        let (text, area) = (spec_text(&c.lines), area_of(&placed, &params.pages));
+        if said.iter().any(|a| a.text == text && a.page == placed.page && a.area == area) {
+            raw["place"] = json!("drawing");
+            counted.push(n);
+        }
+    }
+    counted
+}
+
 /// What `print.match` is asked for a feature list.
 fn match_params(params: &PrintFeaturesParams) -> Value {
     let mut mp = json!({"callouts": params.callouts});
@@ -256,10 +281,11 @@ fn match_params(params: &PrintFeaturesParams) -> Value {
 
 /// [`Listed`] for `print.features`' parameters.
 pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<Listed> {
-    let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let mut params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     if params.part.number.trim().is_empty() {
         return Err(bad(cmd, "`part.number` is empty"));
     }
+    let counted_in = count_in(s, &mut params);
     let mp = match_params(&params);
     let matched = match matched_ahead(s, &mp) {
         Some(matched) => matched,
@@ -291,10 +317,10 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<List
     let mut signs = Vec::new();
     let mut dims = Vec::new();
     let mut aside = Vec::new();
-    for (raw, row) in params.callouts.iter().zip(&rows) {
+    for (n, (raw, row)) in params.callouts.iter().zip(&rows).enumerate() {
         let c: CalloutIn = serde_json::from_value(raw.clone()).unwrap_or_default();
         let placed: Placed = serde_json::from_value(raw.clone()).unwrap_or_default();
-        if let Some(from) = aside_from(&c, &part.number) {
+        if let Some(from) = aside_from(&c, &part.number).filter(|_| !counted_in.contains(&n)) {
             let text = spec_text(&c.lines);
             if aside.len() < MAX_ASIDE && !text.is_empty() {
                 aside.push(PrintAside { text, from, page: placed.page, area: area_of(&placed, &params.pages) });

@@ -248,6 +248,29 @@ pub struct PrintAsideListed {
     pub page: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<[f64; 4]>,
+    /// A person said it is a dimension (`print.count_in`): it gets its balloon when the print is
+    /// read again.
+    pub counted_in: bool,
+}
+
+/// `print.count_in`: a text of the print's title block, tables or labels that is a dimension.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintCountInParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// Its place in the print's `aside` list of `print.rows`, from 0.
+    pub index: usize,
+    /// Its words there, so a list read before the print changed can't name another.
+    pub text: String,
+}
+
+/// What `print.count_in` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintCountedIn {
+    /// The texts of this print that get a balloon when it is read again.
+    pub counted_in: Vec<String>,
 }
 
 /// Where a print's zero is on the model: on each model axis the face or the hole's center its ordinates are

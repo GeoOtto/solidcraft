@@ -58,6 +58,10 @@ pub struct PrintRecord {
     /// on the model and no line on the feature list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aside: Vec<PrintAside>,
+    /// Those of them a person said are dimensions of the part (`print.count_in`): the print read
+    /// again gives each a balloon.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub counted_in: Vec<PrintAside>,
 }
 
 /// A text of the print that is no callout.
@@ -612,7 +616,8 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
             }
         }
         p.aside.truncate(MAX_ASIDE);
-        for a in &mut p.aside {
+        p.counted_in.truncate(MAX_ASIDE);
+        for a in p.aside.iter_mut().chain(&mut p.counted_in) {
             cut(&mut a.text, &mut changed);
             a.area = a.area.filter(|a| a.iter().all(|v| (0.0..=1.0).contains(v)));
         }

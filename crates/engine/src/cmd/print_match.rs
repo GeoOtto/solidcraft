@@ -336,7 +336,7 @@ fn from_outline(s: &Session, bodies: &[String], callouts: &[crate::schema::print
         go_on()?;
         let outline = match &mut outline {
             Some(read) => read,
-            none => none.insert(Outline::of(&*s.world_state()?, bodies)),
+            none => none.insert(Outline::of(&*s.world_state()?, bodies, go_on)?),
         };
         let [low, high] = [limits[0] - LIMIT_SLACK_MM, limits[1] + LIMIT_SLACK_MM];
         let near = outline.near(value, [low, high], super::print_features::MAX_KEPT_CANDIDATES, MAX_OUTLINE_PLACES);

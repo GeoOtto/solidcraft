@@ -30,6 +30,8 @@ const MAX_WAYS: usize = 24;
 /// The most edges of a body read, and the most levels kept one way.
 const MAX_EDGES: usize = 20_000;
 const MAX_LEVELS: usize = 2_000;
+/// How many edges are read between two looks at whether to go on.
+const ASK_EVERY: usize = 64;
 
 fn arr(v: Vec3) -> Point {
     [v.x, v.y, v.z]
@@ -43,19 +45,42 @@ fn step(from: Point, way: Point, far: f64) -> Point {
     [from[0] + way[0] * far, from[1] + way[1] * far, from[2] + way[2] * far]
 }
 
+/// What of an edge a print measures to, read once for every way.
+enum Shape {
+    Line { ends: [Point; 2], middle: Point },
+    Round { center: Point, axis: Point, radius: f64 },
+}
+
+fn shape(body: &Body, edge: usize) -> Option<Shape> {
+    let curve = body.edge_curve(edge)?;
+    match curve.kind() {
+        EdgeCurveKind::Line => {
+            let [t0, t1] = curve.interval();
+            let at = |t: f64| curve.point(t).map(arr);
+            Some(Shape::Line { ends: [at(t0)?, at(t1)?], middle: at(0.5 * (t0 + t1))? })
+        }
+        EdgeCurveKind::Circle { center, axis, radius, .. } => Some(Shape::Round { center: arr(center), axis: arr(axis.into()), radius }),
+        _ => None,
+    }
+}
+
 /// The points an edge is dimensioned from along `way`: a straight edge square to it, from its
 /// middle; a round one facing along it, from its center; an arc, from its outermost points there.
 fn marks(body: &Body, edge: usize, way: Point) -> Vec<Point> {
-    let Some(curve) = body.edge_curve(edge) else { return Vec::new() };
-    let [t0, t1] = curve.interval();
-    match curve.kind() {
-        EdgeCurveKind::Line => {
-            let ends = [curve.point(t0), curve.point(t1), curve.point(0.5 * (t0 + t1))].map(|p| p.map(arr));
-            let [Some(a), Some(b), Some(middle)] = ends else { return Vec::new() };
-            if (dot(way, b) - dot(way, a)).abs() <= SAME_MM { vec![middle] } else { Vec::new() }
+    shape(body, edge).map(|of| marks_of(&of, body, edge, way)).unwrap_or_default()
+}
+
+fn marks_of(of: &Shape, body: &Body, edge: usize, way: Point) -> Vec<Point> {
+    match *of {
+        Shape::Line { ends: [a, b], middle } => {
+            if (dot(way, b) - dot(way, a)).abs() <= SAME_MM {
+                vec![middle]
+            } else {
+                Vec::new()
+            }
         }
-        EdgeCurveKind::Circle { center, axis, radius, .. } => {
-            let (center, along) = (arr(center), dot(arr(axis.into()), way).abs());
+        Shape::Round { center, axis, radius } => {
+            let along = dot(axis, way).abs();
             if along >= PARALLEL {
                 return vec![center];
             }
@@ -68,7 +93,6 @@ fn marks(body: &Body, edge: usize, way: Point) -> Vec<Point> {
             };
             [radius, -radius].map(|r| step(center, way, r)).into_iter().filter(on_it).collect()
         }
-        _ => Vec::new(),
     }
 }
 
@@ -99,8 +123,9 @@ pub(super) struct Outline {
 }
 
 impl Outline {
-    /// Of the bodies `wanted`. Along the model's axes, and square to its flat faces.
-    pub(super) fn of(st: &ModelState, wanted: &[String]) -> Self {
+    /// Of the bodies `wanted`. Along the model's axes, and square to its flat faces. A part has
+    /// thousands of edges, so `go_on` is asked all the way through: its error ends the reading.
+    pub(super) fn of(st: &ModelState, wanted: &[String], go_on: impl Fn() -> crate::Result<()>) -> crate::Result<Self> {
         let bodies: Vec<&Body> = st.bodies.iter().filter(|b| wanted.contains(&b.name) && !b.body.is_mesh()).map(|b| &b.body).collect();
         let mut ways: Vec<Point> = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let mut flats: Vec<(Point, Point)> = Vec::new();
@@ -115,10 +140,19 @@ impl Outline {
                 }
             }
         }
-        let edges: Vec<(&Body, usize)> =
-            bodies.iter().flat_map(|b| (0..b.edge_count().min(MAX_EDGES)).map(move |e| (*b, e))).filter(|(b, e)| !smooth(b, *e)).collect();
-        let ways = ways.into_iter().map(|way| (way, levels(way, &flats, &edges))).collect();
-        Self { ways }
+        let mut edges: Vec<(&Body, usize, Shape)> = Vec::new();
+        for body in &bodies {
+            for edge in 0..body.edge_count().min(MAX_EDGES) {
+                if edge % ASK_EVERY == 0 {
+                    go_on()?;
+                }
+                if let Some(of) = shape(body, edge).filter(|_| !smooth(body, edge)) {
+                    edges.push((body, edge, of));
+                }
+            }
+        }
+        let ways = ways.into_iter().map(|way| Ok((way, levels(way, &flats, &edges, &go_on)?))).collect::<crate::Result<_>>()?;
+        Ok(Self { ways })
     }
 
     /// The lengths between `low` and `high` with an edge or a round end at one side, nearest to
@@ -151,10 +185,18 @@ impl Outline {
     }
 }
 
-fn levels(way: Point, flats: &[(Point, Point)], edges: &[(&Body, usize)]) -> Vec<Level> {
+fn levels(
+    way: Point,
+    flats: &[(Point, Point)],
+    edges: &[(&Body, usize, Shape)],
+    go_on: &impl Fn() -> crate::Result<()>,
+) -> crate::Result<Vec<Level>> {
     let level = |point: Point, flat: bool| Level { at: dot(way, point), point, flat };
     let mut all: Vec<Level> = flats.iter().filter(|(n, _)| dot(*n, way).abs() >= PARALLEL).map(|(_, p)| level(*p, true)).collect();
-    all.extend(edges.iter().flat_map(|(body, edge)| marks(body, *edge, way)).map(|p| level(p, false)));
+    for some in edges.chunks(ASK_EVERY) {
+        go_on()?;
+        all.extend(some.iter().flat_map(|(body, edge, of)| marks_of(of, body, *edge, way)).map(|p| level(p, false)));
+    }
     all.retain(|l| l.at.is_finite());
     all.sort_by(|a, b| a.at.total_cmp(&b.at).then(b.flat.cmp(&a.flat)));
     all.dedup_by(|next, kept| {
@@ -166,7 +208,7 @@ fn levels(way: Point, flats: &[(Point, Point)], edges: &[(&Body, usize)]) -> Vec
         same
     });
     all.truncate(MAX_LEVELS);
-    all
+    Ok(all)
 }
 
 /// Something a person picked an end of a length at.

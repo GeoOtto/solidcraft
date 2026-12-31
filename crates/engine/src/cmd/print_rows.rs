@@ -12,8 +12,9 @@ use super::CommandSpec;
 use super::print_accept::{is_confirmed, makes_dimension, standing, word};
 use crate::params::bad;
 use crate::schema::print_features::{
-    PrintAsideListed, PrintCropListed, PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintMoveWordsParams,
-    PrintMovedWords, PrintNoteFaceParams, PrintNoteFaced, PrintPlaceListed, PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
+    PrintAsideListed, PrintCountInParams, PrintCountedIn, PrintCropListed, PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows,
+    PrintListed, PrintMoveWordsParams, PrintMovedWords, PrintNoteFaceParams, PrintNoteFaced, PrintPlaceListed, PrintRowListed, PrintRows,
+    PrintRowsParams, PrintSizeListed,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
@@ -25,6 +26,8 @@ const LEAVE_OFF_CONTRACT: TypedContract<PrintLeaveOffParams> = TypedContract::ne
 const NOTE_FACE: &str = "print.note_face";
 const MOVE_WORDS: &str = "print.move_words";
 const MOVE_WORDS_CONTRACT: TypedContract<PrintMoveWordsParams> = TypedContract::new();
+const COUNT_IN: &str = "print.count_in";
+const COUNT_IN_CONTRACT: TypedContract<PrintCountInParams> = TypedContract::new();
 const NOTE_FACE_CONTRACT: TypedContract<PrintNoteFaceParams> = TypedContract::new();
 /// Most rows one call leaves off.
 const MAX_LEAVE_OFF: usize = 2000;
@@ -40,7 +43,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "plane? (one print's annotation plane) → prints: [{plane, name, part, revision, file, confirmed, rows: [{number, text (as \
              printed), state: waiting|accepted|left_off|not_on_model, why?, kind?, status?, print_mm?, upper_mm?, lower_mm?, \
              tolerance_from?, sizes: [{what, model_mm, faces: [{body, index}]}], confirmed}], \
-             aside: [{text, from: title_block|table|revision|label, page, area}] (the print's words that are no callout)}]",
+             aside: [{text, from: title_block|table|revision|label, page, area, counted_in}] (the print's words that are no callout)}]",
         ),
     CommandSpec::new(LEAVE_OFF, "Leave Print Callouts Off", crate::checked!("print.leave_off", leave_off))
         .begins_edit()
@@ -71,6 +74,16 @@ pub static COMMANDS: &[CommandSpec] = &[
              row → moved: [numbers]. The words stand there with their leader still on the part, saved with the design; without at they \
              go back to where the app puts them. One undo step.",
         ),
+    CommandSpec::new(COUNT_IN, "Count Print Text as Dimension", crate::checked!("print.count_in", count_in))
+        .begins_edit()
+        .icon("measure")
+        .contract(&COUNT_IN_CONTRACT)
+        .output(output_schema_for::<PrintCountedIn>)
+        .params(
+            "plane (the print's), index (its place in the print's aside list of print.rows, from 0), text (its words there) → \
+             counted_in: [texts]. A size that stands in the title block or a table is a dimension of the part: print.to_model run \
+             again on the same print gives it a balloon. One undo step.",
+        ),
 ];
 
 fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
@@ -97,7 +110,17 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
                 units_from: r.units_from,
                 confirmed: rows.iter().filter(|row| row.confirmed).count(),
                 rows,
-                aside: r.aside.iter().map(|a| PrintAsideListed { text: a.text.clone(), from: a.from, page: a.page, area: a.area }).collect(),
+                aside: r
+                    .aside
+                    .iter()
+                    .map(|a| PrintAsideListed {
+                        text: a.text.clone(),
+                        from: a.from,
+                        page: a.page,
+                        area: a.area,
+                        counted_in: r.counted_in.contains(a),
+                    })
+                    .collect(),
                 zero: super::print_zero::zero_of(s, r),
             }
         })
@@ -294,6 +317,27 @@ fn leave_off(s: &mut Session, p: &Value) -> Result<Value> {
     s.doc_mut().notes.retain(|n| !notes.contains(&n.id));
     super::manufacture::manufacture(s).prints[index] = record;
     serde_json::to_value(PrintLeftOffRows { left_off: done, left }).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+fn count_in(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintCountInParams = crate::schema::read(COUNT_IN, p)?;
+    let prints = &s.doc.manufacture.prints;
+    let index = prints
+        .iter()
+        .position(|r| r.plane == request.plane)
+        .ok_or_else(|| bad(COUNT_IN, format!("no print on annotation plane {}", request.plane)))?;
+    let said = prints[index]
+        .aside
+        .get(request.index)
+        .filter(|a| a.text == request.text)
+        .cloned()
+        .ok_or_else(|| bad(COUNT_IN, "the print has no such text there: list its rows again"))?;
+    let counted = &mut super::manufacture::manufacture(s).prints[index].counted_in;
+    if !counted.contains(&said) {
+        counted.push(said);
+    }
+    let counted_in = counted.iter().map(|a| a.text.clone()).collect();
+    serde_json::to_value(PrintCountedIn { counted_in }).map_err(|e| EngineError::Other(e.to_string()))
 }
 
 fn note_face(s: &mut Session, p: &Value) -> Result<Value> {
