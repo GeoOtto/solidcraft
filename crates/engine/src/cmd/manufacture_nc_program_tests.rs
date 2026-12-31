@@ -661,6 +661,7 @@ fn a_program_without_the_setups_angle_probe_stops_for_the_angle_made_or_not() {
     // The wall of the other axis: this probe can't measure it.
     run(&mut s, "cam.operation.update", json!({"operation": probe, "kind": kind(&end, "rotate")}));
     assert_eq!(posted(&mut s, Some(&id)), (true, 1), "can't be made");
+    assert_eq!(posted(&mut s, None), (true, 1), "the whole setup, and it can't be made");
     run(&mut s, "cam.program.update", json!({"program": id, "operations": [probe, below]}));
     assert_eq!(posted(&mut s, Some(&id)), (true, 1), "ticked, and can't be made");
     run(&mut s, "cam.program.update", json!({"program": id, "operations": [below]}));
@@ -676,6 +677,56 @@ fn a_program_without_the_setups_angle_probe_stops_for_the_angle_made_or_not() {
     let gone = left_out_above(&s, &setup, None, &cut);
     let red = turns_missing(whole, &gone.unwrap(), &[]);
     assert!(red.len() == 1 && red[0].starts_with("Square Up measures the part's angle"), "{red:?}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+/// A probe doesn't correct a tool for a cut that is unticked above it, also when none of what is
+/// unticked is made: the size it measures is from another program.
+#[test]
+fn a_probe_corrects_no_tool_for_an_unticked_cut_that_isnt_made() {
+    use super::super::manufacture_toolpath::tests::{face_named, probe_tool};
+    let (mut s, setup, cut) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-correct");
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let side = |s: &Session, x: f64| face_named(s, |f| matches!(f, solidcraft_kernel::FaceSurface::Plane { normal, .. } if normal.x * x > 0.99));
+    let walls = [side(&s, -1.0), side(&s, 1.0)];
+    let p = json!({"setup": setup, "tool": "P", "spindle_rpm": 0.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+        "kind": {"kind": "three_axis", "strategy": "probe", "probe": "web_x", "target": walls, "update": {"set": "tool_offset", "tool": "em10"}}});
+    let probe = run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
+    let again = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "kind": face(),
+        "spindle_rpm": 9000.0, "cutting_feed": 600.0, "plunge_feed": 300.0}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id = run(&mut s, "cam.program.create", json!({"setup": setup, "operations": [probe, again]}))["program"].as_str().unwrap().to_string();
+    // Whether the program corrects the tool, and whether its note says why not.
+    let posted = |s: &mut Session| {
+        let r = post(s, &setup, Some(&id));
+        let text = std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap();
+        let line = text.lines().find(|l| l.contains("P9812")).unwrap_or_else(|| panic!("the width is measured: {r}"));
+        (line.contains(" T"), r.to_string().contains("the cut it measures isn't in this program"))
+    };
+    // It can't be made: its face isn't there.
+    let mut lost = face();
+    (lost["strategy"], lost["faces"]) = (json!("pocket2d"), json!(["Part::nope"]));
+    run(&mut s, "cam.operation.update", json!({"operation": cut, "kind": lost}));
+    assert_eq!(posted(&mut s), (false, true), "unticked");
+    assert!(!super::super::manufacture_toolpath::statuses(&s).made().iter().any(|(of, t)| *of == cut && !t.moves.is_empty()), "nor made for it");
+    // An earlier cut of the tool is in the program; the one that made the size isn't.
+    let p = json!({"setup": setup, "tool": "em10", "kind": face(), "spindle_rpm": 9000.0, "cutting_feed": 600.0, "plunge_feed": 300.0});
+    let first = run(&mut s, "cam.operation.create", p)["operation"].clone();
+    run(&mut s, "cam.operation.move", json!({"operation": first, "setup": setup, "before": cut}));
+    run(&mut s, "cam.program.update", json!({"program": id, "operations": [first, probe, again]}));
+    assert_eq!(posted(&mut s), (false, true), "an earlier cut is in");
+    // With that one made and in too, this is not why it goes uncorrected.
+    run(&mut s, "cam.operation.update", json!({"operation": cut, "kind": face()}));
+    run(&mut s, "cam.program.update", json!({"program": id, "operations": [first, cut, probe, again]}));
+    assert!(!posted(&mut s).1, "the cut it measures is in");
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 

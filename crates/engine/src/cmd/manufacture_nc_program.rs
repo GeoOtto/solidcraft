@@ -298,7 +298,7 @@ pub(super) fn left_out_above(s: &Session, id: &str, program: Option<&NcProgram>,
     let gone: Vec<&Operation> = live.into_iter().take(last).filter(|o| !is_in(o)).collect();
     let not_ticked = gone.iter().any(|o| program.is_some_and(|p| !p.takes(&o.id)));
     let statuses = not_ticked.then(|| super::manufacture_toolpath::statuses(s));
-    let made = |o: &Operation| statuses.as_ref()?.made().iter().find(|(of, _)| *of == o.id).map(|(_, t)| Toolpath::clone(t));
+    let made = |o: &Operation| statuses.as_ref()?.made().iter().find(|(of, t)| *of == o.id && !t.moves.is_empty()).map(|(_, t)| Toolpath::clone(t));
     let above: Vec<Toolpath> = gone
         .iter()
         .filter_map(|o| match o.kind.strategy() {
