@@ -779,7 +779,7 @@ fn a_tight_holes_wall_is_cut_from_wherever_the_tool_gets_to_it() {
         ];
         let first = segs[0].start();
         let mut at = segs[1].end();
-        for to in [v(x + 0.99251, y + 0.7853), v(x + 0.38291, y + 1.1917), v(x - 0.73469, y + 0.9885), first] {
+        for to in [v(x + 0.99251, y + 0.7852), v(x + 0.38291, y + 1.1917), v(x - 0.73469, y + 0.9885), first] {
             segs.push(Seg2::Line { a: at, b: to });
             at = to;
         }
