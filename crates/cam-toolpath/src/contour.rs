@@ -717,8 +717,11 @@ impl StockAt {
         stop: Stop,
     ) -> Result<bool, ToolpathError> {
         for (segs, closed) in runs {
-            if clip::runs_in_stock(kernel, segs, closed, &[], self.for_pass(false, 0.0), stop)?.iter().any(|r| r.kept()) {
-                return Ok(false);
+            match clip::runs_in_stock(kernel, segs, closed, &[], self.for_pass(false, 0.0), stop) {
+                Ok(runs) if !runs.iter().any(|r| r.kept()) => {}
+                Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+                // Only a note goes by this: what can't be told is not said, and the passes stay.
+                Ok(_) | Err(_) => return Ok(false),
             }
         }
         Ok(true)

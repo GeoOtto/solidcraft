@@ -3699,7 +3699,7 @@ fn a_face_the_kernel_refuses_beside_its_outline_still_faces_the_pick() {
         [at_depth().map(|m| m.to[0].abs()).fold(0.0, f64::max), at_depth().map(|m| m.to[1].abs()).fold(0.0, f64::max) + 0.25 * IN]
     };
     let asked = |after: usize| {
-        let kernel = Refusing { asked: Default::default(), after, of: 1 };
+        let kernel = Refusing { asked: Default::default(), place: usize::MAX.into(), after, of: 1 };
         let tp = generate_with(&kernel, &su, &op(face.clone()), &mill, &geo, Some(&left), None, Stop::NEVER);
         (tp, kernel.asked.load(std::sync::atomic::Ordering::Relaxed))
     };
@@ -7618,6 +7618,44 @@ impl solidcraft_cam_toolpath::remaining::Remaining for Slab {
     }
 }
 
+/// Whether a contour runs in the air decides a note alone: a kernel that can't say where its last
+/// pass lies loses the note, never the passes.
+#[test]
+fn a_contour_the_kernel_cannot_place_in_its_stock_is_cut_all_the_same() {
+    // The stock is a frame all round the part, out of the tool's reach.
+    let frame = region(rect(-60.0, -60.0, 100.0, 100.0), vec![rect(-30.0, -30.0, 70.0, 70.0)]);
+    let stock = Slab(vec![frame]);
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 2.5, 2.0),
+        side: Side::Outside,
+        stepovers: 5,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+        tabs: None,
+        entry: None,
+        open_chain: false,
+        sides: vec![],
+        spring_pass: false,
+        full_passes: false,
+        silhouette: None,
+    };
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let made = |place: usize| {
+        let kernel = Refusing { asked: 0.into(), place: place.into(), after: usize::MAX, of: 0 };
+        let tp = generate_with(&kernel, &setup(), &op(s.clone()), &tool(), &geo, Some(&stock), None, Stop::NEVER);
+        (tp, place.wrapping_sub(kernel.place.load(std::sync::atomic::Ordering::Relaxed)))
+    };
+    let said = |tp: &Toolpath| format!("{:?}", tp.findings).contains("Nothing to cut here");
+    let (whole, places) = made(usize::MAX);
+    let whole = whole.unwrap();
+    assert!(said(&whole) && places > 0, "{places} {:?}", whole.findings);
+    let (cut, _) = made(places - 1);
+    let cut = cut.unwrap();
+    assert!(!said(&cut), "{:?}", cut.findings);
+    assert_eq!(cut.moves, whole.moves);
+}
+
 #[test]
 fn a_contour_trimmed_to_its_stock_among_jaws_and_tabs_leaves_only_what_full_laps_leave() {
     // The 40 mm square in the vise, its stock 1 mm out on three sides and 9 mm on +X: the outer
@@ -10220,7 +10258,7 @@ fn a_tool_far_too_big_for_its_hole_is_said_and_not_the_part_it_meets() {
 
 /// A kernel that refuses every boolean.
 fn no_booleans() -> Refusing {
-    Refusing { asked: 0.into(), after: 0, of: usize::MAX }
+    Refusing { asked: 0.into(), place: usize::MAX.into(), after: 0, of: usize::MAX }
 }
 
 #[test]
@@ -11372,7 +11410,7 @@ fn an_open_floor_the_kernel_refuses_is_grown_all_round_unless_a_wall_stands_near
     for walls in [vec![], vec![wall]] {
         let left = if walls.is_empty() { 0.0 } else { 40.0 };
         let (setup, geo) = open_floor(region(rect(left, 0.0, 100.0, 50.0), vec![]), walls.clone());
-        let kernel = Refusing { asked: 0.into(), after: 0, of: if walls.is_empty() { 1 } else { 2 } };
+        let kernel = Refusing { asked: 0.into(), place: usize::MAX.into(), after: 0, of: if walls.is_empty() { 1 } else { 2 } };
         let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false };
         let tp = generate(&kernel, &setup, &op(s), &tool(), &geo).unwrap();
         let said = tp.findings.iter().any(|f| format!("{:?}", f.kind).contains("could not be worked out"));
@@ -12670,6 +12708,8 @@ fn the_new_adaptive_passes_clear_what_todays_do_and_stay_off_the_part() {
 /// The kernel, refusing every region boolean from the `after`th on for `of` of them.
 struct Refusing {
     asked: std::sync::atomic::AtomicUsize,
+    /// How many more times it says where a point lies before it refuses once.
+    place: std::sync::atomic::AtomicUsize,
     after: usize,
     of: usize,
 }
@@ -12705,6 +12745,10 @@ impl Regions for Refusing {
         K.offset_loop(lp, distance)
     }
     fn region_place(&self, region: &Region2, p: Vec2) -> Result<RegionPlace, Refused> {
+        if self.place.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            // No tolerance at all is refused.
+            K.region_boolean(std::slice::from_ref(region), &[], solidcraft_kernel_api::BoolOp::Union, f64::NAN)?;
+        }
         K.region_place(region, p)
     }
     fn region_reach_lower(&self, region: &Region2, from: Vec2, along: solidcraft_kernel_api::PlaneDirection) -> Option<f64> {
@@ -12747,7 +12791,7 @@ fn a_heavy_adaptive_load_the_kernel_refuses_partway_names_what_it_leaves() {
                     if let solidcraft_cam_model::OperationKind::ThreeAxis(Strategy::Adaptive2d { optimal_load, .. }) = &mut o.kind {
                         *optimal_load = load * r;
                     }
-                    let kernel = Refusing { asked: 0.into(), after, of: 12 };
+                    let kernel = Refusing { asked: 0.into(), place: usize::MAX.into(), after, of: 12 };
                     let geo = Geometry { regions: vec![picked.clone()], ..Default::default() };
                     let made = generate(&kernel, &setup(), &o, &tool(), &geo);
                     if kernel.asked.load(std::sync::atomic::Ordering::Relaxed) <= after {
@@ -13582,7 +13626,7 @@ fn a_free_form_body_beside_the_cut_is_not_joined_up_again_at_every_depth() {
         open_chain: false,
     };
     for (what, strategy, tool) in [("contour", contour_outside(passes(0.0, -deep, 1.0, 4.0)), tool()), ("chamfer", edge, cone)] {
-        let kernel = Refusing { asked: Default::default(), after: usize::MAX, of: 0 };
+        let kernel = Refusing { asked: Default::default(), place: usize::MAX.into(), after: usize::MAX, of: 0 };
         let tp = generate(&kernel, &setup(), &op(strategy), &tool, &geo).unwrap();
         // Joined up, one depth alone asked for more than one join an outline.
         let joins = kernel.asked.load(std::sync::atomic::Ordering::Relaxed);
@@ -14093,7 +14137,7 @@ fn a_big_open_pocket_and_a_contour_in_vises_are_worked_out_once_for_all_depths()
     let whole = Geometry { regions: vec![region(rect(0.0, 0.0, w, h), vec![])], ..Default::default() };
     let pocket = |p| Strategy::Pocket2d { faces: vec![], passes: p, rest: false };
     let asked = |s: Strategy, geo: &Geometry| {
-        let kernel = Refusing { asked: Default::default(), after: usize::MAX, of: 0 };
+        let kernel = Refusing { asked: Default::default(), place: usize::MAX.into(), after: usize::MAX, of: 0 };
         let made = generate_with(&kernel, &setup, &op(s), &mill, geo, None, Some(&vises), Stop::NEVER).unwrap();
         let cuts: Vec<&Move> = made.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
         assert!(cuts.iter().any(|m| (m.to[2] + 24.0).abs() < 1e-9), "{:?}", made.findings);
