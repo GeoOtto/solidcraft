@@ -1384,7 +1384,9 @@ fn a_rapid_a_little_into_an_uncut_plates_side_is_a_hit_not_a_may_touch() {
     let held = holding(&found);
     assert_eq!(held.len(), 1, "{found:?}");
     assert!(!held[0].may_touch && !held[0].message.contains("may touch"), "{found:?}");
-    assert!(held[0].move_index == Some(1) && held[0].depth.is_some_and(|d| d > 9.9), "{found:?}");
+    // How far in from the side, never more than it is, and how tall the plate's side is.
+    assert!(held[0].move_index == Some(1) && held[0].depth.is_some_and(|d| d > 0.3 && d <= 0.762), "{found:?}");
+    assert!(held[0].message.contains("the side of stock 9.9"), "{found:?}");
     // Just on the plate's side: nothing is called a hit.
     assert!(holding(&stock_of(&s, &su, vec![beside(0.0)])).iter().all(|i| i.may_touch));
 }

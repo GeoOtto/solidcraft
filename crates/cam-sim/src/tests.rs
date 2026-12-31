@@ -6604,6 +6604,76 @@ fn a_shank_rubbing_a_wall_on_a_feed_move_says_how_far_in_it_is_not_only_how_tall
 }
 
 #[test]
+fn flutes_on_a_rapid_along_a_wall_say_how_far_in_they_are_not_only_how_tall_it_is() {
+    // A rapid along the plate's side, 10 down it and 0.6 into it, with a flat, a bull nose and a ball.
+    let kinds = [(ToolKind::FlatEndMill, 0.0), (ToolKind::BullNoseEndMill, 1.0), (ToolKind::BallEndMill, 5.0)];
+    for (kind, corner) in kinds {
+        let mill = tool(kind, 10.0, corner, 30.0, 40.0, 10.0);
+        let along = |y: f64, z: f64| {
+            let ops = [(named("along", vec![rapid([-20.0, y, 20.0]), rapid([-20.0, y, z]), rapid([120.0, y, z])]), mill.clone())];
+            let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+            let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+            let options = ProcessOptions { cell: Some(0.2), model: StockModel::Centre, ..ProcessOptions::default() };
+            let p = process::run(&[run], &[], &options, &|| false).unwrap();
+            let seen = p.operation("op1", "along").unwrap().report.as_ref().unwrap().events.clone();
+            let sure = sure_in_a_plate(plate(), 0.2, &ops).into_iter().flat_map(|(_, e)| e).collect::<Vec<_>>();
+            [seen, sure].map(|e| e.into_iter().filter(|e| e.kind == EventKind::RapidIntoStock { part: ToolPart::Flutes }).collect::<Vec<_>>())
+        };
+        let [seen, sure] = along(-4.4, -10.0);
+        let ([seen], [sure]) = (&seen[..], &sure[..]) else { panic!("{kind:?}: {seen:?} {sure:?}") };
+        assert!(seen.depth > 5.0 && sure.depth > 5.0, "{kind:?}: {seen:?} {sure:?}");
+        assert!(seen.aside.is_some_and(|a| near(a.by, 0.6, 0.2) && !a.at_least), "{kind:?}: {seen:?}");
+        assert!(sure.aside.is_some_and(|a| a.by > 0.3 && a.by <= 0.6 + 1e-9 && a.at_least), "{kind:?}: {sure:?}");
+        // Across the top of it, 0.5 in: that deep, and in from no side.
+        let [seen, sure] = along(20.0, -0.5);
+        let ([seen], [sure]) = (&seen[..], &sure[..]) else { panic!("{kind:?}: {seen:?} {sure:?}") };
+        assert!(seen.aside.is_none() && sure.aside.is_none() && near(seen.depth, 0.5, 0.02), "{kind:?}: {seen:?} {sure:?}");
+    }
+}
+
+#[test]
+fn a_point_that_rapids_into_the_top_of_stock_is_in_by_its_depth_and_from_no_side() {
+    // An engraver, a spot drill or a chamfer mill has its own middle in the stock there, however
+    // narrow it is so near its point: "in from the side" was a quarter of how deep it stood.
+    // Straight up, and leaning 20 degrees along the plate.
+    let (sin, cos) = 20.0_f64.to_radians().det_sin_cos();
+    for lean in [Z, [sin, 0.0, cos]] {
+        let flutes = |point: f64, at: [f64; 3], moves: Vec<Move>| {
+            let mut t = tool(ToolKind::SpotDrill, 10.0, 0.0, 30.0, 40.0, 10.0);
+            t.tip_angle = Some(point.to_radians());
+            let plane = Some((at, [lean[2], 0.0, -lean[0]], lean));
+            let ops = [(Toolpath { work_plane: plane, ..named("a", moves) }, t)];
+            let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+            let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+            let options = ProcessOptions { cell: Some(0.2), model: StockModel::Centre, ..ProcessOptions::default() };
+            let p = process::run(&[run], &[], &options, &|| false).unwrap();
+            let seen = p.operation("op1", "a").unwrap().report.as_ref().unwrap().events.clone();
+            let sure = sure_in_a_plate(plate(), 0.2, &ops).into_iter().flat_map(|(_, e)| e).collect::<Vec<_>>();
+            [seen, sure].map(|e| e.into_iter().filter(|e| e.kind == EventKind::RapidIntoStock { part: ToolPart::Flutes }).collect::<Vec<_>>())
+        };
+        // `d` along the plate and `z` over its top, as the leaning plane has it.
+        let x = |d: f64, z: f64| [d * lean[2] - z * lean[0], 0.0, d * lean[0] + z * lean[2]];
+        for (point, deep) in [(30.0, 2.0), (30.0, 7.0), (60.0, 2.0), (60.0, 7.0), (90.0, 2.0)] {
+            let down = vec![rapid([0.0, 0.0, 20.0]), rapid(x(0.0, -deep))];
+            let across = vec![rapid(x(-60.0, 20.0)), rapid(x(-60.0, -deep)), rapid(x(20.0, -deep))];
+            for (what, moves) in [("down", down), ("across", across)] {
+                let [seen, sure] = flutes(point, [40.03, 20.03, 0.0], moves);
+                for hits in [&seen, &sure] {
+                    assert!(!hits.is_empty(), "{point} {what} {lean:?}");
+                    let right = |e: &SimEvent| e.aside.is_none() && e.depth > 0.6 * deep && e.depth < deep + 0.6;
+                    assert!(hits.iter().all(right), "{point} {what} {lean:?}: {hits:?}");
+                }
+            }
+        }
+        // Along the plate's side its middle stays out of the stock: .6 in from there.
+        let along = vec![rapid(x(-70.0, 30.0)), rapid(x(-70.0, -8.0)), rapid(x(0.0, -8.0))];
+        let [seen, sure] = flutes(90.0, [40.0, -4.4, 0.0], along);
+        assert!(!seen.is_empty() && seen.iter().all(|e| e.aside.is_some_and(|a| near(a.by, 0.6, 0.2))), "{lean:?}: {seen:?}");
+        assert!(!sure.is_empty() && sure.iter().all(|e| e.aside.is_some_and(|a| a.by > 0.2 && a.by <= 0.6 + 1e-9)), "{lean:?}: {sure:?}");
+    }
+}
+
+#[test]
 fn a_holder_set_down_on_a_wide_wall_is_in_by_the_height_and_says_no_side() {
     // A holder 40 across over a 10 tool 30 long, beside the plate: its rim reaches 12 over the
     // plate's top and is set down 0.3 into it.

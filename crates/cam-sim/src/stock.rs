@@ -19,6 +19,7 @@ use crate::cutter::{Cutter, Sweep, ToolPart};
 use crate::head::BlockSweep;
 use crate::motion::Span;
 use crate::obstacle::Obstacle;
+use crate::sim::least_radius;
 
 /// The most columns a stock may have (a 2000 × 2000 grid).
 pub const MAX_COLUMNS: usize = 4_000_000;
@@ -642,8 +643,8 @@ fn overlap_in(
             if let Some(reach) = reach.as_deref_mut() {
                 // Only a column nearer the axis than the furthest in so far can be further in.
                 let (away, left) = ((x - tip.x).det_powi(2) + (y - tip.y).det_powi(2), band.radius - *reach);
-                if away < left * left {
-                    *reach = reach.max(cutter.reach_in(away.sqrt(), tip.z, col, part));
+                if left > 0.0 && away < left * left {
+                    *reach = reach.max(cutter.reach_in(away.sqrt(), least_radius(g.cell), tip.z, col, part));
                 }
             }
             if inner_clear && let Some(c) = inner {
