@@ -719,6 +719,10 @@ pub(crate) fn typed(doc: &Document, field: Field, text: &str) -> Result<Amount, 
 pub(crate) enum Ask {
     Make(Amount),
     Back,
+    /// The box's default again, the person's own kept (`reset::buttons`).
+    Reset,
+    /// 0 typed in the box.
+    Zero,
 }
 
 /// What an open form knows of the person's defaults.
@@ -736,6 +740,8 @@ pub(crate) struct Mine {
     above: [Option<f64>; 2],
     /// What right-clicks asked for while the form was drawn.
     asked: Vec<(Field, Ask)>,
+    /// What the box the pointer is in goes back to.
+    back: Option<reset::Back>,
     /// What a new toolpath like the one opened again starts with, by box ([`chosen`]).
     starts: BTreeMap<Field, Vec<Held>>,
 }
@@ -974,7 +980,17 @@ fn lift(doc: &Document, form: &mut OperationForm, own: [Option<f64>; 2]) {
 /// What the box would hold with no default of the person's: the built-in value, the shop's, the
 /// tool's own or the shop's table's, as a new toolpath with the form's tool and depths opens.
 fn shop_held(doc: &Document, form: &OperationForm, field: Field) -> Held {
+    started(doc, form, field, [None; 2])
+}
+
+/// [`shop_held`], a height with the person's own over what stands highest.
+fn shop_or_own_height(doc: &Document, form: &OperationForm, field: Field) -> Held {
+    started(doc, form, field, form.mine.above)
+}
+
+fn started(doc: &Document, form: &OperationForm, field: Field, above: [Option<f64>; 2]) -> Held {
     let mut plain = plain(doc, form.strategy, form.shop.clone());
+    plain.mine.above = above;
     if field.every() {
         let (clearance, retract) = plain.above(doc);
         let above = if field == F::Clearance { clearance } else { retract };
@@ -1173,6 +1189,9 @@ pub(crate) fn row<R>(
     if own {
         dot(ui, id, field, drawn.rect, drawn.text_box);
     }
+    if let Some(ask) = reset::buttons(doc, ui, form, field, drawn.text_box) {
+        form.mine.asked.push((field, ask));
+    }
     if let Some(picked) = &drawn.picked {
         let ask = match amounts.into_iter().find(|(id, _)| *id == picked.id) {
             Some((_, Some(amount))) => Some(Ask::Make(amount)),
@@ -1200,6 +1219,15 @@ fn dot(ui: &egui::Ui, id: egui::Id, field: Field, row: egui::Rect, text_box: Opt
     let over = egui::Rect::from_center_size(at, egui::Vec2::splat(t.space_12));
     crate::scenario::publish_target(&format!("cam:my-default:{}", field.word()), over);
     ui.interact(over, id.with("dot"), egui::Sense::hover()).backing_on_hover_text(tr!("ui.cam_my_dot"));
+}
+
+/// A height put back in its box follows the part's top again.
+fn follow_height(form: &mut OperationForm, field: Field) {
+    match field {
+        F::Clearance => form.filled.clearance = Some(form.clearance.clone()),
+        F::Retract => form.filled.retract = Some(form.retract.clone()),
+        _ => {}
+    }
 }
 
 /// Do what the right-clicks asked for: keep or drop the default, and the box with it.
@@ -1235,6 +1263,24 @@ pub(crate) fn act(doc: &Document, form: &mut OperationForm, saved: &mut Saved) {
                 }
                 saved.insert(at, amount);
             }
+            Ask::Zero => {
+                if let Some(zero) = reset::zero(doc, form, field) {
+                    field.put(form, zero);
+                    form.mine.filled.remove(&field);
+                    form.mine.typed.insert(field);
+                }
+            }
+            Ask::Reset => {
+                let to = reset::default_held(doc, form, field);
+                match usable(doc, saved, field, form.strategy) {
+                    Some(_) if !field.every() => fill(form, field, to),
+                    _ => {
+                        form.mine.filled.remove(&field);
+                        fill_shop(form, field, to);
+                    }
+                }
+                follow_height(form, field);
+            }
             Ask::Back => {
                 saved.remove(&at);
                 let shop = shop_held(doc, form, field);
@@ -1246,11 +1292,7 @@ pub(crate) fn act(doc: &Document, form: &mut OperationForm, saved: &mut Saved) {
                     _ => {}
                 }
                 fill_shop(form, field, shop);
-                match field {
-                    F::Clearance => form.filled.clearance = Some(form.clearance.clone()),
-                    F::Retract => form.filled.retract = Some(form.retract.clone()),
-                    _ => {}
-                }
+                follow_height(form, field);
             }
         }
         form.mine.saved.clone_from(saved);
@@ -1334,7 +1376,7 @@ pub(crate) fn setup_act(doc: &Document, saved: &mut Saved, field: Field, ask: As
         Ask::Make(amount) if field.refuses(doc, &amount).is_none() => {
             saved.insert(key(field, S::Face), amount);
         }
-        Ask::Make(_) => {}
+        Ask::Make(_) | Ask::Reset | Ask::Zero => {}
         Ask::Back => {
             saved.remove(&key(field, S::Face));
         }
@@ -1439,6 +1481,8 @@ pub(crate) fn listed(doc: &Document, saved: &Saved) -> Vec<(Group, Vec<(Field, S
     groups
 }
 
+#[path = "manufacture_box_reset.rs"]
+mod reset;
 #[cfg(test)]
 #[path = "manufacture_my_defaults_tests.rs"]
 mod tests;

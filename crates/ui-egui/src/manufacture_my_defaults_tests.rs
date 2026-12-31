@@ -682,6 +682,83 @@ fn a_right_click_on_the_box_makes_it_the_default_and_takes_it_back() {
     h.frames(2);
 }
 
+/// The arrow puts back what the box had by itself and lets it follow again; the person's own
+/// default comes before the shop's and is kept. A 0 is the person's.
+#[test]
+fn a_box_put_back_follows_again_and_a_zero_stays() {
+    let (mut app, setup) = job();
+    let mut form = new_form(&mut app, &setup, S::Adaptive, "half");
+    let doc = &app.session.doc;
+    form.drive_defaults(doc);
+    let mut mine = Saved::new();
+    follow(doc, &mut form, &mine);
+    let by_itself = form.radial_stock.clone();
+    let ask = |form: &mut OperationForm, field: Field, ask: Ask, mine: &mut Saved| {
+        form.mine.asked.push((field, ask));
+        act(doc, form, mine);
+        form.drive_defaults(doc);
+    };
+    ask(&mut form, F::WallStock, Ask::Zero, &mut mine);
+    assert_eq!(mm(doc, &form.radial_stock), 0.0);
+    assert!(form.mine.typed.contains(&F::WallStock));
+    ask(&mut form, F::WallStock, Ask::Reset, &mut mine);
+    assert_eq!((&form.radial_stock, &form.filled.radial_stock), (&by_itself, &Some(by_itself.clone())), "it goes by the tool again");
+    assert!(!form.mine.typed.contains(&F::WallStock));
+
+    let mut mine = saved(&[(F::WallStock, S::Adaptive, Amount::OfDiameter(0.1))]);
+    form.mine.saved.clone_from(&mine);
+    form.radial_stock = "0.3".into();
+    form.mine.typed.insert(F::WallStock);
+    ask(&mut form, F::WallStock, Ask::Reset, &mut mine);
+    near(mm(doc, &form.radial_stock), 1.27);
+    assert!(form.mine.holds(F::WallStock) && mine.len() == 1, "the default is kept");
+
+    // Clearance goes back over what stands highest, at the person's own height.
+    let high = form.clearance.clone();
+    form.clearance = "9".into();
+    ask(&mut form, F::Clearance, Ask::Reset, &mut mine);
+    assert_eq!((&form.clearance, &form.filled.clearance), (&high, &Some(high.clone())));
+    assert!(reset::zero(doc, &form, F::Stepdown).is_none(), "a step of 0 is no step");
+}
+
+/// By the mouse: nothing beside a box at its default but the 0, the arrow once it was changed, and
+/// neither when the pointer is elsewhere.
+#[test]
+fn pointing_at_a_changed_box_offers_its_default_and_zero() {
+    let (mut app, setup) = job();
+    let mut form = new_form(&mut app, &setup, S::Pocket, "half");
+    app.preferences.default_units = "in".into();
+    let first = form.radial_stock.clone();
+    form.radial_stock = "0.0123".into();
+    let mut h = Harness::new();
+    *h.app = app;
+    open(&mut h, form);
+    let row = reveal(&mut h, tr!("ui.cam_op_radial_stock"));
+    let (back, zero) = ("cam:box-back:radial_stock", "cam:box-zero:radial_stock");
+    assert!(crate::scenario::handle_at(back).is_none() && crate::scenario::handle_at(zero).is_none());
+    // Along the row from its name into its box.
+    let into = (1..60).map(|k| row + egui::vec2(k as f32 * 6.0, 0.0)).find(|p| {
+        h.frame_with(vec![egui::Event::PointerMoved(*p)]);
+        h.frames(1);
+        crate::scenario::handle_at(back).is_some()
+    });
+    let into = into.expect("the arrow shows in the box");
+    let arrow = crate::scenario::handle_at(back).expect("the arrow");
+    click(&mut h, arrow, egui::PointerButton::Primary);
+    let doc = h.app.session.doc.clone();
+    near(mm(&doc, &shown(&mut h).radial_stock.clone()), mm(&doc, &first));
+    h.frame_with(vec![egui::Event::PointerMoved(into)]);
+    shown(&mut h).radial_stock = "0.0123".into();
+    h.frames(2);
+    let nought = crate::scenario::handle_at(zero);
+    if let Some(nought) = nought {
+        click(&mut h, nought, egui::PointerButton::Primary);
+        assert_eq!(mm(&doc, &shown(&mut h).radial_stock.clone()), 0.0);
+    } else {
+        assert_eq!(mm(&doc, &first), 0.0, "only a default of 0 needs no 0 of its own");
+    }
+}
+
 /// What the box of a new toolpath holds with no default of the person's.
 fn new_words(doc: &Document, s: StrategyChoice, field: Field) -> String {
     match field.get(&mut plain(doc, s, None)) {

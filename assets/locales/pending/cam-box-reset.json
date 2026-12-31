@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam_box_back": "Back to {value}",
+    "ui.cam_box_zero": "Set to 0"
+  },
+  "ar": {
+    "ui.cam_box_back": "العودة إلى {value}",
+    "ui.cam_box_zero": "ضبط على 0"
+  },
+  "de": {
+    "ui.cam_box_back": "Zurück auf {value}",
+    "ui.cam_box_zero": "Auf 0 setzen"
+  },
+  "he": {
+    "ui.cam_box_back": "חזרה ל-{value}",
+    "ui.cam_box_zero": "קביעה ל-0"
+  },
+  "ja": {
+    "ui.cam_box_back": "{value} に戻す",
+    "ui.cam_box_zero": "0 にする"
+  },
+  "ko": {
+    "ui.cam_box_back": "{value}(으)로 되돌리기",
+    "ui.cam_box_zero": "0으로 설정"
+  },
+  "vi": {
+    "ui.cam_box_back": "Trở về {value}",
+    "ui.cam_box_zero": "Đặt về 0"
+  },
+  "zh": {
+    "ui.cam_box_back": "恢复为 {value}",
+    "ui.cam_box_zero": "设为 0"
+  }
+}
