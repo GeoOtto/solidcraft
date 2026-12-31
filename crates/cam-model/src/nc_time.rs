@@ -54,6 +54,9 @@ pub enum NotTimedKind {
     SpindleStart,
     /// Tool changes, on a machine whose tool change time is not known.
     ToolChange,
+    /// What each timed tool change takes over the time used for it, which is the maker's figure
+    /// for the model it sells today: an older machine may be slower.
+    OlderToolChange,
     /// A tool loaded by hand.
     HandToolChange,
     /// Moves that turn a rotary axis, on a machine whose rotary speed is not known.
@@ -92,6 +95,9 @@ impl NotTimed {
             NotTimedKind::Acceleration => "speeding up and slowing down".into(),
             NotTimedKind::SpindleStart => count("spindle start", "spindle starts"),
             NotTimedKind::ToolChange => count("tool change (time not known for this machine)", "tool changes (time not known for this machine)"),
+            NotTimedKind::OlderToolChange => {
+                format!("anything over today's model's time on {} (an older machine may be slower)", count("tool change", "tool changes"))
+            }
             NotTimedKind::HandToolChange => count("tool loaded by hand", "tools loaded by hand"),
             NotTimedKind::Rotary => count("table turn (speed not known for this machine)", "table turns (speed not known for this machine)"),
             NotTimedKind::TurningCut => count("cut that turns the table (its turn)", "cuts that turn the table (their turns)"),
