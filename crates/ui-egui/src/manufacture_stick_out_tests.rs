@@ -179,6 +179,69 @@ fn the_row_says_the_shortest_only_of_the_toolpath_as_it_is_saved() {
     assert!(h.widget(&words).is_none(), "the old answer is gone with the old stick-out");
 }
 
+/// Type `texts` in the open form's two boxes, and leave them.
+fn type_sizes(h: &mut Harness, texts: [&str; 2]) {
+    let Some(Form::Operation(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) else { panic!("the form is open") };
+    f.tool_sizes.boxes = texts.map(str::to_owned);
+    f.tool_sizes.typing = true;
+    h.frames(3);
+}
+
+fn sizes(app: &SolveApp) -> [f64; 4] {
+    let t = tool(app);
+    [t.body_length, t.flute_length, t.shoulder_length, t.overall_length]
+}
+
+/// The two boxes change the tool in the job, math and all, and the form says which toolpaths change
+/// with it. The form closed without a save, the tool is as it was.
+#[test]
+fn the_tool_takes_the_sizes_typed_and_cancel_puts_it_back() {
+    let (mut h, _, ops) = job();
+    let as_it_was = tool(&h.app).clone();
+    open(&mut h, &ops[0]);
+    let others = tr!("ui.cam_op_tool_sizes_others", tool = &tool_label(&h.app.session.doc, tool(&h.app)), count = "1").to_string();
+    assert!(h.widget(&others).is_none(), "nothing changed yet");
+    type_sizes(&mut h, ["50", "30"]);
+    assert_eq!(sizes(&h.app), [50.0, 30.0, 30.0, 75.0], "no neck: the shoulder goes with the flutes");
+    assert!(h.widget(&others).is_some(), "Two has the tool as well");
+    type_sizes(&mut h, ["flute_length + 60", "30"]);
+    assert_eq!(sizes(&h.app), [90.0, 30.0, 30.0, 0.0], "longer than the whole tool was said to be");
+    // Neither of these is a size: the tool keeps what it has, and the form says why.
+    for text in ["0", "-3", "nonsense"] {
+        type_sizes(&mut h, [text, "30"]);
+        let Some(Form::Operation(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { panic!("the form is open") };
+        assert!(f.tool_sizes.wrong.is_some(), "{text}");
+        assert_eq!(sizes(&h.app), [90.0, 30.0, 30.0, 0.0], "{text}");
+    }
+    h.app.manufacture.as_mut().unwrap().form = None;
+    h.frames(3);
+    assert_eq!(*tool(&h.app), as_it_was);
+}
+
+/// Saved, the tool keeps the sizes typed.
+#[test]
+fn a_saved_toolpath_keeps_its_tools_new_sizes() {
+    let (mut h, _, ops) = job();
+    open(&mut h, &ops[0]);
+    type_sizes(&mut h, ["50", "30"]);
+    let at = h.widget(tr!("ui.cam.save")).expect("the form's Save");
+    press(&mut h, at);
+    h.frames(3);
+    assert!(h.app.manufacture.as_ref().unwrap().form.is_none(), "saved and closed");
+    assert_eq!(sizes(&h.app), [50.0, 30.0, 30.0, 75.0]);
+}
+
+/// A tool with a neck keeps its shoulder until the flutes reach past it.
+#[test]
+fn a_necks_shoulder_stays_until_the_flutes_reach_past_it() {
+    let (mut h, _, _) = job();
+    let mut necked = serde_json::to_value(tool(&h.app)).unwrap();
+    necked["shoulder_length"] = json!(40.0);
+    h.app.run("cam.tools.add", json!({"tools": [necked]})).unwrap();
+    let shoulder = |flutes| resized(tool(&h.app), [60.0, flutes]).unwrap()["tools"][0]["shoulder_length"].as_f64();
+    assert_eq!([shoulder(30.0), shoulder(45.0)], [Some(40.0), Some(45.0)]);
+}
+
 /// A 2D Chamfer's row names are long: however narrow the panel, the shortest is inside its
 /// row, never on a second line the row doesn't show.
 #[test]
@@ -221,7 +284,7 @@ fn the_shortest_is_in_sight_however_narrow_the_panel() {
                 ctx.run_ui(input, |ui| crate::manufacture_window::form_content(app, ui)).textures_delta.clear();
             }
             let at = |name: &str| solidcraft_ui_registry::rect_of(name).unwrap_or_else(|| panic!("{name} at {width}"));
-            let row = at(&format!("dialog:control:{}", tr!("ui.cam_tools_column_stick_out")));
+            let row = at(&format!("dialog:control:{}", tr!("ui.cam_tools_column_shortest")));
             let shortest = at("cam:stick-out-shortest");
             assert!(row.expand(1.0).contains_rect(shortest), "at {width}: {shortest} in {row}");
         }

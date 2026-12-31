@@ -1,0 +1,82 @@
+{
+  "en": {
+    "ui.cam_op_flute_length": "Flute length",
+    "ui.cam_op_row_tool_sizes": "Length",
+    "ui.cam_op_tip_flute_length": "How long its flutes are.",
+    "ui.cam_op_tip_tool_sizes": "A change here changes the tool in this job, in every toolpath that has it. Cancel puts it back. The shop's library stays as it is.",
+    "ui.cam_op_tool_size_zero": "{field} has to be more than 0.",
+    "ui.cam_op_tool_sizes_others": "Other toolpaths with {tool} that change too: {count}",
+    "ui.cam_op_unit_flutes": "flutes",
+    "ui.cam_op_unit_out": "out"
+  },
+  "ar": {
+    "ui.cam_op_flute_length": "طول حدود القطع",
+    "ui.cam_op_row_tool_sizes": "الطول",
+    "ui.cam_op_tip_flute_length": "طول حدود القطع في الأداة.",
+    "ui.cam_op_tip_tool_sizes": "أي تغيير هنا يغير الأداة في هذه المهمة وفي كل مسار يستخدمها. الإلغاء يعيدها كما كانت. تبقى مكتبة الورشة كما هي.",
+    "ui.cam_op_tool_size_zero": "يجب أن تكون قيمة {field} أكبر من 0.",
+    "ui.cam_op_tool_sizes_others": "مسارات أخرى تستخدم {tool} وتتغير أيضًا: {count}",
+    "ui.cam_op_unit_flutes": "حدود",
+    "ui.cam_op_unit_out": "بروز"
+  },
+  "de": {
+    "ui.cam_op_flute_length": "Schneidenlänge",
+    "ui.cam_op_row_tool_sizes": "Länge",
+    "ui.cam_op_tip_flute_length": "Wie lang die Schneiden sind.",
+    "ui.cam_op_tip_tool_sizes": "Eine Änderung hier ändert das Werkzeug in diesem Auftrag, in jedem Werkzeugweg damit. Abbrechen stellt es zurück. Die Bibliothek der Werkstatt bleibt, wie sie ist.",
+    "ui.cam_op_tool_size_zero": "{field} muss größer als 0 sein.",
+    "ui.cam_op_tool_sizes_others": "Andere Werkzeugwege mit {tool}, die sich mit ändern: {count}",
+    "ui.cam_op_unit_flutes": "Schn.",
+    "ui.cam_op_unit_out": "aus"
+  },
+  "he": {
+    "ui.cam_op_flute_length": "אורך השפות",
+    "ui.cam_op_row_tool_sizes": "אורך",
+    "ui.cam_op_tip_flute_length": "אורך השפות החותכות.",
+    "ui.cam_op_tip_tool_sizes": "שינוי כאן משנה את הכלי בעבודה הזו, בכל מסלול שמשתמש בו. ביטול מחזיר אותו. ספריית הסדנה נשארת כמו שהיא.",
+    "ui.cam_op_tool_size_zero": "{field} חייב להיות גדול מ-0.",
+    "ui.cam_op_tool_sizes_others": "מסלולים אחרים עם {tool} שמשתנים גם הם: {count}",
+    "ui.cam_op_unit_flutes": "שפות",
+    "ui.cam_op_unit_out": "בולט"
+  },
+  "ja": {
+    "ui.cam_op_flute_length": "刃長",
+    "ui.cam_op_row_tool_sizes": "長さ",
+    "ui.cam_op_tip_flute_length": "刃の長さです。",
+    "ui.cam_op_tip_tool_sizes": "ここで変えると、このジョブの工具が変わり、それを使うすべてのツールパスに反映されます。キャンセルで元に戻ります。工場のライブラリは変わりません。",
+    "ui.cam_op_tool_size_zero": "{field} は 0 より大きくしてください。",
+    "ui.cam_op_tool_sizes_others": "{tool} を使う、一緒に変わるほかのツールパス: {count}",
+    "ui.cam_op_unit_flutes": "刃長",
+    "ui.cam_op_unit_out": "突出"
+  },
+  "ko": {
+    "ui.cam_op_flute_length": "날 길이",
+    "ui.cam_op_row_tool_sizes": "길이",
+    "ui.cam_op_tip_flute_length": "날의 길이입니다.",
+    "ui.cam_op_tip_tool_sizes": "여기서 바꾸면 이 작업의 공구가 바뀌고, 그 공구를 쓰는 모든 툴패스에 적용됩니다. 취소하면 되돌아갑니다. 공장 라이브러리는 그대로입니다.",
+    "ui.cam_op_tool_size_zero": "{field} 값은 0보다 커야 합니다.",
+    "ui.cam_op_tool_sizes_others": "{tool} 을(를) 쓰며 함께 바뀌는 다른 툴패스: {count}",
+    "ui.cam_op_unit_flutes": "날",
+    "ui.cam_op_unit_out": "돌출"
+  },
+  "vi": {
+    "ui.cam_op_flute_length": "Chiều dài lưỡi cắt",
+    "ui.cam_op_row_tool_sizes": "Chiều dài",
+    "ui.cam_op_tip_flute_length": "Lưỡi cắt dài bao nhiêu.",
+    "ui.cam_op_tip_tool_sizes": "Thay đổi ở đây sẽ đổi dao trong công việc này, ở mọi đường chạy dao dùng nó. Hủy sẽ trả lại như cũ. Thư viện của xưởng giữ nguyên.",
+    "ui.cam_op_tool_size_zero": "{field} phải lớn hơn 0.",
+    "ui.cam_op_tool_sizes_others": "Các đường chạy dao khác dùng {tool} cũng đổi theo: {count}",
+    "ui.cam_op_unit_flutes": "lưỡi",
+    "ui.cam_op_unit_out": "nhô"
+  },
+  "zh": {
+    "ui.cam_op_flute_length": "刃长",
+    "ui.cam_op_row_tool_sizes": "长度",
+    "ui.cam_op_tip_flute_length": "切削刃有多长。",
+    "ui.cam_op_tip_tool_sizes": "在此更改会改变本作业中的刀具，所有使用它的刀路都会改变。取消会恢复原样。车间刀具库保持不变。",
+    "ui.cam_op_tool_size_zero": "{field} 必须大于 0。",
+    "ui.cam_op_tool_sizes_others": "其他使用 {tool} 且一并更改的刀路：{count}",
+    "ui.cam_op_unit_flutes": "刃长",
+    "ui.cam_op_unit_out": "伸出"
+  }
+}

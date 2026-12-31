@@ -9,8 +9,8 @@ use solidcraft_engine::doc::manufacture::is_manual_nc;
 use solidcraft_engine::doc::manufacture::model::Tool;
 
 use crate::SolveApp;
-use crate::manufacture_operation_form::tool_label;
-use crate::manufacture_window::tool_size;
+use crate::manufacture_operation_form::{OperationForm, tool_label};
+use crate::manufacture_window::{Form, ManufactureWindow, tool_size};
 use crate::ui_kit;
 use crate::ui_kit::BackingTooltipExt as _;
 
@@ -141,47 +141,170 @@ fn help(doc: &Document, tool: &Tool, mine: &StickOut, own: f64, all: &OfTool, of
     lines.join("\n")
 }
 
-/// How wide the row's number and what it offers are beside each other.
-fn room(ui: &egui::Ui, now: &str, words: Option<&str>) -> f32 {
-    let wide = |text: &str, style: egui::TextStyle| {
-        ui.painter().layout_no_wrap(text.to_owned(), style.resolve(ui.style()), egui::Color32::PLACEHOLDER).size().x.ceil()
-    };
-    let space = ui.spacing();
-    let words = words.map_or(0.0, |words| space.item_spacing.x + wide(words, egui::TextStyle::Button) + 2.0 * space.button_padding.x);
-    wide(now, egui::TextStyle::Body) + words + 1.0
+/// The boxes of the tool's stick-out and flute length in a toolpath's form, and the tools changed in
+/// them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ToolSizes {
+    /// The tool the boxes were filled from, with its stick-out and flute length, mm.
+    filled: Option<(String, [f64; 2])>,
+    boxes: [String; 2],
+    /// A box was being typed in on the frame before.
+    typing: bool,
+    /// Why what was typed can't be used.
+    wrong: Option<String>,
+    /// Each tool changed here, as it was before and as it is now: canceling the form puts it back.
+    changed: Vec<(Tool, Tool)>,
 }
 
-/// The Stick-out row: what `tool` sticks out now and, while the check of the toolpath `operation` as
-/// it is saved still holds, the shortest that clears every toolpath with the tool. The stick-out to
-/// give the tool, once that is pressed.
-pub(crate) fn row(app: &SolveApp, ui: &mut egui::Ui, tool: &Tool, operation: Option<&str>) -> Option<f64> {
-    let doc = &app.session.doc;
-    if !(tool.body_length.is_finite() && tool.body_length > 0.0) {
-        return None;
+impl ToolSizes {
+    /// Whether something is typed that the tool doesn't have yet: Enter gives it to the tool first,
+    /// and the next one saves.
+    pub(crate) fn typed(&self, doc: &Document) -> bool {
+        self.filled.as_ref().is_some_and(|(_, was)| self.boxes != was.map(|mm| shown(doc, mm)))
     }
-    let t = solidcraft_theme::Tokens::get();
+}
+
+/// A length as the row shows it: the unit is the one of every box of the form.
+fn shown(doc: &Document, mm: f64) -> String {
+    tool_size(doc, mm).trim_end_matches(crate::length_input::unit(doc)).trim().to_owned()
+}
+
+/// `tool` with this stick-out and flute length, as `cam.tools.add` takes it in the old one's place.
+fn resized(tool: &Tool, [out, flutes]: [f64; 2]) -> Option<Value> {
+    let mut params = sticking_out(tool, out)?;
+    let o = params["tools"][0].as_object_mut()?;
+    o.insert("flute_length".into(), json!(flutes));
+    // A tool without a neck has its shoulder at the end of its flutes.
+    if (tool.shoulder_length - tool.flute_length).abs() <= SAME || tool.shoulder_length < flutes {
+        o.insert("shoulder_length".into(), json!(flutes));
+    }
+    Some(params)
+}
+
+/// Gives the form's tool the sizes typed in its boxes, in every toolpath that has it.
+pub(crate) fn give(app: &mut SolveApp, form: &mut OperationForm, sizes: [f64; 2]) -> Result<(), String> {
+    let Some(was) = app.session.doc.manufacture.tool(&form.tool).cloned() else { return Ok(()) };
+    let Some(params) = resized(&was, sizes) else { return Ok(()) };
+    app.run("cam.tools.add", params)?;
+    if let Some(now) = app.session.doc.manufacture.tool(&form.tool).cloned() {
+        match form.tool_sizes.changed.iter_mut().find(|(first, _)| first.id == now.id) {
+            Some((_, last)) => *last = now,
+            None => form.tool_sizes.changed.push((was, now)),
+        }
+    }
+    Ok(())
+}
+
+/// Puts back the tools a form changed that is gone and wasn't saved. A tool changed since by
+/// something else stays as it is.
+pub(crate) fn put_back(app: &mut SolveApp, w: &mut ManufactureWindow) {
+    let forms = || w.form.iter().chain(w.open_forms.forms());
+    let held: Vec<(Tool, Tool)> =
+        forms().filter_map(|f| if let Form::Operation(f) = f { Some(f.tool_sizes.changed.clone()) } else { None }).flatten().collect();
+    let gone: Vec<(Tool, Tool)> = w.resized.iter().filter(|(was, _)| held.iter().all(|(first, _)| first.id != was.id)).cloned().collect();
+    w.resized = held;
+    for (was, now) in gone {
+        if app.session.doc.manufacture.tool(&now.id) == Some(&now)
+            && let Ok(tool) = serde_json::to_value(&was)
+            && let Err(e) = app.run("cam.tools.add", json!({ "tools": [tool] }))
+        {
+            w.error = Some(e);
+        }
+    }
+}
+
+/// How wide a row's control is that says `words` on a button.
+fn room(ui: &egui::Ui, words: &str) -> f32 {
+    let words = ui.painter().layout_no_wrap(words.to_owned(), egui::TextStyle::Button.resolve(ui.style()), egui::Color32::PLACEHOLDER);
+    words.size().x.ceil() + 2.0 * ui.spacing().button_padding.x + 1.0
+}
+
+/// How far the form's tool sticks out and how long its flutes are, each in a box to change it, and
+/// under them, while the check of the toolpath `operation` as it is saved still holds, the shortest
+/// that clears every toolpath with the tool. The stick-out and flute length to give the tool.
+pub(crate) fn rows(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) -> Option<[f64; 2]> {
+    let doc = &app.session.doc;
+    let tool = doc.manufacture.tool(&form.tool)?;
+    let operation = form.editing.as_deref().filter(|_| form.unchanged);
     let found = operation.and_then(|id| crate::manufacture_actions::stick_out(app, id));
-    // Both in one narrow box: the unit is the one of every box of the form.
-    let shown = |mm: f64| tool_size(doc, mm).trim_end_matches(crate::length_input::unit(doc)).trim().to_owned();
-    let now = shown(tool.body_length);
-    let offered = found.and_then(|f| f.shortest.map(|mm| (f, mm))).map(|(found, own)| {
-        let all = of_tool(app, &tool.id);
-        let offer = offer(tool, own, &all);
-        (offer, tr!("ui.cam_op_stick_out_shortest", value = &shown(offer.mm)).to_string(), help(doc, tool, found, own, &all, offer))
+    let now = [tool.body_length, tool.flute_length];
+    let mut state = std::mem::take(&mut form.tool_sizes);
+    if state.filled.as_ref().is_none_or(|(id, was)| *id != tool.id || *was != now) {
+        state.filled = Some((tool.id.clone(), now));
+        state.boxes = now.map(|mm| shown(doc, mm));
+        state.wrong = None;
+    }
+    let tips = [tr!("ui.cam_op_tip_stick_out"), tr!("ui.cam_op_tip_flute_length")];
+    let labels = [tr!("ui.cam_tools_column_stick_out"), tr!("ui.cam_op_flute_length")];
+    let mut words = [tips.join("\n"), tr!("ui.cam_op_tip_tool_sizes").to_string()].join("\n");
+    if found.is_some_and(|f| f.too_short) {
+        words = format!("{}\n{words}", tr!("ui.cam_op_stick_out_too_short"));
+    }
+    let typing = crate::manufacture_page::typed_in(ui, |ui| {
+        ui_kit::with_row_label_tooltip(ui, &words, |ui| {
+            ui_kit::boxes_row(ui, tr!("ui.cam_op_row_tool_sizes"), &[tr!("ui.cam_op_unit_out"), tr!("ui.cam_op_unit_flutes")], |ui, i| {
+                if let (Some(text), Some(label)) = (state.boxes.get_mut(i), labels.get(i)) {
+                    ui_kit::expr_row_positive(ui, label, text);
+                }
+            });
+        });
     });
+    let left = std::mem::replace(&mut state.typing, typing) && !typing;
+    if typing {
+        state.wrong = None;
+    }
+    let mut give = None;
+    if left && state.typed(doc) {
+        let mut sizes = now;
+        for (i, label) in labels.iter().enumerate() {
+            let (Some(text), Some(size)) = (state.boxes.get_mut(i), sizes.get_mut(i)) else { continue };
+            // As it was, or emptied: what the tool has.
+            if text.trim().is_empty() || *text == shown(doc, *size) {
+                *text = shown(doc, *size);
+                continue;
+            }
+            match form.eval(doc, text, solidcraft_engine::doc::expr::Kind::Length) {
+                Ok(mm) if mm.is_finite() && mm > 0.0 => {
+                    *size = mm;
+                    *text = shown(doc, mm);
+                }
+                Ok(_) => state.wrong = Some(tr!("ui.cam_op_tool_size_zero", field = label).to_string()),
+                Err(e) => state.wrong = Some(tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()).to_string()),
+            }
+        }
+        give = Some(sizes).filter(|sizes| sizes.iter().zip(&now).any(|(a, b)| (a - b).abs() > SAME));
+    }
+    if let Some(wrong) = &state.wrong {
+        ui_kit::status_line(ui, wrong, ui_kit::StatusTone::Error);
+    }
+    let others = doc.manufacture.operations_using_tool(&tool.id).len().saturating_sub(usize::from(form.editing.is_some()));
+    if others > 0 && state.changed.iter().any(|(was, _)| was.id == tool.id) {
+        let count = others.to_string();
+        ui_kit::status_line(ui, &tr!("ui.cam_op_tool_sizes_others", tool = &tool_label(doc, tool), count = &count), ui_kit::StatusTone::Dim);
+    }
+    form.tool_sizes = state;
+    if let Some((found, own)) = found.and_then(|f| f.shortest.map(|mm| (f, mm)))
+        && let Some(mm) = shortest(app, ui, tool, found, own)
+    {
+        give = Some([mm, now[1]]);
+    }
+    give
+}
+
+/// The row of the shortest stick-out, `own` in this toolpath; the one to give the tool once pressed.
+fn shortest(app: &SolveApp, ui: &mut egui::Ui, tool: &Tool, found: &StickOut, own: f64) -> Option<f64> {
+    let doc = &app.session.doc;
+    let t = solidcraft_theme::Tokens::get();
+    let all = of_tool(app, &tool.id);
+    let offer = offer(tool, own, &all);
+    let words = tr!("ui.cam_op_stick_out_shortest", value = &shown(doc, offer.mm)).to_string();
+    let help = help(doc, tool, found, own, &all, offer);
     let mut press = None;
-    // In a narrow panel they start nearer to the row's name: what doesn't fit is out of sight.
-    let room = room(ui, &now, offered.as_ref().map(|(_, words, _)| words.as_str()));
+    let room = room(ui, &words);
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam_op_tip_stick_out"), |ui| {
         ui_kit::with_control_room(ui, room, |ui| {
-            ui_kit::row(ui, tr!("ui.cam_tools_column_stick_out"), |ui| {
+            ui_kit::row(ui, tr!("ui.cam_tools_column_shortest"), |ui| {
                 ui.horizontal(|ui| {
-                    let red = found.is_some_and(|f| f.too_short);
-                    let now = ui.add(egui::Label::new(egui::RichText::new(now).color(if red { t.error } else { t.form_ink })).extend());
-                    if red {
-                        now.backing_on_hover_text(tr!("ui.cam_op_stick_out_too_short"));
-                    }
-                    let Some((offer, words, help)) = offered else { return };
                     if !offer.press {
                         ui.add(egui::Label::new(egui::RichText::new(words).color(t.form_dim)).extend()).backing_on_hover_text(help);
                         return;

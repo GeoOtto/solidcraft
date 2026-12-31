@@ -646,6 +646,8 @@ pub struct OperationForm {
     pub(crate) tool_to_start: bool,
     /// The machine's tool that was put in the job for it to start on.
     pub(crate) tool_lent: Option<Tool>,
+    /// The boxes of the tool's stick-out and flute length.
+    pub(crate) tool_sizes: crate::manufacture_stick_out::ToolSizes,
     pub spindle_rpm: String,
     pub cutting_feed: String,
     pub plunge_feed: String,
@@ -1369,6 +1371,7 @@ impl OperationForm {
             tool: String::new(),
             tool_to_start: true,
             tool_lent: None,
+            tool_sizes: Default::default(),
             spindle_rpm: String::new(),
             cutting_feed: String::new(),
             plunge_feed: String::new(),
@@ -5438,7 +5441,8 @@ pub(crate) fn show(
     }
     // An angle typed as Enter leaves its box turns the tool axis first, which can take the picks
     // out: the next Enter saves.
-    let save = enter && does == EnterDoes::Save && form.choosing == Choosing::No && !crate::manufacture_tool_axis::typed(form);
+    let save = enter && does == EnterDoes::Save && form.choosing == Choosing::No && !crate::manufacture_tool_axis::typed(form)
+        && !form.tool_sizes.typed(&app.session.doc);
     // What Save asked for is there now: its red line goes (Bill, 2026-12-24: "Click the edges to
     // cut" stayed red over the edges picked since).
     if let Some(refused) = form.refused.take() {
@@ -5532,10 +5536,8 @@ pub(crate) fn show(
                 form.take_tool(&app.session.doc, tool);
             }
         }
-        Press::StickOut(mm) => {
-            if let Some(params) = app.session.doc.manufacture.tool(&form.tool).and_then(|t| crate::manufacture_stick_out::sticking_out(t, mm))
-                && let Err(e) = app.run("cam.tools.add", params)
-            {
+        Press::ToolSizes(sizes) => {
+            if let Err(e) = crate::manufacture_stick_out::give(app, form, sizes) {
                 *error = Some(crate::manufacture_window::shop_error(&e).to_owned());
             }
         }
@@ -8110,8 +8112,8 @@ enum Press {
     TapSize(Option<usize>),
     PickInto(PickInto),
     Tool(String),
-    /// Give the tool this stick-out, mm, in every toolpath that has it.
-    StickOut(f64),
+    /// Give the tool this stick-out and flute length, mm, in every toolpath that has it.
+    ToolSizes([f64; 2]),
     /// A tool from one of the shop's libraries, to bring into the job and use.
     LibraryTool(Value),
     Strategy(StrategyChoice),
@@ -8302,10 +8304,8 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             None => {}
         }
         if form.kept_kind.is_some() || !form.strategy.is_probe() {
-            if let Some(tool) = doc.manufacture.tool(&form.tool)
-                && let Some(mm) = crate::manufacture_stick_out::row(app, ui, tool, form.editing.as_deref().filter(|_| form.unchanged))
-            {
-                take(Press::StickOut(mm));
+            if let Some(sizes) = crate::manufacture_stick_out::rows(app, ui, form) {
+                take(Press::ToolSizes(sizes));
             }
             draw_feeds(app, ui, form);
         }

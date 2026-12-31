@@ -651,6 +651,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         form: None,
         open_forms: Default::default(),
         lent: Vec::new(),
+        resized: Vec::new(),
         error: None,
         note: None,
         feed_colours: false,

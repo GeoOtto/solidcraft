@@ -134,6 +134,8 @@ pub struct ManufactureWindow {
     pub(crate) open_forms: crate::manufacture_open_forms::OpenForms,
     /// The tools put in the job for a new toolpath to start on, until one is saved with them.
     pub(crate) lent: Vec<solidcraft_engine::doc::manufacture::model::Tool>,
+    /// The tools the open forms gave other sizes, as they were and as they are.
+    pub(crate) resized: Vec<(solidcraft_engine::doc::manufacture::model::Tool, solidcraft_engine::doc::manufacture::model::Tool)>,
     pub error: Option<String>,
     /// Something the last command did that is worth knowing; nothing failed.
     pub(crate) note: Option<String>,
@@ -252,6 +254,7 @@ pub fn open(app: &mut SolveApp) {
         form: None,
         open_forms: Default::default(),
         lent: Vec::new(),
+        resized: Vec::new(),
         error: None,
         note: None,
         feed_colours: false,
@@ -1159,6 +1162,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     if let Some(refused) = crate::manufacture_making::tick(app, ctx) {
         w.error = Some(refused);
     }
+    crate::manufacture_stick_out::put_back(app, &mut w);
     crate::manufacture_start_tool::give_back(app, &mut w);
     for params in std::mem::take(&mut w.asked) {
         apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)), AskedBy::List);
@@ -1477,7 +1481,10 @@ pub(crate) fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     if let Some(steps) = together {
         match app.run_as_one(&steps) {
-            Ok(()) => w.form = None,
+            Ok(()) => {
+                w.form = None;
+                w.resized.clear();
+            }
             Err(e) => w.error = Some(e),
         }
     }
@@ -1488,7 +1495,12 @@ pub(crate) fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         row_action(app, &program, &mut w, RowAction::EditSetup(setup), &mut run);
     }
     let ctx = ui.ctx().clone();
+    let saving = run.is_some();
     apply(app, &ctx, &mut w, run, AskedBy::Form);
+    if saving && w.form.is_none() {
+        // Saved: the sizes its tool was given stay.
+        w.resized.clear();
+    }
     let to_design = w.to_design.take().filter(|_| w.error.is_none() && w.form.is_none());
     if let Some((editing, fixture)) = to_design
         && let Some(setup) = editing.or_else(|| match &w.pick {
