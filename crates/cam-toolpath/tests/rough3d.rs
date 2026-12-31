@@ -4233,3 +4233,105 @@ fn below_the_holder_the_tool_still_comes_in_from_outside_the_stock() {
         assert!(deep > 0, "nothing is cut below the holder");
     }
 }
+
+/// How many corners of `turn` degrees or more the passes at one height have, from cut to cut.
+fn sharp_corners(moves: &[solidcraft_cam_model::Move], turn: f64) -> usize {
+    let (mut sharp, mut at, mut going) = (0, None::<[f64; 3]>, None::<Vec2>);
+    for m in moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+        let from = at.replace(m.to);
+        let Some(from) = from.filter(|f| m.role == MoveRole::Cut && (f[2] - m.to[2]).abs() < 1e-6) else {
+            going = None;
+            continue;
+        };
+        let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]));
+        let (starts, ends) = match m.kind {
+            MoveKind::Arc { center, ccw, .. } => {
+                let way = |p: Vec2| {
+                    let out = p - Vec2::new(center[0], center[1]);
+                    if ccw { Vec2::new(-out.y, out.x) } else { Vec2::new(out.y, -out.x) }
+                };
+                (way(a), way(b))
+            }
+            _ => (b - a, b - a),
+        };
+        let (Some(starts), Some(ends)) = (starts.normalized(), ends.normalized()) else { continue };
+        if going.is_some_and(|g| g.dot(starts) <= turn.to_radians().det_cos()) {
+            sharp += 1;
+        }
+        going = Some(ends);
+    }
+    sharp
+}
+
+/// Laps closing in on the middle of a long plate, cut both ways: their corners get rounder lap by lap.
+/// Once the strip left was narrower than that rounding, the laps after went on as square boxes, whose
+/// corners stood out past the round ones.
+#[test]
+fn laps_stay_round_to_the_middle_of_a_long_plate() {
+    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-28.0, -50.0, -5.0), Vec3::new(28.0, 50.0, -1.0)));
+    let part = facets_of(&[&floor], 0.01);
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let stock = WideStock { half: 28.0 };
+    let s = Rough3d { bottom: 12.0, ae: 0.8, ramp_angle: None, style: FrontStyle::Sharp, ..settings() };
+    let outside = Outside { stock: &stock, standing: None, past_boundary: true };
+    let feeds = Feeds { both_ways: true, ..feeds() };
+    let got = rough_outside(&K, &part, &stack, cutter, &[sides(33.0, 55.0)], &s, &feeds, None, None, Stop::NEVER, None, Some(outside)).unwrap();
+    assert_eq!(sharp_corners(&got.moves, 45.0), 0);
+    // And the strip in the middle is cut: some pass runs within the tool's radius of all of it.
+    let cuts = level_cuts(&got.moves);
+    for y in (-46..=46).map(f64::from) {
+        for x in [-4.0, -2.0, 0.0, 2.0, 4.0] {
+            let p = Vec2::new(x, y);
+            let near = cuts.iter().map(|(a, b)| off_line(p, *a, *b)).fold(f64::INFINITY, f64::min);
+            assert!(near <= 5.0, "at {x}, {y} the nearest pass is {near} away");
+        }
+    }
+}
+
+/// How far `p` is from the straight line between `a` and `b`, seen from above.
+fn off_line(p: Vec2, a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (a, b) = (Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1]));
+    let along = b - a;
+    let t = if along.dot(along) > 0.0 { ((p - a).dot(along) / along.dot(along)).clamp(0.0, 1.0) } else { 0.0 };
+    p.dist(a + along * t)
+}
+
+/// A block with a closed pocket and a step open to the outside: at each height the step is cut first,
+/// from outside the stock, and only then does the tool ramp down into the pocket.
+#[test]
+fn what_is_open_to_the_outside_is_cut_before_a_closed_pocket() {
+    let block = |a: [f64; 3], b: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2])));
+    let less = |a, b| ok(solidcraft_kernel::ops::boolean(&a, &b, solidcraft_kernel::BoolOp::Cut)).expect("one body");
+    // The pocket is on either side: which area comes first must not hang on where it lies.
+    for side in [-1.0, 1.0] {
+        let along = |a: f64, b: f64| if side > 0.0 { (a, b) } else { (-b, -a) };
+        let ((pa, pb), (sa, sb)) = (along(-20.0, 10.0), along(25.0, 60.0));
+        let body = less(block([-28.0, -50.0, 0.0], [28.0, 50.0, 16.0]), block([-15.0, pa, 4.0], [15.0, pb, 20.0]));
+        let part = facets_of(&[&less(body, block([-40.0, sa, 4.0], [40.0, sb, 20.0]))], 0.01);
+        let tool = flat_tool(10.0);
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let stock = WideStock { half: 28.0 };
+        let s = Rough3d { bottom: 4.0, ..settings() };
+        for past in [5.0, 10.0] {
+            let outside = Outside { stock: &stock, standing: None, past_boundary: true };
+            let area = [sides(28.0 + past, 50.0 + past)];
+            let got = rough_outside(&K, &part, &stack, cutter, &area, &s, &feeds(), Some(&stock), None, Stop::NEVER, None, Some(outside)).unwrap();
+            let in_pocket = |p: [f64; 3]| p[0].abs() < 15.0 && pa < p[1] && p[1] < pb;
+            let mut heights: Vec<f64> = level_cuts(&got.moves).iter().map(|c| c.1[2]).collect();
+            heights.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+            let mut seen = 0;
+            for z in heights {
+                let cuts: Vec<_> = level_cuts(&got.moves).into_iter().filter(|c| (c.1[2] - z).abs() < 1e-6).collect();
+                let (Some(pocket), Some(open)) = (cuts.iter().position(|c| in_pocket(c.1)), cuts.iter().rposition(|c| !in_pocket(c.1))) else {
+                    continue;
+                };
+                assert!(open < pocket, "at {z} the pocket is cut before the step, side {side}, {past} past");
+                seen += 1;
+            }
+            assert!(seen >= 2, "both are cut at only {seen} heights, side {side}, {past} past");
+            // The tool never ramps outside the pocket.
+            assert!(got.moves.iter().all(|m| m.role != MoveRole::Ramp || in_pocket(m.to)));
+        }
+    }
+}

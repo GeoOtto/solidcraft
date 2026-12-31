@@ -443,7 +443,7 @@ fn plan_centres<K: Regions>(
     // way in, floor not reached, a ridge or a post left), that floor holds stock yet: the piece is
     // planned whole instead (Verify Vera, 2026-12-23).
     let mut made: Vec<Option<Result<Piece, ToolpathError>>> = made.into_iter().map(Some).collect();
-    let mut kept = Vec::with_capacity(whole_pieces.len());
+    let mut kept: Vec<Vec<Result<Piece, ToolpathError>>> = Vec::with_capacity(whole_pieces.len());
     for (piece, range) in whole_pieces.into_iter().zip(parts) {
         let of: Vec<_> = made.get_mut(range).into_iter().flatten().filter_map(Option::take).collect();
         let all_cut = |m: &Result<Piece, ToolpathError>| match m {
@@ -452,15 +452,17 @@ fn plan_centres<K: Regions>(
             Err(_) => false,
         };
         if of.len() > 1 && !of.iter().all(all_cut) {
-            kept.push(planned(piece, &|_| {}, air));
+            kept.push(vec![planned(piece, &|_| {}, air)]);
         } else {
-            kept.extend(of);
+            kept.push(of);
         }
     }
-    // In the pieces' order, as one after another would give it.
+    // What is come into from the air first, and only then what the tool must go down into the stock for:
+    // a closed pocket or hole. Otherwise in the pieces' order, as one after another would give it.
+    kept.sort_by_key(|of| !matches!(of.first(), Some(Ok(p)) if p.seed.is_some()));
     let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new(), asked_helix: None };
     let mut first_refusal = None;
-    for m in kept {
+    for m in kept.into_iter().flatten() {
         match m {
             Ok(p) => plan.pieces.push(p),
             Err(e @ ToolpathError::NoEntry { x, y, helix_diameter }) => {
@@ -2155,6 +2157,10 @@ fn piece_plan_rounding<K: Regions>(
     let mut settling = true;
     // The last front as it was before [`settled`] changed it, to grow the next from.
     let mut base: Option<Vec<Region2>> = None;
+    // The same, put aside while the next front is grown from the last as cut ([`Settled`]'s filled).
+    let mut aside: Option<Vec<Region2>> = None;
+    // Today's front is taken this time, however narrow what is left.
+    let mut once = false;
     // The round the last rounder front was cut with, and the engagement it must keep within.
     let mut rounder = air_round;
     let mut met = !grow_round;
@@ -2177,6 +2183,8 @@ fn piece_plan_rounding<K: Regions>(
         .min(widest);
         let mut built = None;
         let mut last_err = None;
+        // What is left is narrower than the round of the fronts.
+        let mut narrow = false;
         // Where two fronts close round an island they can meet at a point, and the kernel
         // refuses some booleans with edges that touch to rounding. A front a hair narrower
         // (never wider: the floor-coverage proof needs w <= ae) moves the meeting off that point.
@@ -2196,7 +2204,7 @@ fn piece_plan_rounding<K: Regions>(
             };
             match grown {
                 Ok(front) => {
-                    let (front, grew, plain) = if settling {
+                    let (front, grew, plain, filled) = if settling {
                         // Rounder pass by pass in from the outside, as Fusion's (George
                         // 2026-12-16, "fusions is rounder"): the round grows while the
                         // tool's engagement along the rounded front stays within the limit,
@@ -2280,14 +2288,36 @@ fn piece_plan_rounding<K: Regions>(
                             }
                         }
                     } else {
-                        (front, 0.0, None)
+                        (front, 0.0, None, false)
                     };
+                    narrow = filled;
                     built = Some((front, w + grew, plain.map(|(r, c)| (r, c, w))));
                     break;
                 }
                 Err(e @ ToolpathError::Kernel(_)) => last_err = Some(e),
                 Err(e) => return Err(e),
             }
+        }
+        // The rounding filled all that is left, and the front is today's, grown from the last as it was
+        // before its corners were rounded: a box whose corners stand out over the rounded laps already
+        // cut, and so on to the middle. It is grown from the last as cut instead, whose corners go in
+        // with it, and with less round. Where the kernel can't, today's.
+        if narrow
+            && !std::mem::take(&mut once)
+            && let Some(plain) = base.take()
+        {
+            aside = Some(plain);
+            if rounder > air_round {
+                rounder = stalled_round(rounder, air_round, ae);
+                met = true;
+            }
+            continue;
+        }
+        if built.is_none()
+            && let Some(plain) = aside.take()
+        {
+            (base, once) = (Some(plain), true);
+            continue;
         }
         // A rounder front that clears nothing past the last (they can reach the whole piece
         // with a sliver of chain left, or stall short of it where what is left is narrower than
@@ -2351,6 +2381,7 @@ fn piece_plan_rounding<K: Regions>(
             continue;
         }
         widest = f64::INFINITY;
+        (aside, once) = (None, false);
         // The kernel refusing every try ends the fronts here: what they left is reported as
         // unreached (George's rule: a toolpath with its problems named, not a refusal), unless
         // the kernel refuses that check too.
@@ -3429,18 +3460,20 @@ fn settled<K: Regions>(
     // A stop inside the growing above is a stop, not a growth that could not be made.
     stop.check()?;
     if !changed {
-        return Ok((front, 0.0, None));
+        return Ok((front, 0.0, None, false));
     }
     match tidy_and_chains(kernel, next, prev) {
-        Ok(f) if !f.1.is_empty() || front.1.is_empty() => Ok((f, grew, Some(front))),
-        Ok(_) | Err(ToolpathError::Kernel(_)) => Ok((front, 0.0, None)),
+        Ok(f) if !f.1.is_empty() || front.1.is_empty() => Ok((f, grew, Some(front), false)),
+        Ok(_) => Ok((front, 0.0, None, true)),
+        Err(ToolpathError::Kernel(_)) => Ok((front, 0.0, None, false)),
         Err(e) => Err(e),
     }
 }
 
 /// [`settled`]'s answer: the front, how much farther than its width it may reach from the last
-/// (the thin walls it took), and today's front when it changed it.
-type Settled = ((Vec<Region2>, Vec<Chain>), f64, Option<(Vec<Region2>, Vec<Chain>)>);
+/// (the thin walls it took), today's front when it changed it, and whether what is left is so narrow
+/// that the rounding filled all of it (the front is then today's).
+type Settled = ((Vec<Region2>, Vec<Chain>), f64, Option<(Vec<Region2>, Vec<Chain>)>, bool);
 
 /// Checks exactly that the fronts, now ended, reached the whole piece: the fronts can stop
 /// growing short of the wall where their bands are built a little short (see [`chain_band`]),

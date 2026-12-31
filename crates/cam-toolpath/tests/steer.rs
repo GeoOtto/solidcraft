@@ -764,3 +764,41 @@ fn svg(case: &Case, moves: &[Move], z: f64, name: &str) {
     s.push_str("</g></svg>");
     std::fs::write(format!("{dir}/{name}.svg"), s).unwrap();
 }
+
+/// In a hole hardly wider than the tool the passes can leave a hair all along the wall. The pass that
+/// takes it began at the wall's first corner only, and with no clear floor beside that one the hole
+/// was given up, in one of five places it can stand on the squares.
+#[test]
+fn a_tight_holes_wall_is_cut_from_wherever_the_tool_gets_to_it() {
+    // Where the tool's center may go in the hole, mm: two arcs and four lines.
+    let hole = |x: f64, y: f64| {
+        let arc = |cx: f64, cy: f64, radius: f64, start: f64, sweep: f64| Seg2::Arc { center: v(x + cx, y + cy), radius, start, sweep };
+        let mut segs = vec![
+            arc(-1.29349, -0.6371, 0.4095626936, 1.6951513213, -2.2142974356),
+            arc(-0.012412, 0.007258, 1.2549348556, -2.4001128063, 2.1261193208),
+        ];
+        let first = segs[0].start();
+        let mut at = segs[1].end();
+        for to in [v(x + 0.99251, y + 0.7853), v(x + 0.38291, y + 1.1917), v(x - 0.73469, y + 0.9885), first] {
+            segs.push(Seg2::Line { a: at, b: to });
+            at = to;
+        }
+        region(Loop2 { segs }, vec![])
+    };
+    let mm = |x0: f64, y0: f64, x1: f64, y1: f64| region(rect(x0 / IN, y0 / IN, x1 / IN, y1 / IN), vec![]);
+    let entry = adaptive::Entry {
+        from: 12.7,
+        ramp_angle: Some(3f64.to_radians()),
+        helix_diameter: None,
+        retract_height: 25.0,
+        clearance_height: 30.0,
+        radial_stock: 0.0,
+    };
+    let cutter = Cutter { radius: 3.175, corner: 0.762, centre_cutting: None };
+    for i in 16..32 {
+        // The open strip keeps the squares where they are as the hole moves by an eighth of one.
+        let area = [mm(0.0, -2.0, 1.0, 2.0), hole(20.0 + (i % 8) as f64 * 0.0106, (i / 8) as f64 * 0.0106)];
+        let (c, _) = steer::clear_level(&K, &area, &[mm(8.0, -15.0, 40.0, 15.0)], cutter, 0.0, 0.508, &feeds(), &entry, Stop::NEVER, &[]).unwrap();
+        assert!(c.uncut.is_empty(), "{i}: {:?}", c.findings);
+    }
+}
