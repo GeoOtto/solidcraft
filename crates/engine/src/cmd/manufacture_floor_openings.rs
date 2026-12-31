@@ -27,7 +27,8 @@ pub(super) fn with_openings_beside(
     above: &[Region2],
     below: impl FnOnce() -> Result<Vec<Region2>, String>,
 ) -> Result<Vec<Region2>, String> {
-    let within = |all: &[Region2], p: Vec2| all.iter().any(|r| matches!(Solidcore.region_place(r, p), Ok(RegionPlace::Inside | RegionPlace::Boundary)));
+    let within =
+        |all: &[Region2], p: Vec2| all.iter().any(|r| matches!(Solidcore.region_place(r, p), Ok(RegionPlace::Inside | RegionPlace::Boundary)));
     // An outline runs with its area on the left.
     let open = |s: &Seg2| {
         [0.25, 0.5, 0.75].iter().any(|t| {
@@ -55,12 +56,13 @@ pub(super) fn with_openings_beside(
             if !wide.is_empty() {
                 continue;
             }
-            let clear = if above.is_empty() { mouth.to_vec() } else { Solidcore.region_boolean(&mouth, above, BoolOp::Cut, 1e-6).map_err(refused)? };
+            let clear =
+                if above.is_empty() { mouth.to_vec() } else { Solidcore.region_boolean(&mouth, above, BoolOp::Cut, 1e-6).map_err(refused)? };
             for piece in clear {
                 // What a wall parts from the floor is not the floor's.
                 let one = std::slice::from_ref(&piece);
                 if !Solidcore.region_boolean(one, std::slice::from_ref(&region), BoolOp::Intersect, 1e-6).map_err(refused)?.is_empty() {
-                    openings.push(piece);
+                    openings.extend(of_the_floor(&region, piece)?);
                 }
             }
         }
@@ -71,4 +73,45 @@ pub(super) fn with_openings_beside(
         out.extend(area);
     }
     Ok(out)
+}
+
+/// The part of the opening `piece` that goes with the floor `region`: all of it where walls close
+/// it in, and what lies inside the floor's own sides where it leaves through one, as a slot milled
+/// on out of the pocket does. Nobody picked the rest of that slot.
+fn of_the_floor(region: &Region2, piece: Region2) -> Result<Vec<Region2>, String> {
+    let refused = |e: solidcraft_kernel_api::KernelError| e.to_string();
+    let segs = &region.outer.segs;
+    let on: Vec<bool> =
+        segs.iter().map(|s| matches!(Solidcore.region_place(&piece, s.mid()), Ok(RegionPlace::Inside | RegionPlace::Boundary))).collect();
+    // A floor with the opening all round it has no side for it to leave through.
+    let Some(first) = on.iter().position(|on| !on) else { return Ok(vec![piece]) };
+    // The floor's outline with a straight side across each mouth of the opening, and the widest.
+    let (mut outline, mut widest) = (Vec::with_capacity(segs.len()), 0.0_f64);
+    let mut from: Option<Vec2> = None;
+    for k in 0..=segs.len() {
+        let i = (first + k) % segs.len();
+        if on[i] {
+            from.get_or_insert(segs[i].point_at(0.0));
+            continue;
+        }
+        if let Some(a) = from.take() {
+            let b = segs[i].point_at(0.0);
+            widest = widest.max((b - a).length());
+            outline.push(Seg2::Line { a, b });
+        }
+        if k < segs.len() {
+            outline.push(segs[i].clone());
+        }
+    }
+    let one = std::slice::from_ref(region);
+    let straight = Region2 { outer: Loop2 { segs: outline }, holes: region.holes.clone() };
+    let within = Solidcore.region_boolean(one, &[straight], BoolOp::Union, 1e-6).unwrap_or_else(|_| one.to_vec());
+    // A round wall or a corner stands out past that line by half the mouth at the most, and a
+    // groove along a wall by less.
+    let near = solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, &within, widest / 2.0 + MOUTH).map_err(|e| e.to_string())?;
+    let one = std::slice::from_ref(&piece);
+    if Solidcore.region_boolean(one, &near, BoolOp::Cut, 1e-6).map_err(refused)?.is_empty() {
+        return Ok(vec![piece]);
+    }
+    Solidcore.region_boolean(one, &within, BoolOp::Intersect, 1e-6).map_err(refused)
 }

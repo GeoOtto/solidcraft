@@ -351,10 +351,9 @@ fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> 
     let regions = floor_over_holes(frame, b, face, reference)?;
     let Some(at) = height_of(frame, b, face) else { return Ok(regions) };
     let up = CLOSED_IN_ABOVE.max(section_clearance(b));
-    let above = section_clear(frame, b, &[at + up, at + 3.0 * up, at + 10.0 * up]).map_err(|e| format!("`{reference}`: {e}"))?;
-    let above = section_near(&above, &regions);
-    let below = || section_clear(frame, b, &[at - up, at - 3.0 * up, at - 10.0 * up]);
-    Ok(with_openings_beside(regions.clone(), &above, below).unwrap_or_else(|why| {
+    let section = |up: f64| section_clear(frame, b, &[at + up, at + 3.0 * up, at + 10.0 * up]);
+    let with = section(up).and_then(|above| with_openings_beside(regions.clone(), &section_near(&above, &regions), || section(-up)));
+    Ok(with.unwrap_or_else(|why| {
         log::warn!("{reference}: the openings beside the floor could not be read: {why}");
         regions
     }))

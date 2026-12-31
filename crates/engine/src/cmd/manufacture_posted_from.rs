@@ -53,6 +53,9 @@ mod what {
 const FIXES: &[(&str, &[&str])] = &[
     ("steep_shallow3d", &["last_pass_at_a_sharp_edge", "and_at_one_that_climbs"]),
     ("adaptive3d", &["comes_in_past_the_holder"]),
+    // A slot of the floor that runs out to the wall was left standing.
+    ("pocket2d", &["slots_out_to_the_wall"]),
+    ("adaptive2d", &["slots_out_to_the_wall"]),
     // A side, corner or angle of a changed stock was probed where it had been cut away.
     ("probe", &["side_of_a_changed_stock"]),
 ];
