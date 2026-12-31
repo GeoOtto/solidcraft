@@ -408,6 +408,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
     let mut moved = record;
     for row in &mut moved.rows {
         row.places.iter_mut().for_each(|p| shift(&mut p.at));
+        row.words_at.iter_mut().for_each(shift);
         if let Some(size) = &mut row.size {
             for c in &mut size.candidates {
                 c.at.iter_mut().for_each(shift);

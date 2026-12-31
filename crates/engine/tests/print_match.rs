@@ -2381,8 +2381,12 @@ fn the_part_moves_to_the_prints_zero_on_a_press() {
         found.unwrap_or_else(|| panic!("{accepted} {items}"))
     };
     let before = dimension_now(&mut s);
+    // Words dragged to a spot of their own go along with the part.
+    run(&mut s, "print.move_words", json!({"plane": plane, "rows": [1], "at": [20.0, 30.0, 25.0]}));
 
     let moved = run(&mut s, "print.zero_move", json!({"plane": plane}));
+    let words = s.doc.manufacture.prints[0].rows.iter().find(|r| r.number == 1).and_then(|r| r.words_at).expect("still dragged");
+    assert!((words[0] - 15.0).abs() < 1e-6 && words[1..] == [30.0, 25.0], "{words:?}");
     assert!((moved["moved_mm"][0].as_f64().unwrap() + 5.0).abs() < 1e-6 && moved["moved_mm"][1] == 0.0, "{moved}");
     assert!((moved["moved_in"][0].as_f64().unwrap() + 5.0 / 25.4).abs() < 1e-9, "{moved}");
     assert_eq!(moved["bodies"], json!([body]), "{moved}");

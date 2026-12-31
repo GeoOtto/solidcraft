@@ -164,3 +164,18 @@ fn notes_over_a_table_are_one_note() {
     assert!(note.lines[3].contains("\u{b1} 1.2 MM [.05 IN]") && note.lines[6] == "T < 1/4 3/16", "{said:#?}");
     assert_eq!(read.iter().map(|c| c.number).collect::<Vec<_>>(), [1, 2, 3, 4]);
 }
+
+/// The print's default tolerances standing in the list stay a callout of their own, defaults and all.
+#[test]
+fn default_tolerances_in_a_list_of_notes_are_not_joined_to_it() {
+    let notes = ["-BREAK ALL SHARP EDGES UNLESS NOTED", "-CAP ALL OPEN ENDS UNLESS NOTED", "-PAINT ALL OUTSIDE FACES GRAY"];
+    let mut spans: Vec<TextSpan> = notes.iter().enumerate().map(|(i, t)| span(t, 200.0, 220.0 - 8.0 * i as f64)).collect();
+    let mut read = callouts(&sheet_of(spans.clone()), 1);
+    let own = span("THREE PLACE DECIMAL \u{b1}.005", 206.0, 216.0);
+    read.extend(callouts(&sheet_of(vec![own.clone()]), 1));
+    spans.push(own);
+    assert!(matches!(read.last(), Some(c) if c.kind == CalloutKind::ToleranceNote && c.defaults.len() == 1), "{read:?}");
+    mark_sheet_text(&sheet_of(spans), None, &mut read);
+    let said: Vec<(CalloutKind, usize, usize)> = read.iter().map(|c| (c.kind, c.lines.len(), c.defaults.len())).collect();
+    assert_eq!(said, [(CalloutKind::Note, 3, 0), (CalloutKind::ToleranceNote, 1, 1)], "{read:?}");
+}

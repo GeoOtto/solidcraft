@@ -269,6 +269,8 @@ pub fn says_typical(text: &str) -> bool {
 }
 
 const MM_PER_INCH: f64 = 25.4;
+/// The most decimal places a tolerance is written out to.
+const MOST_PLACES: usize = 5;
 
 /// A callout's words without the side of the paper it is for: `FARSIDE`, `FROM NEAR SIDE`. Words for
 /// both sides stay, since they say how many places there are.
@@ -319,6 +321,14 @@ fn with_tolerance(text: &str, value: f64, [upper, lower]: [f64; 2], other: f64) 
         Some((start + digits.len(), digits.parse().ok()?, places))
     };
     let said = |scale: f64, places: usize| {
+        // In as many places as the value, or as many more as it takes to say it: a 1.25 holds +.005.
+        // The print's own unit says it exactly, the other one near enough.
+        let near = if (scale - 1.0).abs() < 1e-9 { 1e-6 } else { 0.05 };
+        let says = |v: f64, at: usize| {
+            let (full, power) = ((v * scale).abs(), f64::from(10_u32.pow(u32::try_from(at).unwrap_or(0))));
+            ((full * power).round() / power - full).abs() <= near * full
+        };
+        let places = (places..MOST_PLACES).find(|at| says(upper, *at) && says(lower, *at)).unwrap_or(places.max(MOST_PLACES));
         let of = |v: f64| {
             let n = format!("{:.places$}", (v * scale).abs());
             n.strip_prefix('0').filter(|r| r.starts_with('.')).unwrap_or(&n).to_owned()
@@ -896,6 +906,9 @@ mod tests {
         let has = "30.00 +.05/-.00 [1.181 +.002/-.000]";
         assert_eq!(row(has, K::Linear, Some([30.0, 0.05, 0.0])).shown(mm), has);
         assert_eq!(row("2X \u{2300}.500 THRU", K::Diameter, Some([0.5, 0.005, -0.005])).shown(None), "2X \u{2300}.500 \u{00B1}.005 THRU");
+        // A tolerance finer than its value's own places is never rounded to another one.
+        assert_eq!(row("1.25 [31.75]", K::Linear, Some([1.25, 0.005, 0.0])).shown(None), "1.25 +.005/-.000 [31.75 +.13/-.00]");
+        assert_eq!(row("30", K::Linear, Some([30.0, 0.05, -0.02])).shown(mm), "30 +.05/-.02");
         // Two limits, or a value its words don't have: as the print says it.
         assert_eq!(row(".130 .125", K::Linear, Some([0.1275, 0.0025, -0.0025])).shown(None), ".130 .125");
     }

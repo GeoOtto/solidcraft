@@ -139,7 +139,8 @@ pub fn mark_sheet_text(page: &PrintPage, lines: Option<&PageLines>, found: &mut 
     for b in note_lists(page, found) {
         let size = found.iter().filter(|c| c.page == page.number && holds(&b, middle(&c.box_mm))).map(|c| text_size(page, c)).fold(0.0, f64::max);
         join(page, found, |c| match c.place {
-            Place::Drawing => !drawing_note(c.kind) && holds(&b, middle(&c.box_mm)),
+            // The print's default tolerances stay a callout of their own: sizes take theirs from it.
+            Place::Drawing => !drawing_note(c.kind) && c.kind != CalloutKind::ToleranceNote && holds(&b, middle(&c.box_mm)),
             // A table right under its notes goes with them.
             Place::Table => {
                 let top = ruled.iter().find(|r| holds(r, middle(&c.box_mm))).map_or(c.box_mm[1][1], |r| r[1][1]);

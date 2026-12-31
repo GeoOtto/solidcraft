@@ -366,12 +366,19 @@ fn renumber(rows: &mut Vec<PrintRow>, laid: &mut [solidcraft_doc::manufacture_pr
     if !list.features.iter().any(|f| placed(f).is_some()) {
         return;
     }
-    let same = |a: &[f64; 4], b: &[f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= SAME_PLACE);
+    // How far apart two boxes are, for two that are one callout's.
+    let apart = |a: &[f64; 4], b: &[f64; 4]| {
+        let far = a.iter().zip(b).map(|(x, y)| (x - y).abs());
+        (far.clone().fold(0.0, f64::max) <= SAME_PLACE).then(|| far.sum::<f64>())
+    };
     let mut last = list.features.iter().map(|f| f.number).max().unwrap_or(0);
     let mut moved: Vec<(u32, u32)> = Vec::new();
     rows.retain_mut(|row| {
         let (Some(page), Some(area)) = (row.page, row.area) else { return true };
-        let now = list.features.iter().find(|f| placed(f).is_some_and(|(p, a)| p == page && same(&a, &area)));
+        // The nearest one no other row has.
+        let near = |f: &Feature| placed(f).filter(|(p, _)| *p == page).and_then(|(_, a)| apart(&a, &area));
+        let free = list.features.iter().filter(|f| !moved.iter().any(|(_, taken)| *taken == f.number));
+        let now = free.filter_map(|f| Some((f, near(f)?))).min_by(|(_, a), (_, b)| a.total_cmp(b)).map(|(f, _)| f);
         let number = match now {
             Some(f) => {
                 // Read in the same unit, its words are the same callout's, as they are read now.
