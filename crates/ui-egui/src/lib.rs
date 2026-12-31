@@ -248,6 +248,7 @@ mod manufacture_height_view;
 mod manufacture_hover_pictures;
 mod manufacture_hover_pictures_more;
 mod manufacture_hover_pictures_picks;
+mod manufacture_hover_pictures_rest;
 mod manufacture_hover_pictures_setup;
 pub mod manufacture_inspect;
 pub mod manufacture_job;

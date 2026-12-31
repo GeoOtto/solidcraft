@@ -1490,7 +1490,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
                 _ => ui_kit::text(ui, tr!("ui.cam.fix_jaws_edited"), ui_kit::Text::Note("cam_fix_jaws_edited")),
             };
             let again = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_jaws_again"), "cam_fixture", true, false);
-            if again.on_hover_text(tr!("ui.cam.fix_jaws_again_tip")).clicked() {
+            if again.backing_on_hover_text(tr!("ui.cam.fix_jaws_again_tip")).clicked() {
                 // New ones are cut when the setup is saved; the changed ones stay in the design.
                 u.jaws = None;
             }

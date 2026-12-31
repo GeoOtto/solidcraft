@@ -2136,6 +2136,7 @@ fn all() -> impl Iterator<Item = &'static (&'static str, Picture)> {
         .chain(crate::manufacture_hover_pictures_setup::PICTURES)
         .chain(crate::manufacture_hover_pictures_picks::PICTURES)
         .chain(crate::manufacture_hover_pictures_more::PICTURES)
+        .chain(crate::manufacture_hover_pictures_rest::PICTURES)
 }
 
 /// Where `text` says `words`, whose `{name}` places are filled in with anything. Words that start
@@ -2204,6 +2205,7 @@ mod tests {
             crate::manufacture_hover_pictures_setup::PICTURES.iter().map(|p| p.0).collect(),
             crate::manufacture_hover_pictures_picks::PICTURES.iter().map(|p| p.0).collect(),
             crate::manufacture_hover_pictures_more::PICTURES.iter().map(|p| p.0).collect(),
+            crate::manufacture_hover_pictures_rest::PICTURES.iter().map(|p| p.0).collect(),
             MORE_WORDS.iter().map(|p| p.0).collect(),
         ] {
             assert!(table.windows(2).all(|w| w[0] < w[1]), "the rows are sorted, each key once");

@@ -3117,7 +3117,7 @@ fn stock_lines(app: &SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, id: &str) {
             ui.horizontal(|ui| {
                 ui.add_space(under);
                 ui_kit::text(ui, &words, ui_kit::Text::Note(&format!("cam_stock_differs_{id}")))
-                    .on_hover_text(tr!("ui.cam.versions_other_stock.about"));
+                    .backing_on_hover_text(tr!("ui.cam.versions_other_stock.about"));
             });
         }
     }
@@ -3348,7 +3348,7 @@ fn side_by_side(
         out.asked = Some(a);
     }
     out.sweep_from |= drawn.row.drag_started_by(egui::PointerButton::Primary);
-    drawn.row.on_hover_text(tr!("ui.cam.versions_side_by_side.about"));
+    drawn.row.backing_on_hover_text(tr!("ui.cam.versions_side_by_side.about"));
     crate::manufacture_versions::side_differ(app, ui, columns, w);
 
     let place = ui.available_rect_before_wrap();

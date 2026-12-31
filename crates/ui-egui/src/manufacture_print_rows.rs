@@ -34,6 +34,7 @@ type PagePicture = ();
 use solidcraft_engine::cmd::print_progress::{PrintProgress, PrintStep};
 use solidcraft_kernel::api::record::Vec3;
 
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::{SolveApp, ui_kit};
 
 #[path = "manufacture_print_list.rs"]
@@ -523,7 +524,7 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
         for (n, (planes, name, shown, ok, waiting)) in prints.iter().enumerate() {
             ui.push_id(("cam_print", n), |ui| {
                 let mut on = *shown;
-                if ui_kit::checkbox(ui, name, &mut on).on_hover_text(tr!("ui.cam.print_show_tip")).changed() {
+                if ui_kit::checkbox(ui, name, &mut on).backing_on_hover_text(tr!("ui.cam.print_show_tip")).changed() {
                     toggle = Some((planes.clone(), !on));
                 }
                 let counts = tr!("ui.cam.print_counts", ok = &ok.to_string(), waiting = &waiting.to_string());

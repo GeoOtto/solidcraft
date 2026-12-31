@@ -9,7 +9,7 @@
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_built_fixtures::{PROSHOP_READS_BUILT, numbers_in};
 
-use crate::ui_kit;
+use crate::ui_kit::{self, BackingTooltipExt as _};
 
 /// Seconds between the first two looks for an answer while a saved fixture waits for one. Each
 /// wait after that is twice as long, up to [`LOOK_SLOWEST`].
@@ -160,7 +160,7 @@ fn rows(ui: &mut egui::Ui, n: &mut Number, id: Option<&str>) {
         let Some(why) = &a.problem else { return };
         ui_kit::text(ui, &tr!("ui.cam.fix_number_problem", why = why.as_str()), ui_kit::Text::Error("cam_fix_number_problem"));
     }
-    ui_kit::checkbox(ui, tr!("ui.cam.fix_number_ask"), &mut n.ask).on_hover_text(tr!("ui.cam.fix_number_ask_tip"));
+    ui_kit::checkbox(ui, tr!("ui.cam.fix_number_ask"), &mut n.ask).backing_on_hover_text(tr!("ui.cam.fix_number_ask_tip"));
     if n.ask {
         ui_kit::text_row(ui, tr!("ui.cam.fix_number_typed"), &mut n.typed, tr!("ui.cam.fix_number_typed_hint"));
     }
