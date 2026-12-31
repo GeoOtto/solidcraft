@@ -61,11 +61,10 @@ pub use solidcraft_cam_model::DRILL_USUAL_POINT as USUAL_POINT;
 /// thread's inside diameter is opened up for an insert, or a hole is drilled out on purpose.
 const DRILL_OVER: f64 = 1.25;
 
-/// How much bigger than its hole a drill may be with nothing said, mm (.010 in) or as a share of the
-/// hole, whichever is more: a hole drawn at a thread's inside diameter is a little under its tap drill,
-/// and a drill named in the other unit is off by its rounding.
-const DRILL_FITS_WITHIN: f64 = 0.254;
-const DRILL_FITS_SHARE: f64 = 0.05;
+/// How much bigger than its hole a drill may be with nothing said, mm (.008 in): a hole drawn at a
+/// thread's inside diameter is a little under its tap drill, and a drill named in the other unit is
+/// off by its rounding.
+const DRILL_FITS_WITHIN: f64 = 0.2032;
 
 /// How a drill of `drill` across suits a hole of `hole`, both mm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +84,7 @@ pub fn drill_fit(drill: f64, hole: f64) -> DrillFit {
         DrillFit::Fits
     } else if drill > hole * DRILL_OVER {
         DrillFit::FarTooBig
-    } else if drill > hole + DRILL_FITS_WITHIN.max(hole * DRILL_FITS_SHARE) {
+    } else if drill > hole + DRILL_FITS_WITHIN {
         DrillFit::Opens
     } else {
         DrillFit::Fits
@@ -178,7 +177,7 @@ pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64) -> Vec<Fi
             let kind = if open > THROUGH_TOL {
                 FindingKind::note("Drilled {} past the floor; the opening below is only {} deep", &[extra, open])
             } else {
-                FindingKind::note("Drilled {} past the floor of a blind hole", &[extra])
+                FindingKind::note("Goes {} deeper than the hole is modeled", &[extra])
             };
             found.push(Finding { at: [h.at.x, h.at.y, floor], kind });
         }

@@ -520,6 +520,7 @@ fn quiet_outcome() -> Outcome {
         held: false,
         alerts: Vec::new(),
         notes: Vec::new(),
+        details: Vec::new(),
         time: None,
     }
 }

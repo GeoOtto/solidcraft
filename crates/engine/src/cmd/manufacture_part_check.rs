@@ -67,6 +67,9 @@ pub struct PartCheck {
     /// their holder, shank, rapids and fixtures were. Said as a plain note, not in red: George
     /// (2026-12-10) "We don't have to gouge check if we never gouge".
     pub made_against_part: Vec<String>,
+    /// Drillings with a drill a hair bigger than the hole is drawn, where nothing says the hole is
+    /// threaded: in how many holes, and the most, mm. Told to whoever looks, never as a gouge.
+    pub drill_over: Vec<(String, usize, f64)>,
     /// Operations on a setup with no spindle to check ([`super::manufacture_stock_check::no_spindle`])
     /// where one could reach a fixture: a fixture stands higher than its face comes, near the tool.
     pub spindle_low: Vec<String>,
@@ -727,7 +730,7 @@ fn check_inner(
                 setup: bare.clone(),
                 operation: serde_json::to_string(&op.without_note()).ok()?,
                 tool: serde_json::to_string(tool).ok()?,
-                threads: super::manufacture_toolpath::threads_key(&s.doc.manufacture, su, op)?,
+                threads: super::manufacture_toolpath::threads_key(&s.doc.manufacture, op)?,
                 toolpath: t.clone(),
                 bodies: shapes.clone(),
                 base: base.clone(),
@@ -834,9 +837,12 @@ fn check_inner(
         let less = chamfer.as_ref().map(|c| Less { solid: &placed, cut: c });
         // Likewise a tap, a thread mill or a hole chamfer in the holes it picked: the part is
         // modelled at the drilled size, so it is checked against the part less that thread.
-        let holes = super::manufacture_toolpath::asked_hole_cuts(&st, &s.doc.manufacture, su, op, tool).map(|(cuts, whys)| {
-            mine.partly.extend(whys.into_iter().map(|why| (op_id.clone(), why)));
-            cuts
+        let holes = super::manufacture_toolpath::asked_hole_cuts(&st, &s.doc.manufacture, su, op, tool, &placed).map(|asked| {
+            mine.partly.extend(asked.why.into_iter().map(|why| (op_id.clone(), why)));
+            if let Some(most) = asked.over.iter().copied().reduce(f64::max) {
+                mine.drill_over = Some((op_id.clone(), asked.over.len(), most));
+            }
+            asked.cuts
         });
         let threaded = holes.as_ref().filter(|c| !c.is_empty());
         let part_now: &(dyn Obstacle + Sync) = match &less {
@@ -1293,6 +1299,7 @@ struct OpFound {
     unchecked: Vec<(String, String)>,
     partly: Vec<(String, String)>,
     made_against_part: Option<String>,
+    drill_over: Option<(String, usize, f64)>,
     spindle_low: Option<String>,
     on_exact_faces: Vec<String>,
     /// The stick-out the fixtures were asked from, and the shortest from there up that clears them.
@@ -1326,6 +1333,7 @@ impl OpFound {
         out.unchecked.extend(self.unchecked);
         out.partly.extend(self.partly);
         out.made_against_part.extend(self.made_against_part);
+        out.drill_over.extend(self.drill_over);
         out.spindle_low.extend(self.spindle_low);
         for body in self.on_exact_faces {
             if !out.on_exact_faces.contains(&body) {

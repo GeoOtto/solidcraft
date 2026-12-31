@@ -295,6 +295,9 @@ pub struct PostResult {
     /// is not in it. Empty when the program could not be read back.
     pub operation_times: Vec<OperationTime>,
     pub warnings: Vec<String>,
+    /// What the checks take as given or leave out every time, and what is taken care of already:
+    /// nothing to look into or to do, so shown apart from `warnings`.
+    pub details: Vec<String>,
     /// True only when Stop was pressed before the program was written: nothing was written.
     pub held: bool,
     /// Where a tool cuts into the part or touches a fixture (`gouge`, `part_collision`, `fixture`),

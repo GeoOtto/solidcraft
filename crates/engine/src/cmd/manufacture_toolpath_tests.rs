@@ -4696,7 +4696,7 @@ fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_po
     let found = drill::through_findings(&g.holes, point, 0.0);
     let at: Vec<[f64; 2]> = found.iter().map(|f| [f.at[0], f.at[1]]).collect();
     assert_eq!(at, vec![[45.0, 20.0], [20.0, 12.0]], "{found:?}");
-    assert!(found.iter().all(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("blind hole"))), "{found:?}");
+    assert!(found.iter().all(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("deeper than the hole is modeled"))), "{found:?}");
 }
 
 /// Sam (2026-12-10): a thread mill on a picked hole said there was no geometry to cut. The hole

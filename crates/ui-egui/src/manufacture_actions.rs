@@ -459,6 +459,8 @@ pub(crate) struct Outcome {
     pub(crate) alerts: Vec<String>,
     /// The answer's other warnings, listed under it.
     pub(crate) notes: Vec<String>,
+    /// What is as it always is or taken care of already: gray, under Details, in no count.
+    pub(crate) details: Vec<String>,
     /// The posted program's time (a post only).
     pub(crate) time: Option<PostedTime>,
 }
@@ -660,7 +662,7 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     }
     // The red lines say what was not checked; the notes keep only what they don't.
     let notes = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
-    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes, time: None }
+    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes, details: Vec::new(), time: None }
 }
 
 fn strings(v: &Value, key: &str) -> Vec<String> {
@@ -676,11 +678,12 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
     let depth = |h: &Hit| h.depth.unwrap_or(f64::INFINITY);
     hits.sort_by(|a, b| a.may_touch.cmp(&b.may_touch).then(b.rapid.cmp(&a.rapid)).then(depth(b).total_cmp(&depth(a))));
     let warnings = strings(v, "warnings");
+    let details = strings(v, "details");
     let alerts = strings(v, "alerts");
     if v.get("held").and_then(Value::as_bool).unwrap_or(false) {
         // Stopped: nothing written.
         let text = tr!("manufacture.output.post_stopped").to_string();
-        return Outcome { setup: setup.into(), text, tone: Tone::Error, held: true, hits, alerts, notes: warnings, time: None };
+        return Outcome { setup: setup.into(), text, tone: Tone::Error, held: true, hits, alerts, notes: warnings, details, time: None };
     }
     let (text, tone) = match v.get("program").and_then(Value::as_str) {
         Some(program) => (
@@ -695,12 +698,12 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
         ),
         None => (tr!("manufacture.output.sheet_only", sheet = &sheet), Tone::Warning),
     };
-    Outcome { setup: setup.into(), text, tone, hits, held: false, alerts, notes: warnings, time: posted_time(v) }
+    Outcome { setup: setup.into(), text, tone, hits, held: false, alerts, notes: warnings, details, time: posted_time(v) }
 }
 
 fn failed(setup: &str, error: String) -> Outcome {
     let text = crate::manufacture_window::shop_error(&error).to_string();
-    Outcome { setup: setup.into(), text, tone: Tone::Error, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new(), time: None }
+    Outcome { setup: setup.into(), text, tone: Tone::Error, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new(), details: Vec::new(), time: None }
 }
 
 /// The ending a program for `setup`'s machine is saved with: the shop standard (ProShop issue
@@ -2001,6 +2004,7 @@ struct Found<'a> {
     /// The other hits.
     hits: Vec<&'a Hit>,
     notes: &'a [String],
+    details: &'a [String],
 }
 
 impl<'a> Found<'a> {
@@ -2016,11 +2020,11 @@ impl<'a> Found<'a> {
                 (alert.as_str(), worst)
             })
             .collect();
-        Self { alerts, hits, notes: &o.notes }
+        Self { alerts, hits, notes: &o.notes, details: &o.details }
     }
 
     fn counts(&self) -> crate::manufacture_warnings::Counts {
-        crate::manufacture_warnings::Counts { red: self.alerts.len() + self.hits.len(), other: self.notes.len(), quiet: 0 }
+        crate::manufacture_warnings::Counts { red: self.alerts.len() + self.hits.len(), other: self.notes.len(), quiet: self.details.len() }
     }
 
     fn lines(&self, unit: &str) -> Vec<crate::manufacture_warnings::Line> {
@@ -2031,7 +2035,8 @@ impl<'a> Found<'a> {
             Line::of_toolpath((*a).to_string(), h.and_then(|h| h.depth), h.and_then(|h| h.design_at)).leading(h.map(sort).unwrap_or_default())
         });
         let hits = self.hits.iter().map(|h| Line::of_toolpath(hit_line(h, unit), h.depth, h.design_at).under(sort(h)));
-        alerts.chain(hits).chain(self.notes.iter().map(|n| Line::words(n, false))).collect()
+        let details = self.details.iter().map(|n| Line { quiet: true, ..Line::words(n, false) });
+        alerts.chain(hits).chain(self.notes.iter().map(|n| Line::words(n, false))).chain(details).collect()
     }
 }
 

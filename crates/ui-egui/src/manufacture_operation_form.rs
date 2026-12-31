@@ -8219,6 +8219,18 @@ pub(crate) fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl
     form.note = none.then(|| if on_bosses(form) { tr!("ui.cam_op_bosses_added", count = "0") } else { tr!("ui.cam_op_holes_added", count = "0") }.to_string());
 }
 
+/// Whether a toolpath of the job taps or thread mills the hole `pick`.
+fn threaded_in_job(doc: &Document, pick: &String) -> bool {
+    use solidcraft_engine::doc::manufacture::model::{DrillCycle, OperationKind, Strategy};
+    doc.manufacture.setups.iter().flat_map(|s| &s.operations).filter(|o| !o.suppressed).any(|o| {
+        let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = &o.kind else { return false };
+        match strategy {
+            Strategy::Drill { cycle: DrillCycle::Tap { .. }, holes, .. } | Strategy::ThreadMill { internal: true, holes, .. } => holes.contains(pick),
+            _ => false,
+        }
+    })
+}
+
 /// Whether the form's drill is too big for the hole of `row`: what its row says then, and the whole
 /// sentence for its hover. Not of a drilling that only chamfers.
 pub(crate) fn drill_too_big(doc: &Document, form: &OperationForm, row: &PickRow) -> Option<(String, String)> {
@@ -8230,6 +8242,10 @@ pub(crate) fn drill_too_big(doc: &Document, form: &OperationForm, row: &PickRow)
     let pick = row.refs.iter().find_map(|i| form.geometry.get(*i))?;
     let hole = form.diameters.iter().find(|(r, _)| r == pick).map(|(_, mm)| *mm)?;
     if drill_fit(tool.diameter, hole) == DrillFit::Fits {
+        return None;
+    }
+    // The tap drill check judges the drill of a hole the job threads.
+    if threaded_in_job(doc, pick) {
         return None;
     }
     let over = length_input::shown(doc, tool.diameter - hole);

@@ -140,13 +140,13 @@ fn air_through_the_tool_is_saved_as_air_through_tool() {
 #[test]
 fn a_note_finding_carries_its_sentence_and_lengths_and_round_trips() {
     use solidcraft_cam_model::note_text;
-    let f = Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::note("Drilled {} past the floor of a blind hole", &[3.81]) };
+    let f = Finding { at: [1.0, 2.0, 3.0], kind: FindingKind::note("Goes {} deeper than the hole is modeled", &[3.81]) };
     let json = serde_json::to_string(&f).unwrap();
-    assert_eq!(json, r#"{"at":[1.0,2.0,3.0],"kind":"note","text":"Drilled {} past the floor of a blind hole","lengths":[3.81]}"#);
+    assert_eq!(json, r#"{"at":[1.0,2.0,3.0],"kind":"note","text":"Goes {} deeper than the hole is modeled","lengths":[3.81]}"#);
     assert_eq!(serde_json::from_str::<Finding>(&json).unwrap(), f);
     let inch = |mm: f64| format!("{:.4}\"", mm / 25.4);
     let FindingKind::Note { text, lengths } = &f.kind else { unreachable!() };
-    assert_eq!(note_text(text, lengths, inch), "Drilled 0.1500\" past the floor of a blind hole");
+    assert_eq!(note_text(text, lengths, inch), "Goes 0.1500\" deeper than the hole is modeled");
     // A note with no lengths reads as before, and a missing or extra length is never dropped.
     let plain: Finding = serde_json::from_str(r#"{"at":[0.0,0.0,0.0],"kind":"note","text":"Nothing to face"}"#).unwrap();
     assert_eq!(plain.kind, FindingKind::note("Nothing to face", &[]));
@@ -226,7 +226,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::Unreached,
         FindingKind::TooNarrow { needs: 0.4 },
         FindingKind::EditLeftUncut { edit: "e1".into(), length: 3.0 },
-        FindingKind::note("Drilled {} past the floor of a blind hole", &[3.81]),
+        FindingKind::note("Goes {} deeper than the hole is modeled", &[3.81]),
         FindingKind::FixtureBlocked { fixture: "clamp".into(), length: 0.0 },
         FindingKind::ManualPassThrough { lines: 1, moves: false },
         // Typed lines never hold, even ones that can move the machine (George's card 2026-12-08).

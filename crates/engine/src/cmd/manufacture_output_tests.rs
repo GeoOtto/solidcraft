@@ -1672,7 +1672,7 @@ fn a_shank_beside_a_wall_that_leans_in_by_a_hair_is_not_said_to_rub_by_a_cell() 
     let beside = |found: &crate::cmd::manufacture_stock_check::StockCheck| {
         let held = holding(found);
         assert!(held.len() <= 1 && held.iter().all(|i| i.may_touch), "{:?}", held.iter().map(|i| &i.message).collect::<Vec<_>>());
-        let notes: Vec<&String> = found.notes.iter().filter(|n| n.contains("runs along a wall or floor already cut")).collect();
+        let notes: Vec<&String> = found.details.iter().filter(|n| n.contains("runs along a wall or floor already cut")).collect();
         let in_note = notes.iter().filter_map(|n| n.split(": on ").nth(1)?.split(' ').next()?.parse::<usize>().ok()).sum::<usize>();
         (held.iter().map(|i| 1 + i.also_at.len()).sum::<usize>(), in_note)
     };
@@ -1880,13 +1880,13 @@ fn the_machines_spindle_in_the_stock_is_red_and_no_machine_says_it_is_not_checke
     assert_eq!((hits[0].kind.as_str(), hits[0].move_index, hits[0].may_touch), ("spindle_hits_stock", Some(1), false));
     assert!(hits[0].message.contains("the machine's spindle hits the stock"), "{found:?}");
     assert!(hits[0].depth.is_some_and(|d| (d - 15.0).abs() < 0.01), "{found:?}");
-    assert!(!found.notes.iter().any(|n| n.contains("is a guess")) && found.unchecked.is_empty(), "{found:?}");
+    assert!(!found.details.iter().any(|n| n.contains("is a guess")) && found.unchecked.is_empty(), "{found:?}");
     // One whose head nobody has measured says its size is a guess.
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0] = solidcraft_cam_kinematics::vm_6();
     su.machine = Some("haas-vm-6".into());
     put_setup(&mut s, &su);
     let found = stock_of(&s, &su, vec![down.clone()]);
-    assert!(found.notes.iter().any(|n| n.contains("is a guess")) && holding(&found)[0].message.contains("is a guess"), "{found:?}");
+    assert!(found.details.iter().any(|n| n.contains("is a guess")) && holding(&found)[0].message.contains("is a guess"), "{found:?}");
     // A machine whose spindle has no shape: a plain note where it matters, and nothing where it doesn't.
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].models.clear();
     let found = stock_of(&s, &su, vec![down]);
@@ -2047,7 +2047,7 @@ fn a_rub_in_a_wall_the_setup_before_cut_is_red_only_when_all_that_setup_did_is_k
         // Back along the wall it cut: in the note on walls already cut, no line of its own.
         let along = check(&s, x, 0.0);
         assert!(along.issues.is_empty() && along.unchecked.is_empty(), "slot at {x}, no rub: {along:?}");
-        assert!(along.notes.iter().any(|n| n.contains("wall or floor already cut")), "slot at {x}, no rub: {along:?}");
+        assert!(along.details.iter().any(|n| n.contains("wall or floor already cut")), "slot at {x}, no rub: {along:?}");
     }
     // Another toolpath of the first setup that was not simulated: what it cut is not known.
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
@@ -2078,7 +2078,7 @@ fn a_full_list_is_red_with_its_worst_place_and_only_a_note_when_all_of_it_is_the
     moves.extend(back_and_forth(10.0));
     let skin = check(10.0, moves);
     assert!(skin.issues.is_empty() && skin.unchecked.is_empty(), "{:?} {:?}", skin.issues.first(), skin.unchecked);
-    assert!(skin.notes.iter().any(|n| n.contains("on at least 1000 moves") && n.contains("wall or floor already cut")), "{:?}", skin.notes);
+    assert!(skin.details.iter().any(|n| n.contains("on at least 1000 moves") && n.contains("wall or floor already cut")), "{:?}", skin.details);
     // As often through stock no cut has reached, 5 deep, and 8 deep once in the middle of it.
     let mut moves: Vec<Move> = back_and_forth(15.0).collect();
     moves[700].to[2] = 12.0;
@@ -2823,9 +2823,9 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     assert!(found.alerts.is_empty(), "{found:?}");
     for axis in ['X', 'Y', 'Z'] {
         let want = format!("G54 {axis} must be probed between ");
-        assert!(found.notes.iter().any(|n| n.starts_with(&want) && n.ends_with(" in")), "{axis}: {found:?}");
+        assert!(found.details.iter().any(|n| n.starts_with(&want) && n.ends_with(" in")), "{axis}: {found:?}");
     }
-    assert!(found.notes.iter().any(|n| n.contains("Tool lengths are taken from the tool list")), "{found:?}");
+    assert!(found.details.iter().any(|n| n.contains("Tool lengths are taken from the tool list")), "{found:?}");
     // With the offset's place on the machine typed (#433) the program is checked there in full:
     // mid-travel fits with no range left to probe, and a place past X's travel is said in red.
     let machine = s.doc.manufacture.machines.iter().find(|m| m.id == "vf2ss").unwrap().clone();
@@ -2837,8 +2837,8 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     setup.offset_place = Some(solidcraft_doc::manufacture::model::OffsetPlace { at, from: solidcraft_doc::manufacture::model::OffsetFrom::Typed });
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.alerts.is_empty(), "{found:?}");
-    assert!(!found.notes.iter().any(|n| n.contains("must be probed")), "{found:?}");
-    assert!(found.notes.iter().any(|n| n.starts_with("Checked on the machine with G54 at X ") && n.contains(" in, Y ")), "{found:?}");
+    assert!(!found.notes.iter().chain(&found.details).any(|n| n.contains("must be probed")), "{found:?}");
+    assert!(found.details.iter().any(|n| n.starts_with("Checked on the machine with G54 at X ") && n.contains(" in, Y ")), "{found:?}");
     setup.offset_place = Some(solidcraft_doc::manufacture::model::OffsetPlace {
         at: [at[0] + 2000.0, at[1], at[2]],
         from: solidcraft_doc::manufacture::model::OffsetFrom::Typed,
@@ -2855,7 +2855,7 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     assert!(found.alerts.is_empty(), "{found:?}");
     assert!(found.unchecked.iter().any(|u| u.contains("the maker's numbers") && u.contains("probe G54 inside")), "{found:?}");
     assert_eq!(found.notes.iter().filter(|n| n.contains("must be probed between")).count(), 3, "{found:?}");
-    assert!(found.notes.iter().any(|n| n.starts_with("Checked on the machine with G54 at X ")), "{found:?}");
+    assert!(found.details.iter().any(|n| n.starts_with("Checked on the machine with G54 at X ")), "{found:?}");
     // Measured on the machine, it is as good as a typed place.
     let vf2ss = |s: &mut Session, measured: bool| {
         let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
@@ -2863,7 +2863,7 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     };
     vf2ss(&mut s, true);
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
-    assert!(found.unchecked.is_empty() && !found.notes.iter().any(|n| n.contains("must be probed")), "{found:?}");
+    assert!(found.unchecked.is_empty() && !found.notes.iter().chain(&found.details).any(|n| n.contains("must be probed")), "{found:?}");
     vf2ss(&mut s, false);
     setup.offset_place = None;
     // A post that can't be read back is said not checked, never silent.
@@ -3527,15 +3527,15 @@ fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_p
     assert!(found.notes.iter().any(|n| n.starts_with("Not checked on the machine as a whole: where G55 sits")), "{found:?}");
     assert!(!format!("{found:?}").contains("gone"), "{found:?}");
     for offset in ["G54", "G55"] {
-        assert!(found.notes.iter().any(|n| n.starts_with(&format!("{offset} X must be probed between "))), "{offset}: {found:?}");
+        assert!(found.details.iter().any(|n| n.starts_with(&format!("{offset} X must be probed between "))), "{offset}: {found:?}");
     }
     // Both typed, 8 in apart: the whole program on the machine, each offset said, nothing past travel.
     setup.run_on[0].offset_place = typed([at[0] + 203.2, at[1], at[2]]);
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.alerts.is_empty(), "{found:?}");
-    assert!(!found.notes.iter().any(|n| n.contains("must be probed")), "{found:?}");
+    assert!(!found.notes.iter().chain(&found.details).any(|n| n.contains("must be probed")), "{found:?}");
     for offset in ["G54", "G55"] {
-        assert!(found.notes.iter().any(|n| n.starts_with(&format!("Checked on the machine with {offset} at X "))), "{offset}: {found:?}");
+        assert!(found.details.iter().any(|n| n.starts_with(&format!("Checked on the machine with {offset} at X "))), "{offset}: {found:?}");
     }
     // Typed where vise-2 stands, 8 in along X from the holding vise: nothing said; 0.002 in off
     // in Y: said, with both places.

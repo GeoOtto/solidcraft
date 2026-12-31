@@ -45,6 +45,8 @@ pub enum PostedCheck {
 pub struct PostedReport {
     pub check: PostedCheck,
     pub notes: Vec<String>,
+    /// What every such check takes as given: true each time, so nothing to look into.
+    pub rests_on: Vec<String>,
 }
 
 /// Two lengths closer than this (mm) are the same tool length.
@@ -132,8 +134,8 @@ pub fn check_posted_with(
     cancel: &dyn Fn() -> bool,
 ) -> Result<PostedReport, String> {
     let (lengths, clashes) = tool_lengths(tools);
-    let mut notes = vec!["Tool lengths are taken from the tool list (stick-out plus holder), not measured on the machine.".to_owned()];
-    notes.extend(clashes);
+    let mut rests_on = vec!["Tool lengths are taken from the tool list (stick-out plus holder), not measured on the machine.".to_owned()];
+    let mut notes = clashes;
     let used: Vec<WorkOffset> = program
         .motions
         .iter()
@@ -149,13 +151,13 @@ pub fn check_posted_with(
         if !work.is_empty() {
             notes.push("The stock, fixtures and part are not checked against the machine: the work offsets are not set.".to_owned());
         }
-        return Ok(PostedReport { check: PostedCheck::Windows(fit(program, machine, &options, cancel)?), notes });
+        return Ok(PostedReport { check: PostedCheck::Windows(fit(program, machine, &options, cancel)?), notes, rests_on });
     };
     let options = ReplayOptions { offsets: given.clone(), tool_lengths: lengths, ..ReplayOptions::default() };
-    notes.push("Work offsets are taken as the setup places them, probed with the table at B0 C0.".to_owned());
+    rests_on.push("Work offsets are taken as the setup places them, probed with the table at B0 C0.".to_owned());
     let r = replay(program, machine, &options, cancel)?;
     if machine.models.iter().any(|b| b.source.starts_with(NOMINAL)) {
-        notes.push(ROUGH_SHAPES.to_owned());
+        rests_on.push(ROUGH_SHAPES.to_owned());
     }
     let chain;
     let placer: Result<&dyn MachineKinematics, String> = match kinematics {
@@ -183,7 +185,7 @@ pub fn check_posted_with(
         }
     }
     .map_err(|e| e.to_string())?;
-    Ok(PostedReport { check: PostedCheck::Full { check, not_checked: r.not_checked }, notes })
+    Ok(PostedReport { check: PostedCheck::Full { check, not_checked: r.not_checked }, notes, rests_on })
 }
 
 /// Each tool over the stretch of program it is in the spindle: its pairs (head side against the

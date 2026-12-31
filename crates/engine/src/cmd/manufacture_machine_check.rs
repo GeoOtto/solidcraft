@@ -18,6 +18,9 @@ use solidcraft_doc::manufacture::model::{AxisKind, FindingKind, Machine, NcMotio
 
 use super::manufacture_output::length_words;
 
+/// A range to probe an offset in narrower than this (mm, .250 in) is easily missed, so it is said.
+const TIGHT_RANGE: f64 = 6.35;
+
 /// What the machine check says about one setup's programs.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct MachineLines {
@@ -25,8 +28,10 @@ pub(crate) struct MachineLines {
     pub(crate) alerts: Vec<String>,
     /// What was not checked, and why (red, like every check that did not run).
     pub(crate) unchecked: Vec<String>,
-    /// The offset ranges and what the check rests on.
+    /// What to look at: a tight range to probe an offset in, an axis near its travel.
     pub(crate) notes: Vec<String>,
+    /// What the check rests on, and a range so wide any probed offset is in it. Nothing to do.
+    pub(crate) details: Vec<String>,
     /// How long the programs take on the machine, one after the other. `None` with nothing
     /// posted, no machine, a control whose programs are not read back (only Haas so far), or the
     /// check stopped.
@@ -114,7 +119,7 @@ pub(crate) fn check_programs(
     // Say where the check put each offset.
     if offsets.is_some() {
         for (o, p) in &known {
-            out.notes.push(format!(
+            out.details.push(format!(
                 "Checked on the machine with {} at X {}, Y {}, Z {} ({}): the check holds only if the offset is set there",
                 offset_name(*o),
                 length_words(p.at[0], units),
@@ -153,21 +158,22 @@ pub(crate) fn check_programs(
         }
         for offsets in &places {
             match check_posted(&read, machine, &m.tools, offsets, None, cancel) {
-                Ok(report) => say(&mut out, report, &of, machine, &read.motions, units),
+                Ok(report) => say(&mut out, report, nominal, &of, machine, &read.motions, units),
                 Err(e) => out.unchecked.push(format!("{of}the program could not be checked on the {}: {e}", machine.name)),
             }
         }
     }
     // The two runs can say the same thing.
-    for lines in [&mut out.alerts, &mut out.unchecked, &mut out.notes] {
+    for lines in [&mut out.alerts, &mut out.unchecked, &mut out.notes, &mut out.details] {
         let mut seen = std::collections::HashSet::new();
         lines.retain(|l| seen.insert(l.clone()));
     }
     out
 }
 
-/// Puts what one run of the check found in words.
-fn say(out: &mut MachineLines, report: PostedReport, of: &str, machine: &Machine, motions: &[NcMotion], units: SheetUnits) {
+/// Puts what one run of the check found in words. `by_range`: a red line sends the reader to the
+/// ranges, so each is said whatever its width.
+fn say(out: &mut MachineLines, report: PostedReport, by_range: bool, of: &str, machine: &Machine, motions: &[NcMotion], units: SheetUnits) {
     match &report.check {
         PostedCheck::Windows(fit) => {
             for past in &fit.past {
@@ -181,7 +187,8 @@ fn say(out: &mut MachineLines, report: PostedReport, of: &str, machine: &Machine
             for w in &fit.windows {
                 let offset = offset_name(w.offset);
                 if w.fits() {
-                    out.notes.push(format!(
+                    let said = if by_range || w.highest - w.lowest < TIGHT_RANGE { &mut out.notes } else { &mut out.details };
+                    said.push(format!(
                         "{of}{offset} {} must be probed between {} and {}",
                         w.axis,
                         length_words(w.lowest, units),
@@ -216,6 +223,7 @@ fn say(out: &mut MachineLines, report: PostedReport, of: &str, machine: &Machine
         }
     }
     out.notes.extend(report.notes);
+    out.details.extend(report.rests_on);
 }
 
 /// Each work offset the setup's programs run in, with where it sits on the machine when typed:

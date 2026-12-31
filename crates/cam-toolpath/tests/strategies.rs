@@ -4999,7 +4999,7 @@ fn a_deeper_cycle_into_an_opening_below_is_noted_only_past_the_opening() {
     let found = drill::through_findings(&[hole(0.0)], 1.8, -20.0);
     let [Finding { at, kind: FindingKind::Note { text, lengths } }] = found.as_slice() else { panic!("{found:?}") };
     assert_eq!(*at, [0.0, 0.0, -10.0]);
-    assert_eq!(solidcraft_cam_model::note_text(text, lengths, inch), "Drilled 0.0709\" past the floor of a blind hole");
+    assert_eq!(solidcraft_cam_model::note_text(text, lengths, inch), "Goes 0.0709\" deeper than the hole is modeled");
     // A countersink from below 3 deep: the 1.8 extra stays in air, nothing said.
     assert!(drill::through_findings(&[hole(3.0)], 1.8, -20.0).is_empty());
     // Only 1 of air: the extra runs 0.8 into the part beyond it.
@@ -14268,8 +14268,11 @@ fn a_tap_drill_fits_a_hole_drawn_at_the_thread_s_inside_diameter() {
     for (drill, hole) in [(2.5, 2.459), (5.0, 4.917), (10.2, 10.106), (5.0, 5.00126), (4.0, 6.0)] {
         assert_eq!(drill_fit(drill, hole), DrillFit::Fits, "{drill} in {hole}");
     }
-    // The next letter or 64th up from a half inch hole's own drill is more than a rounding.
-    assert_eq!(drill_fit(0.531 * IN, 0.5 * IN), DrillFit::Opens);
+    // A 3/4-10's drill is .015 in over its inside diameter: said, unless the hole is known to be
+    // threaded. So is the next 64th up in a half inch hole, however big the hole.
+    assert_eq!(drill_fit(0.6562 * IN, 0.6417 * IN), DrillFit::Opens);
+    assert_eq!(drill_fit(0.5156 * IN, 0.5 * IN), DrillFit::Opens);
+    assert_eq!(drill_fit(1.05 * IN, IN), DrillFit::Opens);
     assert_eq!(drill_fit(5.6, 5.0), DrillFit::Opens);
     assert_eq!(drill_fit(7.0, 5.0), DrillFit::FarTooBig);
     for bad in [f64::NAN, f64::INFINITY, 0.0, -1.0] {

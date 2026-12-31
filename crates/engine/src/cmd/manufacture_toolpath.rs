@@ -10047,6 +10047,16 @@ fn asked_heights(h: &Hole, radius: f64) -> (f64, f64) {
     (h.top - h.depth - lead.min(h.open_depth.max(0.0)), h.top + lead)
 }
 
+/// What [`asked_hole_cuts`] finds.
+pub(crate) struct AskedCuts {
+    pub cuts: solidcraft_cam_sim::HoleCuts,
+    /// Why a hole was given nothing: it is checked as modelled, and that is said.
+    pub why: Vec<String>,
+    /// How much bigger than its hole the drill is, mm, at each hole where that is little enough to
+    /// be a tap drill's but nothing says the hole is threaded.
+    pub over: Vec<f64>,
+}
+
 /// The material a tapping, thread milling or hole chamfering operation is asked to take off the
 /// part, in its toolpath's frame, at the holes it picked: the thread out to its major diameter
 /// between the hole's top and floor (or the thread's own heights), and a hole chamfer's own cone
@@ -10055,14 +10065,17 @@ fn asked_heights(h: &Hole, radius: f64) -> (f64, f64) {
 /// `None` for any other operation. Beside it, why a hole was given no thread: it is then checked
 /// as modelled, and said.
 /// A drill is asked to cut a hole out to its own size where another operation of the setup taps
-/// or thread mills that hole ([`tap_drilled`]).
+/// or thread mills that hole, or it is as good as the hole's own size ([`tap_drilled`]). `part` is
+/// the part in the toolpath's frame: a drill or a tap set to go deeper than its hole is asked to where
+/// nothing but solid metal is in its way ([`deeper_in_solid`]).
 pub(crate) fn asked_hole_cuts(
     st: &ModelState,
     m: &solidcraft_doc::manufacture::Manufacture,
     setup: &Setup,
     op: &Operation,
     tool: &Tool,
-) -> Option<(solidcraft_cam_sim::HoleCuts, Vec<String>)> {
+    part: &dyn solidcraft_cam_sim::Obstacle,
+) -> Option<AskedCuts> {
     use solidcraft_doc::manufacture::model::DrillCycle;
     // A thread's name gives the sizes left blank, as it does for the toolpath.
     let (named, _) = super::manufacture_thread_name::sized(op);
@@ -10082,7 +10095,7 @@ pub(crate) fn asked_hole_cuts(
         Strategy::Drill { cycle: DrillCycle::Tap { .. }, chamfer: None, .. } => (true, None),
         Strategy::Drill { chamfer: Some(c), .. } => (false, Some(*c)),
         Strategy::ThreadMill { .. } => (false, None),
-        Strategy::Drill { .. } => return tap_drilled(st, m, setup, op, strategy, tool),
+        Strategy::Drill { .. } => return tap_drilled(st, m, setup, op, strategy, tool, part),
         _ => return None,
     };
     let mut cuts = solidcraft_cam_sim::HoleCuts::default();
@@ -10091,13 +10104,13 @@ pub(crate) fn asked_hole_cuts(
         Ok((g, _, _)) => g,
         Err(e) => {
             why.push(format!("its holes could not be read ({e})"));
-            return Some((cuts, why));
+            return Some(AskedCuts { cuts, why, over: Vec::new() });
         }
     };
     if tap {
         let Some(pitch) = tool.thread_pitch.filter(|p| p.is_finite() && *p > 0.0) else {
             why.push("the tap has no pitch, so its thread could not be told from a gouge".into());
-            return Some((cuts, why));
+            return Some(AskedCuts { cuts, why, over: Vec::new() });
         };
         let small = g.holes.iter().filter(|h| !h.diameter.is_some_and(|d| d >= tool.diameter - DEEPEST_TAP_DRILL * pitch)).count();
         if small > 0 {
@@ -10109,6 +10122,7 @@ pub(crate) fn asked_hole_cuts(
             if let Err(e) = cuts.thread(h.at, tool.diameter / 2.0, bottom, top) {
                 why.push(e.to_string());
             }
+            why.extend(deeper_in_solid(&mut cuts, h, strategy, tool, part));
         }
     }
     if let Some(chamfer) = chamfer {
@@ -10147,7 +10161,7 @@ pub(crate) fn asked_hole_cuts(
             }
         }
     }
-    Some((cuts, why))
+    Some(AskedCuts { cuts, why, over: Vec::new() })
 }
 
 /// The least a tap drill may leave under its thread's major diameter, in pitches: 0.7 of one is
@@ -10158,8 +10172,11 @@ const SHALLOWEST_TAP_DRILL: f64 = 0.7;
 /// The material a drill takes past the modelled hole, out to its own size, at the holes that
 /// another operation of `setup` threads: a hole modelled at its thread's minor diameter (6.647
 /// for an M8) is drilled at the tap drill's (6.75), and that read as a gouge .0021 in into the
-/// wall (comparison part 8, 2026-12-22). `None` where nothing is asked: the drill fits the model,
-/// or no operation threads the hole, or the drill leaves too little for the thread.
+/// wall (comparison part 8, 2026-12-22). A drill over the hole by no more than such a tap drill usually
+/// is ([`drill_fit`](solidcraft_cam_toolpath::drill::drill_fit)) is asked the same with no thread known:
+/// the tap may be in another setup, or not made yet. And what it is set to go deeper than the hole.
+/// `None` where nothing is asked: the drill fits the model, or it is bigger than that and no operation
+/// threads the hole, or the drill leaves too little for the thread.
 fn tap_drilled(
     st: &ModelState,
     m: &solidcraft_doc::manufacture::Manufacture,
@@ -10167,40 +10184,172 @@ fn tap_drilled(
     op: &Operation,
     strategy: &Strategy,
     tool: &Tool,
-) -> Option<(solidcraft_cam_sim::HoleCuts, Vec<String>)> {
+    part: &dyn solidcraft_cam_sim::Obstacle,
+) -> Option<AskedCuts> {
     let frame = Frame::of_operation(&setup.wcs, op).ok()?;
     let (g, _, _) = asked_geometry(st, setup, &frame, op, strategy, tool).ok()?;
-    let wide: Vec<_> = g.holes.iter().filter(|h| h.diameter.is_some_and(|d| tool.diameter > d)).collect();
-    if wide.is_empty() {
-        return None;
-    }
-    let threads = threaded_holes(st, m, setup);
     let mut cuts = solidcraft_cam_sim::HoleCuts::default();
     let mut why = Vec::new();
+    for h in &g.holes {
+        why.extend(deeper_in_solid(&mut cuts, h, strategy, tool, part));
+    }
+    let wide: Vec<_> = g.holes.iter().filter(|h| h.diameter.is_some_and(|d| tool.diameter > d)).collect();
+    let threads = if wide.is_empty() { Vec::new() } else { threaded_holes(st, m, setup) };
+    // A tap of another setup, or a thread in the design: the hole is known to be a tap drill's.
+    let mut others = None;
+    let mut over = Vec::new();
     for h in wide {
-        let top = [h.at.x, h.at.y, h.top];
+        let top_at = [h.at.x, h.at.y, h.top];
         let threaded = threads.iter().any(|t| {
             let p = frame.point_in(t.at);
             let axis = frame.dir_in(t.axis);
             // The same hole: its axis stands on this one's and its top within the hole's depth.
-            let across = (p[0] - top[0]).powi(2) + (p[1] - top[1]).powi(2);
+            let across = (p[0] - top_at[0]).powi(2) + (p[1] - top_at[1]).powi(2);
             across < SAME_HOLE * SAME_HOLE
                 && axis[2].abs() > 1.0 - 1e-6
-                && (p[2] - top[2]).abs() <= h.depth.max(SAME_HOLE)
+                && (p[2] - top_at[2]).abs() <= h.depth.max(SAME_HOLE)
                 && tool.diameter <= t.major - SHALLOWEST_TAP_DRILL * t.pitch
         });
+        // A drill alone: a reamer or an end mill makes the size it is, so any more is too big.
+        let fits = tool.kind == solidcraft_doc::manufacture::model::ToolKind::Drill
+            && h.diameter.is_some_and(|d| {
+                solidcraft_cam_toolpath::drill::drill_fit(tool.diameter, d) == solidcraft_cam_toolpath::drill::DrillFit::Fits
+            });
         let (bottom, top) = asked_heights(h, tool.diameter / 2.0);
-        if threaded && let Err(e) = cuts.thread(h.at, tool.diameter / 2.0, bottom, top) {
+        if (threaded || fits) && let Err(e) = cuts.thread(h.at, tool.diameter / 2.0, bottom, top) {
             why.push(e.to_string());
         }
+        if fits && !threaded {
+            let others = others.get_or_insert_with(|| threads_elsewhere(st, m, setup));
+            let known = others.iter().any(|(at, along)| {
+                let (p, axis) = (frame.point_in(*at), frame.dir_in(*along));
+                // Anywhere on the hole's own axis: a thread in the design is given from either end.
+                axis[2].abs() > 1.0 - 1e-6 && (p[0] - top_at[0]).powi(2) + (p[1] - top_at[1]).powi(2) < SAME_HOLE * SAME_HOLE
+            });
+            if !known {
+                over.extend(h.diameter.map(|d| tool.diameter - d));
+            }
+        }
     }
-    (!cuts.is_empty() || !why.is_empty()).then_some((cuts, why))
+    (!cuts.is_empty() || !why.is_empty()).then_some(AskedCuts { cuts, why, over })
+}
+
+/// The least solid metal that has to stay under a drill that goes deeper than its hole, mm (.010 in):
+/// with less it is about to come out the other side.
+const SOLID_UNDER: f64 = 0.254;
+
+/// Adds to `cuts` what `strategy`'s break through takes under the floor of the blind hole `h`, where
+/// that is solid metal all the way and [`SOLID_UNDER`] past it: a hole is often drawn shallower than it is drilled, above all one
+/// to be tapped, and the toolpath says by how much
+/// ([`through_findings`](solidcraft_cam_toolpath::drill::through_findings)). Out through another face, or into
+/// another hole or pocket, nothing is added, so it still reads as cutting into the part. Why it could
+/// not be added, where it could not.
+fn deeper_in_solid(
+    cuts: &mut solidcraft_cam_sim::HoleCuts,
+    h: &Hole,
+    strategy: &Strategy,
+    tool: &Tool,
+    part: &dyn solidcraft_cam_sim::Obstacle,
+) -> Option<String> {
+    let Strategy::Drill { cycle, chamfer: None, tip_through, break_through, .. } = strategy else { return None };
+    let extra = solidcraft_cam_toolpath::drill::extra_depth(*cycle, *tip_through, *break_through, tool).ok()?;
+    let (radius, floor) = (tool.diameter / 2.0, h.top - h.depth);
+    let own = h.diameter.map_or(radius, |d| d / 2.0);
+    if extra <= 0.0 || h.open_depth > LEAST_REACH || !all_solid(part, h.at, radius, own, floor, extra) {
+        return None;
+    }
+    cuts.thread(h.at, radius, floor - extra, floor + LEAST_REACH).err().map(|e| e.to_string())
+}
+
+/// Whether the part is solid all through the upright cylinder of `radius` round `at` from `deep` under
+/// `floor` up to it, with at least [`SOLID_UNDER`] of metal round it everywhere, but for the hole's own
+/// point (`own` is the hole's radius, `floor` where its wall ends). Asked of the exact part: the
+/// cylinder is cut into cubes, halved until the metal round one's middle holds all of it. Not where the
+/// part can't answer, or where that takes too many cubes.
+fn all_solid(part: &dyn solidcraft_cam_sim::Obstacle, at: Vec2, radius: f64, own: f64, floor: f64, deep: f64) -> bool {
+    const MOST_ASKED: usize = 40_000;
+    // What a cube must have round it to be done: a little under what a point must have, or a place
+    // with just enough would be halved for ever.
+    const DONE: f64 = 0.8 * SOLID_UNDER;
+    // The pointiest drill's point is as long as the hole's radius; looked for a little past that.
+    const POINT_STEPS: u32 = 240;
+    if !(radius > 0.0 && own > 0.0 && deep > 0.0 && deep <= 100.0 * radius) {
+        return false;
+    }
+    let step = own / 200.0;
+    let down: Vec<Vec3> = (1..=POINT_STEPS).map(|i| Vec3::new(at.x, at.y, floor - step * f64::from(i))).collect();
+    let Ok(axis) = part.signed_distances(&down) else { return false };
+    let Some(point) = (0..POINT_STEPS).zip(&axis).find(|(_, d)| **d < 0.0).map(|(i, _)| step * f64::from(i)) else { return false };
+    // How far the hole itself is, from a point `across` from its axis and `under` its floor; less than
+    // 0 inside its point.
+    let to_hole = |across: f64, under: f64| {
+        if point > 0.0 {
+            (across / own + under / point - 1.0) / (1.0 / own).hypot(1.0 / point)
+        } else {
+            (across - own).max(0.0).hypot(under)
+        }
+    };
+    let slack = 2.0 * step + 0.01;
+    // The cubes still to look at, by their middles from the hole's axis at its floor, and half their size.
+    let mut half = radius / 4.0;
+    let mut cubes: Vec<[f64; 3]> = Vec::new();
+    let mut z = -half;
+    while z > -deep - half {
+        for x in [-3.0, -1.0, 1.0, 3.0] {
+            cubes.extend([-3.0, -1.0, 1.0, 3.0].map(|y| [x * half, y * half, z]));
+        }
+        z -= 2.0 * half;
+    }
+    let mut asked = 0;
+    while !cubes.is_empty() {
+        let reach = half * 3f64.sqrt();
+        // Each asked at the cylinder's point nearest its middle: no point both have is farther from it.
+        let near: Vec<([f64; 3], Vec3, f64)> = cubes
+            .iter()
+            .filter_map(|&[x, y, z]| {
+                let across = x.hypot(y);
+                let k = if across > radius { radius / across } else { 1.0 };
+                let (px, py, pz) = (x * k, y * k, z.clamp(-deep, 0.0));
+                let apart = (px - x).hypot(py - y).hypot(pz - z);
+                (apart <= reach).then(|| ([x, y, z], Vec3::new(at.x + px, at.y + py, floor + pz), to_hole(px.hypot(py), -pz)))
+            })
+            .collect();
+        asked += near.len();
+        if asked > MOST_ASKED {
+            return false;
+        }
+        let points: Vec<Vec3> = near.iter().map(|n| n.1).collect();
+        let Ok(found) = part.signed_distances(&points) else { return false };
+        if found.len() != near.len() {
+            return false;
+        }
+        cubes.clear();
+        for ((c, _, hole), d) in near.iter().zip(&found) {
+            // Metal up to the hole itself is all there can be beside it.
+            let (metal, beside) = (-d, hole - slack);
+            if beside > 0.0 && metal < SOLID_UNDER.min(beside) {
+                return false;
+            }
+            let whole = metal >= reach + DONE;
+            // Along the hole's own floor and point, in cubes small beside the drill.
+            let at_hole = reach <= 0.11 * radius && (beside <= 0.0 || (metal >= beside && beside <= reach + DONE));
+            if !whole && !at_hole {
+                let q = half / 2.0;
+                for i in 0..8 {
+                    let by = |bit: i32| if i & bit == 0 { -q } else { q };
+                    cubes.push([c[0] + by(1), c[1] + by(2), c[2] + by(4)]);
+                }
+            }
+        }
+        half /= 2.0;
+    }
+    true
 }
 
 /// What a drill's part check depends on besides itself ([`tap_drilled`]): the setup's threading
 /// operations and their tools, written out. Empty for any other operation, `None` when one can't
 /// be written (then nothing is kept).
-pub(crate) fn threads_key(m: &solidcraft_doc::manufacture::Manufacture, setup: &Setup, op: &Operation) -> Option<String> {
+pub(crate) fn threads_key(m: &solidcraft_doc::manufacture::Manufacture, op: &Operation) -> Option<String> {
     let strategy = |op: &Operation| match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => Some(s.clone()),
         OperationKind::MultiAxis(_) => None,
@@ -10208,9 +10357,11 @@ pub(crate) fn threads_key(m: &solidcraft_doc::manufacture::Manufacture, setup: &
     if !matches!(strategy(op), Some(Strategy::Drill { chamfer: None, .. })) {
         return Some(String::new());
     }
-    let threads: Vec<_> = setup
-        .operations
+    // Of every setup: one tapped in another is said nothing of either.
+    let threads: Vec<_> = m
+        .setups
         .iter()
+        .flat_map(|su| &su.operations)
         .filter(|o| !o.suppressed)
         .filter(|o| match strategy(o) {
             Some(Strategy::Drill { cycle, .. }) => matches!(cycle, solidcraft_doc::manufacture::model::DrillCycle::Tap { .. }),
@@ -10231,6 +10382,14 @@ struct ThreadedHole {
     axis: [f64; 3],
     major: f64,
     pitch: f64,
+}
+
+/// Where a hole is threaded besides in `setup`: by a toolpath of another setup, or in the design. A
+/// point on each one's axis and the axis, in design coordinates.
+fn threads_elsewhere(st: &ModelState, m: &solidcraft_doc::manufacture::Manufacture, setup: &Setup) -> Vec<([f64; 3], [f64; 3])> {
+    let made = m.setups.iter().filter(|o| o.id != setup.id).flat_map(|o| threaded_holes(st, m, o)).map(|t| (t.at, t.axis));
+    let drawn = st.threads.iter().filter(|t| t.internal).map(|t| (arr(t.axis_point), arr(t.axis.vec())));
+    made.chain(drawn).collect()
 }
 
 /// The holes the tapping and internal thread milling operations of `setup` picked, those switched

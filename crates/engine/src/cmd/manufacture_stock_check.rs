@@ -46,6 +46,8 @@ pub(crate) struct StockCheck {
     pub(crate) unchecked: Vec<String>,
     /// Notes that hold nothing back.
     pub(crate) notes: Vec<String>,
+    /// What the check leaves out every time, or found to be only its own margin. Nothing to do.
+    pub(crate) details: Vec<String>,
     /// The shortest stick-out of each operation's tool that clears the stock, for tools with a holder.
     pub(crate) stick_outs: Vec<(String, super::manufacture_stick_out::Found)>,
 }
@@ -677,7 +679,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             out.issues.extend(super::manufacture_output::plunge_issue(op, &name, &report.plunges, units));
         }
         if let Some(note) = thin_layer_note(&name, &thin, report.truncated, edge, units) {
-            out.notes.push(note);
+            out.details.push(note);
         }
         // Each kind in its own line: stock no cut has reached, then within the cells' margin
         // (Verify Vera, 2026-12-20: a mixed line took the margin lines' depths as a length).
@@ -699,7 +701,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         if !report.skin_brushes.is_empty() {
             let n = report.skin_brushes.len();
             let deepest = report.skin_brushes.iter().map(|b| b.depth).fold(0.0, f64::max);
-            out.notes.push(format!(
+            out.details.push(format!(
                 "{name}: the shank brushes the in-process stock's safety skin on {n} feed move{} (at most {} deep), not counted",
                 if n == 1 { "" } else { "s" },
                 length_words(deepest, units)
@@ -772,7 +774,7 @@ fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], turned: &[String
         }
         Ok((shape, guess)) => {
             if guess {
-                out.notes.push(format!("the size of the {}'s spindle and head is a guess, not measured", machine.name));
+                out.details.push(format!("the size of the {}'s spindle and head is a guess, not measured", machine.name));
             }
             if !shape.boxes.is_empty() && !turned.is_empty() {
                 out.unchecked.push(format!(
@@ -781,7 +783,7 @@ fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], turned: &[String
                     turned.join(", ")
                 ));
             }
-            out.notes.push(format!("the {}'s coolant nozzles, and anything else hung beside its spindle, are not checked", machine.name));
+            out.details.push(format!("the {}'s coolant nozzles, and anything else hung beside its spindle, are not checked", machine.name));
             guess
         }
     }

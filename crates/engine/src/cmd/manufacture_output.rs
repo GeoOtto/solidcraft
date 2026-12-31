@@ -315,6 +315,9 @@ pub(crate) fn issues_with(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<
 /// The most part and fixture hits a result lists; the rest are counted in a warning.
 pub const MAX_PART_HITS: usize = 50;
 
+/// How the setup sheet's line about a stock size worked out by Simulate ends.
+const MEASURE_IT: &str = ": measure it";
+
 /// What the part check found on a setup's toolpaths.
 #[derive(Default)]
 struct PartIssues {
@@ -323,6 +326,8 @@ struct PartIssues {
     hits: Vec<SimulationIssue>,
     /// Notes that hold nothing back (how many more hits there are).
     notes: Vec<String>,
+    /// What was checked another way, so nothing to look into.
+    details: Vec<String>,
     /// What was not checked, and why. Said in red like a hit (Bench Ben's review: a
     /// check that did not run must not read as clear).
     unchecked: Vec<String>,
@@ -359,7 +364,7 @@ fn on_screen(cmd: &str, out: impl serde::Serialize, units: SheetUnits) -> Result
             Value::Array(all) => all.iter_mut().for_each(|v| alone(v, units, said)),
             Value::Object(all) => {
                 for (key, v) in all.iter_mut() {
-                    alone(v, units, matches!(key.as_str(), "alerts" | "unchecked" | "warnings" | "message" | "why"));
+                    alone(v, units, matches!(key.as_str(), "alerts" | "unchecked" | "warnings" | "details" | "message" | "why"));
                 }
             }
             _ => {}
@@ -540,15 +545,22 @@ fn part_issues(
     }
     let whole = check.cancelled;
     // Several vises: the height the moves between them were checked at, said (Verify Vera).
+    let mut details = Vec::new();
+    for (op, holes, over) in &check.drill_over {
+        let places = if *holes == 1 { "the hole is".to_string() } else { format!("{holes} holes are") };
+        details.push(format!("{}: the drill is {} bigger than {places} drawn, so that is the size drilled", name_of(op), length_words(*over, units)));
+    }
     if let Some(h) = check.link_height {
         let offset = check.link_offset.as_deref().unwrap_or("G54");
-        warnings.push(format!(
+        details.push(format!(
             "the moves between vises were checked going over at {} on the work Z ({offset}), just over every vise, stock and pass; the program goes higher, to machine Z home (G53 Z0.)",
             length_words(h, display_units(s))
         ));
     }
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
     // Named with the tolerance it was made to, so the shop knows what it trusts (Verify Vera).
+    // One line for all of one tolerance: there is one for each finish otherwise.
+    let mut trusted: Vec<(String, Vec<String>)> = Vec::new();
     for op in &check.made_against_part {
         let tolerance = setup
             .operations
@@ -557,12 +569,20 @@ fn part_issues(
             .map(super::manufacture_part_check::path_tolerance)
             .filter(|t| *t > 0.0)
             .map_or_else(String::new, |t| format!(" within its {} tolerance", length_words(t, units)));
-        warnings.push(format!(
-            "{} was made against the part{tolerance}, so its cuts are not checked against it again (its rapids and links are)",
-            name_of(op)
-        ));
+        match trusted.iter_mut().find(|(t, _)| *t == tolerance) {
+            Some((_, names)) => names.push(name_of(op)),
+            None => trusted.push((tolerance, vec![name_of(op)])),
+        }
     }
-    PartIssues { hits: issues, notes: warnings, unchecked, operations, whole, stick_outs: check.stick_outs }
+    details.extend(trusted.into_iter().map(|(tolerance, names)| match names.as_slice() {
+        [one] => format!("{one} was made against the part{tolerance}, so its cuts are not checked against it again (its rapids and links are)"),
+        _ => format!(
+            "{} toolpaths were made against the part{tolerance}, so their cuts are not checked against it again (their rapids and links are): {}",
+            names.len(),
+            names.join(", ")
+        ),
+    }));
+    PartIssues { hits: issues, notes: warnings, details, unchecked, operations, whole, stick_outs: check.stick_outs }
 }
 
 /// What is said of `bodies` whose model would not make facets
@@ -780,7 +800,7 @@ fn build_sheet_with(
         }
         Some(l) => {
             let within = l.within.map_or_else(String::new, |w| format!(" and can be up to {} too big", length_words(w, units)));
-            out.warnings.push(format!("{}: the stock size is from the simulation{within}: measure it", setup.name));
+            out.warnings.push(format!("{}: the stock size is from the simulation{within}{MEASURE_IT}", setup.name));
         }
         None => {}
     }
@@ -872,6 +892,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
         out.checked = stock.unchecked.is_empty();
         out.issues.extend(stock.issues);
         out.warnings.extend(stock.notes);
+        out.warnings.extend(stock.details);
         out.unchecked.extend(stock.unchecked);
     }
     if out.cycle_time.is_none() {
@@ -1474,7 +1495,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         (w.progress)(OutputStep::Found(Box::new(found)));
     }
-    let PartIssues { mut hits, notes, mut unchecked, mut operations, whole, stick_outs } =
+    let PartIssues { mut hits, notes, details, mut unchecked, mut operations, whole, stick_outs } =
         part_issues(s, &setup, &shared, w, r.check_every_operation, units, Some(&stock.stick_outs));
     clock.lap("part check, in all");
     let held = fixture_stock_box(s, &setup);
@@ -1523,6 +1544,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.issues.extend(other);
     out.warnings.extend(notes);
     out.warnings.extend(drilling.notes);
+    out.warnings.extend(details);
     out.warnings.extend(turning);
     clock.lap("report");
     let value = on_screen(CMD, out, units);
@@ -1898,6 +1920,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     folder_can_be_had(CMD, &folder, may_make)?;
     // What a check found before is a list with its worst first: said ahead of the rest.
     let mut found_first: Vec<String> = Vec::new();
+    let mut details: Vec<String> = Vec::new();
     let (part_hits, part_notes, mut unchecked, stock_hits, stock_notes) = if r.skip_checks {
         // Not checked here: what a check already found on these toolpaths, or that none did.
         // With none, the first toolpath's own moves still tell of a face mill coming straight down.
@@ -1908,15 +1931,17 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         found_first.clone_from(&found);
         (Vec::new(), Vec::new(), found, glance.into_iter().collect(), Vec::new())
     } else {
-        let PartIssues { hits, notes, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation, units, None);
+        let PartIssues { hits, notes, details: rests_on, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation, units, None);
         // The stock check too: a rapid through material, or the shank or holder in it, is said in
         // red like a gouge (Verify Vera, 2026-12-06).
         let stock = stock_issues(s, &setup, &shared, w, units);
         let stock_hits = worst_first(stock.holding().cloned().collect());
         unchecked.extend(stock.unchecked);
+        details.extend(rests_on.into_iter().chain(stock.details));
         (hits, notes, unchecked, stock_hits, stock.notes)
     };
     unchecked.extend(on_machine.unchecked);
+    details.extend(on_machine.details);
     // A vise's typed offset place that disagrees with where it stands (several parts per run).
     unchecked.extend(super::manufacture_machine_check::places_off_spacing(s, &setup, units));
     unchecked.extend(finding_holds(&setup, &shared, units));
@@ -1961,6 +1986,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             alerts,
             unchecked,
             warnings,
+            details,
             ..PostResult::default()
         };
         return on_screen(CMD, out, units);
@@ -2039,7 +2065,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         }
     }
     let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), units, Some(&pictures), on_machine.time);
-    warnings.extend(built.warnings.iter().cloned());
+    // For whoever measures the stock at the machine: said on the sheet, nothing to do here.
+    let (measure, built_warnings): (Vec<String>, Vec<String>) = built.warnings.iter().cloned().partition(|w| w.ends_with(MEASURE_IT));
+    details.extend(measure);
+    warnings.extend(built_warnings);
     // A picture left out is said on the sheet too, where the operator looks for it.
     built.warnings.extend(pictures.warnings.iter().cloned());
     warnings.extend(pictures.warnings);
@@ -2095,6 +2124,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         operation_times: built.setups.first().and_then(|x| x.program_time.as_ref()).map(operation_times).unwrap_or_default(),
         programs: written,
         warnings,
+        details,
         held: false,
         part_hits,
         stock_hits,
