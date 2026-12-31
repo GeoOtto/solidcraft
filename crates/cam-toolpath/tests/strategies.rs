@@ -161,7 +161,7 @@ fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
     // A value it can't use, through generate: a tool of no diameter.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])], ..Default::default() };
     let face =
-        op(Strategy::Face { passes: passes(0.0, -1.0, 1.0, 5.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() });
+        op(Strategy::Face { passes: passes(0.0, -1.0, 1.0, 5.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None });
     let mut thin = tool();
     thin.diameter = 0.0;
     assert!(not_made(generate(&K, &setup(), &face, &thin, &geo)).starts_with("Nothing cut: check the tool diameter"));
@@ -893,7 +893,7 @@ fn a_pocket_compensates_its_wall_ring_only() {
 #[test]
 fn comp_at_the_control_on_a_strategy_without_leads_is_cut_as_computer_and_named() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], ..Default::default() };
-    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() };
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None };
     let tp = generate(&K, &setup(), &comp_op(s.clone(), Compensation::Wear), &tool(), &geo).unwrap();
     let plain = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     assert_eq!(tp.moves, plain.moves);
@@ -3429,7 +3429,7 @@ fn inch_face_on(
     generate_with(
         &K,
         &su,
-        &op(Strategy::Face { passes, ends, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() }),
+        &op(Strategy::Face { passes, ends, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None }),
         &mill,
         geometry,
         None,
@@ -3530,7 +3530,7 @@ fn a_picked_face_smaller_than_the_stock_says_the_tool_comes_down_on_it() {
         let tp = generate_with(
             &K,
             &su,
-            &op(Strategy::Face { passes, ends, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() }),
+            &op(Strategy::Face { passes, ends, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None }),
             &mill,
             &geo,
             None,
@@ -3575,6 +3575,7 @@ fn a_picked_face_on_unreadable_stock_is_still_made_and_a_stopped_read_still_stop
         finish_depth: 0.0,
         direction: Default::default(),
         outline: Vec::new(),
+        boundary: None,
     });
     let geo = Geometry { regions: vec![region(rect(2.0 * IN, 0.0, 6.0 * IN, 3.0 * IN), vec![])], ..Geometry::default() };
     let flag = AtomicBool::new(false);
@@ -3630,7 +3631,7 @@ fn a_face_takes_the_stock_left_round_a_picked_top_with_it() {
     su.stock = Stock::Box { min: [-3.0 * IN, -3.0 * IN, -IN], max: [3.0 * IN, 3.0 * IN, 0.05 * IN], tenon: None };
     let made = |top: Region2, left: Region2, over: f64, direction: FaceDirection| {
         let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.05 * IN, 0.0, 0.05 * IN, 0.56 * IN) };
-        let face = Strategy::Face { passes, ends: None, finish_depth: 0.0, direction, outline: vec!["Part::top".into()] };
+        let face = Strategy::Face { passes, ends: None, finish_depth: 0.0, direction, outline: vec!["Part::top".into()], boundary: None };
         let geo = Geometry { regions: vec![top], part_top: Some(over), ..Default::default() };
         generate_with(&K, &su, &op(face), &mill, &geo, Some(&Left(vec![left])), None, Stop::NEVER).unwrap()
     };
@@ -3689,7 +3690,7 @@ fn a_face_the_kernel_refuses_beside_its_outline_still_faces_the_pick() {
     let mut su = setup();
     su.stock = Stock::Box { min: [-3.0 * IN, -3.0 * IN, -IN], max: [3.0 * IN, 3.0 * IN, 0.05 * IN], tenon: None };
     let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.05 * IN, 0.0, 0.05 * IN, 0.35 * IN) };
-    let face = Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: FaceDirection::AlongX, outline: vec!["Part::top".into()] };
+    let face = Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: FaceDirection::AlongX, outline: vec!["Part::top".into()], boundary: None };
     let geo = Geometry { regions: vec![round(half)], part_top: Some(0.0), ..Default::default() };
     // The ring round the pick, and a loose piece past the reach beside it.
     let left = Left(vec![round(half + ring), region(circle(v(2.5 * IN, 0.0), 0.2 * IN), vec![])]);
@@ -3731,7 +3732,7 @@ fn a_face_with_a_corner_radius_leaves_no_strips() {
         mill.kind = if corner > 0.0 { ToolKind::BullNoseEndMill } else { ToolKind::FlatEndMill };
         let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.05 * IN, 0.05 * IN, step * IN) };
         let face =
-            Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: solidcraft_cam_model::FaceDirection::AlongX, outline: Vec::new() };
+            Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: solidcraft_cam_model::FaceDirection::AlongX, outline: Vec::new(), boundary: None };
         let t = generate(&K, &su, &op(face), &mill, &Geometry::default()).unwrap();
         // The rows: the long moves along X at the depth.
         let long = t.moves.windows(2).filter(|w| w[1].kind == MoveKind::Linear && (w[0].to[0] - w[1].to[0]).abs() > 2.0 * IN);
@@ -3840,7 +3841,7 @@ fn a_face_mill_between_jaws_higher_than_the_stock_runs_straight_passes_from_off_
         let mut mill = tool();
         (mill.kind, mill.diameter, mill.shaft_diameter) = (kind, 2.0 * IN, 2.0 * IN);
         let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.05 * IN, 0.025 * IN, 1.4 * IN) };
-        let op = op(Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() });
+        let op = op(Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None });
         generate_with(&K, &su, &op, &mill, &Geometry::default(), None, Some(fx), Stop::NEVER).unwrap()
     };
     let says = |tp: &Toolpath, words: &str| tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains(words)));
@@ -3895,7 +3896,7 @@ fn a_face_mill_beside_what_stands_there_takes_the_free_way_and_the_free_side() {
         generate_with(
             &K,
             &su,
-            &op(Strategy::Face { passes, ends, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() }),
+            &op(Strategy::Face { passes, ends, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None }),
             &mill,
             &geometry,
             None,
@@ -4035,7 +4036,7 @@ fn a_small_cutters_face_pass_ends_short_of_a_jaw_just_past_the_stock() {
         generate_with(
             &K,
             &su,
-            &op(Strategy::Face { passes: passes.clone(), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() }),
+            &op(Strategy::Face { passes: passes.clone(), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None }),
             &mill,
             &Geometry::default(),
             None,
@@ -4103,6 +4104,7 @@ fn a_face_inside_a_picked_outline_stops_its_passes_there_and_hops_the_openings()
             finish_depth: 0.0,
             direction,
             outline: if outline { vec!["Part::face".into()] } else { Vec::new() },
+            boundary: None,
         };
         let geo = Geometry { regions: if outline { vec![ell(true)] } else { vec![] }, ..Default::default() };
         generate_with(&K, &su, &op(s), &tool(), &geo, left.map(|l| l as &dyn Remaining), None, Stop::NEVER).unwrap()
@@ -4170,6 +4172,7 @@ fn a_face_inside_a_picked_outline_stops_its_passes_there_and_hops_the_openings()
         finish_depth: 0.0,
         direction: FaceDirection::AlongX,
         outline: vec!["Part::face".into()],
+        boundary: None,
     };
     let geo = Geometry { regions: vec![ell(false)], ..Default::default() };
     let tp =
@@ -4237,6 +4240,7 @@ fn facing_in_steps_with_no_workholding_says_nothing_of_it() {
             finish_depth: 0.0,
             direction: Default::default(),
             outline: Vec::new(),
+            boundary: None,
         };
         generate(&K, &setup(), &op(s), &tool(), &Geometry::default()).unwrap()
     };
@@ -5181,6 +5185,7 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
         finish_depth: 0.0,
         direction: Default::default(),
         outline: Vec::new(),
+        boundary: None,
     });
     let tp = generate(&K, &s, &face_op, &tool(), &Geometry::default()).unwrap();
     assert_eq!(tp.work_plane, Some(plane));
@@ -5397,7 +5402,7 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     let face = generate(
         &K,
         &setup(),
-        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() }),
+        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None }),
         &tool(),
         &Geometry::default(),
     )
@@ -5469,7 +5474,7 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
         generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo).is_ok()
     );
     let mut with_preset =
-        op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() });
+        op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None });
     with_preset.preset = Some(3);
     assert!(not_made(generate(&K, &setup(), &with_preset, &tool(), &geo)).starts_with("Nothing cut: tool 1 no longer has the speeds and feeds"));
 }
@@ -7409,7 +7414,7 @@ fn facing_rings_say_they_go_in_by_a_ramp_or_plunge() {
     let tp = generate_with(
         &K,
         &setup(),
-        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() }),
+        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None }),
         &tool(),
         &geo,
         None,
@@ -8197,7 +8202,7 @@ fn facing_round_a_clamp_on_the_stock_cuts_rings_clear_of_it() {
     let geo = Geometry::default();
     let clamp = ("clamp", [40.0, 20.0, 1.0], [60.0, 30.0, 10.0]);
     let fx = Boxes(vec![clamp], vec![]);
-    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() };
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None };
     let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 1.0 - 1e-9).collect();
@@ -8217,7 +8222,7 @@ fn facing_rows_past_the_stock_end_keep_clear_of_a_clamp_there() {
     let geo = Geometry::default();
     let clamp = ("end clamp", [106.5, 20.0, -20.0], [115.0, 30.0, 10.0]);
     let fx = Boxes(vec![clamp], vec![]);
-    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() };
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None };
     let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 1.0 - 1e-9).collect();
@@ -8234,7 +8239,7 @@ fn a_stock_too_thin_to_ring_is_faced_only_when_its_rows_clear_the_fixtures() {
     // it unfaced and named; with the clamp moved away it is faced as one row (Vera, #209).
     let mut thin = setup();
     thin.stock = Stock::Box { min: [0.0, 10.0, -20.0], max: [100.0, 10.0, 1.0], tenon: None };
-    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() };
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None };
     let run = |x: f64| {
         let fx = Boxes(vec![("end clamp", [x, 0.0, -20.0], [x + 8.0, 20.0, 10.0])], vec![]);
         generate_with(&K, &thin, &op(s.clone()), &tool(), &Geometry::default(), None, Some(&fx), Stop::NEVER).unwrap()
@@ -10026,7 +10031,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
         ("contour", contour_outside(p.clone()), regions(), corner),
         (
             "face",
-            Strategy::Face { passes: passes(1.0, -1.0, 2.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() },
+            Strategy::Face { passes: passes(1.0, -1.0, 2.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None },
             Geometry::default(),
             middle,
         ),
@@ -13314,6 +13319,7 @@ fn a_face_takes_its_finish_depth_as_the_last_pass() {
             finish_depth: finish,
             direction: Default::default(),
             outline: Vec::new(),
+            boundary: None,
         });
         let made = generate(&K, &setup(), &face, &mill, &Geometry::default()).unwrap();
         let mut at: Vec<f64> = made.moves.iter().filter(|m| m.role == MoveRole::Cut).map(|m| m.to[2]).collect();
@@ -13338,7 +13344,7 @@ fn a_face_runs_along_x_along_y_or_the_quicker_way() {
         let mut su = setup();
         su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [x * IN, y * IN, 0.0], tenon: None };
         let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.1 * IN, 0.05 * IN, 1.4 * IN) };
-        let face = op(Strategy::Face { passes, ends: None, finish_depth: 0.0, direction, outline: Vec::new() });
+        let face = op(Strategy::Face { passes, ends: None, finish_depth: 0.0, direction, outline: Vec::new(), boundary: None });
         generate_with(&K, &su, &face, &mill, geometry, None, fx, Stop::NEVER).unwrap()
     };
     let none = Geometry::default();
@@ -13673,7 +13679,7 @@ fn an_area_is_cut_round_a_body_of_outlines_that_are_all_but_alike() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 62.0, 52.0), vec![])], other_parts: other, top: Some(0.0), ..Default::default() };
     let pocket = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -4.0, 4.0, 4.0), rest: false };
     let face =
-        Strategy::Face { passes: passes(0.0, -2.0, 2.0, 5.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() };
+        Strategy::Face { passes: passes(0.0, -2.0, 2.0, 5.0), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None };
     for strategy in [pocket, face] {
         let tp = generate(&K, &setup(), &op(strategy), &tool(), &geo).unwrap();
         assert!(tp.moves.iter().any(|m| m.kind != MoveKind::Rapid), "{:?}", tp.findings);

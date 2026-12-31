@@ -259,7 +259,7 @@ impl Within {
     pub(crate) fn bounds(&self) -> Option<crate::face::Rect> {
         let mut b = solidcraft_math::Aabb2::EMPTY;
         self.depths.iter().flat_map(|d| &d.cut.0).flatten().for_each(|p| b.add(*p));
-        (!b.is_empty()).then(|| ([b.min.x, b.min.y], [b.max.x, b.max.y]))
+        (!b.is_empty()).then_some(([b.min.x, b.min.y], [b.max.x, b.max.y]))
     }
 
     /// Whether there is anything to cut at any depth.

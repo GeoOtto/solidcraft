@@ -298,6 +298,7 @@ fn an_operation_becomes_a_toolpath() {
         finish_depth: 0.0,
         direction: Default::default(),
         outline: Vec::new(),
+        boundary: None,
     };
     assert_eq!(engrave::toolpath(&operation(OperationKind::ThreeAxis(face))), Err(EngraveError::NotEngraving("op-engrave".to_string())));
 }

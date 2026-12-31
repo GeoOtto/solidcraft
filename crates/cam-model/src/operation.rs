@@ -346,6 +346,8 @@ pub enum Strategy {
     /// `direction`: which way the passes run. Older files have none and run along X.
     /// `outline`: faces or edges of the part that say what is faced: each pass runs on past them until the
     /// tool is clear of them. Empty (older files and the default, left out of the file): the whole stock.
+    /// `boundary`: a [`Boundary3d::Box`], `Circle`, `Chain` or `Sketch` that says it instead; the area in it
+    /// is what is faced, not where the tool's center stays. `None` (older files and the default, left out).
     Face {
         passes: Passes,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -356,6 +358,8 @@ pub enum Strategy {
         direction: FaceDirection,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         outline: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boundary: Option<Boundary3d>,
     },
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
     /// plate match): `stepovers` roughing passes `passes.stepover` apart, working in toward

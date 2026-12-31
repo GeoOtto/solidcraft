@@ -655,6 +655,47 @@ fn a_box_a_circle_a_chain_and_a_sketch_are_saved_and_read_back() {
     }
 }
 
+/// A Face's own boundary: each of the four drawn ones starts at just what it is made from and goes through
+/// a save, picked faces are left out beside it, and the choice is kept into a 3D type and back.
+#[test]
+fn a_faces_box_circle_chain_and_sketch_are_saved_and_read_back() {
+    use crate::manufacture_boundary_form::{BOX, CHAIN, CIRCLE, SKETCH, WHOLE};
+    let (mut app, setup) = job();
+    let edges: Vec<String> = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &level_edges(&app, &setup)[..1], Geometry::Edges).refs
+    };
+    run(&mut app, "sketch.create", json!({"plane": "XY", "name": "Area"}));
+    run(&mut app, "sketch.circle.center", json!({"center": [10, 10], "radius": 5}));
+    run(&mut app, "sketch.finish", json!({}));
+    let sketch = app.session.world_state().unwrap().sketches.last().unwrap().feature;
+    let p = program(&mut app);
+    for choice in [BOX, CIRCLE, CHAIN, SKETCH] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+        form.face_outline = vec!["Part::a_face".into()];
+        form.boundary = choice;
+        form.limit.edges = edges.clone();
+        form.trace_sketch = vec![solidcraft_engine::doc::manufacture::model::SketchCurves { sketch, curves: Vec::new() }];
+        form.drive_defaults(&app.session.doc);
+        assert_eq!(form.limit.offset, "0 mm", "the tool runs past the area by itself");
+        form.limit.offset = "2 mm".into();
+        form.limit.sides = std::array::from_fn(|_| "2 mm".into());
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        assert!(params["kind"].get("outline").is_none_or(|o| *o == json!([])), "{params}");
+        let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+        let back = OperationForm::edit(&app.session.doc, &program(&mut app), &op).unwrap();
+        assert_eq!((back.boundary, back.limit.offset.as_str()), (choice, "2 mm"));
+        let tool = app.session.doc.manufacture.tool(&back.tool).cloned();
+        let mut other = back;
+        other.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Adaptive3d);
+        assert_eq!(other.boundary, choice);
+        other.boundary = StrategyChoice::Adaptive3d.first_boundary();
+        other.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Face);
+        assert_eq!(other.boundary, WHOLE);
+        assert!(other.command(&app.session.doc).unwrap().1["kind"].get("boundary").is_none_or(Value::is_null));
+    }
+}
+
 /// The 3D finishes' slopes, what limits them in a drawn boundary, how the shallow passes run, and an
 /// adaptive's way between passes: what a new form starts with, saved and read back.
 #[test]

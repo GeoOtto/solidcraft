@@ -323,7 +323,8 @@ fn what_cannot_be_scribed_is_refused_by_name() {
                 ends: None,
                 finish_depth: 0.0,
                 direction: Default::default(),
-                outline: Vec::new()
+                outline: Vec::new(),
+                boundary: None,
             })),
             &curve
         ),

@@ -413,7 +413,7 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
             "face",
             "Face top",
             "t1",
-            Strategy::Face { passes: passes(), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() },
+            Strategy::Face { passes: passes(), ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None },
         ),
         op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes(), rest: false }),
         op(

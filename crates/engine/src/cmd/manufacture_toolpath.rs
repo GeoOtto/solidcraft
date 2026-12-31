@@ -3945,7 +3945,7 @@ fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], leve
     (own, findings)
 }
 
-/// What stands higher than the picks of a face, `outline`, or than its bottom, on the bodies they are
+/// What stands higher than the picks of a face, `outline` (`None`: a drawn boundary), or than its bottom, on the bodies they are
 /// on: its passes run on past the outline, into a wall beside it. Read at three heights a wall crosses,
 /// just over the face, over the cutter's corner and up its flutes, so that a Face low in a big part costs
 /// no more than one at its top.
@@ -3955,14 +3955,17 @@ fn stands_over_face(
     bodies: &[String],
     frame: &Frame,
     tool: &Tool,
-    outline: &[String],
+    outline: Option<&[String]>,
     passes: &solidcraft_doc::manufacture::model::Passes,
     part_top: Option<f64>,
     stop: Stop,
 ) -> (Vec<OwnSection>, Vec<Finding>) {
     let (mut walls, mut unread) = (Vec::new(), Vec::new());
     let mut on: Vec<(&ModelBody, f64)> = Vec::new();
-    for reference in outline {
+    if outline.is_none() {
+        on.extend(bodies.iter().filter_map(|b| st.body(b)).map(|b| (b, f64::NEG_INFINITY)));
+    }
+    for reference in outline.unwrap_or_default() {
         let face = locate(st, bodies, reference, RefKind::Face).ok();
         let Some((b, index)) = face.or_else(|| locate(st, bodies, reference, RefKind::Edge).ok()) else { continue };
         let edges = b.edge_points();
@@ -4155,8 +4158,14 @@ fn geometry_of(
         left.push(Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick: reference.to_string(), why } });
     };
     match strategy {
-        Strategy::Face { outline, .. } => {
-            for reference in outline {
+        Strategy::Face { outline, boundary, .. } => {
+            if let Some(boundary) = boundary {
+                let cut = super::manufacture_boundary::from_picks(st, bodies, boundary, frame, stop)
+                    .ok_or("this boundary can't be faced: pick a box, a circle, a chain or a sketch")?
+                    .map_err(|no| no.why)?;
+                g.regions = solidcraft_cam_toolpath::remaining::nested_loops(&cut.loops);
+            }
+            for reference in outline.iter().filter(|_| boundary.is_none()) {
                 match face_outline(st, bodies, frame, reference) {
                     Ok((regions, body)) => {
                         g.regions.extend(regions);
@@ -4165,7 +4174,7 @@ fn geometry_of(
                     Err(why) => leave_out(reference, why),
                 }
             }
-            if !outline.is_empty() {
+            if !outline.is_empty() || boundary.is_some() {
                 let tops: Option<Vec<f64>> = bodies.iter().map(|b| Some(highest_of(frame, st.body(b)?))).collect();
                 g.part_top = tops.and_then(|t| t.into_iter().reduce(f64::max));
             }
@@ -6886,7 +6895,7 @@ pub(super) fn feed_key<H: Hasher>(
 fn trims_to_stock(strategy: &Strategy) -> bool {
     match strategy {
         Strategy::Contour2d { stepovers, .. } => *stepovers > 1,
-        Strategy::Face { outline, .. } => !outline.is_empty(),
+        Strategy::Face { outline, boundary, .. } => !outline.is_empty() || boundary.is_some(),
         _ => false,
     }
 }
@@ -8997,8 +9006,9 @@ fn strategy_toolpath(
                 not_kept.retain(|f| !picks.iter().any(|p| body(p).is_some() && body(p) == body(f)));
                 used.extend(read);
                 geometry.other_parts = parts;
-                if let Strategy::Face { outline, passes, .. } = strategy {
-                    let (walls, unread) = stands_over_face(st, &model.bodies, frame, tool, outline, passes, geometry.part_top, stop);
+                if let Strategy::Face { outline, boundary, passes, .. } = strategy {
+                    let picks = boundary.is_none().then_some(&outline[..]);
+                    let (walls, unread) = stands_over_face(st, &model.bodies, frame, tool, picks, passes, geometry.part_top, stop);
                     if stopped(stop) {
                         return Err(STOPPED.into());
                     }

@@ -649,6 +649,7 @@ fn has_picks(op: &Operation) -> bool {
     let Some(strategy) = op.kind.strategy() else { return false };
     match strategy {
         Strategy::Contour2d { silhouette: Some(_), .. } => true,
+        Strategy::Face { boundary: Some(_), .. } => true,
         Strategy::Face { outline: picks, .. }
         | Strategy::Contour2d { edges: picks, .. }
         | Strategy::Slot { edges: picks, .. }
@@ -1140,7 +1141,8 @@ fn made<K: Regions>(
     };
     let parts: Vec<&str> = other_parts.iter().chain(real).map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
     let moves = match strategy {
-        Strategy::Face { passes, ends, finish_depth, direction, outline: picked } => {
+        Strategy::Face { passes, ends, finish_depth, direction, outline, boundary } => {
+            let whole = outline.is_empty() && boundary.is_none();
             let ends = ends.unwrap_or_else(|| FaceEnds::for_tool(tool.diameter));
             // A tool given a corner radius after the stepover was set.
             let flat = Passes { stepover: face::stepover_for(cutter, passes.stepover), ..passes.clone() };
@@ -1179,7 +1181,7 @@ fn made<K: Regions>(
             // Nothing of the part stands higher than the face.
             let nothing_higher = geometry.part_top.is_some_and(|t| t <= passes.bottom + geom2::TOL);
             // An outline picked to face inside of: the rows stop at it.
-            let within = match picked.is_empty() || geometry.regions.is_empty() {
+            let within = match whole || geometry.regions.is_empty() {
                 true => None,
                 false => {
                     // Over fixtures the depths are the same: only the heights above them go up.
@@ -1190,7 +1192,7 @@ fn made<K: Regions>(
             };
             // None of the picks could be read, which the caller has said: the whole stock is not what
             // was asked for.
-            let unread = !picked.is_empty() && geometry.regions.is_empty();
+            let unread = !whole && geometry.regions.is_empty();
             let area = area.filter(|_| !unread && within.as_ref().is_none_or(|w| !w.is_empty()));
             // Out to the stock left round the outline, where that is faced too.
             let faced = within.as_ref().filter(|_| nothing_higher).and_then(face_within::Within::bounds);

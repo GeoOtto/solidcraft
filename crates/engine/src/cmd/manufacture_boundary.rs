@@ -133,6 +133,7 @@ pub(super) fn boundary_of(op: &Operation) -> Option<&Boundary3d> {
         | Strategy::Parallel3d { boundary, .. }
         | Strategy::SteepShallow3d { boundary, .. }
         | Strategy::Contour3d { boundary, .. } => Some(boundary),
+        Strategy::Face { boundary, .. } => boundary.as_ref(),
         _ => None,
     }
 }

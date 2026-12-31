@@ -641,6 +641,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_boundary_box", "boundary"),
     ("ui.cam_op_boundary_chain", "chain"),
     ("ui.cam_op_boundary_circle", "circle"),
+    ("ui.cam_op_boundary_face_picks", "select_faces_edges"),
     ("ui.cam_op_boundary_faces", "select_faces_edges"),
     ("ui.cam_op_boundary_region", "boundary_fill"),
     ("ui.cam_op_boundary_sketch", "sketch"),

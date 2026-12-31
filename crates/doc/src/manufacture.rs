@@ -1028,9 +1028,18 @@ const MAX_FACE_END: f64 = 1000.0;
 
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
-        Strategy::Face { passes, ends, finish_depth, outline, .. } => {
+        Strategy::Face { passes, ends, finish_depth, outline, boundary, .. } => {
             check_passes(passes)?;
             refs("outline", outline)?;
+            if let Some(boundary) = boundary {
+                if !outline.is_empty() {
+                    return Err("a face with a `boundary` picks no `outline`".into());
+                }
+                if !matches!(boundary, Boundary3d::Box { .. } | Boundary3d::Circle { .. } | Boundary3d::Chain { .. } | Boundary3d::Sketch { .. }) {
+                    return Err("a face's `boundary` must be a `box`, `circle`, `chain` or `sketch`".into());
+                }
+                check_boundary(boundary)?;
+            }
             non_negative_length("finish_depth", *finish_depth)?;
             if let Some(e) = ends
                 && ![e.extension, e.arc_radius].iter().all(|v| v.is_finite() && (0.0..=MAX_FACE_END).contains(v))
@@ -1547,6 +1556,10 @@ fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Bounda
     if !(tolerance.is_finite() && tolerance > 0.0 && tolerance <= MAX_TOLERANCE_3D) {
         return Err(format!("`tolerance` must be above 0 and at most {MAX_TOLERANCE_3D} mm"));
     }
+    check_boundary(boundary)
+}
+
+fn check_boundary(boundary: &Boundary3d) -> Result<(), Refusal> {
     match boundary {
         Boundary3d::Stock | Boundary3d::Part | Boundary3d::Around => Ok(()),
         Boundary3d::Faces { faces } => {

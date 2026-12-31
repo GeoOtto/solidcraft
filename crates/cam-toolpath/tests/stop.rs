@@ -280,7 +280,7 @@ fn face_hears_stop() {
     let small = Passes { stepover: 0.01 * IN, stepdown: 0.01 * IN, ..passes() };
     both(
         "face",
-        Strategy::Face { passes: small, ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() },
+        Strategy::Face { passes: small, ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new(), boundary: None },
         &mill(),
         &Geometry::default(),
     );

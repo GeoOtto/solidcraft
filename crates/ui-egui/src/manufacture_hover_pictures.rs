@@ -1876,6 +1876,7 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
     ("ui.cam_op_tip_engrave_clearance", Picture::One(|p| heights(p, Height::Retract, End::Point))),
     ("ui.cam_op_tip_face_direction", Picture::Two([("ui.cam_pic.along", |p| face_way(p, true)), ("ui.cam_pic.across", |p| face_way(p, false))])),
     ("ui.cam_op_tip_face_ends", Picture::Two([(SMALL, |p| face_ends(p, 4.0)), (BIG, |p| face_ends(p, 24.0))])),
+    ("ui.cam_op_tip_face_offset", LIMIT_BOX),
     (
         "ui.cam_op_tip_face_outline",
         Picture::Two([("ui.cam_pic.the_stock", |p| face_outline(p, true)), ("ui.cam_pic.the_face", |p| face_outline(p, false))]),

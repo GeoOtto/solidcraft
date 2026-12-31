@@ -1,5 +1,5 @@
-//! What a 3D toolpath is kept inside of when that is made from picks: a box or a circle around the
-//! part, faces or bodies, a chain of the part's edges, or a sketch. The rows of the form, how they
+//! What a 3D toolpath is kept inside of, or what a Face faces, when that is made from picks: a box or a
+//! circle around the part, faces or bodies, a chain of the part's edges, or a sketch. The rows of the form, how they
 //! are read and saved, and the limit as the engine works it out, read beside the window for the
 //! view to draw ([`crate::manufacture_boundary_view`]).
 
@@ -20,6 +20,9 @@ pub(crate) const BOX: usize = 5;
 pub(crate) const CIRCLE: usize = 6;
 pub(crate) const CHAIN: usize = 7;
 pub(crate) const SKETCH: usize = 8;
+/// A Face's own two: the whole stock, and inside the faces and loops picked for it.
+pub(crate) const WHOLE: usize = 0;
+pub(crate) const PICKED: usize = 2;
 /// A contour's outline ([`crate::manufacture_contour_outline`]), whose picks are a box's.
 const OUTLINE: usize = 9;
 
@@ -80,7 +83,13 @@ pub(crate) struct Why {
 
 /// Whether the form's boundary is one of this file's.
 pub(crate) fn made(form: &OperationForm) -> bool {
-    form.strategy.is_3d() && !matches!(form.strategy, StrategyChoice::Flow | StrategyChoice::Blend) && (BOX..=SKETCH).contains(&form.boundary)
+    let has_one = form.strategy.is_3d() && !matches!(form.strategy, StrategyChoice::Flow | StrategyChoice::Blend);
+    (has_one || form.strategy == StrategyChoice::Face) && drawn_by_picks(form.boundary)
+}
+
+/// Whether the choice `boundary` is a box, a circle, a chain or a sketch.
+pub(crate) fn drawn_by_picks(boundary: usize) -> bool {
+    (BOX..=SKETCH).contains(&boundary)
 }
 
 /// Whether the clicks and the rows of a Trace's sketch lines belong to the boundary.
@@ -101,18 +110,27 @@ pub(crate) fn picks_mut(form: &mut OperationForm) -> Option<&mut Vec<String>> {
 
 /// Every choice of the Boundary row, in the order it lists them, with its words.
 pub(crate) fn choices(doc: &Document, form: &OperationForm) -> Vec<(usize, &'static str)> {
+    let made = [
+        (BOX, tr!("ui.cam_op_boundary_box")),
+        (CIRCLE, tr!("ui.cam_op_boundary_circle")),
+        (CHAIN, tr!("ui.cam_op_boundary_chain")),
+        (SKETCH, tr!("ui.cam_op_boundary_sketch")),
+    ];
+    if form.strategy == StrategyChoice::Face {
+        let mut all = vec![(WHOLE, tr!("ui.cam_op_face_outline_none"))];
+        all.extend(made);
+        all.push((PICKED, tr!("ui.cam_op_boundary_face_picks")));
+        return all;
+    }
     // Round stock is followed round; any other is taken as the box round it.
     let round = doc.manufacture.setup(&form.setup).is_some_and(|s| matches!(s.stock, Stock::Cylinder { .. } | Stock::Tube { .. }));
     let mut all = vec![
         (0, tr!("ui.cam_op_boundary_part")),
         (1, if round { tr!("ui.cam_op_boundary_stock") } else { tr!("ui.cam_op_boundary_stock_box") }),
         (3, tr!("ui.cam_op_boundary_around")),
-        (BOX, tr!("ui.cam_op_boundary_box")),
-        (CIRCLE, tr!("ui.cam_op_boundary_circle")),
-        (CHAIN, tr!("ui.cam_op_boundary_chain")),
-        (SKETCH, tr!("ui.cam_op_boundary_sketch")),
-        (2, tr!("ui.cam_op_boundary_faces")),
     ];
+    all.extend(made);
+    all.push((2, tr!("ui.cam_op_boundary_faces")));
     if form.boundary_region.is_some() {
         all.push((4, tr!("ui.cam_op_boundary_region")));
     }
@@ -251,9 +269,9 @@ pub(crate) fn boundary(doc: &Document, form: &OperationForm) -> Result<Boundary3
 
 /// The offset a boundary starts with, mm: a box or a circle reaches as far past what it is around
 /// as the part's outline does, a tool's diameter and the stock left; a chain or a sketch is drawn
-/// where the limit is meant to be.
+/// where the limit is meant to be. A Face's is the area faced, which its passes run past by themselves.
 fn starts_at(doc: &Document, form: &OperationForm) -> Option<f64> {
-    if !matches!(form.boundary, BOX | CIRCLE) {
+    if !matches!(form.boundary, BOX | CIRCLE) || form.strategy == StrategyChoice::Face {
         return Some(0.0);
     }
     let diameter = doc.manufacture.tool(&form.tool).map(|t| t.diameter).filter(|d| d.is_finite() && *d > 0.0)?;
@@ -454,6 +472,9 @@ pub(crate) fn rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, 
     match form.boundary {
         BOX => box_offsets(ui, form),
         CIRCLE => circle_offset(doc, ui, form),
+        _ if form.strategy == StrategyChoice::Face => tip(ui, tr!("ui.cam_op_tip_face_offset"), |ui| {
+            ui_kit::expr_row(ui, tr!("ui.cam_op_limit_offset"), &mut form.limit.offset);
+        }),
         _ => tip(ui, tr!("ui.cam_op_tip_limit_offset_loop"), |ui| {
             ui_kit::expr_row(ui, tr!("ui.cam_op_limit_offset"), &mut form.limit.offset);
         }),
@@ -506,8 +527,9 @@ fn box_offsets(ui: &mut egui::Ui, form: &mut OperationForm) {
         button: true,
     };
     let hint = if differ { tr!("ui.cam_op_limit_sides_differ") } else { "" };
+    let help = if form.strategy == StrategyChoice::Face { tr!("ui.cam_op_tip_face_offset") } else { tr!("ui.cam_op_tip_limit_offset") };
     let pressed =
-        tip(ui, tr!("ui.cam_op_tip_limit_offset"), |ui| ui_kit::marked_signed_row(ui, tr!("ui.cam_op_limit_offset"), &mut all, hint, Some(mark)).1);
+        tip(ui, help, |ui| ui_kit::marked_signed_row(ui, tr!("ui.cam_op_limit_offset"), &mut all, hint, Some(mark)).1);
     if all != form.limit.offset {
         form.limit.set_offset(&all);
     }
@@ -545,7 +567,8 @@ fn circle_offset(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     let offset = form.eval(doc, &form.limit.offset, Kind::Length).ok().filter(|v| v.is_finite());
     let typed = form.limit.radius.as_ref().filter(|(_, gave, of)| *gave == form.limit.offset && base == Some(*of)).map(|(text, ..)| text.clone());
     let radius = typed.or_else(|| base.zip(offset).map(|(r, o)| length_input::shown(doc, r + o))).unwrap_or_default();
-    tip(ui, tr!("ui.cam_op_tip_limit_offset_circle"), |ui| {
+    let help = if form.strategy == StrategyChoice::Face { tr!("ui.cam_op_tip_face_offset") } else { tr!("ui.cam_op_tip_limit_offset_circle") };
+    tip(ui, help, |ui| {
         ui_kit::boxes_row(ui, tr!("ui.cam_op_limit_offset"), &["", "R"], |ui, i| {
             if i == 0 {
                 ui_kit::expr_row(ui, tr!("ui.cam_op_limit_offset"), &mut form.limit.offset);

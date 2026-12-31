@@ -2001,7 +2001,7 @@ pub(super) fn rebuild(
                 defaults.push("pass direction");
                 FaceDirection::default()
             });
-            Strategy::Face { passes, ends: None, finish_depth: 0.0, direction, outline }
+            Strategy::Face { passes, ends: None, finish_depth: 0.0, direction, outline, boundary: None }
         }
         RebuildKind::Trace => {
             // It has no passes to the side.

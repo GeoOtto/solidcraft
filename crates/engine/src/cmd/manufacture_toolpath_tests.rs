@@ -1627,6 +1627,68 @@ fn a_face_stays_inside_the_picked_outline_and_reads_what_is_cut_away() {
     assert!(cuts_at(&mut s, &gone, 20.0).is_empty());
 }
 
+/// A box, a circle, a chain of edges and a sketch each say how much of the top a face takes, and Offset
+/// grows or shrinks it. The sketch is followed: changed, the toolpath is out of date.
+#[test]
+fn a_face_faces_the_box_circle_chain_or_sketch_drawn_for_it() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let rim: Vec<String> = [(10.0, true), (30.0, true), (10.0, false), (30.0, false)]
+        .map(|(at, along_x)| edge_where(&s, |p| (p.z - 20.0).abs() < 1e-6 && ((if along_x { p.y } else { p.x }) - at).abs() < 1e-6))
+        .to_vec();
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Area"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [40, 20], "radius": 12}));
+    run(&mut s, "sketch.finish", json!({}));
+    let sketch = s.world_state().unwrap().sketches.last().unwrap().feature;
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0)]}));
+    let mut f = passes(21.0, 20.0);
+    f["stepover"] = json!(2.0);
+    let kind = |boundary: Value| json!({"kind": "three_axis", "strategy": "face", "passes": f, "direction": "along_x", "boundary": boundary});
+    let around = json!({"what": "faces", "faces": [floor]});
+    // How far the rows go in Y, past which half the tool still cuts.
+    let rows = |s: &mut Session, boundary: Value| -> (String, [f64; 2]) {
+        let op = add_op_with(s, &setup, "T2", kind(boundary));
+        // The stock over the plate stands beside what is drawn: the tool comes down on it, and that is said.
+        assert!(findings_of(s, &op).iter().all(|(kind, _)| kind == "note"));
+        let cuts = cuts_at(s, &op, 20.0);
+        assert!(!cuts.is_empty());
+        (op, cuts.iter().fold([f64::MAX, f64::MIN], |[lo, hi], p| [lo.min(p[1]), hi.max(p[1])]))
+    };
+    let near = |got: [f64; 2], lo: f64, hi: f64| {
+        // The outer rows cover the edge and stay within the tool's own width of it.
+        assert!(got[0] <= lo + 1.5 + 1e-6 && got[0] >= lo - 1.6 && got[1] >= hi - 1.5 - 1e-6 && got[1] <= hi + 1.6, "{got:?} for {lo} to {hi}");
+    };
+    near(rows(&mut s, json!({"boundary": "box", "around": around, "offsets": [0.0, 0.0, 0.0, 0.0]})).1, 10.0, 30.0);
+    near(rows(&mut s, json!({"boundary": "box", "around": around, "offsets": [0.0, 0.0, -6.0, 4.0]})).1, 16.0, 34.0);
+    let round = 200f64.sqrt();
+    near(rows(&mut s, json!({"boundary": "circle", "around": around, "offset": 0.0})).1, 20.0 - round, 20.0 + round);
+    near(rows(&mut s, json!({"boundary": "chain", "edges": rim, "offset": -3.0})).1, 13.0, 27.0);
+    let drawn = |offset: f64| json!({"boundary": "sketch", "sketch_curves": [{"sketch": sketch, "curves": []}], "offset": offset});
+    near(rows(&mut s, drawn(3.0)).1, 5.0, 35.0);
+    let (op, span) = rows(&mut s, drawn(0.0));
+    near(span, 8.0, 32.0);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let current = |s: &Session| super::shown_toolpaths(s).iter().any(|t| t.operation == op);
+    assert!(current(&s));
+    run(&mut s, "sketch.edit", json!({"sketch": "Area"}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [3, 0]]}));
+    run(&mut s, "sketch.finish", json!({}));
+    assert!(!current(&s), "still current with its sketch changed");
+}
+
+/// A face takes only a boundary drawn for it, and not picks beside it.
+#[test]
+fn a_faces_boundary_is_one_of_four_and_goes_without_picks() {
+    let (mut s, setup) = plate();
+    let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-6));
+    let whole = json!({"boundary": "box", "around": {"what": "part"}, "offsets": [0.0, 0.0, 0.0, 0.0]});
+    for (boundary, outline, why) in [(json!({"boundary": "part"}), json!([]), "must be a"), (whole, json!([top]), "picks no `outline`")] {
+        let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0), "outline": outline, "boundary": boundary});
+        let e = s.execute("cam.operation.create", &json!({"setup": setup, "tool": "T1", "kind": kind})).unwrap_err().to_string();
+        assert!(e.contains(why), "{e}");
+    }
+}
+
 /// Inside along the top edge of a wall runs the tool on the flat behind the edge, and only a bottom
 /// under that edge cuts into the part: then it says so in red, and is cut all the same.
 #[test]

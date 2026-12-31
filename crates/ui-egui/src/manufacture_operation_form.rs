@@ -1851,8 +1851,9 @@ impl OperationForm {
     fn read_strategy(&mut self, doc: &Document, s: &Strategy) {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
-            Strategy::Face { passes, ends, finish_depth, direction, outline } => {
+            Strategy::Face { passes, ends, finish_depth, direction, outline, boundary } => {
                 self.face_outline.clone_from(outline);
+                self.boundary = boundary.as_ref().and_then(|b| crate::manufacture_boundary_form::read_saved(doc, self, b)).unwrap_or(0);
                 self.face_ends = *ends;
                 self.face_finish_depth = len(*finish_depth);
                 self.face_direction = *direction;
@@ -3123,7 +3124,9 @@ impl OperationForm {
         }
         self.pick_into = PickInto::Geometry;
         // A boundary nobody changed is the new type's own.
-        if self.boundary == was.first_boundary() {
+        // So is one that a Face hasn't, or that only a Face has: its whole stock and its picked faces.
+        let of_face = [was, choice].contains(&StrategyChoice::Face) && !crate::manufacture_boundary_form::drawn_by_picks(self.boundary);
+        if of_face || self.boundary == was.first_boundary() {
             self.boundary = choice.first_boundary();
         }
         if choice == StrategyChoice::Adaptive3d && self.cap_width == length_input::shown(doc, FINISH_CAP) {
@@ -3733,7 +3736,10 @@ impl OperationForm {
                     deep
                 },
                 direction: self.face_direction,
-                outline: self.face_outline.clone(),
+                outline: if crate::manufacture_boundary_form::made(self) { Vec::new() } else { self.face_outline.clone() },
+                boundary: crate::manufacture_boundary_form::made(self)
+                    .then(|| crate::manufacture_boundary_form::boundary(doc, self))
+                    .transpose()?,
             },
             StrategyChoice::Contour => {
                 let whole = |text: &str, label: &str| -> Result<u32, String> {
@@ -6666,7 +6672,8 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
         form.shown.curves = edge_sels(&st, curves.iter().flatten());
         form.shown.curves_from = Some((st.clone(), curves));
     }
-    let outline = if form.strategy == StrategyChoice::Face { form.face_outline.clone() } else { Vec::new() };
+    let picked = form.strategy == StrategyChoice::Face && !crate::manufacture_boundary_form::made(form);
+    let outline = if picked { form.face_outline.clone() } else { Vec::new() };
     if !form.shown.outline_from.as_ref().is_some_and(|(m, o)| std::sync::Arc::ptr_eq(m, &st) && *o == outline) {
         form.shown.outline = outline_sels(app, &st, form, &outline);
         form.shown.outline_from = Some((st.clone(), outline));
@@ -6812,32 +6819,40 @@ fn face_ends_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     }
 }
 
-/// What a face's passes stop at: the whole stock, or the outline of picked faces and loops.
-fn face_outline_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+/// The area a face faces: the whole stock, a box, circle, chain or sketch as a 3D toolpath's boundary, or
+/// the outline of picked faces and loops.
+fn face_outline_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    use crate::manufacture_boundary_form as limits;
     let picking = form.pick_into == PickInto::FaceOutline;
-    let was = usize::from(picking || !form.face_outline.is_empty());
+    let was = if limits::made(form) {
+        form.boundary
+    } else if picking || !form.face_outline.is_empty() {
+        limits::PICKED
+    } else {
+        limits::WHOLE
+    };
     let picked = tr!("ui.cam_op_face_outline_picked", count = &form.face_outline.len().to_string());
-    let mut to = was;
+    let choices = limits::choices(doc, form);
+    let words: Vec<&str> = choices.iter().map(|(is, words)| if *is == limits::PICKED && was == *is { &*picked } else { *words }).collect();
+    let mut at = choices.iter().position(|(is, _)| *is == was).unwrap_or(0);
     let mark = ui_kit::RowMark { icon: "select", tip: tr!("ui.cam_op_tip_pick_faces"), button: true };
     let again = tip(ui, tr!("ui.cam_op_tip_face_outline"), |ui| {
-        let mark = (was == 1 && !picking).then_some(mark);
-        let picked: &str = &picked;
-        ui_kit::marked_choice_row(
-            ui,
-            tr!("ui.cam_op_face_outline"),
-            "cam_op_face_outline",
-            &mut to,
-            &[tr!("ui.cam_op_face_outline_none"), picked],
-            mark,
-        )
+        let mark = (was == limits::PICKED && !picking).then_some(mark);
+        ui_kit::marked_choice_row(ui, tr!("ui.cam_op_face_outline"), "cam_op_face_outline", &mut at, &words, mark)
     });
-    if again || to > was {
-        form.pick_into = PickInto::FaceOutline;
-    } else if to < was {
+    form.boundary = choices.get(at).map_or(was, |(is, _)| *is);
+    let fresh = form.boundary != was;
+    if fresh {
         form.face_outline.clear();
-        if picking {
+        if matches!(form.pick_into, PickInto::FaceOutline | PickInto::Limit) {
             form.pick_into = PickInto::Geometry;
         }
+    }
+    if again || fresh && form.boundary == limits::PICKED {
+        form.pick_into = PickInto::FaceOutline;
+    }
+    if limits::made(form) {
+        limits::rows(doc, ui, form, fresh);
     }
     if form.pick_into == PickInto::FaceOutline {
         ui_kit::status_line(ui, tr!("ui.cam_op_face_outline_picking"), ui_kit::StatusTone::Dim);
@@ -8620,7 +8635,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             }
         }
     } else if form.strategy == StrategyChoice::Face && layout::band(ui, "cut", tr!("ui.cam_op_section_cut"), "", || warns(doc, form, "cut")) {
-        face_outline_row(ui, form);
+        face_outline_row(doc, ui, form);
     }
 
     if form.strategy.has_passes() {
