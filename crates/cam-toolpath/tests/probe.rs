@@ -6,7 +6,7 @@
 use cad_values::{Loop2, Region2, Vec2};
 use solidcraft_cam_model::{
     Compensation, Coolant, Finding, FindingKind, Move, MoveKind, Operation, OperationKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut,
-    Setup, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    ProbeUpdate, Setup, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_model::{FixtureConfig, FixtureDef, FixtureKind, FixtureUse, Frame, ModelRef, Opening, QuarterTurn};
 use solidcraft_cam_toolpath::probe::{
@@ -417,7 +417,6 @@ fn an_internal_corner_starts_inside_both_walls_above_the_floor() {
 
 #[test]
 fn a_tool_offset_update_rides_on_the_bore_cycle_and_is_refused_on_a_surface() {
-    use solidcraft_cam_model::ProbeUpdate;
     let update = ProbeUpdate::ToolOffset { tool: "em-6".into(), null_band: 0.0, limit: 0.127 };
     let bore =
         [target("part::bore", ProbeFeature::Cylinder { center: Vec2::new(50.0, 25.0), diameter: 30.0, internal: true, bottom: -20.0, top: 0.0 })];
@@ -441,7 +440,6 @@ fn a_tool_offset_update_rides_on_the_bore_cycle_and_is_refused_on_a_surface() {
 fn two_bores_in_one_operation_correct_the_tool_once() {
     // Both bores carry the same tool error e: correcting from each would move the offset by 2e.
     // The first corrects, the second is checked to the same limit.
-    use solidcraft_cam_model::ProbeUpdate;
     let bore = |name: &str, x: f64| {
         target(name, ProbeFeature::Cylinder { center: Vec2::new(x, 25.0), diameter: 30.0, internal: true, bottom: -20.0, top: 0.0 })
     };
@@ -553,6 +551,12 @@ fn the_faces_picked_say_what_the_probe_measures() {
         (&["pocket back", "pocket right"], K::CornerInternal, 1),
         (&["bore"], K::Bore, 1),
         (&["boss"], K::Boss, 1),
+        // With a top: that first, then what the walls are.
+        (&["left", "right", "top", "front", "back"], K::RectBoss, 3),
+        (&["top", "left", "front"], K::CornerExternal, 2),
+        (&["top", "left"], K::SurfaceX, 2),
+        (&["bore", "top"], K::Bore, 2),
+        (&["top", "boss"], K::Boss, 2),
     ] {
         let f = features(names);
         assert_eq!(kind_for(&f), Some(kind), "{names:?}");
@@ -565,9 +569,45 @@ fn the_faces_picked_say_what_the_probe_measures() {
     assert_eq!(kind_for(&features(&["left", "right", "front"])), Some(K::RectBoss));
     assert_eq!(kind_for(&features(&["pocket back", "pocket left", "pocket right"])), Some(K::RectPocket));
     // No one type measures these.
-    for names in [&[][..], &["top", "left"], &["bore", "boss"], &["bore", "left"], &["left", "right", "pocket front", "pocket back"]] {
+    for names in [&[][..], &["top", "bore", "boss"], &["bore", "boss"], &["bore", "left"], &["left", "right", "pocket front", "pocket back"]] {
         assert_eq!(kind_for(&features(names)), None, "{names:?}");
     }
+}
+
+/// The top and the center of a rectangle in one toolpath. Whatever order they were
+/// picked in, Z is set from the top before the probe goes down beside the walls. A size is measured on
+/// the walls alone.
+#[test]
+fn a_top_picked_with_its_walls_is_touched_first() {
+    let walls = walls_of_a_block();
+    let picked = |names: &[&str]| -> Vec<ProbeTarget> {
+        names.iter().map(|n| target(n, walls.iter().find(|(name, _)| name == n).unwrap().1.clone())).collect()
+    };
+    let cycles = |moves: &[Move]| -> Vec<ProbeCycle> {
+        moves.iter().filter_map(|m| if let MoveKind::Probe { cycle, .. } = &m.kind { Some(cycle.clone()) } else { None }).collect()
+    };
+    let alone = |kind, names: &[&str]| probe(&Solidcore, &settings(kind), &picked(names), &[], &ball(), 500.0).unwrap().0;
+    for (kind, sides) in [
+        (ProbeKind::RectBoss, &["left", "right", "front", "back"][..]),
+        (ProbeKind::CornerExternal, &["left", "front"]),
+        (ProbeKind::Boss, &["boss"]),
+        (ProbeKind::Bore, &["bore"]),
+    ] {
+        let both = [sides, &["top"]].concat();
+        let moves = alone(kind, &both);
+        let z = ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 };
+        assert_eq!(cycles(&moves)[0], z, "{kind:?}");
+        assert_eq!(moves, [alone(ProbeKind::SurfaceZ, &["top"]), alone(kind, sides)].concat(), "{kind:?}");
+    }
+    // A top too small for the ball is said as a Z surface, and the bore is still measured.
+    let sliver = [target("sliver", ProbeFeature::Top { z: 0.0, outline: vec![rect(0.0, 0.0, 100.0, 2.0)] }), picked(&["bore"]).remove(0)];
+    let (moves, findings) = probe(&Solidcore, &settings(ProbeKind::Bore), &sliver, &[], &ball(), 500.0).unwrap();
+    assert_eq!(cycles(&moves), [ProbeCycle::Bore { diameter: 20.0 }]);
+    assert!(findings.iter().any(|f| matches!(&f.kind, FindingKind::ProbeCycleLeftOut { cycle: ProbeKind::SurfaceZ, .. })), "{findings:?}");
+    let mut sized = settings(ProbeKind::Bore);
+    sized.update = ProbeUpdate::CheckSize { tolerance: 0.1 };
+    let why = probe(&Solidcore, &sized, &picked(&["top", "bore"]), &[], &ball(), 500.0).unwrap_err().to_string();
+    assert!(why.contains("the walls alone"), "{why}");
 }
 
 /// A type chosen by hand stays while the picks can still make it.
@@ -590,6 +630,9 @@ fn a_type_takes_only_the_faces_it_can_measure() {
         (K::SurfaceX, &["left", "right"], &["left", "front"]),
         (K::SurfaceZ, &["top"], &["left"]),
         (K::Bore, &["bore"], &["boss"]),
+        (K::RectBoss, &["top", "left"], &["top"]),
+        (K::AngleX, &["left"], &["top", "left"]),
+        (K::SurfaceZ, &["top"], &["top", "left"]),
     ] {
         assert!(takes(kind, &features(yes)), "{kind:?} {yes:?}");
         assert!(!takes(kind, &features(no)), "{kind:?} {no:?}");

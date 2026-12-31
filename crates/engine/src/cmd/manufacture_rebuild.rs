@@ -1800,6 +1800,8 @@ pub(super) fn rebuild(
                 rest: r.rest,
                 fine_stepdown: r.fine_stepdown,
                 flats: r.flats,
+                cap_openings: None,
+                cover_undrilled: false,
             }
         }
         RebuildKind::Chamfer2d => return chamfer(st, setup, original, tool, moves, r, gaps),

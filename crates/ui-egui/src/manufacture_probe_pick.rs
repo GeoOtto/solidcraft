@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use egui::Stroke;
 use solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed;
-use solidcraft_engine::cmd::manufacture_probe_picks::{ProbeOn, begin_probe_look, probe_pick};
+use solidcraft_engine::cmd::manufacture_probe_picks::{ProbeOn, ROUND_SIDE, begin_probe_look, probe_pick};
 use solidcraft_engine::cmd::manufacture_toolpath::ProbeFaces;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::{Probe, Setup, Stock, ZeroGeometry, ZeroPick};
@@ -57,7 +57,12 @@ pub struct ProbePicks {
     clicks: VecDeque<Click>,
     clicked: u64,
     hit: PartRead<Hit>,
+    /// The stock's face under the pointer, as a click there would pick it.
+    under: PartRead<Under>,
 }
+
+/// The stock's face the pointer is on, and its outline.
+type Under = Option<(ZeroPick, Vec<Line>)>;
 
 /// A click in the view, as the ray under the pointer in design coordinates.
 #[derive(Clone, Debug)]
@@ -102,6 +107,38 @@ impl ProbePicks {
         self.on == PART
     }
 
+    /// Whether a saved probing says by walls of the part which sides of the stock it measures.
+    pub(crate) fn by_part_walls(&self) -> bool {
+        self.by_walls
+    }
+
+    /// What the picks are to a probe, once read.
+    pub(crate) fn faces(&self) -> Option<&ProbeFaces> {
+        let read = !self.picks.is_empty() && self.seen.faces.iter().map(|(p, _)| p).eq(&self.picks);
+        self.seen.together.as_ref().filter(|_| read)
+    }
+
+    /// The picks that measure the top and the middle of `bar`, the stock as a typed box or round one, and
+    /// whether they are what is picked. `None` with other sides of it picked, or on another stock.
+    pub(crate) fn top_and_center(&self, bar: Option<&Stock>) -> Option<(Vec<ZeroPick>, bool)> {
+        let face = |name: &str| ZeroPick::Stock { geometry: ZeroGeometry::Face { name: name.into() } };
+        let mut all = vec![face("+z")];
+        match bar? {
+            Stock::Box { .. } => all.extend(["-x", "+x", "-y", "+y"].map(face)),
+            Stock::Cylinder { .. } | Stock::Tube { .. } => all.push(ZeroPick::Stock { geometry: ZeroGeometry::Axis { name: ROUND_SIDE.into() } }),
+            _ => return None,
+        }
+        let now = all.len() == self.picks.len() && all.iter().all(|p| self.picks.contains(p));
+        (self.on == STOCK && !self.by_walls && (now || self.picks.is_empty() || self.picks == all[..1])).then_some((all, now))
+    }
+
+    /// Picks `picks` in place of those there.
+    pub(crate) fn pick_all(&mut self, picks: Vec<ZeroPick>) {
+        self.changed = !picks.is_empty();
+        self.picks = picks;
+        self.note = None;
+    }
+
     /// Chooses what is measured. Picks are kept, so going back finds them again.
     pub(crate) fn choose(&mut self, on: usize) {
         self.on = on.min(FIXTURE);
@@ -113,6 +150,11 @@ impl ProbePicks {
             (self.picks, self.aside) = all.into_iter().partition(|p| matches!(p, ZeroPick::Stock { .. }) == (self.on == STOCK));
             self.changed = !self.picks.is_empty();
         }
+    }
+
+    /// Sets what is measured by the picks once more, for another tool axis.
+    pub(crate) fn read_again(&mut self) {
+        self.changed = self.on != PART && !self.picks.is_empty();
     }
 
     /// The stock with no side of it picked: all of it, for a type that needs none.
@@ -229,8 +271,7 @@ fn refresh(app: &mut SolveApp, ctx: Option<&egui::Context>) {
     o.seeing = seeing;
     if settled && std::mem::take(&mut o.changed) {
         // A read that ended without an answer says nothing of the picks.
-        let read = o.seen.faces.iter().map(|(p, _)| p).eq(&o.picks);
-        if let Some(faces) = o.seen.together.clone().filter(|_| read && !o.picks.is_empty()) {
+        if let Some(faces) = o.faces().cloned() {
             form.measure_by(&faces);
         }
     }
@@ -260,9 +301,74 @@ fn answer_clicks(app: &mut SolveApp, ctx: Option<&egui::Context>) {
     }
 }
 
-/// While a probing measures the stock or the fixtures: draws the stock's edges and the picked
-/// faces, and takes `clicked`, a click that reached the view itself, as a pick on them.
-pub(crate) fn view(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj, clicked: Option<egui::Pos2>) {
+/// Whether a click in the view picks a side of the stock: what is under the pointer in the design
+/// is then neither lit nor picked.
+pub(crate) fn picks_stock(app: &SolveApp) -> bool {
+    open(app).is_some_and(|(f, _)| f.probe_on.on == STOCK && f.pick_into == PickInto::Geometry)
+}
+
+/// Reads the stock's face under the pointer `at`, a body's on a worker thread with `ctx`.
+fn point_at(app: &mut SolveApp, ctx: Option<&egui::Context>, proj: &Proj, at: Option<egui::Pos2>) {
+    let on_stock = picks_stock(app);
+    let Some((f, setup)) = open(app) else { return };
+    let mut under = f.probe_on.under.clone();
+    match at.filter(|p| on_stock && !crate::shell::covered(app, *p)) {
+        None => under.clear(),
+        Some(p) => {
+            let (o, d) = proj.ray(p);
+            let (origin, direction) = ([o.x, o.y, o.z], [d.x, d.y, d.z]);
+            let s = &app.session;
+            let ctx = ctx.filter(|_| matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. }));
+            let key = (s.uid, s.revision, setup.id.clone(), serde_json::json!([origin, direction]));
+            under.follow(ctx, key, || {
+                let look = begin_probe_look(s, setup, false).ok()?;
+                Some(move |stop: &AtomicBool| {
+                    let pick = look.click(ProbeOn::Stock, origin, direction).ok().flatten()?;
+                    let (outlines, _) = look.seen(std::slice::from_ref(&pick), None, &|| stop.load(Ordering::Relaxed));
+                    let lines = outlines.into_iter().next()?.ok()?;
+                    Some(Some((pick, lines)))
+                })
+            });
+        }
+    }
+    if let Some(o) = picks_mut(app) {
+        o.under = under;
+    }
+}
+
+/// The outline round `points` on the screen, for a face of a plain stock, which is never hollow.
+fn around(mut points: Vec<egui::Pos2>) -> Vec<egui::Pos2> {
+    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points.dedup();
+    let half = |points: &mut dyn Iterator<Item = egui::Pos2>| {
+        let mut out: Vec<egui::Pos2> = Vec::new();
+        for p in points {
+            while let [.., a, b] = out[..]
+                && (b - a).x * (p - a).y - (b - a).y * (p - a).x <= 0.0
+            {
+                out.pop();
+            }
+            out.push(p);
+        }
+        out.pop();
+        out
+    };
+    let mut out = half(&mut points.iter().copied());
+    out.extend(half(&mut points.iter().rev().copied()));
+    out
+}
+
+/// While a probing measures the stock or the fixtures: draws the stock's edges, the picked faces
+/// and the stock's face under the pointer (`over`), and takes `clicked`, a click that reached the
+/// view itself, as a pick on them.
+pub(crate) fn view(
+    app: &mut SolveApp,
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    proj: &Proj,
+    clicked: Option<egui::Pos2>,
+    over: Option<egui::Pos2>,
+) {
     if open(app).is_none() {
         return;
     }
@@ -272,7 +378,8 @@ pub(crate) fn view(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     }
     answer_clicks(app, Some(ui.ctx()));
     refresh(app, Some(ui.ctx()));
-    let Some((f, _)) = open(app) else { return };
+    point_at(app, Some(ui.ctx()), proj, over);
+    let Some((f, setup)) = open(app) else { return };
     let o = &f.probe_on;
     let tk = Tokens::get();
     let draw = |lines: &[Line], stroke: Stroke| {
@@ -286,12 +393,33 @@ pub(crate) fn view(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
             }
         }
     };
+    // A side of a plain stock is filled in as well, the way a face of the part lights up.
+    let plain = o.on == STOCK && !matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. });
+    let fill = |lines: &[Line], strength: f32| {
+        if plain {
+            fill_side(painter, proj, lines, tk.sel_edge.gamma_multiply(strength));
+        }
+    };
     let whole = f.stock_alone();
     draw(&o.seen.stock, Stroke::new(if whole { 2.5 } else { 1.0 }, if whole { tk.sel_edge } else { tk.text_dim }));
     for (i, pick) in o.picks.iter().enumerate() {
         if let Some(Ok(lines)) = o.seen.face(pick) {
+            fill(lines, 0.3);
             draw(lines, Stroke::new(if o.hover == Some(i) { 5.0 } else { 3.0 }, tk.sel_edge));
         }
+    }
+    // One picked already is lit as it is: the click takes it out.
+    if let Some(Some((_, lines))) = o.under.read.as_ref().filter(|u| u.as_ref().is_some_and(|(p, _)| !o.picks.contains(p))) {
+        fill(lines, 0.15);
+        draw(lines, Stroke::new(2.0, tk.sel_edge));
+    }
+}
+
+/// Fills in the side of a stock that `lines` go round.
+fn fill_side(painter: &egui::Painter, proj: &Proj, lines: &[Line], color: egui::Color32) {
+    let shown = around(lines.iter().flatten().filter_map(|p| proj.to_screen((*p).into())).collect());
+    if shown.len() > 2 {
+        painter.add(egui::Shape::convex_polygon(shown, color, Stroke::NONE));
     }
 }
 

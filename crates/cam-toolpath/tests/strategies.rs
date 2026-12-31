@@ -1627,6 +1627,28 @@ fn the_uncut_area_in_the_disc_is_exact() {
     assert!((a2 - area(&left)).abs() < 1e-9, "{a2} vs {}", area(&left));
 }
 
+/// A piece of a pass with no length (a loop begun a hair past a corner) takes nothing and stops
+/// nothing. It ended the whole toolpath with "the direction of travel 0 is not usable".
+#[test]
+fn a_piece_of_a_pass_with_no_length_stops_nothing() {
+    let floor = [region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
+    let plan = adaptive::plan(&K, &floor, Cutter { radius: 5.0, centre_cutting: None, corner: 0.0 }, 0.0, 2.5, None, Stop::NEVER).unwrap();
+    let measure = |p: &adaptive::Piece| adaptive::measure(&K, &floor, p, 5.0, 3.0, Stop::NEVER).unwrap();
+    let as_planned = measure(&plan.pieces[0]);
+    for length in [0.0, 1e-10] {
+        let mut piece = plan.pieces[0].clone();
+        for chain in piece.fronts.iter_mut().flat_map(|f| &mut f.chains) {
+            let at = chain.segs[0].start();
+            chain.segs.insert(0, Seg2::Line { a: at - v(length, 0.0), b: at });
+        }
+        let got = measure(&piece);
+        assert_eq!(got.len(), as_planned.len(), "{length}");
+        for (g, a) in got.iter().zip(&as_planned) {
+            assert!(g.at.dist(a.at) < 1e-9 && (g.angle - a.angle).abs() < 1e-6 && (g.along - a.along).abs() < 1e-6, "{length}: {g:?} {a:?}");
+        }
+    }
+}
+
 #[test]
 fn adaptive_closed_form_engagement_matches_the_boolean_measure() {
     // `measure` (closed form: the circle cut at every curve that can bound the material, each

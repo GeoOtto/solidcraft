@@ -742,6 +742,7 @@ fn sides_faced(st: &ModelState, setup: &Setup, target: &[String]) -> Option<Vec<
         let side = match probe_shape(&frame, b, face, reference, false).ok()? {
             ProbeFeature::Side { axis: ProbeAxis::X, outward, .. } => ["-x", "+x"][usize::from(outward > 0.0)],
             ProbeFeature::Side { axis: ProbeAxis::Y, outward, .. } => ["-y", "+y"][usize::from(outward > 0.0)],
+            ProbeFeature::Top { .. } => "+z",
             _ => return None,
         };
         if !sides.contains(&side) {

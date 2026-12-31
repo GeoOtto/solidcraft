@@ -73,4 +73,19 @@ impl ToolpathError {
     pub(crate) fn kernel(e: impl std::fmt::Display) -> ToolpathError {
         ToolpathError::Kernel(e.to_string())
     }
+
+    /// Whether it comes from one place of the work rather than from a setting: the rest can still be
+    /// cut.
+    pub(crate) fn at_one_spot(&self) -> bool {
+        match self {
+            ToolpathError::Kernel(_) => true,
+            ToolpathError::Parameter { name, .. } => {
+                matches!(
+                    *name,
+                    "direction of travel" | "tool centre" | "radius looked round" | "line coordinate" | "arc" | "offset distance" | "band radius"
+                )
+            }
+            _ => false,
+        }
+    }
 }

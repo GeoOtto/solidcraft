@@ -854,6 +854,14 @@ fn check_tabs(t: &solidcraft_cam_model::Tabs) -> Result<(), Refusal> {
 /// The most a facing pass may run past the stock, and the largest arc at its ends (mm).
 const MAX_FACE_END: f64 = 1000.0;
 
+/// A widest opening to ride over, when one is given: a width above 0.
+fn check_cap(cap: Option<f64>) -> Result<(), String> {
+    match cap {
+        Some(w) if !(w.is_finite() && w > 0.0) => Err("`cap_openings` must be a width above 0".into()),
+        _ => Ok(()),
+    }
+}
+
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
         Strategy::Face { passes, ends } => {
@@ -907,7 +915,20 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _ } => {
+        Strategy::Adaptive3d {
+            faces,
+            passes,
+            optimal_load,
+            tolerance,
+            boundary,
+            surfaces,
+            rest: _,
+            fine_stepdown,
+            flats: _,
+            cap_openings,
+            cover_undrilled: _,
+        } => {
+            check_cap(*cap_openings)?;
             non_negative_length("optimal_load", *optimal_load)?;
             if let Some(f) = fine_stepdown {
                 positive_length("fine_stepdown", *f)?;
@@ -977,8 +998,9 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             Ok(())
         }
-        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, slope_from, slope_to, .. } => {
+        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, slope_from, slope_to, cap_openings, .. } => {
             finite("angle", *angle)?;
+            check_cap(*cap_openings)?;
             check_slopes(*slope_from, *slope_to)?;
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
@@ -1008,7 +1030,23 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces }
         | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => check_3d(faces, passes, *tolerance, boundary, surfaces),
-        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, cusp, overlap, shallow_angle, edge_band, slope_from, slope_to, .. } => {
+        Strategy::SteepShallow3d {
+            faces,
+            passes,
+            slope,
+            tolerance,
+            boundary,
+            surfaces,
+            cusp,
+            overlap,
+            shallow_angle,
+            edge_band,
+            slope_from,
+            slope_to,
+            cap_openings,
+            ..
+        } => {
+            check_cap(*cap_openings)?;
             check_slopes(*slope_from, *slope_to)?;
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
@@ -2651,6 +2689,8 @@ mod tests {
             slope_to: std::f64::consts::FRAC_PI_2,
             shallow_passes: Default::default(),
             spiral: false,
+            cap_openings: None,
+            cover_undrilled: false,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
         assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
@@ -2709,6 +2749,8 @@ mod tests {
             rest: true,
             fine_stepdown: None,
             flats: false,
+            cap_openings: None,
+            cover_undrilled: false,
         };
         assert!(check_strategy(&rough).is_err(), "bottom above top");
         let stepped = |f: f64| Strategy::Adaptive3d {
@@ -2721,10 +2763,21 @@ mod tests {
             rest: true,
             fine_stepdown: Some(f),
             flats: true,
+            cap_openings: None,
+            cover_undrilled: false,
         };
         assert!(check_strategy(&stepped(0.5)).is_ok());
         assert!(check_strategy(&stepped(0.0)).is_err(), "no fine stepdown");
         assert!(check_strategy(&stepped(f64::NAN)).is_err());
+        let over = |w: f64| {
+            let mut made = stepped(0.5);
+            if let Strategy::Adaptive3d { cap_openings, .. } = &mut made {
+                *cap_openings = Some(w);
+            }
+            made
+        };
+        assert!(check_strategy(&over(25.4)).is_ok());
+        assert!(check_strategy(&over(0.0)).is_err() && check_strategy(&over(f64::NAN)).is_err());
         let grouped = |surfaces: Vec<SurfaceGroup>| Strategy::Pencil3d {
             faces: vec![],
             passes: passes(),

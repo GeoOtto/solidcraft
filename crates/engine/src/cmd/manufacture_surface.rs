@@ -30,7 +30,7 @@ use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop, cusp};
 use solidcraft_cam_toolpath::finish_feed::{self, FeedTool, RawTop, StockTops, Unknown};
 use solidcraft_cam_toolpath::fixtures::{Fixtures, KeepOut};
-use solidcraft_cam_toolpath::floor_left::floor_left;
+use solidcraft_cam_toolpath::floor_left::{floor_left, floors_with_no_room};
 use solidcraft_cam_toolpath::keep_clear::{keep_moves_clear, raise_low_hops};
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
@@ -83,7 +83,7 @@ pub(crate) fn generate_3d(
     stock: Option<&dyn Remaining>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
-    generate_3d_with(st, setups, setup, op, tool, stock, None, None, None, stop)
+    generate_3d_with(st, setups, setup, op, tool, stock, None, None, None, None, stop)
 }
 
 /// The stock a finishing toolpath's rapids are kept out of ([`finish_feed`]).
@@ -101,6 +101,31 @@ pub(crate) enum FinishFrom<'a> {
 /// a hundredth for rounding.
 pub(crate) const WALL_LEFT: f64 = 0.31;
 
+/// Whether the stock before an operation still stands above a height at a point, both in the
+/// operation's frame.
+pub(crate) type Filled<'a> = &'a dyn Fn([f64; 2], f64) -> bool;
+
+/// Which openings of the part are capped among its facets, all in surface group `group`.
+#[derive(Clone, Copy)]
+pub(super) struct Caps<'a> {
+    /// Every opening no wider than this.
+    ride: Option<f64>,
+    /// The holes the stock still fills.
+    undrilled: Option<Filled<'a>>,
+    group: usize,
+}
+
+/// What reading a part's facets found besides them.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Found {
+    /// The widest gap where faces meet.
+    gap: f64,
+    /// Openings capped to ride over.
+    ridden: usize,
+    /// Holes covered until they are drilled, and the widest of them.
+    covered: (usize, f64),
+}
+
 /// Whether every fixture of the setup is known and minded by `op`. None given counts only where the
 /// setup has none: they are left out too where the operation's view can't be worked out.
 fn fixtures_known(setup: &Setup, op: &Operation, fixtures: Option<&(dyn Fixtures + Sync)>) -> bool {
@@ -117,7 +142,8 @@ fn fixtures_known(setup: &Setup, op: &Operation, fixtures: Option<&(dyn Fixtures
 /// through, clear of them by the avoid distances; the finishing strategies drop every stretch that
 /// comes within those distances (one `FixtureBlocked` per fixture, with the cutting length taken)
 /// and link the gaps over them. `body_stock`: a stock body as it came, where `stock` doesn't read
-/// it (rest off); no path follows it, going straight down into it is judged on it.
+/// it (rest off); no path follows it, going straight down into it is judged on it. `filled`: what still
+/// fills a hole of the part, for passing over the ones not drilled yet; `None` can't tell.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn generate_3d_with(
     st: &ModelState,
@@ -129,6 +155,7 @@ pub(crate) fn generate_3d_with(
     body_stock: Option<&dyn Remaining>,
     fixtures: Option<&(dyn Fixtures + Sync)>,
     finish: Option<FinishFrom<'_>>,
+    filled: Option<Filled<'_>>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let (strategy, work_plane) = match &op.kind {
@@ -199,8 +226,28 @@ pub(crate) fn generate_3d_with(
         with_own.push(SurfaceGroup { faces: own, role });
         with_own.len()
     });
+    // Openings to ride over, and holes the stock still fills: capped among the facets, in a group of
+    // their own.
+    let (cap, undrilled) = match strategy {
+        Strategy::Adaptive3d { cap_openings, cover_undrilled, .. }
+        | Strategy::Parallel3d { cap_openings, cover_undrilled, .. }
+        | Strategy::SteepShallow3d { cap_openings, cover_undrilled, .. } => (*cap_openings, filled.filter(|_| *cover_undrilled)),
+        _ => (None, None),
+    };
+    let caps = (cap.is_some() || undrilled.is_some()).then(|| {
+        // A finish rides on them. Roughing leaves over them the stock it leaves on the part, so no
+        // level cuts deeper over a hole than beside it.
+        let role = match strategy {
+            Strategy::Adaptive3d { .. } => {
+                SurfaceRole::Cut { radial_stock_to_leave: passes.radial_stock_to_leave, axial_stock_to_leave: passes.axial_stock_to_leave }
+            }
+            _ => SurfaceRole::Ride { offset: 0.0 },
+        };
+        with_own.push(SurfaceGroup { faces: Vec::new(), role });
+        Caps { ride: cap, undrilled, group: with_own.len() }
+    });
     let surfaces = &with_own;
-    let (part, facets, bodies) = read_part(st, &model.bodies, surfaces, &frame, FACET_SHARE * tolerance)?;
+    let (part, facets, bodies) = read_part(st, &model.bodies, surfaces, &frame, FACET_SHARE * tolerance, caps)?;
     // Stopped while meshing there are no facets: the exact faces are not the way on.
     if stop.flag().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return Err(solidcraft_cam_surface::SurfaceError::Cancelled.to_string());
@@ -209,7 +256,7 @@ pub(crate) fn generate_3d_with(
     let real = if model.bodies_hold(&setup.part_bodies) {
         None
     } else {
-        let (exact, facets, _) = read_part(st, &setup.part_bodies, &[], &frame, FACET_SHARE * tolerance)?;
+        let (exact, facets, _) = read_part(st, &setup.part_bodies, &[], &frame, FACET_SHARE * tolerance, None)?;
         Some((exact, facets.ok().map(|f| f.0)))
     };
     let real: Option<&dyn Surface> = real.as_ref().map(|(exact, facets)| facets.as_ref().map_or(exact as &dyn Surface, |f| f));
@@ -243,7 +290,25 @@ pub(crate) fn generate_3d_with(
     };
     let passes = narrowed.as_ref().unwrap_or(passes);
     let part: &dyn Surface = match &facets {
-        Ok((mixed, bare, named, gap)) => {
+        Ok((mixed, bare, named, Found { gap, ridden, covered: (covered, widest) })) => {
+            let wide = |w: f64| format!("{w:.2} mm ({:.3} in)", w / 25.4);
+            if let Some(w) = cap {
+                asked.push(match ridden {
+                    0 => format!("No closed openings up to {} wide were found to ride over", wide(w)),
+                    n => format!("Rode over {n} opening(s) up to {} wide instead of dropping in", wide(w)),
+                });
+            }
+            if *covered > 0 {
+                let (n, widest) = (*covered, wide(*widest));
+                asked.push(match strategy {
+                    // Roughing the whole block again: nothing before it is read.
+                    Strategy::Adaptive3d { rest: false, .. } => {
+                        format!("Holes passed over: {n} (the widest {widest}). With Rest off they are taken as not drilled yet")
+                    }
+                    Strategy::Adaptive3d { .. } => format!("Holes not drilled yet passed over: {n} (the widest {widest})"),
+                    _ => format!("Holes not drilled yet passed over: {n} (the widest {widest}). Drill them first to finish the part with them open"),
+                });
+            }
             // Faces that meet apart (a loose import): said, as the facets keep that much further off.
             if *gap > FACET_SHARE * tolerance {
                 asked.push(format!(
@@ -262,6 +327,9 @@ pub(crate) fn generate_3d_with(
         }
         Err(why) => {
             asked.push(format!("The part could not be turned into facets ({why}): the slower exact method was used for this operation"));
+            if caps.is_some() {
+                asked.push("Holes and openings were not passed over: that needs the facets".to_string());
+            }
             &exact
         }
     };
@@ -485,6 +553,14 @@ pub(crate) fn generate_3d_with(
                 found.insert(0, Finding { at: floor.at, kind: FindingKind::PickLeftOut { pick: String::new(), why } });
                 let much = FindingKind::note(rough3d::FLOOR_HIGH_NOTE, &[floor.left, floor.at[2]]);
                 found.insert(1, Finding { at: floor.at, kind: much });
+            }
+            // One the tool fits on nowhere has no level that could be missed: told, or a finish later
+            // runs into the stock over it with nothing said here.
+            if let Some(standing) = known
+                && let Some((n, at)) = floors_with_no_room(&Solidcore, part, &stack, cutter.radius, &regions, standing, &s, &got.moves, stop)
+                    .map_err(|e| e.to_string())?
+            {
+                found.push(Finding { at, kind: FindingKind::note(rough3d::no_room_note(n), &[at[2]]) });
             }
             if let Some(kind) = load_note {
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
@@ -1036,7 +1112,8 @@ fn read_part(
     surfaces: &[SurfaceGroup],
     frame: &Frame,
     bound: f64,
-) -> Result<(Part3d, Result<(Mixed, usize, String, f64), String>, Vec<String>), String> {
+    caps: Option<Caps<'_>>,
+) -> Result<(Part3d, Result<(Mixed, usize, String, Found), String>, Vec<String>), String> {
     let mut bodies: Vec<(String, Vec<usize>)> = Vec::new();
     for name in named {
         let b = st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?;
@@ -1089,7 +1166,7 @@ fn read_part(
     let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
     let part = Part3d::read_grouped(&tagged, &surface_frame).map_err(|e| e.to_string())?;
     // The faces with no facets stay exact beside the facets: only they cost the slow search.
-    let fast = facets_of(&records, &surface_frame, bound).map(|(facets, bare, gap)| {
+    let fast = facets_of(&records, &surface_frame, bound, caps).map(|(facets, bare, found)| {
         let mut rest = part.clone();
         rest.patches.retain(|p| bare.contains(&p.face));
         rest.unread.retain(|u| bare.contains(&u.face));
@@ -1114,7 +1191,7 @@ fn read_part(
                 format!("face {f} ({kind}{size})")
             })
             .collect();
-        (Mixed { facets, rest }, bare.len(), named.join("; "), gap)
+        (Mixed { facets, rest }, bare.len(), named.join("; "), found)
     });
     Ok((part, fast, bodies.into_iter().map(|(n, _)| n).collect()))
 }
@@ -1125,12 +1202,13 @@ const FACET_SHARE: f64 = 0.125;
 
 /// `bodies`' faces as facets in `frame`, each in its face's group, and the faces the mesher gave
 /// no triangles (numbered as [`Part3d::read_grouped`] numbers them: body after body); `None`
-/// when a body could not be meshed at all.
+/// when a body could not be meshed at all. With `caps`, the openings it names are capped among them.
 pub(super) fn facets_of(
     bodies: &[(&solidcraft_kernel::Body, Vec<usize>)],
     frame: &SurfaceFrame,
     bound: f64,
-) -> Result<(Facets, Vec<usize>, f64), String> {
+    caps: Option<Caps<'_>>,
+) -> Result<(Facets, Vec<usize>, Found), String> {
     if !(bound.is_finite() && bound > 0.0) {
         return Err(format!("the facet size {bound} is not usable"));
     }
@@ -1174,7 +1252,26 @@ pub(super) fn facets_of(
         bare.extend(seen.iter().enumerate().filter(|(_, s)| !**s).map(|(i, _)| base + i));
         base += faces;
     }
-    Ok((Facets::new(triangles, stands_within).map_err(|e| e.to_string())?, bare, edge_gap))
+    let mut found = Found { gap: edge_gap, ..Found::default() };
+    if let Some(Caps { ride, undrilled, group }) = caps {
+        let part: Vec<[[f64; 3]; 3]> = triangles.iter().map(|(t, _)| *t).collect();
+        // The mesher gives faces that share an edge the same corners along it.
+        let weld = 0.05 * bound;
+        if let Some(width) = ride {
+            let (over, n) = solidcraft_cam_surface::caps::openings_counted(&part, width, weld);
+            found.ridden = n;
+            triangles.extend(over.into_iter().map(|t| (t, group)));
+        }
+        if let Some(filled) = undrilled {
+            // A hole picked to be cut, by itself or in a surface group.
+            let named: Vec<[[f64; 3]; 3]> = triangles.iter().filter(|(_, g)| *g != 0 && *g != group).map(|(t, _)| *t).collect();
+            // A hole that is ridden over anyway is not covered twice.
+            let (over, n, widest) = solidcraft_cam_surface::caps::undrilled(&part, &named, weld, ride.unwrap_or(0.0), filled);
+            found.covered = (n, widest);
+            triangles.extend(over.into_iter().map(|t| (t, group)));
+        }
+    }
+    Ok((Facets::new(triangles, stands_within).map_err(|e| e.to_string())?, bare, found))
 }
 
 /// A tolerance stated so small that the B-rep's own promise (an edge and its vertices lie within
@@ -1570,6 +1667,14 @@ impl<'a> StockLeft<'a> {
             }
         }
         Some(false)
+    }
+}
+
+impl StockLeft<'_> {
+    /// The height the stock stands at over one point, `Some(None)` for none there; `None` where it
+    /// can't be read (a tilted view).
+    pub(crate) fn top_over_point(&self, at: [f64; 2]) -> Option<Option<f64>> {
+        StockTops::top_near(self, at[0], at[1], 0.0)
     }
 }
 

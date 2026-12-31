@@ -1404,3 +1404,22 @@ fn a_chamfer_made_by_a_command_means_width_past_the_model_unless_it_says_otherwi
     let face = json!({"kind": "three_axis", "strategy": "slot", "edges": [], "passes": null});
     assert_eq!(command_kind(&face), face);
 }
+
+/// A 3D toolpath made by a command starts as the form's does: 3D Adaptive, Parallel and Steep and
+/// Shallow pass over holes not drilled yet unless it says no. A command that changes one adds nothing.
+#[test]
+fn a_3d_toolpath_made_by_a_command_starts_as_the_forms_does() {
+    use super::{command_kind, new_kind};
+    for strategy in ["adaptive3d", "parallel3d", "steep_shallow3d"] {
+        let bare = json!({"kind": "three_axis", "strategy": strategy});
+        assert_eq!(new_kind(&bare)["cover_undrilled"], json!(true), "{strategy}");
+        let tilted = json!({"kind": "positional", "strategy": {"strategy": strategy}});
+        assert_eq!(new_kind(&tilted)["strategy"]["cover_undrilled"], json!(true), "{strategy} tilted");
+        let mut no = bare.clone();
+        no["cover_undrilled"] = json!(false);
+        assert_eq!(new_kind(&no), no, "{strategy}: no is kept");
+        assert_eq!(command_kind(&bare), bare, "{strategy}: changing one adds nothing");
+    }
+    let flat = json!({"kind": "three_axis", "strategy": "adaptive2d"});
+    assert_eq!(new_kind(&flat), flat);
+}

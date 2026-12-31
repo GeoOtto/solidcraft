@@ -7332,6 +7332,33 @@ fn a_first_3d_adaptive_from_a_predrilled_stock_body_leaves_its_hole_alone() {
     assert!(rest_mm < off_mm && rest_lifts <= off_lifts, "{rest_mm} mm, {rest_lifts} lifts against {off_mm} mm, {off_lifts} lifts");
 }
 
+/// With only probing, a stop and an operation that is off before it, rest roughing is the first to
+/// cut: made as if it came first, in from outside the stock.
+#[test]
+fn rest_roughing_after_ones_that_cut_nothing_is_made_as_if_it_came_first() {
+    let (mut s, setup) = bored_from(None);
+    let (alone, ..) = roughed(&mut s, &setup, true);
+    let (mut s, setup) = bored_from(None);
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
+    add_op_with(&mut s, &setup, "P", json!({"kind": "three_axis", "strategy": "probe", "probe": "surface_z", "target": [top]}));
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop"});
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "", "kind": stop, "spindle_rpm": 0.0, "cutting_feed": 0.0, "plunge_feed": 0.0}),
+    );
+    let off = add_op(&mut s, &setup, bored_rough(false));
+    run(&mut s, "cam.operation.update", json!({"operation": off, "suppressed": true}));
+    let (after, ..) = roughed(&mut s, &setup, true);
+    assert!(same_moves(&after, &alone), "other moves than with nothing before it");
+    // On again, it cuts first: the rest starts from what it leaves.
+    let reads = |s: &Session| rest_chain(&s.doc.manufacture, 0, 3).is_some();
+    assert!(!reads(&s));
+    run(&mut s, "cam.operation.update", json!({"operation": off, "suppressed": false}));
+    assert!(reads(&s));
+}
+
 /// A casting: its corners rounded, its bore cored halfway down from the top.
 #[test]
 fn a_first_3d_adaptive_from_a_cored_casting_reads_its_real_outline() {
@@ -7375,7 +7402,7 @@ fn going_straight_down_is_judged_on_the_stock_body_with_rest_off_too() {
         let (si, oi) = mfg.find_operation(&op).unwrap();
         let (su, stop) = (&mfg.setups[si], solidcraft_cam_surface::Stop::NEVER);
         let (o, tool) = (&su.operations[oi], mfg.tool("T1").unwrap());
-        crate::cmd::manufacture_surface::generate_3d_with(&st, &mfg.setups, su, o, tool, None, body, None, None, stop).unwrap().unwrap().0
+        crate::cmd::manufacture_surface::generate_3d_with(&st, &mfg.setups, su, o, tool, None, body, None, None, None, stop).unwrap().unwrap().0
     };
     let (boxed, wider) = (made(None), made(Some(&Block(60.0))));
     assert!(!straight_into_stock(&boxed), "it comes down beside the box: {:?}", boxed.findings);
