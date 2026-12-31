@@ -987,8 +987,14 @@ fn jaw_moves(sl: &solidcraft_cam_model::Slide, used: f64, fixture: &Rigid3) -> R
 fn pick_jaws<'a>(u: &'a FixtureUse, stock: &Stock, findings: &mut Vec<SetupFinding>) -> Result<(Option<&'a JawSet>, bool), PlaceError> {
     let tenon = stock.tenon().is_some();
     if u.config.jaw_set.is_some() || u.config.plain_jaws {
-        // Jaws a person picked are never swapped: on dovetail stock what is wrong with them is said.
         let set = jaw_set(u)?;
+        // One pair of jaws can be both gripper and dovetail, listed once for each: picked as the
+        // gripper, dovetail stock is still held by its slants, not by its bottom corners.
+        if let Some(twin) = set.filter(|_| tenon).and_then(|s| dovetail_of(&u.def, s)) {
+            findings.push(SetupFinding::JawSetPicked { fixture: u.use_id().to_string(), set: twin.name.clone() });
+            return Ok((Some(twin), true));
+        }
+        // Else jaws a person picked are never swapped: on dovetail stock what is wrong with them is said.
         let half = |s: &JawSet| crate::pair::mixes(&u.def, s).iter().any(|m| matches!(m, JawMix::DovetailOnOneSide | JawMix::DovetailsDiffer));
         if tenon && u.def.kind != FixtureKind::Dovetail && !set.is_some_and(|s| matches!(s.grips, JawGrip::Dovetail { .. }) || half(s)) {
             findings.push(SetupFinding::TenonDoesNotFit { fixture: u.use_id().to_string(), reason: "the jaws picked for it are not dovetail jaws".into() });
@@ -1024,6 +1030,17 @@ fn pick_jaws<'a>(u: &'a FixtureUse, stock: &Stock, findings: &mut Vec<SetupFindi
     }
     findings.push(SetupFinding::JawSetMissing { fixture: u.use_id().to_string(), wanted: wanted.to_string(), why });
     Ok((None, false))
+}
+
+/// The dovetail entry of the very jaws `gripper` is: the same bodies of the same model.
+fn dovetail_of<'a>(def: &'a FixtureDef, gripper: &JawSet) -> Option<&'a JawSet> {
+    if gripper.grips != JawGrip::Gripper || gripper.pair.is_some() || gripper.fixed_bodies.is_empty() {
+        return None;
+    }
+    def.jaw_sets.iter().filter(|s| s.pair.is_none() && matches!(s.grips, JawGrip::Dovetail { .. })).find(|s| {
+        let same = s.model == gripper.model && s.fixed_bodies == gripper.fixed_bodies && s.moving_bodies == gripper.moving_bodies;
+        same && s.seat.as_ref().is_some_and(|seat| seat_in_band(seat).is_ok())
+    })
 }
 
 /// A jaw set's seat can hold the stock: a square frame, and a bite (its jaw height) above 0 and

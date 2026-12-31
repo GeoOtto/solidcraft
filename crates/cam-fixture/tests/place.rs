@@ -819,6 +819,51 @@ fn dovetail_stock_fits_the_dovetail_jaws_by_itself_and_sits_on_their_seat() {
 }
 
 #[test]
+fn dovetail_stock_touches_the_slants_of_jaws_that_are_gripper_and_dovetail_in_one() {
+    // Made up: a lip 2.5 mm deep, its 45 degree undercut ending in a flat nose 0.8 mm high. The
+    // nose stands 2.9 mm behind the jaw's face, so the slant carried up to the jaw's top is at 2.1.
+    let (nose, flat, width, height) = (2.9, 0.8, 50.0, 2.0);
+    let vise = |centering: bool| {
+        let mut v = vise_with_jaws(true);
+        v.slide = Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0, centering });
+        let mut grip = v.jaw_sets.iter().find(|s| s.name == "gripper").cloned().unwrap();
+        grip.seat = Some(Seat { frame: f([0.0, 0.0, 47.5], X, Z), jaw_height: 2.5, jaw_width: None });
+        grip.grip_inset = Some(nose);
+        let rule = DovetailRule { angle: std::f64::consts::FRAC_PI_4, height, width_min: 5.0, width_max: 200.0 };
+        let slants = JawSet { name: "slants".into(), grips: JawGrip::Dovetail { rule }, grip_inset: Some(nose - flat), ..grip.clone() };
+        v.jaw_sets = vec![grip, slants];
+        v
+    };
+    let stock = dovetail_stock(width, height, 45.0, StockAxis::X);
+    for centering in [false, true] {
+        for picked in [None, Some("gripper"), Some("slants")] {
+            let mut c = config(QuarterTurn::R0, None);
+            c.jaw_set = picked.map(Into::into);
+            let p = place(&[uses(vise(centering), c)], &stock, None).unwrap();
+            assert_eq!(p.fixtures[0].jaw_set.as_deref(), Some("slants"), "{picked:?}");
+            assert!(p.findings.iter().all(|f| matches!(f, SetupFinding::JawSetPicked { .. })), "{:?}", p.findings);
+            // Between the noses, less the flat on each side, is the tenon at its top.
+            let between = p.fixtures[0].opening.unwrap() + 2.0 * nose;
+            assert!((between - 2.0 * flat - width).abs() < EPS, "{picked:?} {between}");
+            // The fixed jaw's own slant, where the tenon's is: the stock's middle is at y 30.
+            let face = p.fixtures[0].frame.origin[1] + if centering { p.fixtures[0].opening.unwrap() / 2.0 } else { 0.0 };
+            assert!(((face - 30.0).abs() + nose - flat - width / 2.0).abs() < EPS, "{picked:?} {face}");
+        }
+    }
+    // Square stock stays in the gripper picked.
+    let mut c = config(QuarterTurn::R0, None);
+    c.jaw_set = Some("gripper".into());
+    let p = place(&[uses(vise(false), c.clone())], &self::stock(), None).unwrap();
+    assert_eq!(p.fixtures[0].jaw_set.as_deref(), Some("gripper"));
+    // Another pair of jaws than the gripper picked is never put in its place.
+    let mut v = vise(false);
+    v.jaw_sets[1].fixed_bodies = vec!["DtFixed".into()];
+    let p = place(&[uses(v, c)], &stock, None).unwrap();
+    assert_eq!(p.fixtures[0].jaw_set.as_deref(), Some("gripper"));
+    assert!(p.findings.iter().any(|f| matches!(f, SetupFinding::TenonDoesNotFit { .. })), "{:?}", p.findings);
+}
+
+#[test]
 fn square_stock_in_gripper_mode_fits_the_gripper_jaws_and_sits_on_their_seat() {
     let mut c = config(QuarterTurn::R0, None);
     c.gripper = true;
