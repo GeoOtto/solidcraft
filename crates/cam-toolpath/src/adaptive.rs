@@ -6198,8 +6198,8 @@ pub fn bound_area(r: f64, ae: f64) -> f64 {
 
 /// What the plan could not do, for a person to see (George's rule: cut what is safe, name the
 /// rest), at height `z`: each piece with no room for the helix and each piece with floor the
-/// fronts did not reach (left uncut), each inside corner where the engagement or the uncut area
-/// is over the limit, and each stretch of path outside the corner zones whose engagement is over
+/// fronts did not reach (left uncut), each inside corner where the engagement is over the limit
+/// (with the uncut area there), and each stretch of path outside the corner zones whose engagement is over
 /// the limit by more than [`slow_tolerance`] (cut anyway, its feed slowed). Engagement is measured by [`measure`] at [`sample_spacing`], on every
 /// front and the finish ring, so no stretch longer than a sample is missed.
 pub fn findings<K: Regions>(kernel: &K, floor: &[Region2], plan: &Plan, r: f64, ae: f64, z: f64, stop: Stop) -> Result<Vec<Finding>, ToolpathError> {
@@ -6262,41 +6262,46 @@ fn findings_of<K: Regions>(
         let corners = corners(&piece.region);
         let in_zone = |p: Vec2| corners.iter().position(|(c, _)| c.dist(p) <= zone);
         let zones: Vec<Option<usize>> = samples.iter().map(|sm| in_zone(sm.at)).collect();
-        // A rough outline has thousands of corners: each reads its own samples, and one layout of the stock.
-        let mut near: Vec<Vec<&Sample>> = vec![Vec::new(); corners.len()];
+        // Corners: the worst angle of the samples in each zone, and where it is over the limit the uncut
+        // area at that sample. A rough outline has thousands of corners and as many samples by them on
+        // every front, nearly all within the limit, and an area takes far longer than an angle.
+        let mut found: Vec<Option<&Sample>> = vec![None; corners.len()];
         for (sm, zone) in samples.iter().zip(&zones) {
-            if let Some(held) = zone.and_then(|z| near.get_mut(z)) {
-                held.push(sm);
+            if let Some(worst) = zone.and_then(|i| found.get_mut(i))
+                && sm.angle.is_finite()
+                && worst.is_none_or(|w| sm.angle > w.angle)
+            {
+                *worst = Some(sm);
             }
         }
-        let floor_places: Vec<_> = if corners.is_empty() { Vec::new() } else { floor.iter().map(crate::place::Places::new).collect() };
-        // Corners: the worst angle and the most uncut area of the samples in each zone.
+        let bad: Vec<(Vec2, &Sample)> = corners.iter().zip(found).filter_map(|((c, _), w)| Some((*c, w.filter(|w| over(w.angle))?))).collect();
+        // Each front lays the stock before it out once for all of its samples.
+        let mut by_front: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+        for (i, (_, sm)) in bad.iter().enumerate() {
+            by_front.entry(sm.front).or_default().push(i);
+        }
+        let floor_places: Vec<_> = if bad.is_empty() { Vec::new() } else { floor.iter().map(crate::place::Places::new).collect() };
         let helix_disk = piece.first_swept();
-        for ((c, _), mine) in corners.iter().zip(&near) {
-            let mut worst = 0.0f64;
-            let mut most = 0.0f64;
-            let mut laid: Option<(usize, Vec<crate::place::Places<'_>>, Vec<Seg2>)> = None;
-            for sm in mine {
+        let mut areas = vec![0.0f64; bad.len()];
+        for (front, held) in &by_front {
+            // The uncut floor in the tool's disc before this front: the floor less the
+            // previous front region grown by r.
+            let before: &[Region2] = match front.checked_sub(1).and_then(|k| piece.fronts.get(k)) {
+                Some(f) => &f.region,
+                None => &helix_disk,
+            };
+            let places: Vec<_> = before.iter().map(crate::place::Places::new).collect();
+            let swept = boundary_segs(before);
+            for i in held {
                 stop.check()?;
-                worst = worst.max(sm.angle);
-                // The uncut floor in the tool's disc before this front: the floor less the
-                // previous front region grown by r.
-                let before: &[Region2] = match sm.front.checked_sub(1).and_then(|k| piece.fronts.get(k)) {
-                    Some(f) => &f.region,
-                    None => &helix_disk,
-                };
-                if laid.as_ref().is_none_or(|(front, ..)| *front != sm.front) {
-                    let places = before.iter().map(crate::place::Places::new).collect();
-                    laid = Some((sm.front, places, boundary_segs(before)));
-                }
-                if let Some((_, places, swept)) = &laid {
-                    most = most.max(crate::engagement::uncut_area_of(kernel, floor, before, Some([&floor_places, places]), swept, sm.at, r, r)?);
+                if let (Some((_, sm)), Some(area)) = (bad.get(*i), areas.get_mut(*i)) {
+                    *area = crate::engagement::uncut_area_of(kernel, floor, before, Some([&floor_places, &places]), &swept, sm.at, r, r)?;
                 }
             }
-            let bound = bound_area(r, ae);
-            if over(worst) || most > bound * (1.0 + 1e-9) {
-                out.push(Finding { at: at3(*c), kind: FindingKind::CornerEngagement { angle: worst, area: most, bound_area: bound } });
-            }
+        }
+        let bound = bound_area(r, ae);
+        for ((c, worst), area) in bad.iter().zip(areas) {
+            out.push(Finding { at: at3(*c), kind: FindingKind::CornerEngagement { angle: worst.angle, area, bound_area: bound } });
         }
         // Stretches over the limit outside the zones, one finding each at its worst sample.
         let mut run: Option<(Sample, Sample, Sample)> = None; // first, last, worst
