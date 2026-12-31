@@ -160,6 +160,19 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
     let mut picked = None;
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam_op_tip_tool"), |ui| {
         ui_kit::row(ui, tr!("ui.cam_op_tool"), |ui| {
+            // Beside the box, the pencil of the tool in it: its own form, without opening the list.
+            if let Some(tool) = current {
+                let room = ui.available_rect_before_wrap();
+                let side = ui_kit::row_height();
+                let at = egui::Rect::from_min_size(egui::pos2(room.right() - side, room.center().y - side / 2.0), egui::Vec2::splat(side));
+                let pencil = ui.push_id("cam_op_tool_row_edit", |ui| ui_kit::quiet_icon_button_at(ui, at, "edit", tr!("ui.cam_op_tool_edit"))).inner;
+                solidcraft_ui_registry::publish_target("cam:op-tool-edit", pencil.rect);
+                if pencil.clicked() {
+                    picked = Some(Picked::Edit(Box::new(Picked::Job(tool.id.clone()))));
+                }
+                list::tip(pencil, tr!("ui.cam_op_tip_tool_edit"));
+                ui.set_max_width((room.width() - side - solidcraft_theme::Tokens::get().space_8).max(side));
+            }
             let combo = ui_kit::dropdown_menu_with_close_behavior(ui, "cam_op_tool", &shown, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                 state.open = true;
                 if !was_open {

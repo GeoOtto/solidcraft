@@ -265,6 +265,33 @@ fn pencil(h: &mut Harness, id: &str) {
     press(h, at.center());
 }
 
+/// The pencil beside the Tool box opens the picked tool's own form, without the list. It stands
+/// beside the box, not over it.
+#[test]
+fn a_pencil_beside_the_tool_box_edits_the_picked_tool() {
+    let folder = Folder::new("row-pencil");
+    let mut h = folder.window(json!({"machine": "haas-umc-500"}));
+    start(&mut h, StrategyChoice::Contour);
+    assert_eq!(on(&mut h), "mill of mill");
+    solidcraft_ui_registry::clear_handles();
+    h.frames(2);
+    let rect = |target: &str| solidcraft_ui_registry::rect_of(target);
+    let (row, at) = (rect("cam:op-tool").expect("the Tool box"), rect("cam:op-tool-edit").expect("its pencil"));
+    assert!(at.left() >= row.right() && (at.center().y - row.center().y).abs() < 2.0, "{row:?} {at:?}");
+    let button =
+        |pressed| egui::Event::PointerButton { pos: at.center(), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.frame_with(vec![egui::Event::PointerMoved(at.center())]);
+    h.frame_with(vec![button(true)]);
+    h.frame_with(vec![button(false)]);
+    h.frames(4);
+    let editing = h.app.manufacture_tools.as_ref().and_then(|w| w.form.as_ref()).and_then(|f| f.editing.clone());
+    assert_eq!(editing.as_deref(), Some("mill"));
+    assert_eq!(form(&mut h).tool, "mill");
+    h.app.manufacture_tools.as_mut().unwrap().form = None;
+    h.frames(3);
+    assert!(!crate::manufacture_tools::panel_open(&h.app));
+}
+
 /// A pencil in the Tool list: the shop's tool joins the job, the toolpath takes it, and its own form
 /// opens. Saved there, the panel is gone again and the boxes the tool filled follow it, while one
 /// the person typed in stays.

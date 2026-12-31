@@ -120,12 +120,14 @@ fn an_operation_starts_with_no_tools_and_takes_one_from_the_shop() {
         h.frames(5);
     };
     click(&mut h, "cam:op-type:cam_pocket");
+    assert!(solidcraft_ui_registry::rect_of("cam:op-tool-edit").is_none(), "no tool yet, so no pencil");
     click(&mut h, "cam:op-tool");
     let width = |target: &str| solidcraft_ui_registry::rect_of(target).map_or(0.0, |r| r.width());
     let line = width("dialog:list:cam_op_tool_shop");
     assert!(line > width("cam:op-tool") + 20.0, "the list is as wide as its longest line, library and all: {line}");
     click(&mut h, "dialog:list:cam_op_tool_shop");
     assert_eq!(form(&h).map(|(tool, _)| tool).as_deref(), Some("shop"));
+    assert!(solidcraft_ui_registry::rect_of("cam:op-tool-edit").is_some(), "and now there is one to edit");
     let job = &h.app.session.doc.manufacture.tools;
     assert_eq!(job.len(), 1);
     assert_eq!(job[0].source.as_ref().map(|s| s.library.as_str()), Some("500 - In Machine - 500 long"));
