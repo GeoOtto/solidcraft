@@ -1094,6 +1094,11 @@ impl Tops {
     }
 }
 
+/// How far under a column's top what stands on it may come and still only touch it, mm: well over
+/// the rounding of a pose, well under what counts as an overlap. A holder raised until it just clears
+/// ends exactly on the stock's top, and every column under it would be asked about at every move.
+pub(crate) const TOUCH: f64 = 5e-11;
+
 /// A strip's material as it stood at one moment (see [`Strip::copy`]).
 pub(crate) struct StripCopy {
     g: Layout,
@@ -1538,8 +1543,7 @@ impl Strip<'_> {
     pub(crate) fn clear_along(&mut self, cutter: &Cutter, a: Vec3, b: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> bool {
         let up = Vec3::Z;
         let (Some(low_a), Some(low_b)) = (cutter.lowest_z(a, up, part), cutter.lowest_z(b, up, part)) else { return true };
-        // (A pose between the ends is worked out with rounding of its own.)
-        let low = low_a.min(low_b) - 1e-6;
+        let low = low_a.min(low_b) + TOUCH;
         if low >= self.g.top {
             return true;
         }
@@ -1588,7 +1592,7 @@ impl Strip<'_> {
         let upright = axis.x == 0.0 && axis.y == 0.0;
         let (Some(low_a), Some(low_b)) = (cutter.lowest_z(a, axis, part), cutter.lowest_z(b, axis, part)) else { return true };
         let (Some((lo_a, hi_a)), Some((lo_b, hi_b))) = (cutter.bounds(a, axis, part), cutter.bounds(b, axis, part)) else { return true };
-        let low = low_a.min(low_b) - 1e-6;
+        let low = low_a.min(low_b) + TOUCH;
         if low >= self.g.top {
             return true;
         }
@@ -2601,6 +2605,34 @@ mod column_tests {
             }
         }
         assert!(touched > 200 && told > 200 && 2 * told > clear, "{told} of {clear} clear told, {touched} touched");
+    }
+
+    /// A holder raised until it just clears stands exactly on the stock's top, whatever numbers its
+    /// height is added up from: that is told clear at once ([`Strip::clear_along`]), and a hair lower it isn't.
+    #[test]
+    fn a_holder_standing_on_the_stocks_top_is_clear_and_a_hair_lower_is_not() {
+        let mut t = crate::tests::tool(solidcraft_cam_model::ToolKind::FlatEndMill, 12.7, 0.0, 25.4, 50.8, 12.7);
+        t.holder = Some(solidcraft_cam_model::Holder {
+            description: "h".into(),
+            product_id: None,
+            segments: vec![solidcraft_cam_model::HolderSegment { height: 20.0, lower_diameter: 40.0, upper_diameter: 50.0 }],
+        });
+        let cutter = Cutter::from_tool(&t).unwrap();
+        for k in 1..60 {
+            let top = 25.4 + 0.254 * f64::from(k);
+            let mut stock = DexelStock::boxed([0.0; 3], [70.0, 45.0, top], 0.5).unwrap();
+            let g = stock.layout();
+            let tops = Some(Tops::new(stock.columns.len() / g.nx, g.nx));
+            let mut strip = Strip { g, j0: 0, columns: &mut stock.columns, tops, noted: None };
+            let holder = |q| q == ToolPart::Holder;
+            let mut told = |down: f64| {
+                let (a, b) = (Vec3::new(20.0, 20.0, top - 50.8 - down), Vec3::new(50.0, 22.0, top - 50.8 - down));
+                let poses = strip.overlap(&cutter, a, Vec3::Z, holder, None, None).is_none();
+                (strip.clear_along(&cutter, a, b, holder), strip.clear_swept(&cutter, a, b, Vec3::Z, holder), poses)
+            };
+            assert_eq!(told(0.0), (true, true, true), "on a top at {top}");
+            assert_eq!(told(1e-8), (false, false, false), "under a top at {top}");
+        }
     }
 
     /// A whole tilted move told clear ([`Strip::clear_swept`]) holds no pose that touches, at 90,

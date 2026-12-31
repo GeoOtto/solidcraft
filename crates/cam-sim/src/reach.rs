@@ -15,7 +15,7 @@ use crate::head::Head;
 use crate::motion::{Span, spans_through};
 use crate::obstacle::Obstacle;
 use crate::sim::PartCheckOptions;
-use crate::stock::Strip;
+use crate::stock::{Strip, TOUCH};
 
 /// How far apart the stick-outs tried are, mm (.010 in).
 pub const STEP: f64 = 0.254;
@@ -140,7 +140,7 @@ impl<'a> Reach<'a> {
         // Band by band first: a holder that widens upward clears a wall its widest is wide of only
         // further up, and its exact sweep costs many times as much.
         let clear_in_bands = |strip: &mut Strip<'_>| {
-            let low = from.z.min(to.z) - 1e-6;
+            let low = from.z.min(to.z) + TOUCH;
             self.bands.iter().all(|&(h, r)| strip.clear_round(from, to, r, low + h))
         };
         (upright && clear_in_bands(strip)) || strip.clear_swept(&self.held, from, to, axis, holder)
