@@ -91,10 +91,23 @@ pub(crate) struct Why {
     material: Option<String>,
     /// How many of the shop's parts the row came from.
     parts: Option<u64>,
+    /// What became of the row's speed for a tool of high-speed steel, or one whose record doesn't say.
+    hold: Option<Hold>,
     /// The speed typed on the form that the feed was moved to, as shown; `None` at the answer's own.
     pub(crate) moved_to: Option<String>,
     /// Whether the shop had its say: a value of the tool's or the app's own names the reason.
     folder: Folder,
+}
+
+/// The table's speeds are for carbide: what was done with one for a slower tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    Hss,
+    Cobalt,
+    /// No speed is known to hold it to.
+    NotKnown,
+    /// The tool's record doesn't say what it is made of.
+    NotSaid,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -168,6 +181,13 @@ impl ShopFeeds {
                 diameter: positive(&why["diameter"]),
                 material: words(&why["material"]).or_else(|| words(&v["from"]["material"])),
                 parts: why["parts"].as_u64().filter(|n| *n > 0),
+                hold: match why["held"].as_str() {
+                    Some("hss") => Some(Hold::Hss),
+                    Some("cobalt") => Some(Hold::Cobalt),
+                    Some("not_known") => Some(Hold::NotKnown),
+                    Some("not_said") => Some(Hold::NotSaid),
+                    _ => None,
+                },
                 moved_to: None,
                 folder,
             };
@@ -499,6 +519,17 @@ pub(crate) fn why_text(doc: &Document, v: &ShopValue) -> String {
                 Folder::Read => tr!("ui.cam_shop_feeds_no_row"),
                 Folder::NotSet => tr!("ui.cam_shop_feeds_no_folder"),
                 Folder::Unreachable => tr!("ui.cam_shop_feeds_unreachable"),
+            }
+            .to_string(),
+        );
+    }
+    if let Some(hold) = v.why.hold {
+        lines.push(
+            match hold {
+                Hold::Hss => tr!("ui.cam_shop_feeds_held_hss"),
+                Hold::Cobalt => tr!("ui.cam_shop_feeds_held_cobalt"),
+                Hold::NotKnown => tr!("ui.cam_shop_feeds_not_held"),
+                Hold::NotSaid => tr!("ui.cam_shop_feeds_tool_material_blank"),
             }
             .to_string(),
         );

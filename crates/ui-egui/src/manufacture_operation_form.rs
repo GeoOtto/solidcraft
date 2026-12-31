@@ -2290,12 +2290,19 @@ impl OperationForm {
         self.overlap = len(p.overlap);
     }
 
-    /// Choose `tool`: its id, and its first preset's speeds and feeds; the stepover and stepdown
+    /// The preset `tool` starts with in this form's setup: never one for another material beside
+    /// one that fits.
+    fn starting_preset<'t>(&self, doc: &Document, tool: &'t Tool) -> Option<&'t solidcraft_engine::doc::manufacture::model::Preset> {
+        let at = solidcraft_engine::cmd::manufacture_feeds::starting_preset(tool, doc.manufacture.setup(&self.setup))?;
+        tool.presets.get(at)
+    }
+
+    /// Choose `tool`: its id, and its starting preset's speeds and feeds; the stepover and stepdown
     /// follow its diameter (the preset's when it gives them).
     pub(crate) fn take_tool(&mut self, doc: &Document, tool: &Tool) {
         let len = |mm: f64| length_input::shown(doc, mm);
         self.tool = tool.id.clone();
-        let preset = tool.presets.first();
+        let preset = self.starting_preset(doc, tool);
         if let Some(p) = preset {
             self.put_speed(doc, SpeedBox::Rpm, p.spindle_rpm);
             self.put_speed(doc, SpeedBox::CuttingFeed, p.cutting_feed);
@@ -2356,7 +2363,7 @@ impl OperationForm {
         };
         let (was, given) = (given(was), given(now));
         let speeds = [SpeedBox::Rpm, SpeedBox::CuttingFeed, SpeedBox::PlungeFeed];
-        let preset = now.presets.first().map(|p| [p.spindle_rpm, p.cutting_feed, p.plunge_feed]);
+        let preset = self.starting_preset(doc, now).map(|p| [p.spindle_rpm, p.cutting_feed, p.plunge_feed]);
         let held = [
             (&self.spindle_rpm, &was.spindle_rpm, &given.spindle_rpm),
             (&self.cutting_feed, &was.cutting_feed, &given.cutting_feed),
@@ -2703,7 +2710,7 @@ impl OperationForm {
         if self.shop_as_saved {
             return;
         }
-        let preset = doc.manufacture.tool(&self.tool).and_then(|t| t.presets.first());
+        let preset = doc.manufacture.tool(&self.tool).and_then(|t| self.starting_preset(doc, t));
         for (i, field) in ShopField::ALL.into_iter().enumerate() {
             if (field == ShopField::Stepdown && self.strategy == StrategyChoice::Contour) || !self.shop_feeds.may_fill(field) {
                 continue;
@@ -3114,7 +3121,7 @@ impl OperationForm {
         // Into a new contour: the tool's stepdown, else one pass; out of one, the other types'
         // default back (George, 2026-12-07). The ramp box is left as the programmer set it.
         if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
-            let preset = tool.and_then(|t| t.presets.first()).and_then(|p| p.stepdown);
+            let preset = tool.and_then(|t| self.starting_preset(doc, t)).and_then(|p| p.stepdown);
             self.stepdown = match (choice, preset, tool) {
                 (_, Some(s), Some(t)) => length_input::shown(doc, self.within_tool(t, s)),
                 (StrategyChoice::Contour, None, _) => String::new(),
@@ -3129,7 +3136,7 @@ impl OperationForm {
         {
             // The tool's own depth, which the table's never replaces, or the starting one where neither
             // has one, held for the new type.
-            let own = t.presets.first().and_then(|p| p.stepdown).unwrap_or_else(|| start_depth(t));
+            let own = self.starting_preset(doc, t).and_then(|p| p.stepdown).unwrap_or_else(|| start_depth(t));
             self.stepdown = length_input::shown(doc, self.within_tool(t, own));
         }
         self.pick_into = PickInto::Geometry;
@@ -3163,7 +3170,7 @@ impl OperationForm {
             }
         }
         if (choice == StrategyChoice::Engrave) != (was == StrategyChoice::Engrave) {
-            match (choice, tool.and_then(|t| t.presets.first())) {
+            match (choice, tool.and_then(|t| self.starting_preset(doc, t))) {
                 (StrategyChoice::Engrave, _) => {
                     let (feed, plunge) = self.engrave_feeds();
                     self.put_speed(doc, SpeedBox::CuttingFeed, feed);
@@ -3179,7 +3186,7 @@ impl OperationForm {
         } else if self.cutting_feed_unseen && was == StrategyChoice::Drill && choice != StrategyChoice::Drill {
             // A saved drill's cutting feed was never on the form: the tool's own, or blank for the
             // shop's table to fill, not one that looks typed (Vera, 2026-12-23).
-            match tool.and_then(|t| t.presets.first()) {
+            match tool.and_then(|t| self.starting_preset(doc, t)) {
                 Some(p) => self.put_speed(doc, SpeedBox::CuttingFeed, p.cutting_feed),
                 None => self.cutting_feed.clear(),
             }

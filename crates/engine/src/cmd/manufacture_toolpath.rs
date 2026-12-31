@@ -8420,6 +8420,7 @@ fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
 /// also on.
 fn with_findings_now(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
     let toolpath = super::manufacture_paste::with_paste_findings(s, op_id, toolpath);
+    let toolpath = super::manufacture_feeds::with_speed_findings(s, op_id, toolpath);
     with_original_finding(s, op_id, with_angle_order_finding(s, op_id, with_stock_findings(s, op_id, with_zero_finding(s, op_id, toolpath))))
 }
 

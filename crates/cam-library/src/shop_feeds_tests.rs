@@ -24,6 +24,7 @@ fn query(material: &str, tool: &str, cut: &str, diameter_in: f64, flutes: u32) -
         diameter: diameter_in * 25.4,
         flutes,
         made_of: crate::materials::ToolMaterial::Carbide,
+        says: RecordSays::Other,
         tap_pitch: None,
         max_rpm: None,
     }
@@ -249,4 +250,92 @@ fn the_materials_file_never_sets_a_taps_speed_and_gives_a_reamer_half() {
     assert!((reamer.spindle_rpm.value - 0.5 * drill.spindle_rpm.value).abs() <= 1.0, "{} and {}", reamer.spindle_rpm.value, drill.spindle_rpm.value);
     near(reamer.feed_per_rev, drill.feed_per_rev);
     assert!(reamer.notes.iter().any(|n| n.contains("half")) && !drill.notes.iter().any(|n| n.contains("half")));
+}
+
+/// A made-up table of carbide speeds: a fast steel row, a slow one, a mill and a tap.
+const CARBIDE: &str = r#"{"format":"solidcraft-shop-feeds","version":1,"rows":[
+ {"group":"Steel","band":"as supplied","tool":"drill","cut":"holes","size_in":0.5,"sfm":220,"chip":0.006,"chip_is":"ipr","parts":4},
+ {"group":"Steel","band":"as supplied","tool":"drill","cut":"holes","size_in":0.5,"sfm":60,"chip":0.005,"chip_is":"ipr","parts":1},
+ {"group":"Steel","band":"as supplied","tool":"drill","cut":"holes","size_in":0.125,"sfm":60,"chip":0.002,"chip_is":"ipr","parts":4},
+ {"group":"Steel","band":"as supplied","tool":"end mill","cut":"2D and other","size_in":0.5,"sfm":400,"chip":0.003,"chip_is":"ipt","parts":4},
+ {"group":"Steel","band":"as supplied","tool":"tap","cut":"holes","size_in":0.5,"sfm":50,"chip":0.05,"chip_is":"ipr","parts":4},
+ {"group":"Wood","band":"as supplied","tool":"drill","cut":"holes","size_in":0.5,"sfm":500,"chip":0.006,"chip_is":"ipr","parts":4}
+]}"#;
+
+/// 350 sfm for a mill in steel, .6 of it for a drill, .35 of that in high-speed steel is 73.5.
+#[test]
+fn a_high_speed_steel_tool_is_held_to_its_own_speed_and_never_slowed_twice() {
+    use crate::materials::ToolMaterial::{Cobalt, Hss};
+    let t = read(CARBIDE.as_bytes()).unwrap();
+    let ask = |says, tool: &str, cut: &str, size, max_rpm| suggest(Ok(&t), &Query { says, max_rpm, ..query("1018", tool, cut, size, 2) });
+    let sfm = |s: &Suggestion| s.surface_speed / 0.3048;
+    let (hss, carbide) = (RecordSays::Slow(Hss), RecordSays::Other);
+    let fast = ask(carbide, "drill", "holes", 0.5, None);
+    let slow = ask(hss, "drill", "holes", 0.5, None);
+    near(sfm(&fast), 220.0);
+    near(sfm(&slow), 73.5);
+    assert_eq!((fast.hold, slow.hold), (None, Some(Hold::Held(Hss))));
+    // The feed for each turn stays the row's, so the feed drops with the speed; the row is still named.
+    near(slow.feed_per_rev, fast.feed_per_rev);
+    near(slow.cutting_feed.value, slow.spindle_rpm.value * 0.006 * 25.4);
+    assert_eq!(slow.spindle_rpm.from, fast.spindle_rpm.from);
+    // A row already slow enough stays as it is.
+    let kept = ask(hss, "drill", "holes", 0.125, None);
+    near(sfm(&kept), 60.0);
+    assert_eq!(kept.hold, None);
+    // Cobalt runs a little faster, and a mill is held as well as a drill.
+    near(sfm(&ask(RecordSays::Slow(Cobalt), "drill", "holes", 0.5, None)), 94.5);
+    near(sfm(&ask(hss, "end mill", "2D and other", 0.5, None)), 122.5);
+    // A blank record keeps the row and says so; a tap keeps it without a word.
+    let blank = ask(RecordSays::Nothing, "drill", "holes", 0.5, None);
+    assert_eq!((blank.spindle_rpm.value, blank.hold), (fast.spindle_rpm.value, Some(Hold::NotSaid)));
+    let tap = ask(hss, "tap", "holes", 0.5, None);
+    near(sfm(&tap), 50.0);
+    assert_eq!(tap.hold, None);
+    // The machine's top speed comes after, and the feed goes by the speed that is left.
+    let capped = ask(hss, "drill", "holes", 0.5, Some(300.0));
+    near(capped.spindle_rpm.value, 300.0);
+    near(capped.cutting_feed.value, 300.0 * 0.006 * 25.4);
+    // Where no speed is known for the material the row stands, and it says it couldn't be held.
+    let wood = Query { material: Some(("Wood".into(), "as supplied".into())), says: hss, ..query("1018", "drill", "holes", 0.5, 2) };
+    let wood = suggest(Ok(&t), &wood);
+    near(sfm(&wood), 500.0);
+    assert_eq!(wood.hold, Some(Hold::NotKnown(Hss)));
+}
+
+#[test]
+fn only_a_record_that_says_high_speed_steel_or_cobalt_slows_a_tool() {
+    use crate::materials::ToolMaterial::{Cobalt, Hss};
+    let tool = |material: serde_json::Value| -> Tool {
+        serde_json::from_value(serde_json::json!({
+            "id": "d", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "drill", "description": "HSS drill", "vendor": null,
+            "product_id": null, "diameter": 12.7, "corner_radius": 0.0, "tip_angle": null, "flute_length": 50.0, "shoulder_length": 50.0,
+            "body_length": 60.0, "overall_length": 90.0, "shaft_diameter": 12.7, "flutes": 2, "thread_pitch": null, "material": material,
+            "coolant": "flood", "holder": null, "presets": []
+        }))
+        .unwrap()
+    };
+    let row = FeedFrom::ShopRow { row: "Steel · as supplied · drill · holes · 1/2\"".into() };
+    for (words, says) in [
+        ("HSS", RecordSays::Slow(Hss)),
+        ("high speed steel", RecordSays::Slow(Hss)),
+        ("Cobalt", RecordSays::Slow(Cobalt)),
+        ("carbide", RecordSays::Other),
+        ("carbide tipped HSS", RecordSays::Other),
+        ("HSS with inserts", RecordSays::Other),
+        ("HSS, diamond coated", RecordSays::Other),
+        ("something new", RecordSays::Other),
+        (" ", RecordSays::Nothing),
+    ] {
+        let t = tool(serde_json::json!(words));
+        assert_eq!(record_says(&t), says, "{words}");
+        assert_eq!(held_rpm(&t, &row, None).is_some(), matches!(says, RecordSays::Slow(_)), "{words}");
+    }
+    // The description is never read.
+    assert_eq!(record_says(&tool(serde_json::Value::Null)), RecordSays::Nothing);
+    let hss = tool(serde_json::json!("HSS"));
+    let (_, rpm) = held_rpm(&hss, &row, None).unwrap();
+    near(rpm, 73.5 * 12.0 / (std::f64::consts::PI * 0.5));
+    assert_eq!(held_rpm(&hss, &row, Some(300.0)).unwrap().1, 300.0);
+    assert_eq!(held_rpm(&hss, &FeedFrom::ToolPreset { name: "mine".into() }, None), None);
 }

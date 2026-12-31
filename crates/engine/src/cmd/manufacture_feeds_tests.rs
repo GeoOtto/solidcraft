@@ -4,6 +4,7 @@
 use serde_json::Value;
 use solidcraft_derive::json;
 
+use super::{Arc, model, with_speed_findings};
 use crate::Session;
 
 fn run(s: &mut Session, id: &str, params: Value) -> Value {
@@ -571,4 +572,97 @@ fn a_3d_adaptives_stepdown_is_held_under_the_flutes_by_its_corner_radius() {
         op(&mut s, &id)["kind"]["passes"]["stepdown"].as_f64().unwrap()
     };
     assert_eq!((made(json!(["stepdown"])), made(json!([]))), (6.0, 7.5));
+}
+
+/// The made-up table with steel rows as for carbide.
+const STEEL: &str = r#"{"format":"solidcraft-shop-feeds","version":1,"rows":[
+ {"group":"Steel","band":"as supplied","tool":"end mill","cut":"adaptive","size_in":0.5,"sfm":400,"chip":0.003,"chip_is":"ipt","parts":4}
+]}"#;
+
+fn notes(s: &Session, op: &str) -> Vec<(model::Level, String)> {
+    let bare = Arc::new(model::Toolpath {
+        operation: op.into(),
+        tool: String::new(),
+        spindle_rpm: 0.0,
+        coolant: model::Coolant::Off,
+        work_plane: None,
+        findings: Vec::new(),
+        moves: Vec::new(),
+        control_profile: None,
+    });
+    with_speed_findings(s, op, bare)
+        .findings
+        .iter()
+        .map(|f| match &f.kind {
+            model::FindingKind::Note { text, .. } => (f.kind.level(), text.clone()),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// 400 sfm on 1/2" is 3056 rpm and 350 x .35 is 936. A job saved with the fast speed keeps it and
+/// says so once; filling the speeds in again, or typing one, ends the line.
+#[test]
+fn a_high_speed_steel_tool_filled_in_at_a_carbide_speed_says_so_until_it_is_filled_again() {
+    let mut s = session();
+    let setup = setup_id(&s);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "material_text": "1018 steel"}));
+    let dir = folder("held", Some(STEEL));
+    let id = create(&mut s, json!({"feeds_folder": dir}));
+    assert_eq!(num(&op(&mut s, &id)["spindle_rpm"]), 3056.0);
+    assert!(notes(&s, &id).is_empty(), "carbide");
+    let set = |s: &mut Session, material: Option<&str>| {
+        Arc::make_mut(&mut Arc::make_mut(&mut s.doc).manufacture).tools.iter_mut().find(|t| t.id == "half").unwrap().material = material.map(str::to_owned);
+    };
+    set(&mut s, None);
+    assert!(notes(&s, &id).is_empty(), "a blank record is no warning");
+    let told = run(&mut s, "cam.feeds.suggest", json!({"folder": dir, "operation": id}));
+    assert_eq!(told["values"][0]["why"]["held"], "not_said");
+    set(&mut s, Some("HSS"));
+    let said = notes(&s, &id);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, model::Level::Yellow);
+    assert!(said[0].1.contains("3056 rpm") && said[0].1.contains("936 rpm"), "{said:?}");
+    assert_eq!(num(&op(&mut s, &id)["spindle_rpm"]), 3056.0, "a saved speed never moves by itself");
+
+    run(&mut s, "cam.operation.update", json!({"operation": id, "feeds_folder": dir, "fill": ["spindle_rpm", "cutting_feed", "plunge_feed"]}));
+    let o = op(&mut s, &id);
+    assert_eq!(num(&o["spindle_rpm"]), 936.0);
+    assert!((num(&o["cutting_feed"]) - 936.0 * 0.012 * 25.4).abs() < 1e-6);
+    assert_eq!(from(&o, "spindle_rpm").as_deref(), Some("shop_row"));
+    assert!(notes(&s, &id).is_empty());
+    let told = run(&mut s, "cam.feeds.suggest", json!({"folder": dir, "operation": id}));
+    assert_eq!(told["values"][0]["why"]["held"], "hss");
+
+    run(&mut s, "cam.operation.update", json!({"operation": id, "spindle_rpm": 3000.0}));
+    assert!(notes(&s, &id).is_empty(), "a typed speed is the programmer's");
+}
+
+/// An aluminum preset in steel is said, and never started with while another preset fits.
+#[test]
+fn an_aluminum_preset_in_steel_is_said_and_passed_over_for_one_that_fits() {
+    let preset = |name: &str, material: Value, rpm: f64| {
+        json!({
+            "name": name, "material": material, "spindle_rpm": rpm, "ramp_spindle_rpm": null, "cutting_feed": 600.0, "entry_feed": 300.0,
+            "exit_feed": 600.0, "ramp_feed": 300.0, "plunge_feed": 200.0, "feed_per_tooth": null, "stepdown": null, "stepover": null, "coolant": "flood"
+        })
+    };
+    let mut s = session();
+    let setup = setup_id(&s);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "material_text": "1018 steel"}));
+    let alu = preset("Fast", json!("Aluminum"), 9000.0);
+    let both = end_mill("both", 7, 0.5, json!([alu, preset("Slow", json!("Steel"), 2000.0)]));
+    let general = end_mill("general", 8, 0.5, json!([alu, preset("Any", Value::Null, 2500.0)]));
+    let only = end_mill("only", 9, 0.5, json!([alu]));
+    run(&mut s, "cam.tools.add", json!({"tools": [both, general, only]}));
+    for (tool, rpm, lines) in [("both", 2000.0, 0), ("general", 2500.0, 0), ("only", 9000.0, 1)] {
+        let id = create(&mut s, json!({"tool": tool}));
+        assert_eq!(num(&op(&mut s, &id)["spindle_rpm"]), rpm, "{tool}");
+        assert_eq!(notes(&s, &id).len(), lines, "{tool}");
+    }
+    // In aluminum the same preset is right.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "material_text": "Aluminum 6061-T6"}));
+    let id = create(&mut s, json!({"tool": "both"}));
+    assert_eq!(num(&op(&mut s, &id)["spindle_rpm"]), 9000.0);
+    assert!(notes(&s, &id).is_empty());
 }

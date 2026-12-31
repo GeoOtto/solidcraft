@@ -1490,14 +1490,14 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
 }
 
 /// Speeds and feeds from a tool's preset; zero when the tool has none, for the caller to fill in.
-fn preset_values(cmd: &str, tool: &Tool, preset: Option<usize>) -> Result<(Option<usize>, f64, f64, f64, Coolant)> {
+fn preset_values(cmd: &str, tool: &Tool, preset: Option<usize>, setup: Option<&Setup>) -> Result<(Option<usize>, f64, f64, f64, Coolant)> {
     match preset {
         Some(i) => {
             let p = tool.presets.get(i).ok_or_else(|| bad(cmd, format!("tool {:?} has no preset {i}", tool.id)))?;
             Ok((Some(i), p.spindle_rpm, p.cutting_feed, p.plunge_feed, p.coolant))
         }
-        None => match tool.presets.first() {
-            Some(p) => Ok((Some(0), p.spindle_rpm, p.cutting_feed, p.plunge_feed, p.coolant)),
+        None => match super::manufacture_feeds::starting_preset(tool, setup).and_then(|i| Some((i, tool.presets.get(i)?))) {
+            Some((i, p)) => Ok((Some(i), p.spindle_rpm, p.cutting_feed, p.plunge_feed, p.coolant)),
             None => Ok((None, 0.0, 0.0, 0.0, tool.coolant)),
         },
     }
@@ -1618,7 +1618,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         Some(s.doc.manufacture.tool(&r.tool).ok_or_else(|| bad(cmd, format!("no tool {:?} in the program: add it with cam.tools.add", r.tool)))?)
     };
     let (preset, rpm, feed, plunge, coolant) = match tool {
-        Some(tool) => preset_values(cmd, tool, r.preset)?,
+        Some(tool) => preset_values(cmd, tool, r.preset, s.doc.manufacture.setup(&r.setup))?,
         None => (None, 0.0, 0.0, 0.0, Coolant::Off),
     };
     let n = s.doc.manufacture.setups.iter().map(|x| x.operations.len()).sum::<usize>() + 1;
@@ -1777,7 +1777,7 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         r.feeds_folder.is_some() && s.doc.manufacture.tool(&op.tool).is_some_and(|t| super::manufacture_feeds::filled_cut(&op.kind, t).is_some());
     if (r.tool.is_some() && !table_fills) || r.preset.is_some() {
         let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
-        let (preset, rpm, feed, plunge, coolant) = preset_values(CMD, tool, r.preset)?;
+        let (preset, rpm, feed, plunge, coolant) = preset_values(CMD, tool, r.preset, s.doc.manufacture.setups.get(si))?;
         if preset.is_some() {
             op.preset = preset;
             op.spindle_rpm = rpm;

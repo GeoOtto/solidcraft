@@ -305,6 +305,8 @@ pub struct Query {
     pub flutes: u32,
     /// What the tool is made of ([`tool_material`]), for the built-in speeds.
     pub made_of: ToolMaterial,
+    /// What the tool's own record says of its material ([`record_says`]).
+    pub says: RecordSays,
     /// A tap's thread pitch, mm: it feeds exactly one pitch a turn, whatever a row says.
     pub tap_pitch: Option<f64>,
     /// The machine's top spindle speed, when known.
@@ -340,6 +342,9 @@ pub struct Suggestion {
     pub stepdown: Option<Given>,
     /// The table row the speeds came from; `None` for built-in ones.
     pub row: Option<Row>,
+    /// Whether the row's speed was held for a high-speed steel or cobalt tool; `None` where there
+    /// was nothing to hold.
+    pub hold: Option<Hold>,
     /// Plain notes: the speed held to the machine's top speed, a material not known.
     pub notes: Vec<String>,
 }
@@ -355,6 +360,82 @@ fn same_kind(r: &Row, q: &Query, group: &str, band: &str) -> bool {
 
 /// The best row: the same size if the table has it, else the nearest size within
 /// [`NEAREST_RATIO`]; a row for this flute count beats one for any, then more parts.
+/// What a tool's record says of what the tool is made of, as far as its speed goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordSays {
+    /// Nothing: a guess from its kind never slows a tool without a word.
+    Nothing,
+    /// High-speed steel or cobalt: slower than the carbide the table's speeds are for.
+    Slow(ToolMaterial),
+    /// Carbide, carbide tipped, inserts, diamond, or words not known: the row's speed is its own.
+    Other,
+}
+
+/// What `tool`'s record says of its material, from that field alone.
+#[must_use]
+pub fn record_says(tool: &Tool) -> RecordSays {
+    let words = tool.material.as_deref().unwrap_or_default().to_lowercase();
+    if words.trim().is_empty() {
+        return RecordSays::Nothing;
+    }
+    let faster = ["carbide", "tipped", "insert", "index", "diamond", "pcd", "cbn", "ceramic", "cermet"].iter().any(|w| words.contains(w));
+    match ToolMaterial::from_text(&words) {
+        Some(m @ (ToolMaterial::Hss | ToolMaterial::Cobalt)) if !faster => RecordSays::Slow(m),
+        _ => RecordSays::Other,
+    }
+}
+
+/// What became of a table row's speed for a tool the row's speed may be too fast for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Held down to this material's speed.
+    Held(ToolMaterial),
+    /// Such a tool, but no speed is known to hold it to: the row's stands.
+    NotKnown(ToolMaterial),
+    /// The tool's record doesn't say what it is made of: the row's stands.
+    NotSaid,
+}
+
+/// The speed (surface feet per minute) a tool of high-speed steel or cobalt is held to in a
+/// material of the table; `None` where none is known. A tap has none: a row's speed for one is
+/// already such a tap's.
+fn slow_speed(group: &str, band: &str, tool: &str, made_of: ToolMaterial) -> Option<f64> {
+    const KNOWN: [&str; 5] = ["Aluminum", "Plastic", "Bronze and copper", "Steel", "Stainless steel"];
+    (tool != "tap" && KNOWN.contains(&group)).then(|| built_in(Some(group), band, tool, made_of, false).0)
+}
+
+/// `sfm` of a table row as `q`'s tool may run it.
+fn held(sfm: f64, group: &str, band: &str, q: &Query) -> (f64, Option<Hold>) {
+    match q.says {
+        _ if q.tool == "tap" => (sfm, None),
+        RecordSays::Other => (sfm, None),
+        RecordSays::Nothing => (sfm, Some(Hold::NotSaid)),
+        RecordSays::Slow(m) => match slow_speed(group, band, &q.tool, m) {
+            Some(slow) if slow < sfm => (slow, Some(Hold::Held(m))),
+            Some(_) => (sfm, None),
+            None => (sfm, Some(Hold::NotKnown(m))),
+        },
+    }
+}
+
+fn rpm_at(sfm: f64, diameter: f64) -> f64 {
+    sfm * M_PER_FT * 1000.0 / (std::f64::consts::PI * diameter)
+}
+
+/// The spindle speed `tool` would get now where `from` (a row of the table, as it was filled in)
+/// gave it a faster one; `None` where the row's speed is the tool's own, or nothing is known to
+/// hold it to. Reads no file: the row's words hold its material.
+#[must_use]
+pub fn held_rpm(tool: &Tool, from: &FeedFrom, max_rpm: Option<f64>) -> Option<(ToolMaterial, f64)> {
+    let RecordSays::Slow(m) = record_says(tool) else { return None };
+    let (FeedFrom::ShopRow { row } | FeedFrom::NearestDiameter { row, .. }) = from else { return None };
+    let mut words = row.split(" · ");
+    let slow = slow_speed(words.next()?, words.next()?, tool_words(tool.kind)?, m)?;
+    let rpm = rpm_at(slow, tool.diameter);
+    let top = max_rpm.filter(|r| r.is_finite() && *r > 0.0).unwrap_or(f64::INFINITY);
+    (rpm.is_finite() && rpm > 0.0).then_some((m, rpm.min(top)))
+}
+
 fn best_row<'a>(table: &'a Table, q: &Query, group: &str, band: &str) -> Option<(&'a Row, bool)> {
     let size_in = q.diameter / MM_PER_IN;
     let mut best: Option<(&Row, f64)> = None;
@@ -432,6 +513,7 @@ pub fn suggest(table: Result<&Table, &str>, q: &Query) -> Suggestion {
         (Some((g, b)), Ok(t)) => best_row(t, q, g, b),
         _ => None,
     };
+    let mut hold = None;
     let (sfm, chip_in, chip_is, from, steps) = match found {
         Some((r, same)) => {
             let from = if same {
@@ -441,7 +523,9 @@ pub fn suggest(table: Result<&Table, &str>, q: &Query) -> Suggestion {
             };
             // A chip load grows with the tool: the nearest size's is scaled to this one.
             let chip = if same { r.chip } else { r.chip * size_in / r.size_in };
-            (r.sfm, chip, r.chip_is, from, Some((r.woc_x_dia, r.doc_x_dia)))
+            let (sfm, how) = held(r.sfm, &r.group, &r.band, q);
+            hold = how;
+            (sfm, chip, r.chip_is, from, Some((r.woc_x_dia, r.doc_x_dia)))
         }
         None => {
             let (group, band) = match &q.material {
@@ -460,7 +544,7 @@ pub fn suggest(table: Result<&Table, &str>, q: &Query) -> Suggestion {
     };
     let surface_speed = sfm * M_PER_FT;
     let chip = chip_in * MM_PER_IN;
-    let mut rpm = surface_speed * 1000.0 / (std::f64::consts::PI * diameter);
+    let mut rpm = rpm_at(sfm, diameter);
     if let Some(max) = q.max_rpm.filter(|m| m.is_finite() && *m > 0.0 && rpm > *m) {
         notes.push(format!("held to the machine's top speed, {max:.0} rpm, with the chip load kept"));
         rpm = max;
@@ -514,6 +598,7 @@ pub fn suggest(table: Result<&Table, &str>, q: &Query) -> Suggestion {
         stepover,
         stepdown,
         row: found.map(|(r, _)| r.clone()),
+        hold,
         notes,
     }
 }

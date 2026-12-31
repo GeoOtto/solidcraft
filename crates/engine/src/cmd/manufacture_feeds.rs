@@ -15,8 +15,8 @@ use model::{FeedField, FeedFrom, FeedsSource, FilledFeed, Operation, OperationKi
 use serde_json::{Value, json};
 use solidcraft_cam_library::common;
 use solidcraft_cam_library::feeds::preset_for;
-use solidcraft_cam_library::materials::{self, Material, Materials};
-use solidcraft_cam_library::shop_feeds::{self, ChipIs, Given, Query, Suggestion, Table};
+use solidcraft_cam_library::materials::{self, Material, Materials, ToolMaterial};
+use solidcraft_cam_library::shop_feeds::{self, ChipIs, Given, Hold, Query, Suggestion, Table};
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
 use super::CommandSpec;
@@ -278,6 +278,7 @@ impl Shop {
             diameter: tool.diameter,
             flutes: tool.flutes,
             made_of: shop_feeds::tool_material(tool),
+            says: shop_feeds::record_says(tool),
             tap_pitch: (tool.kind == model::ToolKind::Tap).then_some(tool.thread_pitch).flatten(),
             max_rpm: setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id)).map(|x| x.max_spindle_rpm),
         };
@@ -304,6 +305,69 @@ impl Shop {
         }
         Some((q, s, preset))
     }
+}
+
+/// The setup's material in the table's groups, from the words saved with the job alone.
+fn group_said(setup: &Setup) -> Option<&'static str> {
+    let id = setup.material.as_deref();
+    let common = id.and_then(|id| common::common().by_id(id));
+    [setup.material_text.as_deref(), common.map(|m| m.name.as_str()), common.map(|m| m.group.as_str()), id]
+        .into_iter()
+        .flatten()
+        .find_map(shop_feeds::material_group)
+        .map(|(g, _)| g)
+}
+
+fn group_of(p: &model::Preset) -> Option<&'static str> {
+    p.material.as_deref().and_then(shop_feeds::material_group).map(|(g, _)| g)
+}
+
+/// The preset a tool starts with in `setup` when nobody named one: the first for the setup's
+/// material, else the first that doesn't name another, else its first. So a tool's aluminum
+/// preset is never taken for steel beside one that fits.
+#[must_use]
+pub fn starting_preset(tool: &Tool, setup: Option<&Setup>) -> Option<usize> {
+    let first = (!tool.presets.is_empty()).then_some(0);
+    let Some(group) = setup.and_then(group_said) else { return first };
+    let find = |want: &dyn Fn(&model::Preset) -> bool| tool.presets.iter().position(want);
+    find(&|p| group_of(p) == Some(group)).or_else(|| find(&|p| group_of(p).is_none())).or(first)
+}
+
+/// How far over the held speed a filled one may be before it is said.
+const FAST_BY: f64 = 1.10;
+
+/// `toolpath` with a yellow line where its operation's speed was filled in from the shop's table
+/// as for carbide and the tool's record says high-speed steel or cobalt, and one where it runs its
+/// tool's aluminum preset in steel. Asked each time a toolpath is handed out: nothing it is made
+/// from tells, and a job saved with such a speed keeps it until the speeds are filled in again.
+pub(super) fn with_speed_findings(s: &Session, op_id: &str, toolpath: Arc<model::Toolpath>) -> Arc<model::Toolpath> {
+    let m = &s.doc.manufacture;
+    let of = |(si, oi): (usize, usize)| m.setups.get(si).and_then(|x| Some((x, x.operations.get(oi)?)));
+    let Some((setup, op)) = m.find_operation(op_id).and_then(of) else { return toolpath };
+    let Some(tool) = m.tool(&op.tool) else { return toolpath };
+    let mut lines = Vec::new();
+    let top = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id)).map(|x| x.max_spindle_rpm);
+    let filled = op.feeds_filled.iter().find(|x| x.field == FeedField::SpindleRpm);
+    if let Some((made_of, rpm)) = filled.and_then(|f| shop_feeds::held_rpm(tool, &f.from, top)).filter(|(_, r)| op.spindle_rpm > r * FAST_BY) {
+        let made_of = if made_of == ToolMaterial::Cobalt { "cobalt" } else { "high-speed steel" };
+        lines.push(format!(
+            "The spindle speed filled in, {:.0} rpm, is a carbide speed and this tool is {made_of}: about {rpm:.0} rpm suits it. Fill the speeds in again, or type one",
+            op.spindle_rpm
+        ));
+    }
+    let preset = op.preset.and_then(|i| tool.presets.get(i));
+    if preset.and_then(group_of) == Some("Aluminum") && matches!(group_said(setup), Some("Steel" | "Stainless steel")) {
+        lines.push(
+            "The speeds are from the tool's preset for aluminum, and this setup's material is steel: pick another preset, or type the speeds".into(),
+        );
+    }
+    if lines.is_empty() {
+        return toolpath;
+    }
+    let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+    let mut held = (*toolpath).clone();
+    held.findings.extend(lines.into_iter().map(|text| model::Finding { at, kind: model::FindingKind::note(text, &[]) }));
+    Arc::new(held)
 }
 
 /// The tools that only make or finish holes.
@@ -672,9 +736,18 @@ fn ask(s: &mut Session, p: &Value) -> Result<Value> {
     let row = g.row.as_ref();
     let said = |f: FeedField, v: &Given| {
         let mut out = json!({ "field": f, "value": v.value, "from": v.from });
+        let held = g.hold.filter(|_| f == FeedField::SpindleRpm).map(|h| match h {
+            Hold::Held(ToolMaterial::Cobalt) => "cobalt",
+            Hold::Held(_) => "hss",
+            Hold::NotKnown(_) => "not_known",
+            Hold::NotSaid => "not_said",
+        });
         if let (Some(r), false, Some(o)) = (row, matches!(v.from, FeedFrom::BuiltIn { .. }), out.as_object_mut()) {
             let material = if r.band == "as supplied" { r.group.clone() } else { format!("{} · {}", r.group, r.band) };
-            o.insert("why".into(), json!({ "tool_kind": r.tool, "diameter": r.size_in * 25.4, "material": material, "parts": r.parts }));
+            o.insert(
+                "why".into(),
+                json!({ "tool_kind": r.tool, "diameter": r.size_in * 25.4, "material": material, "parts": r.parts, "held": held }),
+            );
         }
         out
     };

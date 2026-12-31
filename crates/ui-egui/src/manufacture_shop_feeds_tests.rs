@@ -46,6 +46,26 @@ fn the_hover_names_the_source_size_material_and_parts() {
     assert_eq!(why_text(&doc, &v), "From the shop's materials file, for this material and tool\n304 Stainless");
 }
 
+/// A row's speed held for a high-speed steel tool says so in the speed's hover, and a tool whose
+/// record is blank says that.
+#[test]
+fn a_speed_held_for_a_slower_tool_says_so_in_its_hover() {
+    let doc = Document::default();
+    for (held, words) in [
+        (json!("hss"), "Slowed to a high-speed steel tool's speed"),
+        (json!("cobalt"), "Slowed to a cobalt tool's speed"),
+        (json!("not_known"), "no speed is known here"),
+        (json!("not_said"), "The tool's material isn't filled in"),
+        (json!(null), ""),
+    ] {
+        let why = json!({"tool_kind": "drill", "diameter": 12.7, "material": "Steel", "held": held});
+        let answer = json!({"values": [{"field": "spindle_rpm", "value": 900.0, "from": {"kind": "shop_row", "row": "r"}, "why": why}]});
+        let text = why_text(&doc, ShopFeeds::read(&answer).value(ShopField::Rpm).unwrap());
+        assert!(text.contains(words), "{text}");
+        assert_eq!(text.lines().count(), if words.is_empty() { 2 } else { 3 }, "{text}");
+    }
+}
+
 /// A job with one setup, its first tool, and what to ask for them.
 fn app_with(tool: Value) -> (SolveApp, String, Tool) {
     let mut s = Session::default();
