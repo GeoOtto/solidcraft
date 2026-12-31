@@ -263,6 +263,7 @@ fn passes() -> Passes {
         feed_height: None,
         height_refs: None,
         leads: None,
+        overlap: 0.0,
     }
 }
 

@@ -76,6 +76,7 @@ fn passes() -> Passes {
         feed_height: None,
         height_refs: None,
         leads: None,
+        overlap: 0.0,
     }
 }
 
@@ -971,6 +972,78 @@ fn a_compensated_boss_is_entered_from_outside_its_stock() {
     // Climb round a boss is clockwise, and no move goes inside the ring.
     assert!(within.iter().skip(1).take(within.len() - 2).all(|m| matches!(m.kind, MoveKind::Arc { ccw: false, .. })));
     assert!(within.iter().all(|m| dist(m.to) >= 15.0 - 1e-9));
+}
+
+/// The turn at the bottom of the wall ring, and of its spring pass, runs on past its start by the overlap,
+/// once round at most, and comes off there along the wall. The rings before it close where they began.
+#[test]
+fn the_wall_ring_runs_on_past_where_it_started() {
+    let full = |r: f64| std::f64::consts::TAU * r;
+    for (internal, at) in [(true, hole(60.0, Some(30.0))), (true, hole(24.0, None)), (false, hole(20.0, Some(26.0)))] {
+        let wall = if internal { at.diameter / 2.0 - 5.0 } else { at.diameter / 2.0 + 5.0 };
+        for (comp, spring, climb) in [(false, false, true), (false, true, false), (true, false, false), (true, true, true)] {
+            let what = format!("inside {internal}, {} wide, comp {comp}, spring {spring}, climb {climb}", at.diameter);
+            let made = |overlap: f64| {
+                let s = BoreSpec { spring_pass: spring, climb, ..spec(internal) };
+                let wear = wear(10.0, 0.0);
+                let comp = comp.then(|| BoreComp::all(&wear));
+                bore(&[at], &s, &Passes { overlap, ..passes() }, &mill(10.0), &FEEDS, comp, Stop::NEVER).unwrap().0
+            };
+            let (plain, with, far) = (made(0.0), made(1.27), made(1e6));
+            // How far each ring's centre goes round flat at the bottom, ring by ring, by its radius.
+            let flat = |moves: &[Move]| {
+                let mut out: Vec<(f64, f64)> = Vec::new();
+                let mut on = false;
+                for w in moves.iter().filter(|m| !m.kind.is_marker()).collect::<Vec<_>>().windows(2) {
+                    let (from, to) = (w[0].to, w[1].to);
+                    let MoveKind::Arc { center, ccw, .. } = w[1].kind else {
+                        on = false;
+                        continue;
+                    };
+                    let own = (center[0] - AT.x).abs() < 1e-9 && (center[1] - AT.y).abs() < 1e-9;
+                    if !own || (from[2] + 15.0).abs() > 1e-9 || (to[2] + 15.0).abs() > 1e-9 {
+                        on = false;
+                        continue;
+                    }
+                    let a = |p: [f64; 3]| (p[1] - AT.y).atan2(p[0] - AT.x);
+                    let mut turn = if ccw { a(to) - a(from) } else { a(from) - a(to) };
+                    if turn < 1e-9 {
+                        turn += std::f64::consts::TAU;
+                    }
+                    if !on {
+                        out.push((dist(to), 0.0));
+                    }
+                    if let Some(o) = out.last_mut() {
+                        o.1 += turn * dist(to);
+                    }
+                    on = true;
+                }
+                out
+            };
+            let (was, now, most) = (flat(&plain), flat(&with), flat(&far));
+            assert!(!was.is_empty() && was.len() == now.len() && was.len() == most.len(), "{what}: {was:?} {now:?} {most:?}");
+            for ((was, now), most) in was.iter().zip(&now).zip(&most) {
+                let on_the_wall = (was.0 - wall).abs() < 1e-9;
+                let (on, all) = if on_the_wall { (1.27, full(was.0)) } else { (0.0, 0.0) };
+                assert!((was.1 - full(was.0)).abs() < 1e-6, "{what}: {was:?}");
+                assert!((now.1 - was.1 - on).abs() < 1e-6, "{what}: {was:?} then {now:?}");
+                assert!((most.1 - was.1 - all).abs() < 1e-6, "{what}: {was:?} then {most:?}");
+            }
+            // Never past the wall, and no kink where it comes off: the arc off starts along the ring.
+            for moves in [&with, &far] {
+                let past = centres_at(moves, -15.0).iter().map(|p| dist([p.x, p.y, 0.0])).fold(if internal { 0.0 } else { f64::INFINITY }, if internal { f64::max } else { f64::min });
+                assert!((past - wall).abs() < 1e-6, "{what}: {past}");
+                let real: Vec<&Move> = moves.iter().filter(|m| !m.kind.is_marker()).collect();
+                for w in real.windows(3) {
+                    let (MoveKind::Arc { center: c0, .. }, MoveKind::Arc { center: c1, .. }) = (&w[1].kind, &w[2].kind) else { continue };
+                    let at = w[1].to;
+                    let (a, b) = ([c0[0] - at[0], c0[1] - at[1]], [c1[0] - at[0], c1[1] - at[1]]);
+                    let off = (a[0] * b[1] - a[1] * b[0]) / (a[0].hypot(a[1]) * b[0].hypot(b[1]));
+                    assert!(off.abs() < 1e-6, "{what}: a kink at {at:?}");
+                }
+            }
+        }
+    }
 }
 
 /// A cone beside a round hole in one compensated operation: the hole's wall ring is compensated,

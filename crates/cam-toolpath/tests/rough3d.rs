@@ -2260,6 +2260,7 @@ fn links_go_over_a_fixture_the_operation_ignores() {
         feed_height: None,
         height_refs: None,
         leads: None,
+        overlap: 0.0,
     };
     let lifted = KeepOut::lift(&f, &passes);
     assert!((lifted.retract_height - over).abs() < 1e-9 && lifted.clearance_height >= over - 1e-9);

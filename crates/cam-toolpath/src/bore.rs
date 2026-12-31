@@ -367,6 +367,7 @@ pub fn bore(
     let retract = finite("retract height", passes.retract_height)?.max(top);
     let clearance = finite("clearance height", passes.clearance_height)?.max(retract);
     let lead_r = finite("lead radius", passes.lead_radius)?.max(0.0);
+    let overlap = finite("overlap", passes.overlap)?.max(0.0);
     let step = ring_step(passes, d);
     let ae_limit = match spec.ae_limit {
         Some(a) => positive("radial width limit", a)?,
@@ -532,11 +533,13 @@ pub fn bore(
         for edge in &edges {
             stop.check()?;
             let rc = if spec.internal { edge - r } else { edge + r };
+            // On the wall, the turn at the bottom runs on past its start, once round at most.
+            let on = if edges.last() == Some(edge) { (overlap / rc).min(2.0 * PI) } else { 0.0 };
             if let Some((_, leads)) = comped.filter(|(last, _)| last == edge) {
-                comped_ring(&mut path, hole.at, spec.internal, rc, leads, side, ccw, (top, bottom), turns, feeds.cutting, (retract, clearance));
+                comped_ring(&mut path, hole.at, spec.internal, rc, leads, side, ccw, (top, bottom), turns, on, feeds.cutting, (retract, clearance));
                 continue;
             }
-            ring(&mut path, hole.at, way, rc, lead_r, ccw, (top, bottom), turns, feeds.cutting, (retract, clearance));
+            ring(&mut path, hole.at, way, rc, lead_r, ccw, (top, bottom), turns, on, feeds.cutting, (retract, clearance));
         }
         if let Some(q) = path.pos() {
             // Beside a core the way back up may still shave it: at feed, not a rapid.
@@ -583,7 +586,7 @@ enum Way {
 }
 
 /// One ring at orbit radius `rc` round `c`: lead arc in at `top`, `turns` helical turns down to
-/// `bottom`, a flat circle there, lead arc out, and away.
+/// `bottom`, a flat circle there and `on` (radians) past its start, lead arc out, and away.
 #[allow(clippy::too_many_arguments)]
 fn ring(
     path: &mut Path,
@@ -594,6 +597,7 @@ fn ring(
     ccw: bool,
     (top, bottom): (f64, f64),
     turns: usize,
+    on: f64,
     feed: f64,
     (retract, clearance): (f64, f64),
 ) {
@@ -611,7 +615,7 @@ fn ring(
     let arc_c = if internal { rc - rho } else { rc + rho };
     let lead_centre = Vec2::new(c.x + arc_c, c.y);
     let p_in = Vec2::new(c.x + arc_c, c.y - s * rho);
-    let p_out = Vec2::new(c.x + arc_c, c.y + s * rho);
+    let p_out = turned(c, Vec2::new(c.x + arc_c, c.y + s * rho), s * on);
     let lead_ccw = if internal { ccw } else { !ccw };
     let lead_sweep = if lead_ccw { PI / 2.0 } else { -PI / 2.0 };
     match path.pos() {
@@ -620,7 +624,12 @@ fn ring(
         // Round a core: back up the cut just made, at feed, and across to the next ring's start.
         Some(q) if internal && q[2] < retract - 1e-9 => {
             path.line([q[0], q[1], top], feed);
-            path.line([p_in.x, p_in.y, top], feed);
+            if solidcraft_math::Vec2Geom::dist(p_in, Vec2::new(q[0], q[1])) > 4.0 * rho {
+                // Come off far round: not straight across over the core.
+                path.retract_and_enter(p_in, top, retract, clearance);
+            } else {
+                path.line([p_in.x, p_in.y, top], feed);
+            }
         }
         _ if by_centre => path.retract_and_enter(c, top, retract, clearance),
         // Down to the top beside the wall, or beside the boss, at the plunge feed.
@@ -632,10 +641,10 @@ fn ring(
         }
         path.seg(&Seg2::Arc { center: lead_centre, radius: rho, start: -s * PI / 2.0, sweep: lead_sweep }, top, top, feed);
     });
-    wall_turns(path, c, rc, s, (top, bottom), turns, feed);
+    wall_turns(path, c, rc, s, (top, bottom), turns, on, feed);
     let a_out = if internal { 0.0 } else { PI };
     path.tagged(MoveRole::LeadOut, |path| {
-        path.seg(&Seg2::Arc { center: lead_centre, radius: rho, start: a_out, sweep: lead_sweep }, bottom, bottom, feed);
+        path.seg(&Seg2::Arc { center: turned(c, lead_centre, s * on), radius: rho, start: a_out + s * on, sweep: lead_sweep }, bottom, bottom, feed);
         if by_centre {
             path.line([c.x, c.y, bottom], feed);
         } else if !internal {
@@ -648,8 +657,9 @@ fn ring(
 }
 
 /// Round `c` at `rc` from its +X point, `s` 1 counter-clockwise or -1: down in half turns, then
-/// once round flat.
-fn wall_turns(path: &mut Path, c: Vec2, rc: f64, s: f64, (top, bottom): (f64, f64), turns: usize, feed: f64) {
+/// once round flat and `on` (radians) more.
+#[allow(clippy::too_many_arguments)]
+fn wall_turns(path: &mut Path, c: Vec2, rc: f64, s: f64, (top, bottom): (f64, f64), turns: usize, on: f64, feed: f64) {
     let halves = 2 * turns;
     let drop = (top - bottom) / halves as f64;
     for i in 0..halves {
@@ -662,6 +672,22 @@ fn wall_turns(path: &mut Path, c: Vec2, rc: f64, s: f64, (top, bottom): (f64, f6
     for start in [0.0, PI] {
         path.seg(&Seg2::Arc { center: c, radius: rc, start, sweep: s * PI }, bottom, bottom, feed);
     }
+    for (start, sweep) in [(0.0, on.min(PI)), (PI, on - PI)] {
+        if sweep * rc > crate::geom2::TOL {
+            path.seg(&Seg2::Arc { center: c, radius: rc, start, sweep: s * sweep }, bottom, bottom, feed);
+        }
+    }
+}
+
+/// `p` turned round `c` by `angle` (radians).
+fn turned(c: Vec2, p: Vec2, angle: f64) -> Vec2 {
+    if angle == 0.0 {
+        return p;
+    }
+    use solidcraft_math::prelude::*;
+    let (sin, cos) = (angle.det_sin(), angle.det_cos());
+    let v = p - c;
+    Vec2::new(c.x + v.x * cos - v.y * sin, c.y + v.x * sin + v.y * cos)
 }
 
 /// The note where a compensated ring's arc doesn't fit.
@@ -711,6 +737,7 @@ fn comped_ring(
     ccw: bool,
     (top, bottom): (f64, f64),
     turns: usize,
+    on: f64,
     feed: f64,
     (retract, clearance): (f64, f64),
 ) {
@@ -721,7 +748,7 @@ fn comped_ring(
     let arc_x = c.x + rc + free * rho;
     let far_x = arc_x + free * leads.straight;
     let start = Vec2::new(far_x, c.y - s * rho);
-    let end = Vec2::new(far_x, c.y + s * rho);
+    let end = turned(c, Vec2::new(far_x, c.y + s * rho), s * on);
     let arc =
         |from: f64| Seg2::Arc { center: Vec2::new(arc_x, c.y), radius: rho, start: from, sweep: if ccw == internal { PI / 2.0 } else { -PI / 2.0 } };
     match path.pos() {
@@ -740,10 +767,11 @@ fn comped_ring(
             path.seg(&arc(-s * PI / 2.0), top, top, feed);
         }
     });
-    wall_turns(path, c, rc, s, (top, bottom), turns, feed);
+    wall_turns(path, c, rc, s, (top, bottom), turns, on, feed);
     path.tagged(MoveRole::LeadOut, |path| {
         if leads.arc.is_some() {
-            path.seg(&arc(if internal { 0.0 } else { PI }), bottom, bottom, feed);
+            let Seg2::Arc { radius, start, sweep, .. } = arc(if internal { 0.0 } else { PI }) else { return };
+            path.seg(&Seg2::Arc { center: turned(c, Vec2::new(arc_x, c.y), s * on), radius, start: start + s * on, sweep }, bottom, bottom, feed);
         }
         path.compensation(None);
         path.line([end.x, end.y, bottom], feed);
@@ -878,6 +906,7 @@ fn loops_cut<K: solidcraft_kernel_api::regions::Regions>(
         None => step,
     };
     let ccw = orbit_ccw(true, spec.climb);
+    let overlap = finite("overlap", passes.overlap)?.max(0.0);
     let mut path = Path::new(*feeds);
     let mut findings = Vec::new();
     for (wall, out) in walls {
@@ -956,6 +985,9 @@ fn loops_cut<K: solidcraft_kernel_api::regions::Regions>(
                 // Down round the loop at the pitch a lap, then once round flat at the bottom.
                 let rest = path.ramp_on_loop(&lp.segs, top, bottom, (pitch / len).atan());
                 path.segs_at(&rest, bottom);
+                if offsets.last() == Some(o) {
+                    path.segs_at(&crate::contour::first_part(&rest, overlap), bottom);
+                }
             }
         }
         if let Some(q) = path.pos() {

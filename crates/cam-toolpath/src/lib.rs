@@ -3394,6 +3394,9 @@ pub(crate) fn check_passes(p: &Passes) -> Result<(), ToolpathError> {
     if p.lead_radius < 0.0 {
         return Err(ToolpathError::Parameter { name: "lead radius", value: p.lead_radius });
     }
+    if !(p.overlap.is_finite() && p.overlap >= 0.0) {
+        return Err(ToolpathError::Parameter { name: "overlap", value: p.overlap });
+    }
     if p.retract_height < p.top {
         return Err(ToolpathError::Parameter { name: "retract height (below the top)", value: p.retract_height });
     }

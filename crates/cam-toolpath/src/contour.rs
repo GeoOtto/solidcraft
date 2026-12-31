@@ -69,13 +69,18 @@ pub fn contour_with<K: Regions>(
             Some((segs, _)) => (segs.clone(), None),
             None => start_and_lead(kernel, lp, &paths, passes.lead_radius, cutter.radius)?,
         };
+        let past = PastStart::of(kernel, &segs, &paths, passes.overlap, lead.map(|(_, out)| out), &[], stop)?;
+        let compensated = match compensated {
+            Some((segs, leads)) => Some(past_start_comp(kernel, segs, leads, &paths, comp, passes.overlap, &[], stop)?),
+            None => None,
+        };
         let mut z_above = passes.top;
         for (i, &z) in levels.iter().enumerate() {
             stop.check()?;
             path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
             let p = segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
-            if let Some((_, leads)) = &compensated {
-                comp::cut(&mut path, &segs, leads, z_above, z, passes.ramp_angle, (passes.retract_height, passes.clearance_height), false)?;
+            if let Some((segs, leads)) = &compensated {
+                comp::cut(&mut path, segs, leads, z_above, z, passes.ramp_angle, (passes.retract_height, passes.clearance_height), false)?;
                 z_above = z;
                 continue;
             }
@@ -84,6 +89,7 @@ pub fn contour_with<K: Regions>(
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
                     let rest = path.helix_on_loop(&segs, z_above, z, angle);
                     path.segs_at(&rest, z);
+                    path.segs_at(&first_part(&rest, passes.overlap), z);
                 }
                 (None, Some((lead_in, lead_out))) => {
                     if !round_and_down(&mut path, &paths, &lead_in, &lead_out, z) {
@@ -91,11 +97,13 @@ pub fn contour_with<K: Regions>(
                     }
                     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
                     path.segs_at(&segs, z);
-                    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
+                    path.segs_at(&past.over, z);
+                    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(past.lead_out.as_slice(), z));
                 }
                 (None, None) => {
                     path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);
                     path.segs_at(&segs, z);
+                    path.segs_at(&past.over, z);
                 }
             }
             z_above = z;
@@ -882,6 +890,7 @@ fn pass_round<K: Regions>(
                         }
                         log.met.cut = true;
                         log.ran.push(segs.clone());
+                        let (segs, leads) = past_start_comp(kernel, segs, leads, paths, Some(c), passes.overlap, fence.unwrap_or(&[]), stop)?;
                         first.get_or_insert(segs.first().map_or(Vec2::new(0.0, 0.0), |s| s.start()));
                         comp::cut(path, &segs, &leads, z_above, z, passes.ramp_angle, (passes.retract_height, passes.clearance_height), false)?;
                         continue;
@@ -917,6 +926,7 @@ fn pass_round<K: Regions>(
         }
         log.met.cut = true;
         log.ran.push(segs.clone());
+        let past = PastStart::of(kernel, &segs, paths, passes.overlap, lead.map(|(_, out)| out), fence.unwrap_or(&[]), stop)?;
         // On from the pass before, staying down.
         if steps_in
             && only.is_some()
@@ -927,14 +937,18 @@ fn pass_round<K: Regions>(
             path.back_to(mark);
             path.segs_at(&over, z);
             path.segs_at(&segs, z);
-            log.ended = segs.last().and_then(|s| s.end_tangent().normalized()).map(|d| (path.moves.len(), d));
+            let mut out = None;
             if let Some((keep, place)) = &paths.keep
                 && lead_radius > MIN_LEAD
-                && let Some((_, out)) = lead_at(kernel, &segs, keep, *place, lead_radius)?
-                && clip::clear_of(kernel, &[out], fence.unwrap_or(&[]), stop)?
+                && let Some((_, arc)) = lead_at(kernel, &segs, keep, *place, lead_radius)?
+                && clip::clear_of(kernel, &[arc], fence.unwrap_or(&[]), stop)?
             {
-                path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[out], z));
+                out = Some(arc);
             }
+            let past = PastStart::of(kernel, &segs, paths, passes.overlap, out, fence.unwrap_or(&[]), stop)?;
+            path.segs_at(&past.over, z);
+            log.ended = past.over.last().or(segs.last()).and_then(|s| s.end_tangent().normalized()).map(|d| (path.moves.len(), d));
+            path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(past.lead_out.as_slice(), z));
             continue;
         }
         // A lead arc when asked first, or when there is no ramp to come down on.
@@ -956,6 +970,12 @@ fn pass_round<K: Regions>(
                     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
                     log.led.push((z, lead_in));
                     crate::tabs::follow(path, &segs, &prof, None);
+                    // Not up a tab a second time.
+                    let on = prof.highest(0.0, length(&past.over)) <= z + TOL;
+                    let lead_out = past.lead_out.filter(|_| on).unwrap_or(lead_out);
+                    if on {
+                        path.segs_at(&past.over, z);
+                    }
                     path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
                 }
                 (Some(angle), _) => {
@@ -974,7 +994,9 @@ fn pass_round<K: Regions>(
                 path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
                 let rest = path.helix_on_loop(&segs, z_above, z, angle);
                 path.segs_at(&rest, z);
-                log.ended = rest.last().and_then(|s| s.end_tangent().normalized()).map(|d| (path.moves.len(), d));
+                let over = first_part(&rest, passes.overlap);
+                path.segs_at(&over, z);
+                log.ended = over.last().or(rest.last()).and_then(|s| s.end_tangent().normalized()).map(|d| (path.moves.len(), d));
             }
             (None, Some((lead_in, lead_out))) => {
                 // Among fixtures the way round is kept out of them as the leads are.
@@ -988,17 +1010,115 @@ fn pass_round<K: Regions>(
                 path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
                 log.led.push((z, lead_in));
                 path.segs_at(&segs, z);
-                log.ended = segs.last().and_then(|s| s.end_tangent().normalized()).map(|d| (path.moves.len(), d));
-                path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
+                path.segs_at(&past.over, z);
+                log.ended = past.over.last().or(segs.last()).and_then(|s| s.end_tangent().normalized()).map(|d| (path.moves.len(), d));
+                path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(past.lead_out.as_slice(), z));
             }
             _ => {
                 path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);
                 path.segs_at(&segs, z);
-                log.ended = segs.last().and_then(|s| s.end_tangent().normalized()).map(|d| (path.moves.len(), d));
+                path.segs_at(&past.over, z);
+                log.ended = past.over.last().or(segs.last()).and_then(|s| s.end_tangent().normalized()).map(|d| (path.moves.len(), d));
             }
         }
     }
     Ok(first)
+}
+
+/// What a closed pass runs again past its start, so that no mark is left where it came in, and its
+/// way off from there.
+struct PastStart {
+    over: Vec<Seg2>,
+    lead_out: Option<Seg2>,
+}
+
+/// The shares of the overlap asked for that are tried, till one has room for the lead out.
+const OVERLAP_SHARES: [f64; 3] = [1.0, 0.5, 0.25];
+
+impl PastStart {
+    /// The first `overlap` of the closed pass `segs` (once round at most) again, and `lead_out`, its way
+    /// off at its start, from the end of that. Where a wall or `fence` leaves no room there the overlap
+    /// is shorter, or none.
+    fn of<K: Regions>(
+        kernel: &K,
+        segs: &[Seg2],
+        paths: &CentreLoops,
+        overlap: f64,
+        lead_out: Option<Seg2>,
+        fence: &Fence,
+        stop: Stop,
+    ) -> Result<Self, ToolpathError> {
+        let (Some(Seg2::Arc { radius, .. }), Some((keep, place))) = (lead_out, &paths.keep) else {
+            return Ok(Self { over: first_part(segs, overlap), lead_out });
+        };
+        for share in OVERLAP_SHARES {
+            let over = first_part(segs, share * overlap);
+            if over.is_empty() {
+                break;
+            }
+            if let Some((_, out)) = lead_at(kernel, &on_from(segs, share * overlap), keep, *place, radius)?
+                && clip::clear_of(kernel, &[out], fence, stop)?
+            {
+                return Ok(Self { over, lead_out: Some(out) });
+            }
+        }
+        Ok(Self { over: Vec::new(), lead_out })
+    }
+}
+
+/// The compensated pass `segs` on `leads` run on past its start as [`PastStart::of`] says, its way off
+/// from there.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn past_start_comp<K: Regions>(
+    kernel: &K,
+    mut segs: Vec<Seg2>,
+    leads: comp::Leads,
+    paths: &CentreLoops,
+    comp: Option<&Comp>,
+    overlap: f64,
+    fence: &Fence,
+    stop: Stop,
+) -> Result<(Vec<Seg2>, comp::Leads), ToolpathError> {
+    let (Some(comp), Some((keep, place))) = (comp, &paths.keep) else { return Ok((segs, leads)) };
+    for share in OVERLAP_SHARES {
+        let over = first_part(&segs, share * overlap);
+        if over.is_empty() {
+            break;
+        }
+        let rest = on_from(&segs, share * overlap);
+        if let Some(there) = comp::leads_at(kernel, &rest, keep, *place, comp)?
+            && clip::clear_of(kernel, &comp::pieces(&rest, &there), fence, stop)?
+        {
+            segs.extend(over);
+            return Ok((segs, comp::Leads { arc_out: there.arc_out, end: there.end, ..leads }));
+        }
+    }
+    Ok((segs, leads))
+}
+
+/// The first `d` of `segs`, all of it at most.
+pub(crate) fn first_part(segs: &[Seg2], d: f64) -> Vec<Seg2> {
+    let mut left = d;
+    let mut out = Vec::new();
+    for s in segs {
+        if !(left > TOL) {
+            break;
+        }
+        let len = s.length();
+        if len <= left + TOL {
+            out.push(*s);
+        } else {
+            out.push(s.part(0.0, left / len));
+        }
+        left -= len;
+    }
+    out
+}
+
+/// The closed pass `segs` from `d` along it, or from its start where that is all of it.
+fn on_from(segs: &[Seg2], d: f64) -> Vec<Seg2> {
+    let rest = clip::from_distance(segs, d);
+    if rest.is_empty() { segs.to_vec() } else { rest }
 }
 
 /// How far along the next pass, in steps across to it, the way over from the pass before runs:
@@ -1127,23 +1247,26 @@ fn round_and_down(path: &mut Path, paths: &CentreLoops, lead_in: &Seg2, lead_out
     let Some([x, y, from]) = path.pos() else { return false };
     let (end, touch) = (lead_out.end(), lead_in.end());
     let drop = from - z;
-    if drop <= TOL || Vec2::new(x, y).dist(end) > 1e-6 {
+    // A pass that ran on past its start came off a little farther on: back over there first, where the
+    // two ways off have cut.
+    let back = Seg2::Line { a: Vec2::new(x, y), b: end };
+    let near = matches!(*lead_in, Seg2::Arc { radius, .. } if back.length() <= radius);
+    if drop <= TOL || !(near || back.length() <= 1e-6) {
         return false;
     }
     let half = rest_of_lead_circle(lead_in);
     let joins = half.start().dist(end) <= 1e-6 && half.end().dist(lead_in.start()) <= 1e-6;
-    let meets = paths
-        .keep
-        .iter()
-        .flat_map(|(regions, _)| regions.iter())
-        .flat_map(|r| r.loops())
-        .flat_map(|lp| lp.segs.iter())
-        .any(|seg| arc_meets_seg(&half, seg).into_iter().any(|q| q.dist(touch) > TOUCH));
+    let meets = paths.keep.iter().flat_map(|(regions, _)| regions.iter()).flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()).any(|seg| {
+        arc_meets_seg(&half, seg).into_iter().any(|q| q.dist(touch) > TOUCH) || (back.length() > 1e-6 && !seg_meets_seg(&back, seg).is_empty())
+    });
     if !joins || meets {
         return false;
     }
     let feeds = path.feeds();
     let feed = feeds.cutting.min(feeds.plunge * half.length().hypot(drop) / drop);
+    if back.length() > 1e-6 {
+        path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[back], from));
+    }
     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.seg(&half, from, z, feed));
     true
 }
@@ -1672,6 +1795,7 @@ mod tests {
             feed_height: None,
             height_refs: None,
             leads: None,
+            overlap: 0.0,
         };
         let moves =
             contour(&Solidcore, &[r], Cutter { radius: 0.25 * INCH, centre_cutting: None, corner: 0.0 }, side, &p, &feeds(), Stop::NEVER).unwrap();

@@ -890,6 +890,7 @@ fn check_passes(p: &Passes) -> Result<(), Refusal> {
         non_negative_length("passes.feed_height", h)?;
     }
     non_negative_length("passes.lead_radius", p.lead_radius)?;
+    non_negative_length("passes.overlap", p.overlap)?;
     if let Some(l) = &p.leads {
         check_leads("passes.leads", l)?;
     }
@@ -2295,6 +2296,7 @@ mod tests {
             feed_height: None,
             height_refs: None,
             leads: None,
+            overlap: 0.0,
         };
         assert!(check_passes(&p).is_ok());
         for ok in [0.0, 5.08, 50.0] {
@@ -2324,6 +2326,7 @@ mod tests {
             feed_height: None,
             height_refs: None,
             leads: Some(solidcraft_cam_model::Leads::for_tool(12.7)),
+            overlap: 0.0,
         };
         assert!(check_passes(&p).is_ok());
         let good = solidcraft_cam_model::Leads::for_tool(12.7);
@@ -2518,6 +2521,7 @@ mod tests {
             feed_height: None,
             height_refs: None,
             leads: None,
+            overlap: 0.0,
         };
         let scribe =
             |curves: &[&str], depth: f64| Strategy::Scribe { curves: curves.iter().map(|c| c.to_string()).collect(), depth, passes: passes.clone() };
@@ -2549,6 +2553,7 @@ mod tests {
             feed_height: None,
             height_refs: None,
             leads: None,
+            overlap: 0.0,
         };
         let tenon = Tenon { width: 25.4, height: 2.032, angle: std::f64::consts::FRAC_PI_4, along: StockAxis::Y };
         let flanks = |tenon: Tenon, radial_passes: u32, stepover: f64, direction: CutDirection| Strategy::DovetailFlanks {
@@ -2921,6 +2926,7 @@ mod tests {
             feed_height: None,
             height_refs: None,
             leads: None,
+            overlap: 0.0,
         }
     }
 

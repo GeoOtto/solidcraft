@@ -292,6 +292,7 @@ fn an_operation_becomes_a_toolpath() {
             feed_height: None,
             height_refs: None,
             leads: None,
+            overlap: 0.0,
         },
         ends: None,
         finish_depth: 0.0,

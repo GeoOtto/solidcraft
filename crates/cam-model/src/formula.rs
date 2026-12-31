@@ -42,6 +42,7 @@ pub const FIELDS: &[(&str, FieldKind)] = {
         ("axial_stock", Length),
         ("ramp_angle", Angle),
         ("lead_radius", Length),
+        ("overlap", Length),
         ("optimal_load", Length),
         ("fine_stepdown", Length),
         ("corner_to_leave", Length),
@@ -94,6 +95,7 @@ impl Passes {
             "axial_stock" => Some(&mut self.axial_stock_to_leave),
             "ramp_angle" => self.ramp_angle.as_mut(),
             "lead_radius" => Some(&mut self.lead_radius),
+            "overlap" => Some(&mut self.overlap),
             _ => None,
         }
     }

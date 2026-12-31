@@ -419,6 +419,24 @@ fn lead(p: &Pen<'_>, r: f32) {
     }
 }
 
+/// A pass round a boss from above, coming off `over` degrees past where it came on.
+fn past_start(p: &Pen<'_>, over: f32) {
+    let (x, y, wall, m, r) = (69.0, 76.0, 27.0, 13.0, 12.0);
+    p.convex(&Pen::arc(x, y, wall, 0.0, 354.0), p.c.part, Some(p.c.part_edge));
+    let round = wall + m;
+    p.line(&Pen::arc(x, y, round, -90.0, 270.0), 1.8, p.c.path);
+    p.line(&Pen::arc(x, y - round - r, r, 180.0, 90.0), 1.8, p.c.path);
+    let (sin, cos) = (over - 90.0).to_radians().sin_cos();
+    p.line(&Pen::arc(x + (round + r) * cos, y + (round + r) * sin, r, 90.0 + over, over), 1.8, p.c.path);
+    if over > 0.0 {
+        p.line(&Pen::arc(x, y, round, -90.0, over - 90.0), 4.0, p.c.mark);
+        p.tick(x, y);
+    } else {
+        p.convex(&[(x - 5.0, y - wall - 1.0), (x + 5.0, y - wall - 1.0), (x, y - wall + 5.0)], p.c.ground, None);
+        p.word(x, y + 4.0, tr!("ui.cam_pic.mark"), p.c.on_light);
+    }
+}
+
 fn tabs_above(p: &Pen<'_>, n: usize) {
     let (x, y, s) = (29.0, 29.0, 80.0);
     p.rect(0.0, 0.0, HALF, HALF, p.c.stock);
@@ -1914,6 +1932,7 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
     ("ui.cam_op_tip_major", Picture::Two([(SMALL, |p| thread(p, 18.0, 7.0, 1)), (BIG, |p| thread(p, 18.0, 17.0, 1))])),
     ("ui.cam_op_tip_offset", TIP_OFFSET),
     ("ui.cam_op_tip_optimal_load", Picture::Two([(SMALL, |p| bite(p, 8.0)), (BIG, |p| bite(p, 34.0))])),
+    ("ui.cam_op_tip_overlap", Picture::Two([(OFF, |p| past_start(p, 0.0)), (ON, |p| past_start(p, 32.0))])),
     ("ui.cam_op_tip_overtravel", Picture::One(|p| probe_past(&p.middle()))),
     ("ui.cam_op_tip_parallel_angle", Picture::Two([("0°", |p| rows_at(p, 0.0)), ("45°", |p| rows_at(p, 45.0))])),
     ("ui.cam_op_tip_peck", Picture::Two([(SMALL, |p| peck(p, 15.0)), (BIG, |p| peck(p, 30.0))])),

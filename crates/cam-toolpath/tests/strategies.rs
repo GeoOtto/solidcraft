@@ -64,6 +64,7 @@ fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
         feed_height: None,
         height_refs: None,
         leads: None,
+        overlap: 0.0,
     }
 }
 
@@ -595,6 +596,125 @@ fn one_pass_contour(bottom: f64, stepdown: f64, lead: f64, side: Side) -> Strate
         spring_pass: false,
         full_passes: false,
         silhouette: None,
+    }
+}
+
+/// The pass along a pocket's wall runs on past where it started, with and without control comp, stepping
+/// down or one ring deep; the passes inside it are the same, and nothing goes into the wall.
+#[test]
+fn a_pockets_wall_pass_runs_on_past_where_it_started() {
+    const IN: f64 = 25.4;
+    let mut mill = tool();
+    (mill.diameter, mill.shaft_diameter) = (0.4 * IN, 0.4 * IN);
+    for (name, half, boss) in [("one ring", 0.3, None), ("rings", 1.0, None), ("rings round a boss", 1.5, Some(0.4))] {
+        let shape = region(rect(-half * IN, -half * IN, half * IN, half * IN), boss.map(|r: f64| circle(v(0.0, 0.0), r * IN)).into_iter().collect());
+        let geo = Geometry { regions: vec![shape.clone()], ..Default::default() };
+        for comp in [Compensation::Computer, Compensation::Wear] {
+            for depths in [1, 2] {
+                let what = format!("{name}, {comp:?}, {depths} depths");
+                let made = |overlap: f64| {
+                    let passes = Passes { overlap, ..passes(0.0, -0.4 * IN, 0.4 * IN / f64::from(depths), 0.16 * IN) };
+                    let s = Strategy::Pocket2d { faces: vec![], passes, rest: false };
+                    generate(&K, &setup(), &comp_op(s, comp), &mill, &geo).unwrap()
+                };
+                let (without, with) = (made(0.0), made(0.05 * IN));
+                // How far the feed goes on the wall, half the tool from it.
+                let gap = |p: Vec2| shape.loops().flat_map(|l| &l.segs).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+                let along = |tp: &Toolpath| {
+                    let (mut length, mut at) = (0.0, [0.0, 0.0, 50.0]);
+                    for m in tp.moves.iter().filter(|m| !m.kind.is_marker()) {
+                        let flat = !matches!(m.kind, MoveKind::Rapid) && at[2] == m.to[2] && m.to[2] < 0.0;
+                        let on = [at, m.to].iter().all(|p| (gap(v(p[0], p[1])) - 0.2 * IN).abs() < 1e-6);
+                        if flat {
+                            assert!(gap(v(m.to[0], m.to[1])) >= 0.2 * IN - 1e-6, "{what}: into the wall at {:?}", m.to);
+                        }
+                        if flat && on && m.role == solidcraft_cam_model::MoveRole::Cut {
+                            length += move_length(at, m);
+                        }
+                        at = m.to;
+                    }
+                    length
+                };
+                let walls = f64::from(depths) * if boss.is_some() { 2.0 } else { 1.0 };
+                let more = along(&with) - along(&without);
+                assert!((more - walls * 0.05 * IN).abs() < 1e-5, "{what}: {} thou more", more / IN * 1000.0);
+            }
+        }
+    }
+}
+
+/// A closed contour runs on past its start before it comes off, round a boss and in a pocket, at every
+/// depth and on every finish pass, whether the control or the program offsets the tool, and still goes
+/// round and down between depths. The way off clears the wall from there. A long overlap goes farther,
+/// once round at most.
+#[test]
+fn a_closed_contour_runs_on_past_where_it_started() {
+    use solidcraft_cam_model::MoveRole;
+    const IN: f64 = 25.4;
+    let mut mill = tool();
+    (mill.diameter, mill.shaft_diameter) = (0.4 * IN, 0.4 * IN);
+    let shapes = [
+        ("a round boss", region(circle(v(0.0, 0.0), 0.8 * IN), vec![]), Side::Outside),
+        ("a square boss", region(rect(0.0, 0.0, 1.6 * IN, 1.6 * IN), vec![]), Side::Outside),
+        ("a round pocket", region(circle(v(0.0, 0.0), 0.8 * IN), vec![]), Side::Inside),
+        ("a square pocket", region(rect(0.0, 0.0, 2.0 * IN, 2.0 * IN), vec![]), Side::Inside),
+    ];
+    for (name, shape, side) in shapes {
+        let geo = Geometry { regions: vec![shape.clone()], ..Default::default() };
+        for comp in [Compensation::Computer, Compensation::Wear] {
+            for (depths, finish) in [(1, 0), (2, 0), (2, 1)] {
+                let made = |overlap: f64| {
+                    let mut s = one_pass_contour(-0.4 * IN, 0.4 * IN / f64::from(depths), 0.25 * IN, side);
+                    if let Strategy::Contour2d { passes, finish_passes, finish_stepover, .. } = &mut s {
+                        (passes.overlap, *finish_passes, *finish_stepover) = (overlap, finish, 0.01 * IN);
+                    }
+                    generate(&K, &setup(), &comp_op(s, comp), &mill, &geo).unwrap()
+                };
+                let (without, with, long) = (made(0.0), made(0.05 * IN), made(1.0 * IN));
+                let what = format!("{name}, {comp:?}, {depths} depths, {finish} finish");
+                // The feed at depth between coming on and coming off, pass by pass.
+                let laps = |tp: &Toolpath| {
+                    let (mut laps, mut at, mut on) = (Vec::new(), [0.0; 3], false);
+                    for m in tp.moves.iter().filter(|m| !m.kind.is_marker()) {
+                        let cuts = m.role == MoveRole::Cut && !matches!(m.kind, MoveKind::Rapid) && at[2] == m.to[2];
+                        if cuts && !on {
+                            laps.push(0.0);
+                        }
+                        if cuts && let Some(l) = laps.last_mut() {
+                            *l += move_length(at, m);
+                        }
+                        (at, on) = (m.to, cuts);
+                    }
+                    laps
+                };
+                let (was, now, far) = (laps(&without), laps(&with), laps(&long));
+                assert_eq!(was.len(), (depths + finish) as usize, "{what}: {was:?}");
+                assert_eq!((was.len(), was.len()), (now.len(), far.len()), "{what}");
+                for ((was, now), far) in was.iter().zip(&now).zip(&far) {
+                    assert!((now - was - 0.05 * IN).abs() < 1e-6, "{what}: {was} then {now}");
+                    assert!(far - was > 0.2 * IN && far - was <= IN + 1e-6, "{what}: {was} then {far}");
+                }
+                let rapids = |tp: &Toolpath| tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)).count();
+                assert_eq!(rapids(&with), rapids(&without), "{what}: a lift between depths");
+                // Nothing goes into the wall.
+                for tp in [&with, &long] {
+                    let mut at = [0.0, 0.0, 50.0];
+                    for m in tp.moves.iter().filter(|m| !m.kind.is_marker()) {
+                        if m.to[2] < -1e-9 {
+                            let gap = shape.outer.segs.iter().map(|s| s.distance_to(v(m.to[0], m.to[1]))).fold(f64::INFINITY, f64::min);
+                            let mid = v(0.5 * (at[0] + m.to[0]), 0.5 * (at[1] + m.to[1]));
+                            let gap = if matches!(m.kind, MoveKind::Linear) {
+                                shape.outer.segs.iter().map(|s| s.distance_to(mid)).fold(gap, f64::min)
+                            } else {
+                                gap
+                            };
+                            assert!(gap >= 0.2 * IN - 1e-6, "{what}: {gap} at {:?}", m.to);
+                        }
+                        at = m.to;
+                    }
+                }
+            }
+        }
     }
 }
 

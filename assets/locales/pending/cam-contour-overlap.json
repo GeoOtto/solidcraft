@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam_op_overlap": "Overlap",
+    "ui.cam_op_tip_overlap": "How far a pass around a closed loop runs past where it started, so it leaves no mark there. Type 0 to come off right where it started."
+  },
+  "ar": {
+    "ui.cam_op_overlap": "التداخل",
+    "ui.cam_op_tip_overlap": "المسافة التي تتجاوز بها التمريرة حول حلقة مغلقة نقطة بدايتها، حتى لا تترك أثرًا هناك. اكتب 0 لتخرج من حيث بدأت."
+  },
+  "de": {
+    "ui.cam_op_overlap": "Überlappung",
+    "ui.cam_op_tip_overlap": "Wie weit eine Bahn um eine geschlossene Kontur über ihren Anfang hinausläuft, damit dort keine Marke bleibt. Mit 0 fährt sie genau am Anfang ab."
+  },
+  "he": {
+    "ui.cam_op_overlap": "חפיפה",
+    "ui.cam_op_tip_overlap": "כמה מעבר סביב לולאה סגורה ממשיך אחרי נקודת ההתחלה שלו, כדי שלא יישאר שם סימן. הקלידו 0 כדי לצאת בדיוק בהתחלה."
+  },
+  "ja": {
+    "ui.cam_op_overlap": "オーバーラップ",
+    "ui.cam_op_tip_overlap": "閉じたループを回るパスが開始点を越えて進む距離。そこに跡が残りません。0 にすると開始点でそのまま離れます。"
+  },
+  "ko": {
+    "ui.cam_op_overlap": "겹침",
+    "ui.cam_op_tip_overlap": "닫힌 루프를 도는 패스가 시작점을 지나 더 가는 거리로, 그 자리에 자국이 남지 않습니다. 0을 입력하면 시작점에서 바로 빠져나옵니다."
+  },
+  "vi": {
+    "ui.cam_op_overlap": "Chồng lên",
+    "ui.cam_op_tip_overlap": "Đường cắt quanh vòng kín chạy quá điểm bắt đầu bao xa, để không để lại vết ở đó. Nhập 0 để ra dao ngay tại điểm bắt đầu."
+  },
+  "zh": {
+    "ui.cam_op_overlap": "重叠",
+    "ui.cam_op_tip_overlap": "绕封闭环的刀路越过起点继续走的距离,起点处不留刀痕。输入 0 则在起点处直接退出。"
+  }
+}

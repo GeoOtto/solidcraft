@@ -2100,6 +2100,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         feed_height: None,
         height_refs: None,
         leads: None,
+        overlap: 0.0,
     };
     Operation {
         fixture_avoid: None,

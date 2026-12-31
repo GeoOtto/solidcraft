@@ -11,7 +11,7 @@ use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
 use crate::comp::{self, Comp, CompLog};
-use crate::contour::CentreLoops;
+use crate::contour::{CentreLoops, first_part, past_start_comp};
 use crate::geom2::{TOL, check_regions, line_hits_seg, nearest_start, restart_loop, split_full_circles};
 use crate::offset::offset_regions_until;
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
@@ -153,6 +153,7 @@ pub(crate) fn cut_plan<K: Regions>(
                                 if there {
                                     path.line(v3(leads.start, z), feeds.cutting);
                                 }
+                                let (segs, leads) = past_start_comp(kernel, segs, leads, &wall, Some(c), passes.overlap, &[], stop)?;
                                 comp::cut(
                                     &mut path,
                                     &segs,
@@ -172,6 +173,12 @@ pub(crate) fn cut_plan<K: Regions>(
                 let start = here.map(|p| nearest_start(lp, p)).unwrap_or(0);
                 let segs = split_full_circles(restart_loop(lp, start, 0.0));
                 let Some(p) = segs.first().map(|s| s.start()) else { continue };
+                // A pass along a wall runs on past its start.
+                let on = if ring == 0 || (*blended && ring == last) { passes.overlap } else { 0.0 };
+                let round = |path: &mut Path, segs: &[Seg2]| {
+                    path.segs_at(segs, z);
+                    path.segs_at(&first_part(segs, on), z);
+                };
                 let at = path.pos().map(|q| q[2]);
                 // At this level already (a ring after the first of a part): stay down if the
                 // link stays inside the region this ring bounds. Inside it, everything but the
@@ -194,7 +201,7 @@ pub(crate) fn cut_plan<K: Regions>(
                         .any(|sg| line_hits_seg(h, p, sg))
                 {
                     path.line(v3(p, z), feeds.cutting);
-                    path.segs_at(&segs, z);
+                    round(&mut path, &segs);
                     continue;
                 }
                 let bounded = part.get(ring).map(|r| r.bounded.as_slice()).unwrap_or(&[]);
@@ -205,7 +212,7 @@ pub(crate) fn cut_plan<K: Regions>(
                     && or_lift(link_inside(kernel, bounded, h, p))?
                 {
                     path.tagged(solidcraft_cam_model::MoveRole::Link, |path| path.line(v3(p, z), feeds.cutting));
-                    path.segs_at(&segs, z);
+                    round(&mut path, &segs);
                     continue;
                 }
                 // Or routed through the rings inside this one, all cut by now (innermost first),
@@ -218,7 +225,7 @@ pub(crate) fn cut_plan<K: Regions>(
                     && let Some(swept) = part.get(ring + 1).map(|r| r.bounded.as_slice())
                     && or_lift(stay_down(kernel, &mut path, swept, Some(bounded), p, z, passes, feeds))?
                 {
-                    path.segs_at(&segs, z);
+                    round(&mut path, &segs);
                     continue;
                 }
                 // Otherwise come to the loop's start on the floor above (already cleared there),
@@ -237,11 +244,11 @@ pub(crate) fn cut_plan<K: Regions>(
                 match passes.ramp_angle {
                     Some(angle) => {
                         let rest = path.ramp_on_loop(&segs, z_above, z, angle);
-                        path.segs_at(&rest, z);
+                        round(&mut path, &rest);
                     }
                     None => {
                         path.line(v3(p, z), feeds.plunge);
-                        path.segs_at(&segs, z);
+                        round(&mut path, &segs);
                     }
                 }
             }

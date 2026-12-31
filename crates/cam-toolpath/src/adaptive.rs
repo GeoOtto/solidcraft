@@ -5829,6 +5829,7 @@ pub(crate) fn clear_level_landing<K: Regions>(
         feed_height: None,
         height_refs: None,
         leads: None,
+        overlap: 0.0,
     };
     check_passes(&passes)?;
     if let Some(d) = entry.helix_diameter
@@ -6991,6 +6992,7 @@ mod tests {
             feed_height: None,
             height_refs: None,
             leads: None,
+            overlap: 0.0,
         };
         let run = |refuse: bool| {
             crate::pocket::REFUSE_LINKS.with(|c| c.set(refuse));

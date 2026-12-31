@@ -201,6 +201,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_compensation", "offset_symmetric"),
     ("ui.cam_op_direction", "turn_around"),
     ("ui.cam_op_lead_radius", "arc_tangent"),
+    ("ui.cam_op_overlap", "turn_around"),
     ("ui.cam_op_ramp_angle", "plane_angle"),
     ("ui.cam_op_slope", "draft"),
     ("ui.cam_op_slopes", "draft"),

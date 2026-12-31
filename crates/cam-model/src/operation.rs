@@ -1456,6 +1456,10 @@ pub struct Passes {
     /// [`Leads::for_tool`]. George, 2026-12-07: "usually not something that you have to touch".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leads: Option<Leads>,
+    /// How far a closed 2D contour pass runs on past where it started before it comes off, so that no
+    /// mark is left there: once round at most. 0 (older files) comes off right where it started.
+    #[serde(default, skip_serializing_if = "crate::probe::is_zero")]
+    pub overlap: f64,
 }
 
 /// How a cut along a wall is joined on and off: a straight run, then an arc that turns onto the

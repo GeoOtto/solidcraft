@@ -296,6 +296,38 @@ fn every_strategy_makes_an_operation_the_program_takes() {
     assert_eq!(cycles, ["drill", "peck", "chip_break", "tap", "bore"]);
 }
 
+/// Every pass that closes on a wall starts at .050 in past where it began; one saved before the box was
+/// there comes back at 0, and a type with no such pass saves none.
+#[test]
+fn a_new_closed_pass_runs_on_past_its_start_and_a_saved_one_as_it_was() {
+    let (mut app, setup) = job();
+    let st = app.session.world_state().unwrap();
+    let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
+    let edge = level_edges(&app, &setup).remove(0);
+    let picks = {
+        let at = wcs(&app, &st, &setup);
+        [(vec![edge], Geometry::Edges), (all.clone(), Geometry::Floors), (all, Geometry::Holes), (Vec::new(), Geometry::None)]
+            .map(|(sel, g)| refs_from_selection(&at, &sel, g).refs)
+    };
+    for (choice, geometry) in [StrategyChoice::Contour, StrategyChoice::Pocket, StrategyChoice::Bore, StrategyChoice::Face].into_iter().zip(picks) {
+        let p = program(&mut app);
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        let runs_on = choice != StrategyChoice::Face;
+        assert_eq!((choice.closes_on_a_wall(), &form.overlap), (runs_on, &length_input::shown(&app.session.doc, 1.27)));
+        form.geometry = geometry;
+        form.bottom = "15 mm".into();
+        let (id, mut params) = form.command(&app.session.doc).unwrap();
+        let passes = &mut params["kind"]["passes"];
+        assert_eq!(passes.get("overlap").and_then(Value::as_f64), runs_on.then_some(1.27), "{choice:?}");
+        passes.as_object_mut().unwrap().remove("overlap");
+        let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+        let p = program(&mut app);
+        let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+        assert_eq!(back.overlap, length_input::shown(&app.session.doc, 0.0), "{choice:?}");
+        assert!(back.command(&app.session.doc).unwrap().1["kind"]["passes"].get("overlap").is_none(), "{choice:?}");
+    }
+}
+
 /// Flow (George, 2026-12-22: "We just need a flow toolpath"): the picked faces, which way the
 /// passes run and a typed scallop height save and read back; with no face it says what to pick.
 #[test]

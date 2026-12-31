@@ -182,6 +182,12 @@ impl StrategyChoice {
         COMPENSATIONS.get(..n).unwrap_or(&COMPENSATIONS)
     }
 
+    /// Whether the strategy's last pass goes round a wall and closes on itself, so it can run on
+    /// past where it started.
+    pub(crate) fn closes_on_a_wall(self) -> bool {
+        matches!(self, StrategyChoice::Contour | StrategyChoice::Pocket | StrategyChoice::Bore)
+    }
+
     /// Whether the strategy cuts in passes (depths, stepdown, linking).
     pub(crate) fn has_passes(self) -> bool {
         !matches!(
@@ -694,6 +700,8 @@ pub struct OperationForm {
     pub ramp: bool,
     pub ramp_angle: String,
     pub lead_radius: String,
+    /// How far a closed 2D contour pass runs past where it started.
+    pub overlap: String,
     pub side: usize,
     pub cycle: usize,
     pub peck: String,
@@ -1424,6 +1432,7 @@ impl OperationForm {
             ramp: false,
             ramp_angle: "3 deg".into(),
             lead_radius: len(1.0),
+            overlap: len(solidcraft_engine::doc::manufacture::model::CONTOUR_OVERLAP),
             side: 0,
             cycle: 0,
             peck: len(1.0),
@@ -2250,6 +2259,7 @@ impl OperationForm {
             self.ramp_angle = format!("{} deg", trim_number(a.to_degrees()));
         }
         self.lead_radius = len(p.lead_radius);
+        self.overlap = len(p.overlap);
     }
 
     /// Choose `tool`: its id, and its first preset's speeds and feeds; the stepover and stepdown
@@ -3645,6 +3655,11 @@ impl OperationForm {
                 retract_height,
                 ramp_angle,
                 lead_radius: len(&self.lead_radius, tr!("ui.cam_op_lead_radius").to_string())?,
+                overlap: if self.strategy.closes_on_a_wall() {
+                    len(&self.overlap, tr!("ui.cam_op_overlap").to_string())?
+                } else {
+                    base.overlap
+                },
                 ..base
             })
         };
@@ -4751,6 +4766,7 @@ fn blank_passes() -> Passes {
         feed_height: None,
         height_refs: None,
         leads: None,
+        overlap: 0.0,
     }
 }
 
@@ -8710,6 +8726,15 @@ fn lead_line(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
             tip(ui, tr!("ui.cam_op_tip_ramp_angle"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle))
         });
     }
+    if form.strategy.closes_on_a_wall() {
+        overlap_row(doc, ui, form);
+    }
+}
+
+fn overlap_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    my_defaults::row(doc, ui, form, Own::Overlap, |ui, form| {
+        tip(ui, tr!("ui.cam_op_tip_overlap"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_overlap"), &mut form.overlap))
+    });
 }
 
 fn lead_radius_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
@@ -9966,6 +9991,7 @@ fn bore_rows(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Oper
         tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass))
     });
     shop_note(ui, off, Rare::SpringPass);
+    overlap_row(doc, ui, form);
 }
 
 /// Speed, feeds and coolant: filled from the tool, so they sit in the fold.
