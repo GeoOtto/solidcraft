@@ -19,7 +19,7 @@ use solidcraft_math::prelude::*;
 use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
-use crate::cutter::{Cutter, SpindleRing};
+use crate::cutter::{Cutter, SpindleRing, ToolPart};
 use crate::head::{Head, SpindleLow, SpindleShape};
 use crate::motion::spans_through;
 use crate::obstacle::Obstacle;
@@ -793,8 +793,8 @@ pub struct CloserLook {
     pub hits: SureHits,
     /// The operations whose `asked` moves were all looked at, each in a window that ran to the end
     /// of the operation on all the material there may be: a move of theirs with no hit has none
-    /// that reaches `cell` further in than `inside`. None where the stock comes from another setup
-    /// or stands on a dovetail tenon, as there what may be gone counts as gone.
+    /// of its flutes or shank that reaches `cell` further in than `inside`. None where the stock comes
+    /// from another setup or stands on a dovetail tenon, as there what may be gone counts as gone.
     pub through: BTreeSet<String>,
     /// The widest cells it looked with, mm.
     pub cell: f64,
@@ -833,12 +833,14 @@ pub fn sure_hits_closer(
     asked: &BTreeMap<String, BTreeSet<usize>>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<SureHits>, SimError> {
-    let look = closer_look(earlier, setup, bodies, cell, inside, asked, (CLOSER_CELL, CLOSER_COLUMNS), cancel)?;
+    let look =
+        closer_look(earlier, setup, bodies, cell, inside, asked, &Finer { cell: CLOSER_CELL, columns: CLOSER_COLUMNS, part: |_| true }, cancel)?;
     Ok(look.map(|seen| seen.hits))
 }
 
 /// [`sure_hits_closer`] for a few rapids, `asked`, whose own small round of stock can be looked
-/// at with cells of [`RAPID_CELL`], and whether it was looked at all the way through. What two cuts
+/// at with cells of [`RAPID_CELL`], and whether it was looked at all the way through: as wide as the
+/// flutes and the shank, so of a holder or spindle it says nothing. What two cuts
 /// that meet beside a rapid leave between them comes to a point, which stands between two rows of
 /// the closer look's cells while it is .008 in tall.
 ///
@@ -853,7 +855,9 @@ pub fn sure_hits_at_rapids(
     asked: &BTreeMap<String, BTreeSet<usize>>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<CloserLook>, SimError> {
-    closer_look(earlier, setup, bodies, cell, inside, asked, (RAPID_CELL, RAPID_COLUMNS), cancel)
+    // Only as wide as what is asked about: a big holder's round is too much for cells this small.
+    let part = |p| matches!(p, ToolPart::Flutes | ToolPart::Shank);
+    closer_look(earlier, setup, bodies, cell, inside, asked, &Finer { cell: RAPID_CELL, columns: RAPID_COLUMNS, part }, cancel)
 }
 
 /// The cell [`sure_hits_at_rapids`] looks with where it can, mm (.002 in), and the most columns in
@@ -861,7 +865,15 @@ pub fn sure_hits_at_rapids(
 const RAPID_CELL: f64 = 0.0508;
 const RAPID_COLUMNS: f64 = 4_000_000.0;
 
-/// [`sure_hits_closer`] with cells of `finest` where that takes no more than `columns` in all.
+/// How a closer look is taken: its cells where they come to no more than `columns` in all, and the
+/// parts of the tool its windows are as wide as.
+struct Finer {
+    cell: f64,
+    columns: f64,
+    part: fn(ToolPart) -> bool,
+}
+
+/// [`sure_hits_closer`] as `finer` says.
 #[allow(clippy::too_many_arguments)]
 fn closer_look(
     earlier: &mut Earlier<'_>,
@@ -870,13 +882,13 @@ fn closer_look(
     cell: f64,
     inside: f64,
     asked: &BTreeMap<String, BTreeSet<usize>>,
-    (finest, columns): (f64, f64),
+    finer: &Finer,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<CloserLook>, SimError> {
     crate::finite("inside", inside)?;
     let mut found: BTreeMap<&str, Vec<SimEvent>> = BTreeMap::new();
     let Some(from) = first_stock(earlier.runs, setup) else { return Ok(Some(CloserLook::default())) };
-    let (windows, all) = closer_windows(setup, &from, bodies, cell, asked, (finest, columns))?;
+    let (windows, all) = closer_windows(setup, &from, bodies, cell, asked, finer)?;
     let whole = all && earlier.runs.is_empty() && !matches!(&setup.setup.stock, Stock::Box { tenon: Some(_), .. });
     let mut through: BTreeSet<String> = asked.iter().filter(|(_, m)| whole && !m.is_empty()).map(|(op, _)| op.clone()).collect();
     let widest = windows.iter().map(|(_, c)| *c).fold(0.0, f64::max);
@@ -921,7 +933,7 @@ fn closer_windows(
     bodies: &[(&str, &(dyn Obstacle + Sync))],
     cell: f64,
     asked: &BTreeMap<String, BTreeSet<usize>>,
-    (finest, columns): (f64, f64),
+    finer: &Finer,
 ) -> Result<(Vec<(Window, f64)>, bool), SimError> {
     let frame = wcs_frame(&from.wcs)?;
     let around = |c: &[f64; 3], r: f64| Window { lo: [c[0] - r, c[1] - r], hi: [c[0] + r, c[1] + r] };
@@ -954,7 +966,7 @@ fn closer_windows(
             all = false;
             break;
         };
-        let (wide, long) = (cutter.max_radius(|_| true) + cell, cutter.length());
+        let (wide, long) = (cutter.max_radius(finer.part) + cell, cutter.length());
         let Ok((spans, _)) = spans_through(&tp, None, chord) else {
             all = false;
             break;
@@ -979,14 +991,14 @@ fn closer_windows(
     }
     // The columns shared out: a small window has all it wants, the big ones what is left.
     windows.sort_by(|a, b| a.area().total_cmp(&b.area()));
-    let mut left = columns;
+    let mut left = finer.columns;
     let count = windows.len();
     let mut out = Vec::with_capacity(count);
     for (k, w) in windows.into_iter().enumerate() {
         let share = (left / (count - k) as f64).min(CLOSER_WINDOW);
         // A few rows short of the cap, for the part cells at a window's edges.
         let most = (w.area() / (0.98 * MAX_COLUMNS as f64)).sqrt();
-        let closer = (w.area() / share).sqrt().clamp(finest, CLOSER_WIDEST).max(most);
+        let closer = (w.area() / share).sqrt().clamp(finer.cell, CLOSER_WIDEST).max(most);
         if closer < 0.9 * cell {
             left = (left - w.area() / (closer * closer)).max(0.0);
             out.push((w, closer));

@@ -7932,6 +7932,22 @@ fn where_two_cuts_meet_at_a_lifts_edge_the_closer_look_says_whether_anything_is_
         let hit = seen.hits.iter().any(|(op, e)| op == "lift" && e.iter().any(|e| e.move_index == 3));
         assert!(hit && seen.cell < 0.06, "{k}: {seen:?}");
     }
+    // Under a holder 4 in wide it still looks with the small cells: only the cutter's round is asked about.
+    let mut held = thin.clone();
+    held.holder = Some(Holder {
+        description: "wide".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 101.6, upper_diameter: 101.6 }],
+    });
+    for (short, real) in [(0.0, false), (0.2, true)] {
+        let ops = lift_at_a_cusp(4.0, short, 0);
+        let s = on(plate());
+        let run = SetupRun { setup: &s, operations: ops.iter().map(|toolpath| OperationRun { toolpath, tool: &held }).collect() };
+        let asked = std::iter::once(("lift".to_string(), std::collections::BTreeSet::from([3]))).collect();
+        let seen = crate::sure_hits_at_rapids(&mut Earlier::new(&[]), &run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap();
+        let hit = seen.hits.iter().any(|(op, e)| op == "lift" && e.iter().any(|e| e.move_index == 3));
+        assert!(hit == real && seen.cell < 0.06 && seen.through.contains("lift"), "{short}: {seen:?}");
+    }
     // Where what may be gone counts as gone, or no cells are finer, nothing found says nothing.
     let ops = lift_at_a_cusp(4.0, 0.0, 0);
     let tenon = solidcraft_cam_model::Tenon { width: 20.0, height: 1.0, angle: 0.26, along: solidcraft_cam_model::StockAxis::X };
