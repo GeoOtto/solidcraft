@@ -135,3 +135,24 @@ pub(crate) fn sketch_key(s: &Session, op: &Operation) -> Option<u64> {
     }
     Some(h.finish())
 }
+
+/// [`sketch_key`] as a number that is the same from one run of the app to the next; `None` for an
+/// operation that follows no sketch, `Some(None)` for a sketch that can't be read.
+pub(super) fn sketch_print(s: &Session, op: &Operation) -> Option<Option<String>> {
+    let picks = picks_of(op)?;
+    let Ok(st) = s.world_state() else { return Some(None) };
+    let mut text = String::new();
+    for pick in picks {
+        let Some(solved) = st.sketch(pick.sketch) else {
+            text.push_str(&format!("gone {};", pick.sketch));
+            continue;
+        };
+        let p = &solved.plane;
+        text.push_str(&format!("{:?};", [p.origin, p.x, p.y].map(|v| [v.x, v.y, v.z])));
+        for (id, curves) in curves_picked(&solved.sketch, &pick.curves) {
+            text.push_str(&format!("{id:?}:"));
+            curves.into_iter().flat_map(|i| solved.sketch.exact_pieces(i)).for_each(|piece| text.push_str(&format!("{piece:?};")));
+        }
+    }
+    Some(Some(super::manufacture_shape_print::written_print(&text)))
+}

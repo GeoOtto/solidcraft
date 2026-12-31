@@ -98,6 +98,8 @@ pub struct ManufactureWindow {
     pub(crate) live_saved: crate::manufacture_live::Saved,
     /// The fixture library's files, read beside the window.
     pub(crate) fixture_files: crate::manufacture_fixture_read::FixtureFiles,
+    /// The toolpaths kept in the job file, being taken in hand.
+    pub(crate) saved_toolpaths: crate::manufacture_saved_toolpaths::Taking,
     /// More operations picked with Ctrl+click or Shift+click, besides `pick`; dragged together.
     pub also: Vec<String>,
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
@@ -180,6 +182,7 @@ pub fn open(app: &mut SolveApp) {
         live_on: app.preferences.cam_live_toolpaths,
         live_saved: crate::manufacture_live::Saved::default(),
         fixture_files: Default::default(),
+        saved_toolpaths: Default::default(),
         also: Vec::new(),
         drag: None,
         folded: Vec::new(),
@@ -895,6 +898,9 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     // A vise's model file found changed makes toolpaths out of date without an edit: looked at again.
     if w.fixture_files.tick(app, ctx) {
         w.live_saved = crate::manufacture_live::Saved::default();
+    }
+    if !w.live_on {
+        w.saved_toolpaths.tick(app, ctx);
     }
     let program = program(app);
     // The open operation form's toolpath, made while it is open.
