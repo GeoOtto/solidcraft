@@ -21,7 +21,7 @@ use super::CommandSpec;
 use super::manufacture_fixture_edit::{add_new, change_library, keep_model};
 use super::manufacture_fixture_from_file::{SAME_PLACE, changed_parts, face_moved};
 use super::manufacture_fixture_piece::{ROLLED_BACK, flat_faces, kept, placement, rolled_back};
-use super::manufacture_fixture_solids::{frame_matrix, read_model_for_picture, same_but_bodies, same_fixture, sha256_hex};
+use super::manufacture_fixture_solids::{can_replace, frame_matrix, read_model_for_picture, same_but_bodies, same_fixture, sha256_hex};
 use super::manufacture_fixtures::read_library;
 use super::manufacture_new_plate::{file_for, id_for};
 use super::manufacture_same_part::same_part;
@@ -153,7 +153,7 @@ impl Changed {
         let folder = self.folder.to_string_lossy().into_owned();
         let library = read_library(CMD, &folder, false)?.imported.library.fixtures;
         let of_now = library.iter().find(|f| f.id == self.def.id);
-        let made_from_older = name.is_some() && of_now.is_some_and(|now| !same_fixture(now, &self.def));
+        let made_from_older = name.is_some() && of_now.is_some_and(|now| !can_replace(now, &self.def));
         let mut def = self.def.clone();
         match name {
             // A name taken already is numbered, never refused.
@@ -265,7 +265,7 @@ fn gone() -> String {
 /// The library's entry `now`, when it is still the fixture `copy` that the setup was made with.
 fn still_the_same<'a>(now: Option<&'a FixtureDef>, copy: &FixtureDef) -> Words<&'a FixtureDef> {
     let now = now.ok_or_else(gone)?;
-    if !same_fixture(now, copy) {
+    if !can_replace(now, copy) {
         return Err(
             "the library's one was changed since this setup got it: save yours as a new one, or use the library's copy and change that".into()
         );

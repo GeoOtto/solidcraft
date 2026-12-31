@@ -297,9 +297,12 @@ fn a_vise_the_library_changed_is_kept_off_as_drawn_until_its_copy_is_updated() {
     };
     let t = made(&mut s);
     assert!(unsure(&t).is_empty(), "{:?}", t.findings);
+    assert!(super::newer_in_library(&s, &op).is_empty());
     for (now, says) in [(Some(&newer), LIBRARY_NEWER), (None, LIBRARY_GONE)] {
         library(&mut s, now);
         assert!(current_toolpath(&s, &op).is_none(), "out of date once the library changed");
+        let why = if now.is_some() { vec![as_added.name.clone()] } else { vec![] };
+        assert_eq!(super::newer_in_library(&s, &op), why);
         let t = made(&mut s);
         assert!(matches!(&unsure(&t)[..], [why] if why.starts_with(says)), "{:?}", t.findings);
         let setup = s.doc.manufacture.setups[0].clone();

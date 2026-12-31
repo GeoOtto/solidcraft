@@ -427,6 +427,22 @@ pub(crate) fn stamps_held(s: &Session) -> (Option<Arc<Stamps>>, bool) {
     look(s, folder, &models).map_or_else(|| (Some(NONE_YET.get_or_init(Arc::default).clone()), false), |(stamps, read)| (Some(stamps), read))
 }
 
+/// What the fixtures of `operation`'s setup are called that the library has something newer of: why
+/// its toolpath is out of date. From what is held, without a look at the disk.
+pub fn newer_in_library(s: &Session, operation: &str) -> Vec<String> {
+    let setup = s.doc.manufacture.setups.iter().find(|x| x.operations.iter().any(|o| o.id == operation));
+    let (Some(setup), Some(stamps)) = (setup, stamps_held(s).0) else { return Vec::new() };
+    let Some(library) = &stamps.fixtures else { return Vec::new() };
+    let mut names = Vec::new();
+    for u in super::manufacture_fixture_solids::newer_in(library, &setup.workholding) {
+        let name = u.def.nickname.as_ref().unwrap_or(&u.def.name);
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
 /// Another number whenever a fixture file was found to hold something else: what the view worked
 /// out from the files is worked out again. Cheap enough for each frame.
 pub fn fixture_files_changed() -> u64 {

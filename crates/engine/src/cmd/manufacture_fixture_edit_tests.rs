@@ -359,6 +359,27 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
     let same = |a: &FixtureDef, b: &FixtureDef| crate::cmd::manufacture_fixture_solids::same_fixture(a, b);
     assert!(same(&joints(&[0.0]), &base) && same(&joints(&[0.0, 9.0]), &joints(&[0.0])) && same(&joints(&[0.0]), &joints(&[0.0, 9.0])));
     assert!(!same(&joints(&[1.0]), &joints(&[0.0])) && !same(&joints(&[9.0]), &joints(&[0.0, 9.0])));
+    // Nor do jaws added to it; ones it had that were changed, renamed or taken out do.
+    let set = |name: &str, inset: f64| JawSet {
+        grip_inset: Some(inset),
+        ..solidcraft_cam_fixture::pair::gripper_step(&base).map(|[s, _]| JawSet { name: name.into(), pair: None, ..s }).unwrap()
+    };
+    let jaws = |sets: &[JawSet]| FixtureDef { jaw_sets: sets.to_vec(), ..base.clone() };
+    let (soft, dt, copy) = (set("Soft", 0.0), set("DT", 2.0), jaws(&[set("Soft", 0.0)]));
+    let but_bodies = crate::cmd::manufacture_fixture_solids::same_but_bodies;
+    for (now, is) in [
+        (jaws(&[soft.clone(), dt.clone()]), true),
+        (jaws(&[dt.clone(), soft.clone()]), true),
+        (jaws(&[set("Soft", 1.0), dt.clone()]), false),
+        (jaws(&[set("Softer", 0.0), dt.clone()]), false),
+        (jaws(&[dt]), false),
+        (jaws(&[]), false),
+    ] {
+        let names: Vec<_> = now.jaw_sets.iter().map(|j| (&j.name, j.grip_inset)).collect();
+        assert_eq!((same(&now, &copy), but_bodies(&now, &copy)), (is, is), "{names:?}");
+        assert!(!crate::cmd::manufacture_fixture_solids::can_replace(&now, &copy), "{names:?} would lose jaws");
+    }
+    assert!(crate::cmd::manufacture_fixture_solids::can_replace(&copy, &copy));
     let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
     let mut edited = vise_def();
     edited.seat = Some(Seat { jaw_height: 30.0, ..edited.seat.unwrap() });

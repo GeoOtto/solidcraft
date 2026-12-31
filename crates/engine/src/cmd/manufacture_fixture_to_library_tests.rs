@@ -183,6 +183,15 @@ fn it_takes_the_place_of_the_librarys_one_unless_that_was_changed_meanwhile() {
     let before = on_disk(dir.path());
     assert!(ask(&mut s, dir.path(), &setup, json!({"replace": true})).unwrap_err().contains("changed since"));
     assert_eq!(on_disk(dir.path()), before);
+    // Or added jaws to it, which this one never had: they stay.
+    let [step, _] = solidcraft_cam_fixture::pair::gripper_step(&def).unwrap();
+    write(dir.path(), vec![FixtureDef { jaw_sets: vec![JawSet { name: "Theirs".into(), pair: None, ..step }], ..def.clone() }]);
+    let with_theirs = on_disk(dir.path());
+    assert!(ask(&mut s, dir.path(), &setup, json!({"replace": true})).unwrap_err().contains("changed since"));
+    assert_eq!(on_disk(dir.path()), with_theirs);
+    let mut theirs = def.clone();
+    theirs.seat.as_mut().unwrap().jaw_height = 39.0;
+    write(dir.path(), vec![theirs]);
     // As a new one it can be, and it is said that its numbers are this setup's.
     let made = ask(&mut s, dir.path(), &setup, json!({"name": "Mine"})).unwrap();
     assert_eq!((made["made_from_older"].clone(), saved(&made).seat), (json!(true), def.seat));

@@ -377,6 +377,9 @@ fn library_now(folder: &Path) -> Option<solidcraft_doc::manufacture::model::Fixt
 /// there, and one more place to stand on moves nothing that stands already. One that was moved,
 /// or taken out from between others, is another fixture.
 ///
+/// Jaws added to it since change nothing either: the setup holds with the ones it copied, on Automatic
+/// too. Those must still be there, by name, as they were.
+///
 /// Every field is named here, so a field added to [`FixtureDef`] must be put on one side.
 pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
     let copy = &*solidcraft_cam_fixture::pair::without_picks(copy);
@@ -389,7 +392,7 @@ pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
             model,
             parts,
             slide,
-            jaw_sets,
+            jaw_sets: _,
             seat,
             mounts,
             stations: _,
@@ -400,10 +403,18 @@ pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
             datums,
             nickname: _,
         } = def.clone();
-        (id, kind, model, parts, slide, jaw_sets, seat, mounts, min_grip, dovetail, datums)
+        (id, kind, model, parts, slide, seat, mounts, min_grip, dovetail, datums)
     };
     let joints = library.stations.iter().zip(&copy.stations).all(|(a, b)| a == b);
-    joints && held(library) == held(copy)
+    let jaws = copy.jaw_sets.iter().all(|j| library.jaw_sets.contains(j));
+    joints && jaws && held(library) == held(copy)
+}
+
+/// [`same_fixture`] with no jaws added to the library's either: `copy` can take its place there
+/// without taking any out.
+pub(crate) fn can_replace(library: &FixtureDef, copy: &FixtureDef) -> bool {
+    let own = copy.jaw_sets.iter().filter(|j| j.pair.is_none()).count();
+    library.jaw_sets.len() == own && same_fixture(library, copy)
 }
 
 /// The last joint point of use `id` that something in the workholding stands on, counted from 1;
@@ -432,18 +443,20 @@ pub(super) fn own_bodies(u: &FixtureUse) -> bool {
 }
 
 /// Whether the library's `now` says of itself what `copy` does, whatever bodies either has.
-pub(super) fn same_but_bodies(now: &FixtureDef, copy: &FixtureDef) -> bool {
-    let with_its = |(n, c): (&JawSet, &JawSet)| JawSet {
-        model: c.model.clone(),
-        fixed_bodies: c.fixed_bodies.clone(),
-        moving_bodies: c.moving_bodies.clone(),
-        replaces: c.replaces.clone(),
-        ..n.clone()
+pub(crate) fn same_but_bodies(now: &FixtureDef, copy: &FixtureDef) -> bool {
+    let with_its = |c: &JawSet| {
+        let n = now.jaw_sets.iter().find(|n| n.name == c.name)?;
+        Some(JawSet {
+            model: c.model.clone(),
+            fixed_bodies: c.fixed_bodies.clone(),
+            moving_bodies: c.moving_bodies.clone(),
+            replaces: c.replaces.clone(),
+            ..n.clone()
+        })
     };
     let copy = &*solidcraft_cam_fixture::pair::without_picks(copy);
-    let jaw_sets = now.jaw_sets.iter().zip(&copy.jaw_sets).map(with_its).collect();
-    now.jaw_sets.len() == copy.jaw_sets.len()
-        && same_fixture(&FixtureDef { model: copy.model.clone(), parts: copy.parts.clone(), jaw_sets, ..now.clone() }, copy)
+    let jaw_sets = copy.jaw_sets.iter().filter_map(with_its).collect();
+    same_fixture(&FixtureDef { model: copy.model.clone(), parts: copy.parts.clone(), jaw_sets, ..now.clone() }, copy)
 }
 
 /// What `library` says of fixture `u` of `workholding`; `None` when it has it as the setup does, or
@@ -464,6 +477,16 @@ pub(crate) fn library_says(
         Some(now) if stood_on(workholding, u.use_id()) > now.stations.len() => Some(LibrarySays::JointGone),
         Some(_) => None,
     }
+}
+
+/// The fixtures of `workholding` the library has something newer of than the setup's copy.
+pub(super) fn newer_in<'a>(library: &solidcraft_doc::manufacture::model::FixtureLibrary, workholding: &'a [FixtureUse]) -> Vec<&'a FixtureUse> {
+    // A plate that is only in the design is none of the library's, whatever that calls its own.
+    let differs = |u: &&FixtureUse| {
+        !super::manufacture_new_plate::only_in_design(&u.def)
+            && matches!(library_says(library, workholding, u), Some(LibrarySays::Newer | LibrarySays::JointGone))
+    };
+    workholding.iter().filter(differs).collect()
 }
 
 /// What a setup's workholding is, as a key for anything worked out from it (fixture checks,
