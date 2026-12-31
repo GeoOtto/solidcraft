@@ -8609,7 +8609,12 @@ fn strategy_toolpath(
     let cut_setup = boxed.as_ref().map_or(setup, |(su, _, _)| su);
     // Holes the stock before the operation still fills. A stock that can't be read says no, and the
     // holes are cut as they stand in the part.
-    let filled = |at: [f64; 2], z: f64| left.as_ref().is_some_and(|l| matches!(l.top_near(at[0], at[1], 0.0), Ok(Some(top)) if top > z));
+    // A roughing that reads no stock (rest off, or first on a plain block) takes the block as whole, or
+    // the stock body as it came; a tube is open down its middle.
+    let filled = |at: [f64; 2], z: f64| match left.as_ref().or(body_stock.as_ref()) {
+        Some(l) => matches!(l.top_near(at[0], at[1], 0.0), Ok(Some(top)) if top > z),
+        None => roughs && !matches!(setup.stock, Stock::Tube { .. }),
+    };
     // An operation before it changed. The toolpath made last time from the same operation, tool,
     // setup and bodies stands when the stock is the very same (a feed or a speed changed, most
     // often) or, wherever it changed, still answers everything the strategy asked of it as it
@@ -8677,7 +8682,7 @@ fn strategy_toolpath(
             rest_stock,
             body_stock.as_ref().map(|l| l as &dyn Remaining),
             fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)),
-            left.is_some().then_some(&filled as super::manufacture_surface::Filled<'_>),
+            (left.is_some() || roughs).then_some(&filled as super::manufacture_surface::Filled<'_>),
             super::manufacture_surface::machine_of(mfg, setup),
             inner,
         )?;

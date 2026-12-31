@@ -10,7 +10,7 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::cmd::manufacture_boundary::{NotMade, boundary_read};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::{Boundary3d, BoundaryAround};
+use solidcraft_engine::doc::manufacture::model::{Boundary3d, BoundaryAround, Stock};
 
 use crate::manufacture_operation_form::{OperationForm, PartRead, PickInto, StrategyChoice, action, tip};
 use crate::{SolveApp, length_input, tr, ui_kit};
@@ -100,10 +100,12 @@ pub(crate) fn picks_mut(form: &mut OperationForm) -> Option<&mut Vec<String>> {
 }
 
 /// Every choice of the Boundary row, in the order it lists them, with its words.
-pub(crate) fn choices(form: &OperationForm) -> Vec<(usize, &'static str)> {
+pub(crate) fn choices(doc: &Document, form: &OperationForm) -> Vec<(usize, &'static str)> {
+    // Round stock is followed round; any other is taken as the box round it.
+    let round = doc.manufacture.setup(&form.setup).is_some_and(|s| matches!(s.stock, Stock::Cylinder { .. } | Stock::Tube { .. }));
     let mut all = vec![
         (0, tr!("ui.cam_op_boundary_part")),
-        (1, tr!("ui.cam_op_boundary_stock")),
+        (1, if round { tr!("ui.cam_op_boundary_stock") } else { tr!("ui.cam_op_boundary_stock_box") }),
         (3, tr!("ui.cam_op_boundary_around")),
         (BOX, tr!("ui.cam_op_boundary_box")),
         (CIRCLE, tr!("ui.cam_op_boundary_circle")),

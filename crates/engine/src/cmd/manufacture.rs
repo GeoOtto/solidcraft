@@ -1413,7 +1413,7 @@ fn command_kind(v: &Value) -> Value {
 /// The kind a new operation is given in a command, with what the form starts a new one with where
 /// the command leaves it out: a 3D Adaptive cuts only the stock left (`rest`: George's rule of
 /// 2026-12-06, for 3D only; a scripted one roughed stock that was already gone, 2026-12-23), and a
-/// Parallel or Steep and Shallow passes over holes not drilled yet. A saved file, and a command
+/// Parallel, a Steep and Shallow or a 3D Adaptive passes over holes not drilled yet. A saved file, and a command
 /// that changes an operation, read them off (Verify Vera, 2026-12-23).
 fn new_kind(v: &Value) -> Value {
     let mut v = v.clone();
@@ -1422,12 +1422,14 @@ fn new_kind(v: &Value) -> Value {
         _ => Some(&mut v),
     };
     if let Some(Value::Object(o)) = strategy {
-        let on = match o.get("strategy").and_then(Value::as_str) {
-            Some("adaptive3d") => "rest",
-            Some("parallel3d" | "steep_shallow3d") => "cover_undrilled",
+        let on: &[&str] = match o.get("strategy").and_then(Value::as_str) {
+            Some("adaptive3d") => &["rest", "cover_undrilled"],
+            Some("parallel3d" | "steep_shallow3d") => &["cover_undrilled"],
             _ => return v,
         };
-        o.entry(on).or_insert(Value::Bool(true));
+        for field in on {
+            o.entry(*field).or_insert(Value::Bool(true));
+        }
     }
     v
 }

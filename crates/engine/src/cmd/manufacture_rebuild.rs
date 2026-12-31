@@ -2291,6 +2291,8 @@ pub(super) fn rebuild(
                 between_passes: Default::default(),
                 corner_to_leave: None,
                 past_part: None,
+                cap_openings: None,
+                cover_undrilled: false,
             }
         }
         RebuildKind::Parallel3d | RebuildKind::SteepShallow3d | RebuildKind::Contour3d => {

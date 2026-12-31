@@ -262,6 +262,12 @@ impl StrategyChoice {
         if self == StrategyChoice::Adaptive3d { rough_tolerance() } else { finish_tolerance() }
     }
 
+    /// The boundary a new operation starts with ([`OperationForm::boundary`]): 3D Adaptive the whole
+    /// stock, all the way round, the others the part's outline.
+    fn first_boundary(self) -> usize {
+        usize::from(self == StrategyChoice::Adaptive3d)
+    }
+
     /// The program's word for the strategy, as the shop's table is asked for it; `None` for the
     /// types the table does not cover (a probe, engraving).
     pub(crate) fn model_word(self) -> Option<&'static str> {
@@ -461,6 +467,12 @@ const ADAPTIVE_LOAD: f64 = 0.1;
 /// A bore's pitch when none is typed: 10% of the tool's diameter a turn, the bore strategy's own
 /// default (cam-toolpath `bore::default_pitch`).
 pub(crate) const BORE_PITCH_SHARE: f64 = 0.1;
+
+/// How many tool diameters wide an opening a new 3D Adaptive rides over, once told to: a tool twice
+/// as small as the hole is hardly helped by it, and one bigger has to come straight down in it.
+const CAP_TOOLS: f64 = 2.0;
+/// The same for a finish (mm, 1 in).
+const FINISH_CAP: f64 = 25.4;
 
 /// The contour sides, in the Side list's order.
 const SIDES: [Side; 3] = [Side::Outside, Side::Inside, Side::On];
@@ -909,14 +921,15 @@ pub struct OperationForm {
     pub blend_turned: bool,
     /// Blend: the start curve's edges and the end curve's.
     pub blend_curves: [Vec<String>; 2],
-    /// 3D finishing: ride over openings in the part's top no wider than `cap_width`.
+    /// Parallel, Steep and Shallow, 3D Adaptive: ride over openings in the part's top no wider than
+    /// `cap_width`.
     pub cap_holes: bool,
     pub cap_width: String,
     /// 3D Adaptive, Steep and Shallow and 3D Contour: stop at the part's own lower edge at each place, or
     /// `past_part` past it, in place of the bottom height everywhere.
     pub stop_at_part: bool,
     pub past_part: String,
-    /// Parallel, Steep and Shallow: pass over holes the stock still fills.
+    /// Parallel, Steep and Shallow, 3D Adaptive: pass over holes the stock still fills.
     pub cover_undrilled: bool,
     /// 3D Adaptive: step up between levels by at most `fine_stepdown`, and a level at each flat.
     pub step_up: bool,
@@ -934,8 +947,8 @@ pub struct OperationForm {
     /// Steep and Shallow's Blend band along the shallow areas' edges, as a percentage of the
     /// tool's diameter (George, 2026-12-06: 15% by default, editable; 0 is parallel only).
     pub blend_band: String,
-    /// Where the tool's centre may go: 0 the part's outline grown by a tool width (a new
-    /// operation's choice, George 2026-12-08), 1 the stock outline, 2 the silhouette of
+    /// Where the tool's centre may go: 0 the part's outline grown by a tool width (a new finish's
+    /// choice), 1 the whole stock (a new 3D Adaptive's), 2 the silhouette of
     /// `boundary_faces`, 3 all the way around, 4 a drawn region read back (kept as saved), and from 5
     /// the ones of `manufacture_boundary_form`.
     pub boundary: usize,
@@ -1115,13 +1128,15 @@ pub struct Filled {
     /// The Offset of a box, circle, chain or sketch boundary.
     pub limit_offset: Option<String>,
     pub corner_to_leave: Option<String>,
+    /// 3D Adaptive's widest opening to ride over: [`CAP_TOOLS`] times the tool.
+    pub cap_width: Option<String>,
 }
 
 /// The boxes that follow a source as they stood before the rows were drawn
 /// ([`OperationForm::keep_typed`]).
 struct Followers {
     of: (String, StrategyChoice),
-    held: [Option<String>; 26],
+    held: [Option<String>; 27],
 }
 
 /// What the picked flat faces say of where a pocket or 2D adaptive starts, mm in the form's frame.
@@ -1526,7 +1541,7 @@ impl OperationForm {
             blend_turned: false,
             blend_curves: Default::default(),
             cap_holes: false,
-            cap_width: len(25.4),
+            cap_width: len(FINISH_CAP),
             stop_at_part: false,
             past_part: len(0.0),
             cover_undrilled: true,
@@ -1541,7 +1556,7 @@ impl OperationForm {
             parallel_angle: "45 deg".into(),
             slope: STEEP_SLOPE.into(),
             blend_band: BLEND_BAND.into(),
-            boundary: 0,
+            boundary: strategy.first_boundary(),
             boundary_faces: Vec::new(),
             boundary_region: None,
             boundary_by: BoundaryBy::Contact,
@@ -1605,6 +1620,7 @@ impl OperationForm {
         };
         form.put_speed(doc, SpeedBox::ProbeFeed, DEFAULT_PROBE_FEED);
         form.filled = Filled {
+            cap_width: (strategy == StrategyChoice::Adaptive3d).then(|| form.cap_width.clone()),
             axial_offset: Some(form.axial_offset.clone()),
             top: Some(form.top.clone()),
             bottom: Some(form.bottom.clone()),
@@ -2005,7 +2021,12 @@ impl OperationForm {
                 between_passes,
                 corner_to_leave,
                 past_part,
+                cap_openings,
+                cover_undrilled,
             } => {
+                self.read_cap(doc, *cap_openings);
+                self.filled.cap_width = cap_openings.is_none().then(|| self.cap_width.clone());
+                self.cover_undrilled = *cover_undrilled;
                 self.stop_at_part = past_part.is_some();
                 self.past_part = len(past_part.unwrap_or(0.0));
                 self.corner_to_leave = corner_to_leave.map_or_else(String::new, len);
@@ -2689,7 +2710,7 @@ impl OperationForm {
     }
 
     /// Every box that follows a source, with what it holds and what the form last put in it.
-    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 26] {
+    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 27] {
         let spacing = if self.is_adaptive() { &self.optimal_load } else { &self.stepover };
         let [rpm, cutting, plunge, stepdown, across] = &mut self.shop_filled;
         let f = &mut self.filled;
@@ -2720,6 +2741,7 @@ impl OperationForm {
             (&self.axial_offset, &mut f.axial_offset),
             (&self.limit.offset, &mut f.limit_offset),
             (&self.corner_to_leave, &mut f.corner_to_leave),
+            (&self.cap_width, &mut f.cap_width),
         ]
     }
 
@@ -2804,6 +2826,9 @@ impl OperationForm {
             drive(&mut self.corner_to_leave, &mut self.filled.corner_to_leave, shown(own), typing);
         }
         let Some(d) = diameter else { return };
+        if self.strategy == StrategyChoice::Adaptive3d {
+            drive(&mut self.cap_width, &mut self.filled.cap_width, shown(d * CAP_TOOLS), typing);
+        }
         if self.strategy == StrategyChoice::Bore {
             drive(&mut self.bore_pitch, &mut self.filled.bore_pitch, shown(d * BORE_PITCH_SHARE), typing);
             if let Some(tool) = doc.manufacture.tool(&self.tool) {
@@ -3035,6 +3060,15 @@ impl OperationForm {
             self.stepdown = length_input::shown(doc, self.within_tool(t, own));
         }
         self.pick_into = PickInto::Geometry;
+        // A boundary nobody changed is the new type's own.
+        if self.boundary == was.first_boundary() {
+            self.boundary = choice.first_boundary();
+        }
+        if choice == StrategyChoice::Adaptive3d && self.cap_width == length_input::shown(doc, FINISH_CAP) {
+            self.filled.cap_width = Some(self.cap_width.clone());
+        } else if was == StrategyChoice::Adaptive3d && self.filled.cap_width.take().as_deref() == Some(self.cap_width.as_str()) {
+            self.cap_width = length_input::shown(doc, FINISH_CAP);
+        }
         if choice.is_3d() && (!was.is_3d() || choice.tolerance() != was.tolerance()) {
             self.tolerance = length_input::shown(doc, choice.tolerance());
         }
@@ -3700,6 +3734,8 @@ impl OperationForm {
                     between_passes: self.between_passes,
                     corner_to_leave: corner_to_leave()?,
                     past_part: self.past_part(doc)?,
+                    cap_openings: self.cap(doc)?,
+                    cover_undrilled: self.cover_undrilled,
                 }
             }
             StrategyChoice::Parallel => {
@@ -4594,6 +4630,18 @@ impl OperationForm {
             None => {
                 if let Some(o) = p.as_object_mut() {
                     o.insert("setup".into(), json!(self.setup));
+                }
+                // Saved only when on, and a new one that says nothing starts with it on: no is said.
+                if self.strategy == StrategyChoice::Adaptive3d
+                    && !self.cover_undrilled
+                    && let Some(kind) = p.get_mut("kind")
+                {
+                    // A tilted one holds its strategy inside.
+                    let tilted = kind.get("strategy").is_some_and(Value::is_object);
+                    let strategy = if tilted { kind.get_mut("strategy") } else { Some(kind) };
+                    if let Some(o) = strategy.and_then(Value::as_object_mut) {
+                        o.insert("cover_undrilled".into(), json!(false));
+                    }
                 }
                 Ok(("cam.operation.create", p))
             }
@@ -10439,7 +10487,7 @@ fn lines_3d(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off: &[
     let mut press = Press::None;
     // Flow and Blend run on the picked faces and nowhere else: they are the boundary.
     if !matches!(form.strategy, StrategyChoice::Flow | StrategyChoice::Blend) {
-        let choices = crate::manufacture_boundary_form::choices(form);
+        let choices = crate::manufacture_boundary_form::choices(doc, form);
         // "The part outline (plus a tool width)": the line says it short, the list in full.
         let now = choices.iter().find(|(is, _)| *is == form.boundary).map_or("", |(_, words)| words);
         let now = now.split(['(', '\u{FF08}']).next().unwrap_or_default().trim();
@@ -10453,7 +10501,7 @@ fn lines_3d(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off: &[
     }
     // Contours never cross an opening's mouth, and Flow's passes stop at the faces' edges: nothing
     // to ride over.
-    let rides = matches!(form.strategy, StrategyChoice::Parallel | StrategyChoice::SteepShallow);
+    let rides = matches!(form.strategy, StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Adaptive3d);
     if rides && fold_line(ui, "holes", tr!("ui.cam_op_line_holes"), on_off(form.cover_undrilled || form.cap_holes)) {
         my_defaults::row(doc, ui, form, Own::CoverUndrilled, |ui, form| {
             tip(ui, tr!("ui.cam_op_tip_cover_undrilled"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_cover_undrilled"), &mut form.cover_undrilled))

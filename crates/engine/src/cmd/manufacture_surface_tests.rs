@@ -1281,6 +1281,162 @@ fn finishing_passes_over_a_hole_until_it_is_drilled() {
     assert!(hole < 9.0 && !said, "drilled: cut as the part shows it ({hole}, {said})");
 }
 
+/// Roughing goes straight over a hole the stock still fills, with rest on and off, and says so; with
+/// the option off it goes down it, and so it does once the hole is drilled. An opening no wider than
+/// the typed width is ridden over whatever its shape.
+#[test]
+fn a_3d_adaptive_passes_over_a_hole_until_it_is_drilled() {
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 70, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    // A hole through, a blind one with a flat floor, and a square pocket.
+    for (x, deep) in [(14.0, 20.0), (56.0, 14.0)] {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": 9.0, "height": deep, "base": [x, 20, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    run(&mut s, "solid.box", json!({"length": 16, "width": 16, "height": 12, "corner": [27, 12, 8], "operation": "cut", "targets": ["Part"]}));
+    let mut drill = end_mill();
+    for (key, value) in
+        [("id", json!("T2")), ("number", json!(2)), ("kind", json!("drill")), ("diameter", json!(18.0)), ("shaft_diameter", json!(18.0))]
+    {
+        drill[key] = value;
+    }
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill(), drill]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 2.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    // Left out of a command, resting and passing over holes are both on.
+    let kind = json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "optimal_load": 3.0, "tolerance": 0.1, "surfaces": [],
+        "boundary": {"boundary": "stock"}, "flats": true,
+        "passes": {"top": 22.0, "bottom": 0.0, "stepdown": 6.0, "stepover": 3.0, "radial_stock_to_leave": 0.3,
+                   "axial_stock_to_leave": 0.3, "clearance_height": 46.0, "retract_height": 36.0, "ramp_angle": null, "lead_radius": 0.0}});
+    let with = |fields: Value| {
+        let mut kind = kind.clone();
+        for (key, value) in fields.as_object().unwrap() {
+            kind[key] = value.clone();
+        }
+        kind
+    };
+    let read = |s: &Session, op: &str| {
+        let (t, _, _) = toolpath_of(s, &s.world_state().unwrap(), op).unwrap();
+        // The lowest anything is cut over an opening, also by a move that ends far from it; laps can close
+        // round the middle with no move through it.
+        let low = |x: f64| {
+            let over = |w: &[solidcraft_doc::manufacture::model::Move]| {
+                let (a, b) = (w[0].to, w[1].to);
+                let near = |k: i32| {
+                    let at = |i: usize| a[i] + (b[i] - a[i]) * f64::from(k) / 40.0;
+                    (at(0) - x).abs() < 6.0 && (at(1) - 20.0).abs() < 6.0
+                };
+                (w[1].kind != MoveKind::Rapid && (0..=40).any(near)).then_some(b[2])
+            };
+            t.moves.windows(2).filter_map(over).fold(f64::INFINITY, f64::min)
+        };
+        let notes: Vec<String> = t
+            .findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, .. } => Some(text.clone()),
+                FindingKind::PickLeftOut { why, .. } | FindingKind::LeftUncut { why, .. } => Some(why.clone()),
+                _ => None,
+            })
+            .collect();
+        ([low(14.0), low(56.0), low(35.0)], notes)
+    };
+    let over = |z: f64| (20.3 - 1e-6..20.6).contains(&z);
+    let says = |notes: &[String], what: &str| notes.iter().any(|n| n.contains(what));
+    let left_standing = |notes: &[String]| says(notes, "flat floor");
+
+    let covered = add_op(&mut s, &setup, with(json!({})));
+    let ([through, blind, pocket], notes) = read(&s, &covered);
+    assert!(over(through) && over(blind), "the stock fills them: passed over ({through}, {blind})");
+    assert!(pocket < 8.5, "a square pocket is roughed: {pocket}");
+    assert!(says(&notes, "2 holes not drilled yet were passed over") && !left_standing(&notes), "{notes:?}");
+
+    let whole = add_op(&mut s, &setup, with(json!({"rest": false})));
+    let ([through, blind, pocket], notes) = read(&s, &whole);
+    assert!(over(through) && over(blind) && pocket < 8.5, "rest off: {through} {blind} {pocket}");
+    assert!(says(&notes, "2 holes were passed over") && !left_standing(&notes), "{notes:?}");
+
+    let down = add_op(&mut s, &setup, with(json!({"rest": false, "cover_undrilled": false})));
+    let ([through, blind, _], notes) = read(&s, &down);
+    assert!(through < 1.0 && blind < 6.5 && !says(&notes, "passed over"), "off, it goes in: {through} {blind} {notes:?}");
+
+    let ridden = add_op(&mut s, &setup, with(json!({"rest": false, "cover_undrilled": false, "cap_openings": 17.0})));
+    let ([through, _, pocket], notes) = read(&s, &ridden);
+    assert!(over(pocket) && through < 1.0 && says(&notes, "Rode over 1 opening"), "only the pocket is that narrow: {pocket} {through} {notes:?}");
+
+    // Drilled first, the part is roughed as it is, down to the drill's own floor.
+    let wall = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let i = (0..names.len())
+            .find(|i| {
+                matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Cylinder { radius, origin, .. })
+                    if (radius - 9.0).abs() < 1e-9 && (origin.x - 14.0).abs() < 1e-6)
+            })
+            .unwrap();
+        format_geometry_ref("Part", &names[i])
+    };
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "before": covered, "spindle_rpm": 800.0, "cutting_feed": 80.0, "plunge_feed": 80.0,
+               "kind": {"kind": "three_axis", "strategy": "drill", "holes": [wall], "cycle": {"cycle": "drill", "dwell_s": 0.0}}}),
+    );
+    let ([_, blind, _], notes) = read(&s, &covered);
+    assert!(over(blind) && says(&notes, "1 hole not drilled yet was passed over"), "the other is still full: {blind} {notes:?}");
+}
+
+/// The whole stock as the boundary, on a block held by its sides in two jaws and a bottom under the
+/// stock: it comes off all the way round down to the jaws, nothing is cut nearer to them than the
+/// clearance, and past their ends it goes on down to the bottom.
+#[test]
+fn a_3d_adaptive_round_the_whole_stock_keeps_off_the_jaws() {
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 50, "width": 30, "height": 30, "corner": [15, 15, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    // The stock is 80 x 60 x 32, its sides at Y 0 and 60, 12 deep in the jaws.
+    for (y, name) in [(-20.0, "Fixed jaw"), (60.0, "Moving jaw")] {
+        run(&mut s, "solid.box", json!({"length": 80, "width": 20, "height": 22, "corner": [0, y, -10], "operation": "new", "body_name": name}));
+    }
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 15.0, "top": 2.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Fixed jaw", "Moving jaw"]}));
+    let kind = json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "optimal_load": 3.0, "tolerance": 0.1, "surfaces": [],
+        "boundary": {"boundary": "stock"}, "flats": true,
+        "passes": {"top": 32.0, "bottom": -1.27, "stepdown": 6.0, "stepover": 3.0, "radial_stock_to_leave": 0.3,
+                   "axial_stock_to_leave": 0.3, "clearance_height": 56.0, "retract_height": 46.0, "ramp_angle": null, "lead_radius": 0.0}});
+    let op = add_op(&mut s, &setup, kind);
+    let (t, _, _) = toolpath_of(&s, &s.world_state().unwrap(), &op).unwrap();
+    let cuts: Vec<[f64; 3]> = t.moves.iter().filter(|m| m.kind != MoveKind::Rapid).map(|m| m.to).collect();
+    // Above the jaws the tool goes over the stock's very edge on both sides.
+    let side = |out: &dyn Fn(&[f64; 3]) -> bool| cuts.iter().any(|p| p[2] > 12.0 && p[2] < 25.0 && out(p));
+    assert!(side(&|p| p[1] < 5.0) && side(&|p| p[1] > 55.0) && side(&|p| p[0] < 5.0) && side(&|p| p[0] > 75.0), "all the way round");
+    // The tool is 5 in radius; the clearance is .100 in unless the setup says other.
+    let off_a_jaw = |p: &[f64; 3]| {
+        let along = (-p[0]).max(p[0] - 80.0).max(0.0);
+        p[1].min(60.0 - p[1]).max(0.0).hypot(along)
+    };
+    let near = |p: &&[f64; 3]| p[2] < 12.0 - 1e-6 && off_a_jaw(p) < 5.0 + 2.54 - 0.2;
+    assert_eq!(cuts.iter().find(near), None, "nothing is cut beside a jaw's face, under its top");
+    // Down to the bottom beside the stock's free ends.
+    assert!(cuts.iter().any(|p| p[0] < 0.0 && p[2] < 0.0) && cuts.iter().any(|p| p[0] > 80.0 && p[2] < 0.0), "the ends are cut to the bottom");
+}
+
 /// Flats (George, 2026-12-10: "I also want it to detect where flats are"): the boss's top at 20
 /// lies between the stock's top (21) and the first level (18.5). With flats on, a level just
 /// above it clears over the boss; the plate's top (10) is below the bottom and adds nothing.

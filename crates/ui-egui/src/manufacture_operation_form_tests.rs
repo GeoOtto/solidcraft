@@ -696,6 +696,22 @@ fn slopes_limits_and_ways_between_passes_are_saved_and_read_back() {
         assert_eq!(kind["corner_to_leave"].as_f64(), Some(3.0));
         assert!(!back.corner_to_leave.is_empty() && back.corner_to_leave != "0");
         if choice == StrategyChoice::Adaptive3d {
+            // Over holes not drilled yet from the start, and over an opening once ticked: twice the
+            // tool wide, for whichever tool is picked, until a width is typed.
+            assert!(form.cover_undrilled && !form.cap_holes);
+            assert!(kind["cover_undrilled"].as_bool() == Some(true) && kind.get("cap_openings").is_none(), "{kind}");
+            let tool = app.session.doc.manufacture.tool(&form.tool).unwrap().diameter;
+            form.cap_holes = true;
+            let (kind, over) = saved(&mut app, &form);
+            assert_eq!(kind["cap_openings"].as_f64(), Some(2.0 * tool));
+            assert!(over.cap_holes && over.cap_width == form.cap_width);
+            form.cap_width = "7 mm".into();
+            form.drive_defaults(&app.session.doc);
+            let (kind, _) = saved(&mut app, &form);
+            assert_eq!(kind["cap_openings"].as_f64(), Some(7.0), "a typed width stays");
+            (form.cover_undrilled, form.cap_holes) = (false, false);
+            let (kind, back) = saved(&mut app, &form);
+            assert!(kind["cover_undrilled"].as_bool() == Some(false) && !back.cover_undrilled, "{kind}");
             (form.stop_at_part, form.past_part) = (true, "2 mm".into());
             let (kind, held) = saved(&mut app, &form);
             assert!(kind["past_part"].as_f64() == Some(2.0) && held.stop_at_part, "{kind}");
@@ -2424,7 +2440,19 @@ fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() 
     let (_, params) = form.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["faces"], json!([]));
     assert_eq!(params["kind"]["passes"]["stepover"], params["kind"]["optimal_load"], "each level cleared at the load");
-    assert_eq!(params["kind"]["boundary"]["boundary"], "part", "a new 3D operation stays round the part (George, 2026-12-08)");
+    assert_eq!(params["kind"]["boundary"]["boundary"], "stock", "a new 3D Adaptive starts all the way round the stock");
+    for finish in [StrategyChoice::Parallel, StrategyChoice::SteepShallow, StrategyChoice::Contour3d] {
+        let mut made = OperationForm::new(&app.session.doc, &p, &setup, finish);
+        assert_eq!(made.boundary, 0, "a new finish stays round the part");
+        // Changed into the other, a boundary nobody touched is the new type's own; a picked one stays.
+        made.switch_strategy(&app.session.doc, None, StrategyChoice::Adaptive3d);
+        assert_eq!(made.boundary, 1);
+        made.switch_strategy(&app.session.doc, None, finish);
+        assert_eq!(made.boundary, 0);
+        made.boundary = 3;
+        made.switch_strategy(&app.session.doc, None, StrategyChoice::Adaptive3d);
+        assert_eq!(made.boundary, 3);
+    }
 
     // Bounded by the top face's outline, the hole wall kept off by 0.5 mm.
     form.boundary = 2;

@@ -1089,7 +1089,8 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             check_passes(passes)
         }
-        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _, new_passes: _, between_passes: _, corner_to_leave, past_part } => {
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _, new_passes: _, between_passes: _, corner_to_leave, past_part, cap_openings, cover_undrilled: _ } => {
+            check_cap(*cap_openings)?;
             if let Some(past) = past_part {
                 non_negative_length("past_part", *past)?;
             }
@@ -3007,6 +3008,8 @@ mod tests {
             between_passes: Default::default(),
             corner_to_leave: None,
             past_part: None,
+            cap_openings: None,
+            cover_undrilled: false,
         };
         assert!(check_strategy(&rough).is_err(), "bottom above top");
         let stepped = |f: f64| Strategy::Adaptive3d {
@@ -3023,9 +3026,20 @@ mod tests {
             between_passes: Default::default(),
             corner_to_leave: None,
             past_part: None,
+            cap_openings: None,
+            cover_undrilled: false,
         };
         assert!(check_strategy(&stepped(0.5)).is_ok());
         assert!(check_strategy(&stepped(0.0)).is_err(), "no fine stepdown");
+        let over = |w: f64| {
+            let mut made = stepped(0.5);
+            if let Strategy::Adaptive3d { cap_openings, .. } = &mut made {
+                *cap_openings = Some(w);
+            }
+            made
+        };
+        assert!(check_strategy(&over(25.4)).is_ok());
+        assert!(check_strategy(&over(0.0)).is_err() && check_strategy(&over(f64::NAN)).is_err(), "no width to ride over");
         assert!(check_strategy(&stepped(f64::NAN)).is_err());
         let grouped = |surfaces: Vec<SurfaceGroup>| Strategy::Pencil3d {
             faces: vec![],

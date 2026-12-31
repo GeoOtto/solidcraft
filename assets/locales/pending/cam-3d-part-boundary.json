@@ -1,26 +1,34 @@
 {
   "en": {
-    "ui.cam_op_boundary_part": "The part outline (plus a tool width)"
+    "ui.cam_op_boundary_part": "The part outline (plus a tool width)",
+    "ui.cam_op_boundary_stock_box": "All around the stock box"
   },
   "ar": {
-    "ui.cam_op_boundary_part": "محيط القطعة (مع عرض أداة)"
+    "ui.cam_op_boundary_part": "محيط القطعة (مع عرض أداة)",
+    "ui.cam_op_boundary_stock_box": "صندوق الخامة بالكامل من كل الجهات"
   },
   "de": {
-    "ui.cam_op_boundary_part": "Bauteilumriss (plus eine Werkzeugbreite)"
+    "ui.cam_op_boundary_part": "Bauteilumriss (plus eine Werkzeugbreite)",
+    "ui.cam_op_boundary_stock_box": "Die Rohteilbox, ganz herum"
   },
   "he": {
-    "ui.cam_op_boundary_part": "קו המתאר של החלק (ועוד רוחב כלי)"
+    "ui.cam_op_boundary_part": "קו המתאר של החלק (ועוד רוחב כלי)",
+    "ui.cam_op_boundary_stock_box": "תיבת הגלם, מכל הצדדים"
   },
   "ja": {
-    "ui.cam_op_boundary_part": "部品の外形（＋工具径）"
+    "ui.cam_op_boundary_part": "部品の外形（＋工具径）",
+    "ui.cam_op_boundary_stock_box": "素材ボックス全周"
   },
   "ko": {
-    "ui.cam_op_boundary_part": "부품 외곽(+공구 지름)"
+    "ui.cam_op_boundary_part": "부품 외곽(+공구 지름)",
+    "ui.cam_op_boundary_stock_box": "소재 상자 둘레 전체"
   },
   "vi": {
-    "ui.cam_op_boundary_part": "Đường bao chi tiết (cộng một đường kính dao)"
+    "ui.cam_op_boundary_part": "Đường bao chi tiết (cộng một đường kính dao)",
+    "ui.cam_op_boundary_stock_box": "Hộp phôi, hết vòng quanh"
   },
   "zh": {
-    "ui.cam_op_boundary_part": "零件轮廓（加一个刀具直径）"
+    "ui.cam_op_boundary_part": "零件轮廓（加一个刀具直径）",
+    "ui.cam_op_boundary_stock_box": "毛坯方框，整圈"
   }
 }

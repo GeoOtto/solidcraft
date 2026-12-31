@@ -439,7 +439,7 @@ impl Field {
             F::BlendExtension => matches!(s, S::Flow | S::Blend),
             F::Tolerance => s.is_3d(),
             F::CutDirection => s.is_3d() && s != S::Adaptive3d,
-            F::CoverUndrilled | F::CapHoles | F::CapWidth => matches!(s, S::Parallel | S::SteepShallow),
+            F::CoverUndrilled | F::CapHoles | F::CapWidth => matches!(s, S::Parallel | S::SteepShallow | S::Adaptive3d),
             F::Spiral => matches!(s, S::SteepShallow | S::Contour3d),
             F::ProbeClearance | F::Overtravel => s.is_probe(),
             F::SizeTolerance | F::CorrectionLimit => s == S::ProbeGeometry,

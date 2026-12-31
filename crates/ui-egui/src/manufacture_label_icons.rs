@@ -639,6 +639,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_boundary_region", "boundary_fill"),
     ("ui.cam_op_boundary_sketch", "sketch"),
     ("ui.cam_op_boundary_stock", "cam_stock"),
+    ("ui.cam_op_boundary_stock_box", "cam_stock"),
     ("ui.cam_op_all_faces", "body"),
     ("ui.cam_op_face_automatic", "cam_generate"),
     ("ui.cam_op_face_ends_cutter", "cam_tool"),

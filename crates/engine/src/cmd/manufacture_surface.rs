@@ -311,12 +311,16 @@ fn make_3d(
     // Openings to ride over (George, 2026-12-09: "avoid holes if i want"): capped among the
     // facets, in a group of their own that is ridden on.
     let cap = match strategy {
-        Strategy::Parallel3d { cap_openings, .. } | Strategy::SteepShallow3d { cap_openings, .. } => *cap_openings,
+        Strategy::Parallel3d { cap_openings, .. } | Strategy::SteepShallow3d { cap_openings, .. } | Strategy::Adaptive3d { cap_openings, .. } => {
+            *cap_openings
+        }
         _ => None,
     };
     // Holes the stock still fills (2026-12-23): covered until they are drilled.
     let undrilled = match strategy {
-        Strategy::Parallel3d { cover_undrilled: true, .. } | Strategy::SteepShallow3d { cover_undrilled: true, .. } => filled,
+        Strategy::Parallel3d { cover_undrilled: true, .. }
+        | Strategy::SteepShallow3d { cover_undrilled: true, .. }
+        | Strategy::Adaptive3d { cover_undrilled: true, .. } => filled,
         _ => None,
     };
     let mut with_caps = surfaces.clone();
@@ -339,7 +343,15 @@ fn make_3d(
         Some(with_caps.len())
     };
     if cap.is_some() || undrilled.is_some() {
-        with_caps.push(SurfaceGroup { faces: Vec::new(), role: SurfaceRole::Ride { offset: 0.0 } });
+        // A finish rides on them. Roughing leaves over them the stock it leaves on the part, so no
+        // level cuts deeper over a hole than beside it.
+        let role = match strategy {
+            Strategy::Adaptive3d { .. } => {
+                SurfaceRole::Cut { radial_stock_to_leave: passes.radial_stock_to_leave, axial_stock_to_leave: passes.axial_stock_to_leave }
+            }
+            _ => SurfaceRole::Ride { offset: 0.0 },
+        };
+        with_caps.push(SurfaceGroup { faces: Vec::new(), role });
     }
     let surfaces = &with_caps;
     let mut clock = solidcraft_cam_surface::stage_times::Clock::new("3D toolpath");
@@ -442,6 +454,17 @@ fn make_3d(
             }
             if *covered > 0 {
                 let said = match covered {
+                    // Roughing the whole block again: nothing before it is read.
+                    1 if matches!(strategy, Strategy::Adaptive3d { rest: false, .. }) => {
+                        "1 hole was passed over ({} wide): with Rest off it is taken as not drilled yet".to_string()
+                    }
+                    n if matches!(strategy, Strategy::Adaptive3d { rest: false, .. }) => {
+                        format!("{n} holes were passed over (the widest {{}}): with Rest off they are taken as not drilled yet")
+                    }
+                    1 if matches!(strategy, Strategy::Adaptive3d { .. }) => "1 hole not drilled yet was passed over ({} wide)".to_string(),
+                    n if matches!(strategy, Strategy::Adaptive3d { .. }) => {
+                        format!("{n} holes not drilled yet were passed over (the widest {{}})")
+                    }
                     1 => "1 hole not drilled yet was passed over ({} wide). Drill it first to finish the part with it open.".to_string(),
                     n => format!("{n} holes not drilled yet were passed over (the widest {{}}). Drill them first to finish the part with them open."),
                 };
@@ -687,12 +710,8 @@ fn make_3d(
             let left = passes.axial_stock_to_leave.max(0.0);
             let up = foot.map(|r| solidcraft_cam_surface::foot_radius::steps(r - left, tool.round_end(), FOOT_RIDGE)).unwrap_or_default();
             let ends = past.as_ref().map(|p| p.stops(stop)).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
-            let feet: Vec<f64> = facets
-                .iter()
-                .flat_map(|(.., added)| &added.feet)
-                .flat_map(|z| up.iter().map(move |h| z + left + h))
-                .chain(ends)
-                .collect();
+            let feet: Vec<f64> =
+                facets.iter().flat_map(|(.., added)| &added.feet).flat_map(|z| up.iter().map(move |h| z + left + h)).chain(ends).collect();
             // The setup's own stock seen from above, up to its top.
             let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
             // Within the stock, the tool's edge reaches the stock's edge from outside: its

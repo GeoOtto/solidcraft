@@ -680,6 +680,14 @@ pub enum Strategy {
         /// than `passes.bottom`. `None` (saved files) goes down to `passes.bottom` everywhere.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         past_part: Option<f64>,
+        /// Closed openings in the part's top no wider than this (mm) are ridden over, not roughed.
+        /// `None` (saved files) goes down into every one the tool fits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cap_openings: Option<f64>,
+        /// Round holes the stock before the operation still fills are passed over until they are
+        /// drilled. Saved files read off; a new operation starts with it on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cover_undrilled: bool,
     },
     /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
     /// counter-clockwise from +X seen from +Z), followed over the faces.
@@ -1004,7 +1012,8 @@ pub fn finish_tolerance() -> f64 {
 pub enum Boundary3d {
     /// Within the setup's stock outline; for 3D Adaptive the tool's edge reaches it from outside
     /// (its center a radius past it), so all the stock can be cut. What a saved operation without
-    /// a boundary reads (it meant the stock when saved); a new operation starts with `Part`.
+    /// a boundary reads (it meant the stock when saved), and what a new 3D Adaptive starts with; a
+    /// new finish starts with `Part`.
     #[default]
     Stock,
     /// Within the outline of the part seen along the tool axis, grown by the tool's diameter

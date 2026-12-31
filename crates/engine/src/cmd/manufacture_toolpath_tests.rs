@@ -9309,8 +9309,13 @@ fn a_small_tool_coming_down_beside_a_roughed_wall_is_not_said_to_hit_stock() {
             let mut p = passes(21.0, 15.0);
             p["stepover"] = json!(1.0);
             let faces = if strategy == "adaptive3d" { json!([]) } else { json!([floor]) };
-            json!({"kind": "three_axis", "strategy": strategy, "faces": faces, "optimal_load": 0.6, "tolerance": 0.1,
-                   "rest": strategy == "adaptive3d", "passes": p})
+            let mut kind = json!({"kind": "three_axis", "strategy": strategy, "faces": faces, "optimal_load": 0.6, "tolerance": 0.1,
+                                  "rest": strategy == "adaptive3d", "passes": p});
+            // Into the hole, though no drill has been there.
+            if strategy == "adaptive3d" {
+                kind["cover_undrilled"] = json!(false);
+            }
+            kind
         };
         for strategy in ["pocket2d", "adaptive2d", "adaptive3d"] {
             let op = add_op_with(&mut s, &setup, "T2", rest(strategy));

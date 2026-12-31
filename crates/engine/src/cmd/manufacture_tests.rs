@@ -1521,20 +1521,20 @@ fn a_setups_work_offset_place_is_typed_carried_by_a_zero_move_and_cleared() {
     assert_eq!(place(&mut s), Value::Null);
 }
 
-/// A 3D toolpath made by a command starts as the form's does: a 3D Adaptive cuts only the stock left
-/// and a 3D finish passes over holes not drilled yet, unless it says no. A 2D Adaptive, a saved
+/// A 3D toolpath made by a command starts as the form's does: a 3D Adaptive cuts only the stock left,
+/// and it and a 3D finish pass over holes not drilled yet, unless it says no. A 2D Adaptive, a saved
 /// file, and a command that changes one read them off (Verify Vera, 2026-12-23).
 #[test]
 fn a_3d_toolpath_made_by_a_command_starts_as_the_forms_does() {
     use super::{command_kind, new_kind};
-    for (strategy, field) in [("adaptive3d", "rest"), ("parallel3d", "cover_undrilled"), ("steep_shallow3d", "cover_undrilled")] {
+    for (strategy, field) in [("adaptive3d", "rest"), ("adaptive3d", "cover_undrilled"), ("parallel3d", "cover_undrilled"), ("steep_shallow3d", "cover_undrilled")] {
         let bare = json!({"kind": "three_axis", "strategy": strategy});
         assert_eq!(new_kind(&bare)[field], json!(true), "{strategy}");
         let tilted = json!({"kind": "positional", "strategy": {"strategy": strategy}});
         assert_eq!(new_kind(&tilted)["strategy"][field], json!(true), "{strategy} tilted");
         let mut no = bare.clone();
         no[field] = json!(false);
-        assert_eq!(new_kind(&no), no, "{strategy}: no is kept");
+        assert_eq!(new_kind(&no)[field], json!(false), "{strategy}: no is kept");
         assert_eq!(command_kind(&bare), bare, "{strategy}: changing one adds nothing");
     }
     let flat = json!({"kind": "three_axis", "strategy": "adaptive2d"});
