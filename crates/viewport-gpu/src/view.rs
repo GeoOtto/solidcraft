@@ -40,6 +40,7 @@ mod opaque_overdraw_measurement;
 mod pass_times;
 pub use pass_times::PassTimes;
 mod product_highlights;
+mod skin;
 #[cfg(not(target_arch = "wasm32"))]
 pub use msaa_check::MsaaCheck;
 
@@ -975,14 +976,15 @@ pub struct GpuScene {
     pub xray: Vec<u8>,
     /// Translucent triangles drawn through everything where they face the eye (outward-wound),
     /// under the lines on top: one light layer over the model however the view turns, with
-    /// nothing sorted (a CAM setup's stock). Never cut away by a section.
+    /// nothing sorted (a CAM setup's stock). Closed solids: a section cuts them, with a cut face
+    /// in their own colors ([`skin::SkinCut`]).
     pub skin: Vec<u8>,
     /// The skin is a solid to look at, not a tint: what is in front of it hides it, it hides what
     /// is behind it (as far as its colors are opaque) and the lines on top follow that depth where
     /// [`GpuScene::behind`] says so.
     pub skin_solid: bool,
     /// The lines of the skin that are hidden by what is in front, drawn over it. A tint hides none
-    /// of them, a solid skin those behind it too.
+    /// of them, a solid skin those behind it too. A section cuts them with it.
     pub skin_lines: Vec<u8>,
     /// How the lines on top ([`GpuScene::overlay`], [`GpuScene::dashed`], a playback's too) are
     /// drawn where something solid is in front of them.
@@ -2916,6 +2918,13 @@ struct Batches {
     chunk_colors: std::collections::HashMap<Vec<usize>, (u64, wgpu::Buffer)>,
 }
 
+impl Frame {
+    /// Whether a section cuts the model.
+    fn sectioned(&self) -> bool {
+        self.clip[0][..3].iter().map(|c| c * c).sum::<f32>() > 0.25
+    }
+}
+
 impl Batches {
     /// Upload a new scene. Planned bodies not yet on the GPU are evaluated there: their
     /// dispatches go into `encoder`, ahead of this frame's render pass. The new scene is built
@@ -3739,8 +3748,9 @@ impl Batches {
 const STENCIL_BASE: u32 = 128;
 
 /// The stencil where a playback's tool is the nearest opaque thing ([`Renderer::play_tool`]): not
-/// zero, which a frame starts from, and far from [`STENCIL_BASE`], round which a section counts.
-const PLAY_MARK: u32 = 1;
+/// zero, which a frame starts from and a section's count is set back to. A bit of its own: a
+/// skin's crossing count is in the others ([`skin::COUNT_MASK`]).
+const PLAY_MARK: u32 = 0x80;
 
 /// The pipelines of a solid skin ([`GpuScene::skin_solid`]): its nearest side's depth, then that side
 /// alone in color; and of the lines on top behind something solid ([`Behind::Faint`]).
@@ -3876,6 +3886,7 @@ pub struct Renderer {
     /// The faces toward the eye of [`GpuScene::skin`], through everything.
     skin: wgpu::RenderPipeline,
     solid_skin: SolidSkin,
+    skin_cut: skin::SkinCut,
     /// A playback's tool, opaque, marking its pixels with [`PLAY_MARK`] where there is a stencil.
     play_tool: wgpu::RenderPipeline,
     /// None without a stencil: what is drawn through everything is then drawn over the tool too.
@@ -5013,7 +5024,7 @@ impl Renderer {
             let stencil = |compare, pass_op, write_mask| {
                 let face =
                     wgpu::StencilFaceState { compare, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op };
-                wgpu::StencilState { front: face, back: face, read_mask: 0xff, write_mask }
+                wgpu::StencilState { front: face, back: face, read_mask: PLAY_MARK, write_mask }
             };
             let has_stencil = t.depth.is_some_and(|f| f.has_stencil_aspect());
             let marked = opaque().map(|d| match has_stencil {
@@ -5055,6 +5066,44 @@ impl Renderer {
             };
             (tool, around, solid_skin)
         };
+        // A skin's cut by a section: its cut face where the count says so, then its own faces.
+        let skin_cut = || {
+            use wgpu::CompareFunction::{Always, LessEqual};
+            let base = || depth(Always, false).filter(|d| d.format.has_stencil_aspect());
+            let keep = Some(wgpu::BlendState { color: KEEP, alpha: KEEP });
+            let fill = |write: bool| {
+                depth(LessEqual, write).filter(|d| d.format.has_stencil_aspect()).map(|d| {
+                    let ds = wgpu::DepthStencilState { stencil: skin::inside(), ..d };
+                    one_side("sc_skin_cut", "fs_skin_cut", wgpu::Face::Front, Some(ds))
+                })
+            };
+            let faces = |stencil: wgpu::StencilState| depth(LessEqual, false).map(|d| wgpu::DepthStencilState { stencil, ..d });
+            skin::SkinCut {
+                set: skin::set_pipeline(device, t),
+                count: base().map(|d| {
+                    let ds = wgpu::DepthStencilState { stencil: skin::count(), ..d };
+                    pipeline("sc_skin_count", "vs_tri", "fs_section_count", tri_layout(), Some(ds), keep)
+                }),
+                fill: fill(false),
+                fill_solid: fill(true),
+                tint: one_side(
+                    "sc_skin_kept",
+                    "fs_tri",
+                    wgpu::Face::Back,
+                    faces(if base().is_some() { skin::not_filled() } else { Default::default() }),
+                ),
+                depth: one_side_in("sc_skin_kept_depth", "fs_tri", wgpu::Face::Back, depth(LessEqual, true), keep),
+                faint: pipeline(
+                    "sc_skin_lines_faint",
+                    "vs_line",
+                    "fs_line_faint_cut",
+                    line_layout(),
+                    depth(wgpu::CompareFunction::Greater, false),
+                    alpha,
+                ),
+                near: one_side("sc_skin_kept_near", "fs_tri", wgpu::Face::Back, depth(LessEqual, false)),
+            }
+        };
         let cloud_pipes = || clouds::CloudPipes::new(device, &module, &bgl, t, depth(wgpu::CompareFunction::Less, true));
         let guide_trans = || pipeline("sc_guide_trans", "vs_tri", "fs_tri_all", tri_layout(), depth(wgpu::CompareFunction::LessEqual, false), alpha);
         // Each job on a thread of its own where the device allows it: D3D12 compiles every shader
@@ -5074,6 +5123,7 @@ impl Renderer {
             let lines_all = jobs.spawn(lines_all);
             let guide_trans = jobs.spawn(guide_trans);
             let play = jobs.spawn(play);
+            let skin_cut = jobs.spawn(skin_cut);
             let cloud_pipes = jobs.spawn(cloud_pipes);
             let image = jobs.spawn(image);
             let ao = jobs.spawn(ao);
@@ -5159,6 +5209,7 @@ impl Renderer {
             let (ss_blit, copy_blit, ss_filter) = blits.join();
             let (depth_reset, section_stencil) = resets.join();
             let (play_tool, play_around, solid_skin) = play.join();
+            let skin_cut = skin_cut.join();
             let (pbr, pbr_palette, pbr_instanced) = pbr.join();
             let oit = oit.join();
             environment.set(studio.join());
@@ -5253,6 +5304,7 @@ impl Renderer {
                 ink_fractional,
                 guide_trans: guide_trans.join(),
                 solid_skin,
+                skin_cut,
                 play_tool,
                 play_around,
                 guide_line,
@@ -6324,7 +6376,7 @@ impl Renderer {
         if phase == Phase::AfterSeeThrough {
             pass.set_bind_group(1, &res.access_bind, &[]);
             pass.set_bind_group(2, &res.ao.maps.bind, &[]);
-            Self::draw_over(res, pass, sk, h, pv, m, moving, cb.product, &tris, &lines);
+            Self::draw_over(res, pass, sk, h, pv, m, moving, cb, &tris, &lines);
             return;
         }
         pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
@@ -6395,7 +6447,7 @@ impl Renderer {
                     d.draw(pass, smooth, flat, tally);
                 }
             };
-        let sectioned = cb.clip[0][..3].iter().map(|c| c * c).sum::<f32>() > 0.25;
+        let sectioned = cb.sectioned();
         match (
             res.tri_cut.as_ref().filter(|_| sectioned),
             res.tri_cut_planned.as_ref(),
@@ -6454,6 +6506,11 @@ impl Renderer {
                 all(pass, |c| &c.fill, true);
                 all(pass, |c| &c.cap, true);
                 all(pass, |c| &c.rest, false);
+                // What is counted and marked next starts from zero, as a frame does.
+                pass.set_stencil_reference(0);
+                pass.set_pipeline(base);
+                pass.draw(0..3, 0..1);
+                tally.call();
             }
             _ => {
                 // With no section shown nothing is cut away: the pipelines that can't discard.
@@ -6623,6 +6680,10 @@ impl Renderer {
         let play = res.pic.play.as_ref().filter(|_| !cb.product);
         for of in [Some(m), play.map(|p| &p.stock)].into_iter().flatten().filter(|b| b.skin_solid && b.skin.is_some()) {
             pass.set_bind_group(0, scene_bind(of, &res.bind), &[]);
+            if sectioned {
+                res.skin_cut.draw(pass, &of.skin, true, &tris);
+                continue;
+            }
             tris(pass, &res.solid_skin.depth, &of.skin);
             tris(pass, &res.solid_skin.near, &of.skin);
         }
@@ -6723,7 +6784,7 @@ impl Renderer {
         tris(pass, &res.faded, &m.trans);
         block_class(pass, &res.faded, TriClass::Faded);
         see_through(pass, InstanceLook::Faded, &res.trans_instanced, m);
-        Self::draw_over(res, pass, sk, h, pv, m, moving, cb.product, &tris, &lines);
+        Self::draw_over(res, pass, sk, h, pv, m, moving, cb, &tris, &lines);
     }
 
     /// What is drawn over the model's see-through surfaces.
@@ -6736,7 +6797,7 @@ impl Renderer {
         pv: &Batches,
         m: &Batches,
         moving: Option<&Batches>,
-        product: bool,
+        cb: &Frame,
         tris: &dyn Fn(&mut wgpu::RenderPass<'static>, &wgpu::RenderPipeline, &Option<Batch>),
         lines: &dyn Fn(&mut wgpu::RenderPass<'static>, &wgpu::RenderPipeline, &Option<Batch>),
     ) {
@@ -6749,24 +6810,32 @@ impl Renderer {
         pass.set_bind_group(0, scene_bind(pv, &res.bind), &[]);
         tris(pass, &res.xray, &pv.xray);
         pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
-        let play = res.pic.play.as_ref().filter(|_| !product);
+        let play = res.pic.play.as_ref().filter(|_| !cb.product);
         // Through everything as ever, but beside a playback's tool, where only what is in front of
         // it shows.
         let around = play.and(res.play_around.as_ref());
+        let sectioned = cb.sectioned();
+        // The model's scene says how all of them are drawn where something solid is in front.
+        let behind = m.behind;
         if around.is_some() {
             pass.set_stencil_reference(PLAY_MARK);
         }
         let skins = |pass: &mut wgpu::RenderPass<'static>, b: &Batches| match around {
-            _ if b.skin_solid => {}
+            _ if b.skin_solid || b.skin.is_none() => {}
+            _ if sectioned => {
+                res.skin_cut.draw(pass, &b.skin, false, tris);
+                pass.set_stencil_reference(PLAY_MARK);
+            }
             Some(a) => a.skin.iter().for_each(|p| tris(pass, p, &b.skin)),
             None => tris(pass, &res.skin, &b.skin),
         };
         let skins = |pass: &mut wgpu::RenderPass<'static>, b: &Batches| {
             skins(pass, b);
-            lines(pass, &res.guide_line, &b.skin_lines);
+            if behind == Behind::Faint && !b.skin_solid {
+                lines(pass, &res.skin_cut.faint, &b.skin_lines);
+            }
+            lines(pass, &res.line, &b.skin_lines);
         };
-        // The model's scene says how all of them are drawn where something solid is in front.
-        let behind = m.behind;
         let over = |pass: &mut wgpu::RenderPass<'static>, b: &Option<Batch>| match (behind, around) {
             (Behind::Shown, Some(a)) => a.overlay.iter().for_each(|p| lines(pass, p, b)),
             (Behind::Shown, None) => lines(pass, &res.overlay, b),
@@ -9263,6 +9332,106 @@ mod glass_tests {
             let faint = red(true, -5.0, Behind::Faint).unwrap();
             assert!(faint > 20 && faint < 140, "{faint} (dashed {dashed})");
         }
+    }
+
+    /// What a section takes away hides nothing: a line in what is gone shows whatever [`Behind`]
+    /// says, with a body and with a solid skin (a CAM setup's stock), and one inside what is kept
+    /// stays hidden. Skipped without a GPU.
+    #[test]
+    fn a_section_takes_away_what_hid_a_line() {
+        let Some(mut middle) = middle_pixels() else { return };
+        for (skin, dashed, behind) in [
+            (false, false, Behind::Hidden),
+            (true, false, Behind::Hidden),
+            (true, true, Behind::Hidden),
+            (true, false, Behind::Faint),
+            (false, true, Behind::Faint),
+        ] {
+            let mut at = |z: Option<f32>, clip: [f32; 4]| -> [u8; 4] {
+                let mut sc = GpuScene { behind, skin_solid: true, ..GpuScene::default() };
+                closed_slab(&mut sc, [0, 0, 90, 255], skin);
+                if let Some(z) = z {
+                    let c = sc.color([255, 0, 0, 255]);
+                    let (a, b) = ([-9.0, 0.0, z], [9.0, 0.0, z]);
+                    if dashed { sc.dashed_line(a, b, c, 8.0, [60.0, 1.0]) } else { sc.line(a, b, c, 8.0, true) }
+                }
+                middle(sc, clip)
+            };
+            let case = format!("skin {skin}, dashed {dashed}, {behind:?}");
+            let cut = [0.0, 0.0, 1.0, 0.0];
+            let shown = at(Some(7.0), [0.0; 4]);
+            assert_ne!(at(Some(3.0), [0.0; 4]), shown, "inside it is hidden ({case})");
+            assert_eq!(at(Some(3.0), cut), shown, "in what the section took away it shows ({case})");
+            assert_ne!(at(Some(-3.0), cut), shown, "behind the cut face it is hidden ({case})");
+            if behind == Behind::Hidden {
+                assert_eq!(at(Some(-3.0), cut), at(None, cut), "wholly ({case})");
+            }
+        }
+    }
+
+    /// A skin is cut by a section: a cut face in its own color where the plane goes through it, as
+    /// see-through as the skin, over a body's own cut face and one layer deep; nothing of what is
+    /// taken away; its lines with it. Beside a playback's tool, which it leaves alone. Skipped
+    /// without a GPU.
+    #[test]
+    fn a_section_cuts_a_skin() {
+        const YELLOW: [u8; 4] = [255, 200, 0, 255];
+        let Some(mut middle) = middle_pixels() else { return };
+        let mut pixel = |alpha: u8, body: bool, line: Option<f32>, clip: [f32; 4]| -> [u8; 4] {
+            let mut sc = GpuScene { skin_solid: alpha == 255, ..GpuScene::default() };
+            if body {
+                closed_slab(&mut sc, [0, 0, 255, 255], false);
+            }
+            closed_slab(&mut sc, [YELLOW[0], YELLOW[1], YELLOW[2], alpha], true);
+            if let Some(z) = line {
+                let c = sc.color([255, 0, 0, 255]);
+                sc.skin_line([-9.0, 0.0, z], [9.0, 0.0, z], c, 8.0);
+            }
+            middle(sc, clip)
+        };
+        let (cut, all) = ([0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, -6.0]);
+        assert_eq!(pixel(255, false, None, cut), YELLOW, "a solid skin's cut face");
+        assert_eq!(pixel(255, true, None, cut), YELLOW, "over a body's in one place with it");
+        assert_eq!(pixel(255, true, None, all), [255; 4], "all of it taken away");
+        assert_eq!(pixel(90, false, None, all), [255; 4], "and of a tint");
+        let tint = pixel(90, false, None, cut);
+        assert!(tint[2] > 90 && tint[2] < 180, "a tint's cut face is see-through and one layer: {tint:?}");
+        let over = pixel(90, true, None, cut);
+        assert!(over[0] > 80 && over[2] > 90, "a body's cut face shows through it: {over:?}");
+        for alpha in [90, 255] {
+            assert_eq!(pixel(alpha, false, Some(3.0), cut), pixel(alpha, false, None, cut), "its line is taken away ({alpha})");
+        }
+        assert_ne!(pixel(90, false, Some(-3.0), cut), tint, "a tint hides none of the lines kept");
+    }
+
+    /// The middle pixel of scene after scene cut by a plane, the eye looking down from +z, all on
+    /// one renderer. None without a GPU.
+    fn middle_pixels() -> Option<impl FnMut(GpuScene, [f32; 4]) -> [u8; 4]> {
+        let Ok((_, device, queue)) = crate::open_headless(crate::test_env::policy()) else {
+            crate::test_env::skip_unless_required(crate::test_env::required(), &"no GPU adapter");
+            return None;
+        };
+        let depth = Some(crate::depth_format(&device, true));
+        let target = GpuTarget { format: wgpu::TextureFormat::Rgba8Unorm, depth, samples: 1, tess: false, oit: false, edges: false };
+        let mut r = Renderer::new(&device, target, None);
+        let mut key = 0;
+        Some(move |scene: GpuScene, clip: [f32; 4]| {
+            key += 1;
+            let mut frame = test_frame(scene, 1.0);
+            (frame.key, frame.clip[0]) = (key, clip);
+            let picture = render_frame(&mut r, &device, &queue, &frame, true);
+            let at = (32 * 64 + 32) * 4;
+            picture[at..at + 4].try_into().unwrap()
+        })
+    }
+
+    /// A closed slab from z = -5 to 5, wound outwards, as a skin or an opaque body.
+    fn closed_slab(sc: &mut GpuScene, colour: [u8; 4], skin: bool) {
+        let c = sc.color(colour);
+        let corners = [[-9.0, -9.0], [9.0, -9.0], [9.0, 9.0], [-9.0, -9.0], [9.0, 9.0], [-9.0, 9.0]];
+        let mut put = |p: [f32; 3], n: [f32; 3]| if skin { sc.skin_tri(p, n, c) } else { sc.tri(p, [0.0; 3], c) };
+        corners.iter().for_each(|[x, y]| put([*x, *y, 5.0], [0.0, 0.0, 1.0]));
+        corners.iter().rev().for_each(|[x, y]| put([*x, *y, -5.0], [0.0, 0.0, -1.0]));
     }
 
     /// A dashed line has gaps, the same dashes however large the model is drawn, and shows

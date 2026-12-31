@@ -15,7 +15,6 @@ use solidcraft_theme::Tokens;
 use solidcraft_viewport::vec::Vec3Ops;
 
 use crate::SolveApp;
-use crate::gpu::Behind;
 use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Proj;
 
@@ -647,7 +646,6 @@ struct ScenePlan {
     opacity: u8,
     /// Physical pixels per egui point (the card's line widths are in pixels).
     ppp: f32,
-    behind: Behind,
 }
 
 thread_local! {
@@ -742,9 +740,8 @@ pub(crate) fn prepare(app: &SolveApp, ctx: &egui::Context) {
         let (colour, ppp) = (crate::prefs::cam_stock_colour(&app.preferences), ctx.pixels_per_point());
         let opacity = opacity(app);
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        let behind = crate::manufacture_toolpath_view::lines_behind(app);
-        (Arc::as_ptr(&stock) as usize, colour, opacity, ppp.to_bits(), behind).hash(&mut h);
-        ScenePlan { document: app.session.document_id.clone(), key: h.finish(), stock, colour, opacity, ppp, behind }
+        (Arc::as_ptr(&stock) as usize, colour, opacity, ppp.to_bits()).hash(&mut h);
+        ScenePlan { document: app.session.document_id.clone(), key: h.finish(), stock, colour, opacity, ppp }
     });
     SCENE_PLAN.set(plan);
 }
@@ -759,7 +756,7 @@ pub(crate) fn scene_key(app: &SolveApp) -> u64 {
 pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
     SCENE_PLAN.with_borrow(|plan| {
         if let Some(p) = plan.as_ref().filter(|p| p.document == app.session.document_id) {
-            scene_stock(sc, &p.stock, (p.colour, p.opacity), p.behind, EDGE_WIDTH * p.ppp);
+            scene_stock(sc, &p.stock, (p.colour, p.opacity), EDGE_WIDTH * p.ppp);
         }
     });
 }
@@ -767,13 +764,17 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
 /// A stock into a scene: its faces in a colour, so many percent solid
 /// ([`GpuScene::skin`](crate::gpu::GpuScene)), and its edges `width` pixels wide. The part hides the
 /// edges behind it: every cut has some, and drawn through the part they covered it (George,
-/// 2026-12-30). With `behind` faint they are drawn as the toolpaths' lines are.
-pub(crate) fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, (colour, opacity): (Color32, u8), behind: Behind, width: f32) {
+/// 2026-12-30), or shows them faint where the toolpaths' lines are
+/// ([`GpuScene::skin_lines`](crate::gpu::GpuScene)). A section cuts all of it.
+pub(crate) fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, (colour, opacity): (Color32, u8), width: f32) {
     let alpha = face_alpha(opacity);
     sc.skin_solid = opacity > TINT_MOST;
     let point = |k: u32| v(stock.positions.get(k as usize).copied().unwrap_or_default());
     let red = Tokens::get().error;
-    for (i, (tri, normals)) in stock.triangles.iter().zip(stock.normals.iter()).enumerate() {
+    // The red faces last: a section's cut face takes the color of the first there.
+    let hit = |i: usize| stock.struck.get(i).copied().unwrap_or(false);
+    let faces = || stock.triangles.iter().zip(stock.normals.iter()).enumerate();
+    for (i, (tri, normals)) in faces().filter(|(i, _)| !hit(*i)).chain(faces().filter(|(i, _)| hit(*i))) {
         let face = sc.color(face_color(stock, i, colour, red, alpha));
         for (p, n) in tri.map(point).into_iter().zip(normals) {
             sc.skin_tri(p.to_f32(), *n, face);
@@ -781,8 +782,7 @@ pub(crate) fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, (co
     }
     let edge = sc.color(crate::viewport::c4(colour));
     for [a, b] in stock.edges.iter() {
-        let (a, b) = (v(*a).to_f32(), v(*b).to_f32());
-        if sc.skin_solid || behind != Behind::Faint { sc.skin_line(a, b, edge, width) } else { sc.line(a, b, edge, width, true) }
+        sc.skin_line(v(*a).to_f32(), v(*b).to_f32(), edge, width);
     }
 }
 

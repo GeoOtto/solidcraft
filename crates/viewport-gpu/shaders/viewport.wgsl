@@ -546,6 +546,28 @@ fn cap_color(i: TOut) -> vec4<f32> {
     return out_color(vec4<f32>(select(base, base * 0.6, h < 0.22), 1.0));
 }
 
+/// The cut face of a skin (`view/skin.rs`, a CAM setup's stock): its own color, as see-through as
+/// it is but a little less, with darker stripes across those of the bodies' cut faces. Halfway
+/// between the bodies' cut faces and the lines on the cut in depth, so it is over the first and
+/// under the second.
+@fragment
+fn fs_skin_cut(i: TOut) -> CutOut {
+    let at = cap_depth(i.wp, i.pos.z);
+    // Derivatives (in `pushed`) first, before the discard.
+    let back = pushed(at);
+    let s = kept_span(i.wp);
+    if (!past_entry(s)) { discard; }
+    var c = vec4<f32>(i.c.rgb, mix(i.c.a, 1.0, 0.2));
+    if (u.cap.a >= 0.5) {
+        let h = u.plane_hatch[min(s.k, 5u)].xy;
+        if (fract(dot(i.pos.xy, vec2<f32>(-h.y, h.x))) < 0.22) { c = vec4<f32>(i.c.rgb * 0.6, mix(i.c.a, 1.0, 0.5)); }
+    }
+    var o: CutOut;
+    o.c = out_color(c);
+    o.depth = mix(at, back, 0.5);
+    return o;
+}
+
 /// The section's crossing count (`Cut::count` in `view.rs`): each surface past where its view ray
 /// comes into what the section keeps steps the stencil, back faces up and front faces down,
 /// leaving whether that point (the cap) is inside a body. The colour is not written.
@@ -1558,6 +1580,13 @@ const FAINT: f32 = 0.22;
 /// A line on top behind something solid (`Behind::Faint`).
 @fragment
 fn fs_line_faint(i: LOut) -> @location(0) vec4<f32> {
+    return out_color(vec4<f32>(i.c.rgb, i.c.a * FAINT));
+}
+
+/// `fs_line_faint`, cut by a section: a skin's lines.
+@fragment
+fn fs_line_faint_cut(i: LOut) -> @location(0) vec4<f32> {
+    if (clipped(i.wp)) { discard; }
     return out_color(vec4<f32>(i.c.rgb, i.c.a * FAINT));
 }
 
