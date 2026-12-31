@@ -211,3 +211,39 @@ fn nothing_is_taken_without_a_machine_or_over_a_picked_tool() {
     h.frames(30);
     assert_eq!(on(&mut h), "ball of ball");
 }
+
+/// The first form after the app starts is open before the shop's folder is found: it is on the job's
+/// own tool until then, and on the machine's after, unless the person typed beside the first.
+#[test]
+fn the_first_toolpath_after_the_start_waits_for_the_shops_folder() {
+    let folder = Folder::new("first");
+    for typed in [false, true] {
+        let mut h = folder.window(json!({"machine": "haas-umc-500"}));
+        h.app.run("cam.tools.add", json!({"tools": [tool("ball", 3, "ball_end_mill")]})).unwrap();
+        let there = std::mem::take(&mut h.app.preferences.cam_tool_library);
+        let looked = crate::manufacture_tool_shelf::tests::still_looking(&h.ctx);
+        let program = crate::manufacture_window::program(&mut h.app);
+        let new = crate::manufacture_window::new_operation_form(&mut h.app, &program, Some(StrategyChoice::Contour)).unwrap();
+        crate::manufacture_window::open(&mut h.app);
+        crate::manufacture_open_forms::open(h.app.manufacture.as_mut().unwrap(), Form::Operation(Box::new(new)));
+        h.frames(5);
+        assert_eq!(on(&mut h), "ball of ball", "the shop's tools aren't known yet");
+        assert!(form(&mut h).tool_to_start);
+        if typed {
+            form(&mut h).mine.type_in(crate::manufacture_my_defaults::Field::Stepdown);
+            h.frames(2);
+        }
+        looked.set(true).unwrap();
+        h.app.preferences.cam_tool_library = there;
+        for _ in 0..500 {
+            h.frames(1);
+            if !form(&mut h).library.tools.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.frames(5);
+        assert_eq!(on(&mut h), if typed { "ball of ball" } else { "mill of ball, mill" });
+        assert!(!form(&mut h).tool_to_start);
+    }
+}

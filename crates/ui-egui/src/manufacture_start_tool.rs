@@ -45,16 +45,22 @@ pub(crate) fn best(p: &Manufacture, setup: &str, machine: &Machine, shop: &[Shop
 
 /// Puts a new toolpath on the [`best`] tool in its machine, once: as soon as its type is picked and
 /// the libraries are read. Never after the person picked a tool, or typed a value beside one that
-/// can make the cut, and with no machine it stays on the job's own.
+/// can make the cut, and with no machine it stays on the job's own. While the shop's folder is being
+/// looked for, as after the start of the app, it takes the job's best and the machine's once found.
 pub(crate) fn settle(app: &mut SolveApp, program: &serde_json::Value, form: &mut OperationForm) {
     if !form.tool_to_start || form.choosing != Choosing::No || form.library.reading() {
         return;
     }
-    form.tool_to_start = false;
+    if form.library.looking && form.tool_early {
+        return;
+    }
+    form.tool_early = form.library.looking;
+    form.tool_to_start = form.library.looking;
     let doc = app.session.doc.clone();
     let p = &doc.manufacture;
     let cuts = p.tool(&form.tool).is_some_and(|t| form.strategy.starts_on(t));
     if form.editing.is_some() || cuts && form.mine.any_typed() {
+        form.tool_to_start = false;
         return;
     }
     let Some(machine) = machine_of(p, &form.setup) else { return };

@@ -740,6 +740,12 @@ impl Mine {
         !self.typed.is_empty()
     }
 
+    /// The person changed the box of `field`.
+    #[cfg(test)]
+    pub(crate) fn type_in(&mut self, field: Field) {
+        self.typed.insert(field);
+    }
+
     /// Whether the box holds a default of the person's: it is then no slip from the shop's.
     pub(crate) fn holds(&self, field: Field) -> bool {
         self.filled.contains_key(&field)

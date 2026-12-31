@@ -644,6 +644,8 @@ pub struct OperationForm {
     pub tool: String,
     /// Whether it is still to start on the best tool in its machine ([`crate::manufacture_start_tool`]).
     pub(crate) tool_to_start: bool,
+    /// It has been put on the job's best tool while the shop's folder was looked for.
+    pub(crate) tool_early: bool,
     /// The machine's tool that was put in the job for it to start on.
     pub(crate) tool_lent: Option<Tool>,
     /// The boxes of the tool's stick-out and flute length.
@@ -1370,6 +1372,7 @@ impl OperationForm {
             name: String::new(),
             tool: String::new(),
             tool_to_start: true,
+            tool_early: false,
             tool_lent: None,
             tool_sizes: Default::default(),
             spindle_rpm: String::new(),
@@ -2273,7 +2276,7 @@ impl OperationForm {
         if self.editing.is_some() || tool.is_some_and(stays) {
             return;
         }
-        self.tool_to_start = true;
+        (self.tool_to_start, self.tool_early) = (true, false);
         if tool.is_none() {
             return;
         }
@@ -5390,6 +5393,12 @@ pub(crate) fn show(
     chamfer_holes::refresh(app, form);
     drop_covered(app, Some(ui.ctx()), form);
     crate::manufacture_same_size::follow(app, form);
+    // A tool lent just now isn't in the program read before the frame: the Tool row would put the
+    // form back on one of the job's.
+    let known = program["tools"].as_array().is_some_and(|tools| tools.iter().any(|t| t["id"] == form.tool.as_str()));
+    let lent = !known && app.session.doc.manufacture.tool(&form.tool).is_some();
+    let now = if lent { crate::manufacture_window::program(app) } else { Value::Null };
+    let program = if lent { &now } else { program };
     refresh_under(app, Some(ui.ctx()), form);
     my_defaults::tip_by_holes(&app.session.doc, form);
     refresh_shown(app, form);
@@ -5441,7 +5450,10 @@ pub(crate) fn show(
     }
     // An angle typed as Enter leaves its box turns the tool axis first, which can take the picks
     // out: the next Enter saves.
-    let save = enter && does == EnterDoes::Save && form.choosing == Choosing::No && !crate::manufacture_tool_axis::typed(form)
+    let save = enter
+        && does == EnterDoes::Save
+        && form.choosing == Choosing::No
+        && !crate::manufacture_tool_axis::typed(form)
         && !form.tool_sizes.typed(&app.session.doc);
     // What Save asked for is there now: its red line goes (Bill, 2026-12-24: "Click the edges to
     // cut" stayed red over the edges picked since).
@@ -5537,6 +5549,7 @@ pub(crate) fn show(
             }
         }
         Press::ToolSizes(sizes) => {
+            form.tool_to_start = false;
             if let Err(e) = crate::manufacture_stick_out::give(app, form, sizes) {
                 *error = Some(crate::manufacture_window::shop_error(&e).to_owned());
             }

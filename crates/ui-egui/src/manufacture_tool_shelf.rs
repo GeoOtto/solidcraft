@@ -154,6 +154,11 @@ fn shop_folder_there(ctx: &egui::Context, look: impl FnOnce() -> bool + Send + '
     false
 }
 
+/// Whether the shop's own folder is still being looked for.
+fn looking(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Looked>(looked_id())).is_some_and(|l| l.get().is_none())
+}
+
 /// Look for the shop's folder once more if it wasn't there: the Tools panel's own reading again,
 /// for a laptop that has since joined the shop's network. A look still waiting is left to finish.
 pub(crate) fn look_again(ctx: &egui::Context) {
@@ -289,6 +294,8 @@ pub(crate) struct Shelf {
     from: Option<ReadFrom>,
     pub(crate) tools: Arc<Vec<ShopTool>>,
     waiting: Option<Slot>,
+    /// No folder is known yet, and the shop's own is being looked for.
+    pub(crate) looking: bool,
 }
 
 impl Shelf {
@@ -305,6 +312,7 @@ impl Shelf {
             self.tools = Arc::new(tools_of(&read));
         }
         let from = place(app, ctx);
+        self.looking = from.folder.is_empty() && looking(ctx);
         if self.from.as_ref() == Some(&from) {
             // The copy kept on this PC, while the shared drive is looked at.
             if self.reading()

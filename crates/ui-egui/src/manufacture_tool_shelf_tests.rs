@@ -45,6 +45,14 @@ fn a_tool_from_another_machines_library_does_not_suit_the_toolpath() {
     assert!(elsewhere("VM3-B", Some(&vm3)) && !elsewhere("VM3-A", Some(&vm3)));
 }
 
+/// The app as it is right after its start, while the shop's folder is looked for; the answer goes in
+/// what this gives.
+pub(crate) fn still_looking(ctx: &egui::Context) -> Arc<OnceLock<bool>> {
+    let looked = Looked::default();
+    ctx.data_mut(|d| d.insert_temp(looked_id(), Arc::clone(&looked)));
+    looked
+}
+
 /// With no folder set, every frame of an open form asks whether the shop's drive has one. The
 /// drive is looked at once, on a thread: a frame never waits for it, and later frames don't look.
 #[test]
