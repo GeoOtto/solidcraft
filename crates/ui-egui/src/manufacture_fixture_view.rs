@@ -615,8 +615,11 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     // not drawn is said here, so it must be where it can be read.
     let mut covers = crate::shell::covered_rects(app);
     covers.extend(app.viewport.layout.as_ref().map(|l| l.navigation));
-    let row = row_spot(painter.clip_rect(), &covers, egui::vec2(328.0, tokens.control_height));
-    let eye = egui::Rect::from_center_size(row.left_center() + egui::vec2(12.0, 0.0), egui::vec2(24.0, 24.0));
+    let row = row_spot(painter.clip_rect(), &covers, egui::vec2(352.0, tokens.control_height));
+    // What the row is for, as the stock's own row has it.
+    let icon = egui::Rect::from_center_size(row.left_center() + egui::vec2(12.0, 0.0), egui::vec2(18.0, 18.0));
+    crate::icons::paint_icon(painter, icon, "cam_fixture", 1.0);
+    let eye = egui::Rect::from_center_size(row.left_center() + egui::vec2(36.0, 0.0), egui::vec2(24.0, 24.0));
     let label = if hidden { tr!("ui.cam.fix_view_show") } else { tr!("ui.cam.fix_view_hide") };
     let ink = hidden.then_some(tokens.text_dim);
     if crate::ui_kit::icon_button_colored(ui, eye, "eye", label, ink).clicked() {
