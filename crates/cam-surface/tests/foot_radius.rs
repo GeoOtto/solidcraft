@@ -123,14 +123,14 @@ fn block(half: f64, low: f64, high: f64) -> Vec<T> {
     out
 }
 
-/// Drawn in one piece, as a body of its own standing on the plate, and as one let into it: a floor
-/// has no edge where another body stands on it.
+/// Drawn in one piece, as a body of its own standing on the plate (or a hair over or in it), and as one
+/// let into it: a floor has no edge where another body stands on it.
 #[test]
 fn a_ball_rolled_round_a_boss_leaves_its_radius_at_the_foot() {
     let (r, grid) = (3.0, [-20.0, -5.0, 5.0, 20.0]);
     let whole = stepped(&grid, &grid, |x, y| if x.abs() < 5.0 && y.abs() < 5.0 { 8.0 } else { 0.0 });
     let on = |low: f64| stepped(&grid, &grid, |_, _| 0.0).into_iter().chain(block(5.0, low, 8.0)).collect::<Vec<T>>();
-    for part in [whole, on(0.0), on(-3.0)] {
+    for part in [whole, on(0.0), on(0.02), on(-0.02), on(-3.0)] {
         let got = fill(&part, r, 1e-4, BOUND).unwrap();
         assert_eq!(got.floors, vec![0.0]);
         just_what_the_ball_leaves(&part, &got, r, |_| true);

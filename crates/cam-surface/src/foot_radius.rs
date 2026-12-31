@@ -18,6 +18,9 @@ const STEEP: f64 = 1.732;
 /// How far behind the edge a wall is told from a radius drawn there (mm): a drawn one has hardly
 /// risen by then.
 const BEHIND: f64 = 0.05;
+/// How far over or under a floor (mm) the foot of another body's wall still stands on it: bodies drawn
+/// apart seldom meet to the last digit.
+const SEAM: f64 = 0.03;
 /// Most pieces a long edge is worked in.
 const MOST_PIECES: usize = 256;
 /// Most facets over a profile, and most round an outside corner.
@@ -137,7 +140,8 @@ pub fn fill(part: &[[P3; 3]], radius: f64, weld: f64, bound: f64) -> Result<Fill
 }
 
 /// The lines, the floor on their left, along which a wall of `part` stands on a flat floor or goes
-/// down through it, the floor going on under the wall. `column` is the whole of `part`.
+/// down through it, the floor going on under the wall. A foot within [`SEAM`] of the floor stands on
+/// it. `column` is the whole of `part`.
 fn standing(part: &[[P3; 3]], radius: f64, weld: f64, column: &Facets) -> Result<Vec<(P3, P3)>, SurfaceError> {
     let mut floors: Vec<(f64, Vec<([P3; 3], usize)>)> = Vec::new();
     let mut level: Vec<[P3; 3]> = part
@@ -156,6 +160,7 @@ fn standing(part: &[[P3; 3]], radius: f64, weld: f64, column: &Facets) -> Result
         }
     }
     let floors: Vec<(f64, Facets)> = floors.into_iter().map(|(z, all)| Ok((z, Facets::new(all, 0.0)?))).collect::<Result<_, SurfaceError>>()?;
+    let seam = SEAM.max(weld);
     let mut out = Vec::new();
     for t in part {
         let [a, b, c] = *t;
@@ -167,9 +172,9 @@ fn standing(part: &[[P3; 3]], radius: f64, weld: f64, column: &Facets) -> Result
             continue;
         }
         let (low, high) = (a[2].min(b[2]).min(c[2]), a[2].max(b[2]).max(c[2]));
-        let first = floors.partition_point(|(z, _)| *z < low - weld);
-        for (z, floor) in floors.iter().skip(first).take_while(|(z, _)| *z < high - weld) {
-            let Some((p, q)) = cut_at(t, *z, weld) else { continue };
+        let first = floors.partition_point(|(z, _)| *z < low - seam);
+        for (z, floor) in floors.iter().skip(first).take_while(|(z, _)| *z < high - seam) {
+            let Some((p, q)) = cut_at(t, *z, seam) else { continue };
             let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
             let long = (dx * dx + dy * dy).sqrt();
             if !(long > weld) {
@@ -192,9 +197,9 @@ fn standing(part: &[[P3; 3]], radius: f64, weld: f64, column: &Facets) -> Result
 }
 
 /// Where the facet `t` meets the height `z` with some of it over that height: a line, or its own
-/// lowest side.
-fn cut_at(t: &[P3; 3], z: f64, weld: f64) -> Option<(P3, P3)> {
-    let on = |p: &P3| (p[2] - z).abs() <= weld;
+/// lowest side where that is within `seam` of the height.
+fn cut_at(t: &[P3; 3], z: f64, seam: f64) -> Option<(P3, P3)> {
+    let on = |p: &P3| (p[2] - z).abs() <= seam;
     let mut met: Vec<P3> = t.iter().filter(|p| on(p)).map(|p| [p[0], p[1], z]).collect();
     for (p, q) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
         if on(&p) || on(&q) || (p[2] > z) == (q[2] > z) {
