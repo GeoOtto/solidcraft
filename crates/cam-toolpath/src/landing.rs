@@ -236,15 +236,17 @@ pub(crate) struct IntoStock {
 
 /// The worst way straight down in `moves` that ends in stock neither they nor an operation before
 /// had cut. It is read from the moves alone, knowing nothing of why the tool came down there, so
-/// it names a start let into stock by any fault. `stock(z)` is the stock standing from `z` up before
-/// `moves` (`None`, not known: all of it stands), `top` its highest point, and `skin` how far above
-/// a cut floor it may still show stock (mm).
+/// it names a start let into stock by any fault. `stock(low, high)` is the stock standing anywhere from
+/// `low` up to `high` before `moves` (`None`, not known: all of it stands), `top` its highest point, and
+/// `skin` how far above a cut floor it may still show stock (mm). Over each point the stock is asked for
+/// only up to where the moves so far left it: a scrap standing higher up, which they have cut, is no
+/// stock to come down in.
 pub(crate) fn into_stock(
     moves: &[Move],
     radius: f64,
     top: f64,
     skin: f64,
-    stock: &dyn Fn(f64) -> Option<Vec<solidcraft_math::Region2>>,
+    stock: &dyn Fn(f64, f64) -> Option<Vec<solidcraft_math::Region2>>,
     stop: Stop,
 ) -> Result<Option<IntoStock>, ToolpathError> {
     let mut worst: Option<IntoStock> = None;
@@ -257,8 +259,8 @@ pub(crate) fn into_stock(
     // down clear of that (beside the block, most of them) is clear at its own, asked only once.
     let lowest = moves.iter().filter(|m| !m.kind.is_marker()).map(|m| m.to[2]).fold(top, f64::min);
     let mut all: Option<Option<Vec<solidcraft_math::Region2>>> = None;
-    // The stock at the height last asked for: starts come level by level.
-    let mut held: Option<(f64, Option<Vec<solidcraft_math::Region2>>)> = None;
+    // The stock over the height last asked for, up to each height asked for: starts come level by level.
+    let mut held: (f64, Vec<(f64, Option<Vec<solidcraft_math::Region2>>)>) = (f64::NAN, Vec::new());
     let mut at: Option<[f64; 3]> = None;
     let mut coming = moves.iter().filter(|m| !m.kind.is_marker()).peekable();
     while let Some(m) = coming.next() {
@@ -281,37 +283,48 @@ pub(crate) fn into_stock(
                     over.push((solidcraft_math::Vec2::new(q[0], q[1]), stands));
                 }
             }
-            let on = |z: f64, standing: Option<&Vec<solidcraft_math::Region2>>| {
-                let in_stock = |q| standing.is_none_or(|g| g.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q))));
-                over.iter().filter(|(q, stands)| *stands > z && in_stock(*q)).count() >= HITS
+            let inside = |standing: &Option<Vec<solidcraft_math::Region2>>, q| {
+                standing.as_ref().is_none_or(|g| g.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q))))
+            };
+            // Whether enough of the tool's end has stock over it from `z` up to where the moves left it.
+            let mut on = |z: f64| {
+                if held.0 != z {
+                    held = (z, Vec::new());
+                }
+                let mut hits = 0;
+                for (q, stands) in over.iter().filter(|(_, stands)| *stands > z) {
+                    let k = held.1.iter().position(|(high, _)| high == stands).unwrap_or_else(|| {
+                        held.1.push((*stands, stock(z, *stands)));
+                        held.1.len() - 1
+                    });
+                    hits += usize::from(held.1.get(k).is_some_and(|(_, standing)| inside(standing, *q)));
+                }
+                hits >= HITS
             };
             // Only a place that may stand higher than the worst so far is worth asking the stock about.
-            if on(least, None) && on(least, all.get_or_insert_with(|| stock(lowest + skin)).as_ref()) {
-                if held.as_ref().is_none_or(|(z, _)| *z != to[2]) {
-                    held = Some((to[2], stock(to[2] + skin)));
+            let may = |standing: &Option<Vec<solidcraft_math::Region2>>| {
+                over.iter().filter(|(q, stands)| *stands > least && inside(standing, *q)).count() >= HITS
+            };
+            if may(&None) && may(all.get_or_insert_with(|| stock((lowest + skin).min(top), top))) && on(to[2] + skin) {
+                // As high as the moves so far may have left it, or, where the stock was lower there
+                // to begin with, as high as that is, by halving.
+                let mut heights: Vec<f64> = over.iter().map(|(_, stands)| *stands).collect();
+                heights.sort_by(|a, b| b.total_cmp(a));
+                let (mut low, mut high) = (to[2] + skin, heights[HITS - 1]);
+                if on((high - SKIN).max(low)) {
+                    low = high;
                 }
-                if held.as_ref().is_some_and(|(_, standing)| on(to[2] + skin, standing.as_ref())) {
-                    // As high as the moves so far may have left it, or, where the stock was lower there
-                    // to begin with, as high as that is, by halving.
-                    let mut heights: Vec<f64> = over.iter().map(|(_, stands)| *stands).collect();
-                    heights.sort_by(|a, b| b.total_cmp(a));
-                    let (mut low, mut high) = (to[2] + skin, heights[HITS - 1]);
-                    let still = |z: f64| on(z, stock(z).as_ref());
-                    if still((high - SKIN).max(low)) {
-                        low = high;
+                for _ in 0..HALVINGS {
+                    if high - low <= SKIN {
+                        break;
                     }
-                    for _ in 0..HALVINGS {
-                        if high - low <= SKIN {
-                            break;
-                        }
-                        stop.check()?;
-                        let mid = 0.5 * (low + high);
-                        if still(mid) { low = mid } else { high = mid }
-                    }
-                    let depth = low - to[2];
-                    if worst.is_none_or(|w| depth > w.depth) {
-                        worst = Some(IntoStock { at: to, depth });
-                    }
+                    stop.check()?;
+                    let mid = 0.5 * (low + high);
+                    if on(mid) { low = mid } else { high = mid }
+                }
+                let depth = low - to[2];
+                if worst.is_none_or(|w| depth > w.depth) {
+                    worst = Some(IntoStock { at: to, depth });
                 }
             }
         }
@@ -432,8 +445,8 @@ mod tests {
     }
 
     /// A block's stock from -9 to 100 mm in X and Y, standing up to `high`.
-    fn block(high: f64) -> impl Fn(f64) -> Option<Vec<solidcraft_math::Region2>> {
-        move |z: f64| {
+    fn block(high: f64) -> impl Fn(f64, f64) -> Option<Vec<solidcraft_math::Region2>> {
+        move |z: f64, _: f64| {
             let c = [[-9.0, -9.0], [100.0, -9.0], [100.0, 100.0], [-9.0, 100.0]].map(|p| solidcraft_math::Vec2::new(p[0], p[1]));
             let segs = (0..4).map(|k| solidcraft_math::Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect();
             let g = solidcraft_math::Region2 { outer: solidcraft_math::Loop2 { segs }, holes: Vec::new() };
@@ -453,7 +466,7 @@ mod tests {
         let hit = found(20.0, 30.0, 0.0).unwrap();
         assert!(hit.at == [20.0, 30.0, z] && hit.depth == 5.0, "{hit:?}");
         assert_eq!(found(20.0, 30.0, z), None);
-        assert!(into_stock(&after(20.0, 30.0), r, 0.0, 0.0, &|_| None, Stop::NEVER).unwrap().is_some());
+        assert!(into_stock(&after(20.0, 30.0), r, 0.0, 0.0, &|_, _| None, Stop::NEVER).unwrap().is_some());
     }
 
     /// Ways down beside the block ask for its stock once, however many heights they end at.
@@ -467,12 +480,37 @@ mod tests {
             moves.push(mv(MoveKind::Rapid, [-30.0, 0.0, 10.0], 0.0));
         }
         let asked = std::cell::Cell::new(0);
-        let stock = |z: f64| {
+        let stock = |low: f64, high: f64| {
             asked.set(asked.get() + 1);
-            block(0.0)(z)
+            block(0.0)(low, high)
         };
         assert_eq!(into_stock(&moves, 5.0, 0.0, 0.0, &stock, Stop::NEVER).unwrap(), None);
         assert_eq!(asked.get(), 1);
+    }
+
+    /// A scrap of stock that stood higher up, over a floor an operation before cut, is gone once a pass
+    /// went through it: coming down from that pass to the next depth is no hit. Coming down where no
+    /// pass took it is one, and so is coming down where stock stands under the pass.
+    #[test]
+    fn a_scrap_the_passes_took_higher_up_is_not_a_hit() {
+        let mut moves = landed_all(20.0, 4.0);
+        moves.push(mv(MoveKind::Linear, [20.0, 4.0, -8.0], 100.0));
+        let mut way = moves.split_off(1);
+        let scrap = |from: f64| move |low: f64, high: f64| Some(if low < -4.0 && high > from { block(0.0)(low, high).unwrap() } else { Vec::new() });
+        let found = |moves: &[Move], from: f64| into_stock(moves, 5.0, 0.0, 0.0, &scrap(from), Stop::NEVER).unwrap();
+        assert_eq!(found(&way, -5.0), None);
+        assert!(found(&way, -7.0).is_some_and(|hit| hit.at == [20.0, 4.0, -8.0] && (hit.depth - 3.0).abs() <= SKIN), "{:?}", found(&way, -7.0));
+        way.push(mv(MoveKind::Rapid, [20.0, 4.0, 10.0], 0.0));
+        way.push(mv(MoveKind::Rapid, [60.0, 60.0, 10.0], 0.0));
+        way.push(mv(MoveKind::Linear, [60.0, 60.0, -8.0], 100.0));
+        assert!(found(&way, -5.0).is_some_and(|hit| hit.at == [60.0, 60.0, -8.0]));
+        // Taken for a hit, the scrap would stand 7 deep: it must not hide a real one less deep.
+        let n = way.len();
+        way[n - 1].to[2] = -5.0;
+        assert!(found(&way, -5.0).is_some_and(|hit| hit.at == [60.0, 60.0, -5.0] && hit.depth < 5.5), "{:?}", found(&way, -5.0));
+        // Stock .4 high left on the floor under the pass is one too.
+        let low = |low: f64, high: f64| Some(if low < -7.6 && high > -8.0 { block(0.0)(low, high).unwrap() } else { Vec::new() });
+        assert!(into_stock(&way[..n - 3], 5.0, 0.0, 0.0, &low, Stop::NEVER).unwrap().is_some_and(|hit| hit.at == [20.0, 4.0, -8.0]));
     }
 
     /// Stock read a little high over a floor an operation before cut is that floor, not a hit.

@@ -1467,7 +1467,8 @@ impl Remaining for InChannel {
 }
 
 /// Where the tool keeps off what stands over its flutes, more than that is left in a corner, and the note
-/// says how much. Where keeping off would leave most of a cut, it cuts, and a note says the shank may rub.
+/// says how much. Where keeping off would leave most of a cut, the levels above go to the wall itself and
+/// their flutes take what the shank would rub on.
 #[test]
 fn a_note_says_what_is_left_in_a_corner_under_a_wall_skin_and_where_the_shank_may_rub() {
     let tool = Tool { flute_length: 12.0, shoulder_length: 12.0, ..flat_tool(10.0) };
@@ -1483,7 +1484,7 @@ fn a_note_says_what_is_left_in_a_corner_under_a_wall_skin_and_where_the_shank_ma
             });
             notes.collect()
         };
-        (of(WALL_SKIN_NOTE), of(MAY_RUB_NOTE), got.moves.len())
+        (of(WALL_SKIN_NOTE), of(MAY_RUB_NOTE), got.moves)
     };
     let wall = |a: [f64; 2], b: [f64; 2]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0], a[1], 0.0), Vec3::new(b[0], b[1], 40.0)));
     let walls = [
@@ -1496,7 +1497,7 @@ fn a_note_says_what_is_left_in_a_corner_under_a_wall_skin_and_where_the_shank_ma
     let records: Vec<_> = walls.iter().chain([&floor]).map(|b| b.record()).collect();
     let pocket = Part3d::read(&records, &Frame::IDENTITY).unwrap_or_else(|e| panic!("{e}"));
     let (left, rubs, moves) = said(&pocket, square(19.0), &InPocket);
-    assert!(moves > 0 && left.len() == 1 && rubs.is_empty(), "{left:?} {rubs:?}");
+    assert!(!moves.is_empty() && left.len() == 1 && rubs.is_empty(), "{left:?} {rubs:?}");
     assert!(left[0] > 0.52 && left[0] < 0.7, "in a square corner of two layers .49 thick: {left:?}");
 
     // In a channel 1.2 wider than the tool, a layer on both walls: off both of them, hardly anything is cut.
@@ -1504,7 +1505,29 @@ fn a_note_says_what_is_left_in_a_corner_under_a_wall_skin_and_where_the_shank_ma
     let records: Vec<_> = sides.iter().chain([&floor]).map(|b| b.record()).collect();
     let channel = Part3d::read(&records, &Frame::IDENTITY).unwrap_or_else(|e| panic!("{e}"));
     let (_, rubs, moves) = said(&channel, block([-3.0, -25.0], [3.0, 25.0]), &InChannel);
-    assert!(moves > 0 && rubs.len() == 1 && rubs[0] < 28.0, "said once, from the first level under it: {rubs:?}, {moves} moves");
+    assert!(rubs.is_empty(), "nothing is left to rub on: {rubs:?}");
+    // The tool's center has .6 to each side of the middle, less what the outline stands in for its tolerance. Where a
+    // level goes out to the wall, the flutes of one before it took the layer at every height its shank goes by.
+    let cuts = level_cuts(&moves);
+    let along = |(p, q): &([f64; 3], [f64; 3])| {
+        let (p, q) = (*p, *q);
+        (0..=20).map(move |k| f64::from(k) / 20.0).map(move |t| [0, 1].map(|i| p[i] + t * (q[i] - p[i])))
+    };
+    let reach = |z: f64, side: f64| {
+        let here = cuts.iter().filter(|(p, _)| (p[2] - z).abs() < 1e-6).flat_map(along);
+        here.filter(|p| p[1].abs() < 14.0).map(|p| side * p[0]).fold(0.0, f64::max)
+    };
+    let levels = [36.0, 32.0, 28.0, 24.0, 20.0, 16.0];
+    for side in [-1.0, 1.0] {
+        assert!(levels.iter().all(|&z| reach(z, side) < 0.6));
+        let to_wall = |z: f64| reach(z, side) > 0.6 - 3.0 * 0.05;
+        assert!(to_wall(20.0) && to_wall(16.0), "the floor is cut from wall to wall");
+        for (k, &z) in levels.iter().enumerate().filter(|(_, z)| to_wall(**z)) {
+            for h in (24..40).map(|h| f64::from(h) + 0.5).filter(|h| *h > z + 12.0) {
+                assert!(levels[..k].iter().any(|&y| y < h && h < y + 12.0 && to_wall(y)), "the shank rubs at {h} with the tool at {z}, side {side}");
+            }
+        }
+    }
     let (boss, left) = (boss_on_plate(40.0), HalfWayDown { thick: 0.4, deep: 24.0 });
     let (_, rubs, _) = said(&boss, square(40.0), &left);
     assert!(rubs.is_empty(), "{rubs:?}");

@@ -933,7 +933,10 @@ pub fn rough_outside<K: Regions + Sync>(
     if s.ramp_angle.is_some() {
         let known = remaining.or(outside.map(|o| o.standing.unwrap_or(o.stock)));
         let top = known.and_then(Remaining::top).unwrap_or(s.top);
-        let standing = |z: f64| known.and_then(|r| section_of(r, z.min(top), top, s.tolerance).ok());
+        let standing = |low: f64, high: f64| {
+            let high = high.min(top);
+            known.and_then(|r| section_of(r, low.min(high), high, s.tolerance).ok())
+        };
         let skin = known.map_or(0.0, Remaining::floor_skin);
         if let Some(hit) = crate::landing::into_stock(&got.moves, cutter.radius, top, skin, &standing, stop)? {
             got.findings.insert(0, Finding { at: hit.at, kind: FindingKind::StraightIntoStock { depth: hit.depth } });
@@ -1045,9 +1048,10 @@ fn rough_with<K: Regions + Sync>(
     // where each level's entry comes down from follows the levels that will cut.
     let will_cut: Vec<Option<bool>> = match (remaining, spread) {
         (Some(r), Some(spread)) => {
+            let flag = surface_stop.flag();
             let ask = |j: usize| {
                 let band = j.checked_sub(1).and_then(|i| zs.get(i)).copied();
-                zs.get(j).map(|&z| job.rest_at(r, z, band))
+                zs.get(j).map(|&z| job.rest_at(r, z, band, flag.map_or(solidcraft_cam_surface::Stop::NEVER, solidcraft_cam_surface::Stop::on)))
             };
             spread(zs.len(), &|j| {
                 let cut = match ask(j) {
@@ -1587,14 +1591,20 @@ struct Skins(Vec<OfLevel>);
 
 #[derive(Default)]
 struct OfLevel {
-    /// What its passes sweep, by its area read off the stock alone; empty, nothing to cut.
-    swept: std::sync::OnceLock<Option<Vec<Region2>>>,
+    /// Its area read off the stock alone, and what its passes sweep there; empty, nothing to cut.
+    swept: std::sync::OnceLock<Option<(Vec<Region2>, Vec<Region2>)>>,
     off: std::sync::OnceLock<Option<SkinOff>>,
+    /// The pieces of its area the skins over it would take most of ([`Job::cramped`]).
+    cramped: std::sync::OnceLock<Vec<Region2>>,
+    /// Where it takes the skins off for such pieces lower down ([`Job::skin_taken`]).
+    taken: std::sync::OnceLock<Vec<Region2>>,
 }
 
 /// What stands, and that grown by the cutter's radius.
 #[derive(Clone)]
 struct SkinOff {
+    /// In the level's own band alone.
+    own: std::sync::Arc<Vec<Region2>>,
     stands: std::sync::Arc<Vec<Region2>>,
     off: std::sync::Arc<Vec<Region2>>,
 }
@@ -1602,6 +1612,31 @@ struct SkinOff {
 /// The least share of a piece of a level that must be left for the skins over it to take the rest: with
 /// less, the piece is cut whole, and the tool may rub on them.
 const SKIN_KEEPS: f64 = 0.5;
+
+/// How far (mm) a short side may leave the arc it stands for, one after another, where an outline doesn't grow as it is
+/// ([`Job::grown_near`]): a few tenths of a thousandth of an inch, up to about one.
+const GROWN_CHORDS: [f64; 3] = [0.01, 0.03, 0.003];
+
+/// The second outline tried where the kernel refused to clear a level's first, in its slack ([`Job::level_made`]).
+const HAIR_COARSER: f64 = 1.15;
+
+/// `regions` with every arc as short sides within `sag` of it.
+fn chorded(regions: &[Region2], sag: f64) -> Vec<Region2> {
+    let of = |lp: &Loop2| -> Loop2 {
+        let mut pts = Vec::new();
+        for seg in &lp.segs {
+            let n = match seg {
+                Seg2::Arc { radius, sweep, .. } if *radius > sag => {
+                    (sweep.abs() / (2.0 * (1.0 - sag / radius).det_acos())).ceil().clamp(1.0, 4096.0) as usize
+                }
+                _ => 1,
+            };
+            pts.extend((0..n).map(|k| seg.point_at(k as f64 / n as f64)));
+        }
+        Loop2 { segs: (0..pts.len()).map(|i| Seg2::Line { a: pts[i], b: pts[(i + 1) % pts.len()] }).collect() }
+    };
+    regions.iter().map(|g| Region2 { outer: of(&g.outer), holes: g.holes.iter().map(of).collect() }).collect()
+}
 
 /// Kept this far or farther (mm) off what a level would cut, by the skins over it, it is said.
 const SKIN_SAID: f64 = 0.5;
@@ -1858,12 +1893,14 @@ impl<K: Regions + Sync> Job<'_, K> {
         crate::remaining::combine(self.kernel, &section, &crate::offset::grown_about(self.kernel, area, wide)?, BoolOp::Cut)
     }
 
-    /// Two areas as one.
+    /// Two areas as one. Two that all but touch along a wall the kernel refuses; with the arcs of one as short sides
+    /// ([`GROWN_CHORDS`]) they cross or stay apart.
     fn joined(&self, a: Vec<Region2>, b: Vec<Region2>) -> Result<Vec<Region2>, ToolpathError> {
+        let both = |b: &[Region2]| crate::remaining::combine(self.kernel, &a, b, BoolOp::Union);
         match (a.is_empty(), b.is_empty()) {
             (true, _) => Ok(b),
             (_, true) => Ok(a),
-            _ => crate::remaining::combine(self.kernel, &a, &b, BoolOp::Union),
+            _ => both(&b).or_else(|why| GROWN_CHORDS.into_iter().find_map(|sag| both(&chorded(&b, sag)).ok()).ok_or(why)),
         }
     }
 
@@ -1926,22 +1963,129 @@ impl<K: Regions + Sync> Job<'_, K> {
     fn skins_over(&self, z: f64, area: &[Region2], stop: solidcraft_cam_surface::Stop<'_>) -> Result<(Vec<Region2>, bool), ToolpathError> {
         let flutes = self.s.flutes;
         let (Some(r), low) = (self.remaining, z + flutes) else { return Ok((Vec::new(), false)) };
-        let zs = &self.ways.zs;
         if area.is_empty() || low >= r.top().unwrap_or(f64::NEG_INFINITY) || self.wall_skin(r) <= 0.0 {
             return Ok((Vec::new(), false));
         }
-        let over = |j: usize| j.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(f64::INFINITY) > low + TOL_LINK;
-        let Some(last) = (0..zs.len()).rev().find(|&j| zs[j] > z + TOL_LINK && over(j)) else { return Ok((Vec::new(), false)) };
+        let Some(last) = self.band_over(z) else { return Ok((Vec::new(), false)) };
         let Some(SkinOff { off, .. }) = self.skins_off(r, last, flutes, stop) else { return Ok((Vec::new(), true)) };
         let (mut off, mut rubs) = (off.to_vec(), false);
+        let mut after: Option<Option<Vec<Region2>>> = None;
         for piece in area {
             let one = std::slice::from_ref(piece);
-            if area_of(&crate::remaining::combine(self.kernel, one, &off, BoolOp::Cut)?) < SKIN_KEEPS * area_of(one) {
-                off = crate::remaining::combine(self.kernel, &off, one, BoolOp::Cut)?;
-                rubs = true;
+            if !self.mostly_lost(one, &off)? {
+                continue;
+            }
+            // Cut whole, but for what the levels above leave of those skins after they went for them.
+            off = crate::remaining::combine(self.kernel, &off, one, BoolOp::Cut)?;
+            let left = after.get_or_insert_with(|| self.off_after(r, last, flutes, stop));
+            match left {
+                Some(left) if !self.mostly_lost(one, left)? => {
+                    let left = crate::remaining::meet(self.kernel, left, one)?;
+                    off = self.joined(off, left)?;
+                }
+                _ => rubs = true,
             }
         }
         Ok((off, rubs))
+    }
+
+    /// The lowest level whose band reaches over the flutes of the tool at `z`.
+    fn band_over(&self, z: f64) -> Option<usize> {
+        let (zs, low) = (&self.ways.zs, z + self.s.flutes);
+        let over = |j: usize| j.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(f64::INFINITY) > low + TOL_LINK;
+        (0..zs.len()).rev().find(|&j| zs[j] > z + TOL_LINK && over(j))
+    }
+
+    /// Whether keeping off `off` would leave most of `piece`.
+    fn mostly_lost(&self, piece: &[Region2], off: &[Region2]) -> Result<bool, ToolpathError> {
+        Ok(area_of(&crate::remaining::combine(self.kernel, piece, off, BoolOp::Cut)?) < SKIN_KEEPS * area_of(piece))
+    }
+
+    /// The pieces of the `j`th level the skins over it would take most of, by the stock alone. None where that
+    /// can't be worked out: the level itself says so.
+    fn cramped(&self, r: &dyn Remaining, j: usize, stop: solidcraft_cam_surface::Stop<'_>) -> &[Region2] {
+        let work = || -> Option<Vec<Region2>> {
+            let z = *self.ways.zs.get(j)?;
+            if z + self.s.flutes >= r.top()? || self.wall_skin(r) <= 0.0 {
+                return None;
+            }
+            let last = self.band_over(z)?;
+            let (went, _) = self.swept(r, j, stop)?;
+            if went.is_empty() {
+                return None;
+            }
+            let SkinOff { off, .. } = self.skins_off(r, last, self.s.flutes, stop)?;
+            let mut lost = Vec::new();
+            for piece in went {
+                if self.mostly_lost(std::slice::from_ref(piece), &off).ok()? {
+                    lost.push(piece.clone());
+                }
+            }
+            Some(lost)
+        };
+        self.skins.0.get(j).map_or(&[], |l| l.cramped.get_or_init(|| work().unwrap_or_default()))
+    }
+
+    /// Where the `i`th level goes to the wall itself, for the pieces lower down that the skins would take most
+    /// of ([`Job::cramped`]): along the skins its flutes take within the shank's reach of such a piece.
+    fn skin_taken(&self, r: &dyn Remaining, i: usize, stop: solidcraft_cam_surface::Stop<'_>) -> &[Region2] {
+        let work = || -> Option<Vec<Region2>> {
+            let (zs, flutes) = (&self.ways.zs, self.s.flutes);
+            let z = *zs.get(i)?;
+            let mut near: [Vec<Region2>; 2] = Default::default();
+            for (j, &low) in zs.iter().enumerate().skip(i + 1) {
+                let Some(last) = self.band_over(low) else { continue };
+                // The level under the last band takes the foot the cutter's corner leaves of it.
+                let foot = i == last + 1 && zs[last] + self.cutter.corner > low + flutes + TOL_LINK && zs[last] + self.cutter.corner <= z + flutes;
+                if i > last && !foot {
+                    continue;
+                }
+                let pieces = self.cramped(r, j, stop);
+                if !pieces.is_empty() {
+                    let slot = &mut near[usize::from(foot)];
+                    *slot = self.joined(std::mem::take(slot), pieces.to_vec()).ok()?;
+                }
+            }
+            let mut taken = Vec::new();
+            for (near, band) in near.into_iter().zip([Some(i), i.checked_sub(1)]) {
+                let Some(band) = band.filter(|_| !near.is_empty()) else { continue };
+                let SkinOff { own, .. } = self.skins_off(r, band, flutes, stop)?;
+                let reach = self.grown_near(&near, self.cutter.radius + self.s.tolerance)?;
+                let skins = crate::remaining::meet(self.kernel, &own, &reach).ok()?;
+                if !skins.is_empty() {
+                    // Less a tolerance: along the wall, and not in the air beside it.
+                    let along = to_clear(self.kernel, self.boundary, &skins, self.cutter.radius - self.s.tolerance).ok()?;
+                    taken = self.joined(taken, along).ok()?;
+                }
+            }
+            Some(taken)
+        };
+        self.skins.0.get(i).map_or(&[], |l| l.taken.get_or_init(|| work().unwrap_or_default()))
+    }
+
+    /// [`Job::skins_off`] once the levels went for the skins ([`Job::skin_taken`]).
+    fn off_after(&self, r: &dyn Remaining, last: usize, flutes: f64, stop: solidcraft_cam_surface::Stop<'_>) -> Option<Vec<Region2>> {
+        let zs = &self.ways.zs;
+        let mut swept: Vec<Vec<Region2>> = Vec::new();
+        for (i, &z) in zs.iter().enumerate().take(last + 2) {
+            let taken = self.skin_taken(r, i, stop);
+            swept.push(if taken.is_empty() { Vec::new() } else { self.swept_by(z, taken, stop)?.1 });
+        }
+        let mut stands = Vec::new();
+        for j in 0..=last {
+            let mut own = self.skins_off(r, j, flutes, stop)?.own.to_vec();
+            let high = j.checked_sub(1).map_or(self.s.top.max(r.top()?), |i| zs[i]);
+            for (i, swept) in swept.iter().enumerate().skip(j).take_while(|(i, _)| *i == j || zs[*i] + flutes >= high) {
+                if !swept.is_empty() && !own.is_empty() && i <= last {
+                    own = crate::remaining::combine(self.kernel, &own, swept, BoolOp::Cut).ok()?;
+                }
+            }
+            stands = self.joined(stands, own).ok()?;
+        }
+        if stands.is_empty() {
+            return Some(stands);
+        }
+        Some(smoothed(self.grown_near(&stands, self.cutter.radius)?, self.s.tolerance))
     }
 
     /// The wall skin a rest level leaves, of the stock its area is read from.
@@ -1949,25 +2093,53 @@ impl<K: Regions + Sync> Job<'_, K> {
         wall_skin_allowed(r.wall_skin(), r.section_spread(self.s.tolerance))
     }
 
+    /// `regions` grown by `d`. Passes round a strip that comes back on itself leave outlines with tips and gaps as
+    /// thin as a needle, which the kernel refuses to grow after seconds: their arcs are taken as short sides then
+    /// ([`GROWN_CHORDS`]), and only a region none of that grows is asked of the kernel.
+    fn grown_near(&self, regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
+        let quick = |g: &[Region2]| {
+            crate::offset::grown_unasked(g, d).or_else(|| GROWN_CHORDS.into_iter().find_map(|sag| crate::offset::grown_unasked(&chorded(g, sag), d)))
+        };
+        if let Some(all) = quick(regions) {
+            return Some(all);
+        }
+        let mut all = Vec::new();
+        for region in regions {
+            let one = std::slice::from_ref(region);
+            let one = match quick(one) {
+                Some(one) => one,
+                None => crate::offset::grown_about(self.kernel, one, d).ok()?,
+            };
+            all = self.joined(all, one).ok()?;
+        }
+        Some(all)
+    }
+
     /// What the `i`th level's passes sweep, a tolerance more: what two levels' outlines of one wall differ
     /// by is no skin.
-    fn swept(&self, r: &dyn Remaining, i: usize, stop: solidcraft_cam_surface::Stop<'_>) -> Option<&Vec<Region2>> {
-        let work = || -> Option<Vec<Region2>> {
+    fn swept(&self, r: &dyn Remaining, i: usize, stop: solidcraft_cam_surface::Stop<'_>) -> Option<&(Vec<Region2>, Vec<Region2>)> {
+        let work = || -> Option<(Vec<Region2>, Vec<Region2>)> {
             let zs = &self.ways.zs;
             let (&z, band) = (zs.get(i)?, i.checked_sub(1).and_then(|i| zs.get(i)).copied());
-            let RestAt::Rest { rest, .. } = self.rest_at(r, z, band).ok()? else { return Some(Vec::new()) };
-            // As the level itself reads it, so the outline is worked out once.
-            let at = self.looked_at(&rest);
-            let slack = self.s.tolerance;
-            let cell = waterline::cell_for(at.0, at.1, slack.max(waterline::MIN_SEGMENT));
-            let here = regions_of(&self.outline(z, slack, at, stop).ok()?.loops, slack, STEPS * cell);
-            let went = crate::remaining::meet(self.kernel, &here, &rest).ok()?;
-            if went.is_empty() {
-                return Some(went);
-            }
-            crate::offset::grown_about(self.kernel, &went, self.cutter.radius + self.s.tolerance).ok()
+            let RestAt::Rest { rest, .. } = self.rest_alone(r, z, band).ok()? else { return Some(Default::default()) };
+            self.swept_by(z, &rest, stop)
         };
         self.skins.0.get(i)?.swept.get_or_init(work).as_ref()
+    }
+
+    /// Where the tool's center goes of `rest` at `z`, and what it sweeps there.
+    fn swept_by(&self, z: f64, rest: &[Region2], stop: solidcraft_cam_surface::Stop<'_>) -> Option<(Vec<Region2>, Vec<Region2>)> {
+        // As the level itself reads it, so the outline is worked out once.
+        let at = self.looked_at(rest);
+        let slack = self.s.tolerance;
+        let cell = waterline::cell_for(at.0, at.1, slack.max(waterline::MIN_SEGMENT));
+        let here = regions_of(&self.outline(z, slack, at, stop).ok()?.loops, slack, STEPS * cell);
+        let went = crate::remaining::meet(self.kernel, &here, rest).ok()?;
+        if went.is_empty() {
+            return Some(Default::default());
+        }
+        let swept = self.grown_near(&went, self.cutter.radius + slack)?;
+        Some((went, swept))
     }
 
     /// What the levels down to the `j`th leave of the stock on walls, their area read off the stock alone:
@@ -1982,7 +2154,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         let work = || -> Option<SkinOff> {
             let (&z, band) = (zs.get(j)?, j.checked_sub(1).and_then(|i| zs.get(i)).copied());
             let high = band.unwrap_or(self.s.top.max(r.top()?)).max(z);
-            let mut stands = match self.rest_at(r, z, band).ok()? {
+            let mut stands = match self.rest_alone(r, z, band).ok()? {
                 RestAt::Rest { section, .. } => section,
                 RestAt::Nothing { .. } => {
                     let skin = skin_allowed(r.floor_skin().max(0.0)).min(0.25 * self.s.stepdown);
@@ -1993,7 +2165,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 if stands.is_empty() {
                     break;
                 }
-                let swept = self.swept(r, i, stop)?;
+                let (_, swept) = self.swept(r, i, stop)?;
                 if !swept.is_empty() {
                     stands = crate::remaining::combine(self.kernel, &stands, swept, BoolOp::Cut).ok()?;
                 }
@@ -2001,14 +2173,15 @@ impl<K: Regions + Sync> Job<'_, K> {
             if stands.is_empty()
                 && let Some(above) = &above
             {
-                return Some(above.clone());
+                return Some(SkinOff { own: std::sync::Arc::default(), ..above.clone() });
             }
+            let own = std::sync::Arc::new(stands.clone());
             let stands = self.joined(above.map(|a| a.stands.to_vec()).unwrap_or_default(), stands).ok()?;
             let off = match stands.is_empty() {
                 true => Vec::new(),
-                false => crate::offset::grown_about(self.kernel, &stands, self.cutter.radius).ok()?,
+                false => self.grown_near(&stands, self.cutter.radius)?,
             };
-            Some(SkinOff { stands: stands.into(), off: smoothed(off, self.s.tolerance).into() })
+            Some(SkinOff { own, stands: stands.into(), off: smoothed(off, self.s.tolerance).into() })
         };
         self.skins.0.get(j)?.off.get_or_init(work).clone()
     }
@@ -2339,8 +2512,11 @@ impl<K: Regions + Sync> Job<'_, K> {
         // The level's outline is fitted with lines and arcs that may take in up to `slack` past it,
         // so it is worked out for the tool widened by that as well: any point within `slack` of a
         // proved one is still that far off the part. The kernel's fronts refuse some outlines; a
-        // coarser fit, on an outline worked out for a tool widened by more, is then tried.
-        let slacks = [s.tolerance, 2.0 * s.tolerance];
+        // coarser fit, on an outline worked out for a tool widened by more, is then tried. Between the
+        // two, one a hair coarser where the kernel refused the first: what the coarse one leaves on the
+        // walls, the shank rubs on at the levels under it.
+        let slacks = [s.tolerance, HAIR_COARSER * s.tolerance, 2.0 * s.tolerance];
+        let mut refused = false;
         // Cells no finer than the kernel takes, and fine enough that the area stands within about the
         // tolerance of the exact one.
         let cell = s.tolerance.max(waterline::MIN_SEGMENT);
@@ -2353,7 +2529,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut skinned: Option<(f64, Option<Vec<Region2>>)> = None;
         let (rest, material) = match remaining {
             None => (None, None),
-            Some(r) => match self.rest_at(r, z, band_top)? {
+            Some(r) => match self.rest_at(r, z, band_top, surface_stop)? {
                 RestAt::Rest { rest, section, skinned: sk } => {
                     skinned = sk;
                     (Some(rest), Some(section))
@@ -2409,6 +2585,9 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut step_cover: Option<Option<Vec<Region2>>> = None;
         let mut kept_off: Option<KeptOff> = None;
         for (k, &slack) in slacks.iter().enumerate() {
+            if k == 1 && !std::mem::take(&mut refused) {
+                continue;
+            }
             let level = self.outline(z, slack, (at_lo, at_hi), surface_stop)?;
             if k == 0
                 && let Some(&p) = level.unsettled.first()
@@ -2758,7 +2937,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                     }
                 }
                 // A kernel refusal or a piece too small: try a coarser outline.
-                Err(_) => {}
+                Err(_) => refused = seed.is_none(),
             }
         }
         // A level no outline could clear is left and named; the levels below still come down
@@ -2784,7 +2963,28 @@ impl<K: Regions + Sync> Job<'_, K> {
 
     /// The rest roughing's area at the level `z`, its band read up to `band_top`: where the
     /// cutter could touch the material left, or why there is nothing to cut.
-    fn rest_at(&self, r: &dyn Remaining, z: f64, band_top: Option<f64>) -> Result<RestAt, Rough3dError> {
+    fn rest_at(&self, r: &dyn Remaining, z: f64, band_top: Option<f64>, stop: solidcraft_cam_surface::Stop<'_>) -> Result<RestAt, Rough3dError> {
+        let alone = self.rest_alone(r, z, band_top)?;
+        let taken = match self.ways.zs.iter().position(|&at| at == z) {
+            Some(i) => self.skin_taken(r, i, stop),
+            None => &[],
+        };
+        if taken.is_empty() {
+            return Ok(alone);
+        }
+        Ok(match alone {
+            RestAt::Rest { rest, section, skinned } => RestAt::Rest { rest: self.joined(rest, taken.to_vec())?, section, skinned },
+            RestAt::Nothing { .. } => {
+                let high = band_top.unwrap_or(self.s.top.max(r.top().unwrap_or(z))).max(z);
+                let skin = skin_allowed(r.floor_skin()).min(0.25 * self.s.stepdown);
+                let section = section_of(r, (z + skin).min(high), high, self.s.tolerance)?;
+                RestAt::Rest { rest: taken.to_vec(), section, skinned: None }
+            }
+        })
+    }
+
+    /// [`Job::rest_at`] by the stock alone.
+    fn rest_alone(&self, r: &dyn Remaining, z: f64, band_top: Option<f64>) -> Result<RestAt, Rough3dError> {
         // Worked out once for a height and band, whichever thread asks first (the guess about
         // the levels below asks it before the level does).
         let key = (z.to_bits(), band_top.map(f64::to_bits));
@@ -3950,6 +4150,54 @@ mod tests {
             foot_cut: None,
             flutes: f64::INFINITY,
             lane: true,
+        }
+    }
+
+    /// An outline from passes round a strip, with tips as sharp as a needle where they came back on themselves, that
+    /// nothing grows as it is: with its arcs as short sides it grows by the distance.
+    #[test]
+    fn an_outline_with_needle_tips_grows_with_its_arcs_as_short_sides() {
+        let line = |a: [f64; 2], b: [f64; 2]| Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(b[0], b[1]) };
+        let arc = |c: [f64; 2], radius, start, sweep| Seg2::Arc { center: Vec2::new(c[0], c[1]), radius, start, sweep };
+        let segs = vec![
+            arc([48.818537127405335, 32.69969687335639], 0.6556202025585041, 0.15559482797699906, -1.3494818844438485),
+            arc([43.50332338938832, 36.952939045880754], 7.383906751555987, -0.7189209797670337, -2.117117131024222),
+            line([36.461437127407464, 34.7316968733567], [36.25823712740748, 35.54449687335671]),
+            line([36.25823712740748, 35.54449687335671], [36.25823712740748, 38.0923124775795]),
+            arc([29.961778079954776, 39.53723912172396], 6.460124576446465, -0.22557675446234993, -0.011712898512038468),
+            arc([39.587123777616355, 37.06584996980709], 3.4792516637645097, 2.8641927512895484, 0.3790652382353592),
+            arc([39.440176829492465, 36.73812160480297], 3.3144368906451667, -3.1339345937390735, 0.27116495838112975),
+            arc([31.491566137741426, 39.07327593084112], 5.764002991941855, -0.5984803763534093, -0.04645470233212623),
+            arc([35.995914730809844, 31.530334170798056], 4.079203891197462, 1.5458158605982208, 0.2965195931348734),
+            arc([33.88194631485506, 41.09812712601646], 5.7295535891456675, -1.3918415902144796, -0.16758767899035476),
+            arc([34.073679950867565, 32.54713969680333], 2.8246428234708176, 1.615633607878036, 0.22418640541330137),
+            arc([31.638829936699732, 25.853514452965243], 9.566074798769204, 1.393826156761999, 0.1655313293342815),
+            arc([30.764820466504634, 32.535637632373124], 3.046425090751178, 1.2420940475465947, 0.3968932297773258),
+            arc([29.8064799508657, 32.85193969681695], 2.8246428234573377, 1.3017726402974616, 0.21349028855844265),
+            arc([34.572188577207186, 53.13470419144494], 18.060461828159077, -1.8288449961591995, -0.1254696581121455),
+            arc([26.38317276826408, 32.758640652359716], 3.899688460305913, 1.195051079190187, 0.19122314382092198),
+            arc([24.37466919263702, 31.947563535742773], 5.3844394742766974, 1.0403674612089533, 0.12984980689717673),
+            arc([23.590989316769267, 31.914826389266256], 5.763938539926678, 1.0469207644873713, 0.11928701846342404),
+            arc([3.7598014500948134, -2.2394861513738578], 45.22107684996964, 1.0601828639109336, 0.013814749613729527),
+            arc([20.745968430762332, 31.83636295012116], 7.287118458456582, 0.8934886100963347, 0.23673247137524556),
+            arc([21.780079950865964, 36.5095396968121], 2.8246428234611223, 0.7464655783095668, 0.2650033255556483),
+            arc([-11.172204711109298, 4.700352327805695], 48.546360812848214, 0.7817903012130937, 0.015331321244279605),
+            arc([19.9512799508652, 39.04953969681907], 2.8246428234592087, 0.13434707679492877, 0.012705389811303841),
+            line([22.745437127407566, 39.463414983465185], [22.745437127407484, 22.94609687335671]),
+            line([22.745437127407484, 22.94609687335671], [49.567837127407486, 22.94609687335671]),
+            line([49.567837127407486, 22.94609687335671], [49.46623712740749, 32.801296873356705]),
+        ];
+        let (of, d) = (vec![Region2 { outer: Loop2 { segs }, holes: Vec::new() }], 3.2766);
+        assert!(crate::offset::grown_unasked(&of, d).is_none(), "it grows as it is now: this test no longer shows anything");
+        let sag = GROWN_CHORDS[0];
+        let grown = crate::offset::grown_unasked(&chorded(&of, sag), d).expect("it grows");
+        assert_eq!((grown.len(), grown[0].holes.len()), (1, 0));
+        for seg in &grown[0].outer.segs {
+            for k in 0..4 {
+                let q = seg.point_at(f64::from(k) / 4.0);
+                let off = of[0].outer.segs.iter().map(|s| s.distance_to(q)).fold(f64::INFINITY, f64::min);
+                assert!((off - d).abs() <= sag + 1e-6 && !of[0].outer.contains(q), "{q:?} is {off} away");
+            }
         }
     }
 
