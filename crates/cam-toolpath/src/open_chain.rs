@@ -954,8 +954,9 @@ pub fn open_chain_passes<K: Regions>(
     };
     let mut heavy = Heavy::new(stepovers, passes.stepover, cutter.radius, remaining.map_or(0.0, contour::skin_of));
     let mut unread = None;
-    // Roughing passes over every depth, and those of them no stock was there for.
-    let (mut roughing, mut no_stock) = (0, 0);
+    let mut roughing = 0;
+    // Whether there is stock to read and none of it at any depth, for any pass.
+    let mut in_air = remaining.is_some() && rough_paths.iter().any(|(_, how)| matches!(how, Cut::ToStock { .. })) && !full_passes;
     let mut z_above = passes.top;
     for (i, (&z, fence)) in levels.iter().zip(&fences).enumerate() {
         path.section(&format!("depth {}", i + 1), i + 1 == last && finish_paths.is_empty());
@@ -984,10 +985,16 @@ pub fn open_chain_passes<K: Regions>(
             let back = feeds.both_ways && roughing % 2 == 1;
             let ran = cut(&mut path, cp, z, fence.as_ref(), stock, i + 1 == last, back)?;
             roughing += 1;
-            no_stock += usize::from(trimmed && ran.is_empty());
+            in_air &= !trimmed || ran.is_empty();
             if let Some(standing) = standing.as_mut() {
                 standing.cut(&ran, &mut heavy, stop)?;
             }
+        }
+        if in_air {
+            // The passes cut whole, stock or none.
+            let whole = rough_paths.iter().filter(|(_, how)| !matches!(how, Cut::ToStock { .. })).map(|(cp, _)| cp).chain(&finish_paths);
+            let runs = whole.map(|cp| (cp.segs.as_slice(), false));
+            in_air = at_depth.as_ref().map_or(Ok(false), |s| s.misses(kernel, runs, stop))?;
         }
         z_above = z;
     }
@@ -1003,7 +1010,7 @@ pub fn open_chain_passes<K: Regions>(
     clock.report();
     if let Some((cp, _)) = rough_paths.first() {
         let p = cp.segs.first().map(|s| s.start()).unwrap_or_default();
-        let without = (no_stock > 0).then(|| contour::passes_without_stock(no_stock, roughing));
+        let without = in_air.then(|| contour::ALL_IN_AIR.to_string());
         for text in unread.into_iter().chain(without) {
             findings.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::note(text, &[]) });
         }

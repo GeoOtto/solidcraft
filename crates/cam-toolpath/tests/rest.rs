@@ -560,18 +560,20 @@ fn a_contour_pass_that_bites_far_more_than_its_stepover_is_said() {
 /// More passes than the open run's stock needs: the ones that meet none are left out.
 #[test]
 fn an_open_contours_passes_past_the_stock_are_left_out() {
-    let why = "roughing passes were left out: the setup's stock, less what the toolpaths before cut, doesn't reach there";
+    let nothing = "Nothing to cut here: the setup's stock, less what the toolpaths before cut, doesn't reach this toolpath";
     // Pass k (0 at the wall) cuts to 25.654 + 0.635 k from the arc's centre, and the corner stands
     // 35.92 from it: passes 0 to 16 meet it, 17 to 29 don't.
-    let (_, found) = arc_end_open(Some(&arc_end_stock()), 30, 0, false);
-    assert_eq!(texts(&found), [format!("13 of 30 {why}")]);
+    // Past the stock is no news.
+    let (short, found) = arc_end_open(Some(&arc_end_stock()), 30, 0, false);
+    assert!(texts(&found).is_empty(), "{:?}", texts(&found));
+    assert_eq!(short, arc_end_open(Some(&arc_end_stock()), 17, 0, false).0);
     // No stock left: the wall pass alone, or the finishing ones.
     let lap = feed_at(&arc_end_open(None, 1, 0, false).0, -6.0);
     let (gone, found) = arc_end_open(Some(&Nothing), 9, 0, false);
-    assert_eq!(texts(&found), [format!("8 of 9 {why}")]);
+    assert_eq!(texts(&found), [nothing]);
     assert!((feed_at(&gone, -6.0) - lap).abs() < 1e-6);
     let (finish, found) = arc_end_open(Some(&Nothing), 9, 2, false);
-    assert_eq!(texts(&found), [format!("9 of 9 {why}")]);
+    assert_eq!(texts(&found), [nothing]);
     assert!((feed_at(&finish, -6.0) / lap - 2.0).abs() < 0.05);
 }
 
@@ -579,12 +581,12 @@ fn an_open_contours_passes_past_the_stock_are_left_out() {
 fn a_contour_pass_with_no_stock_is_left_out_and_the_wall_and_finishing_passes_are_whole() {
     let (one, _) = arc_end_contour(None, 1, 0);
     let (gone, said) = arc_end_contour(Some(&Nothing), 16, 0);
-    let why = "roughing passes were left out: the setup's stock, less what the toolpaths before cut, doesn't reach there";
-    assert_eq!(said, [format!("15 of 16 {why}")], "the wall pass stays");
+    let nothing = "Nothing to cut here: the setup's stock, less what the toolpaths before cut, doesn't reach this toolpath";
+    assert_eq!(said, [nothing], "the wall pass stays");
     assert!((feed_at(&gone, -6.0) - feed_at(&one, -6.0)).abs() < 1e-6, "only the last pass");
     // With finishing passes every roughing pass goes, and the finishing ones are as they were.
     let (finish, said) = arc_end_contour(Some(&Nothing), 16, 2);
-    assert_eq!(said, [format!("16 of 16 {why}")]);
+    assert_eq!(said, [nothing]);
     let lap = feed_at(&one, -6.0);
     let got = feed_at(&finish, -6.0);
     assert!(got > 1.9 * lap && got < 2.1 * lap, "{got} {lap}");
@@ -597,7 +599,9 @@ fn a_contour_pass_with_no_stock_is_left_out_and_the_wall_and_finishing_passes_ar
     // centre, and pass k (0 at the wall) runs 25.4 + 6.35 + 0.254 + 0.635 k from it: it touches the
     // corner while that is under 42.99 + 6.35, so passes 0 to 27 do and 12 of 40 don't.
     let near = Block { shape: vec![rect(-5.0, -5.0, 106.6, 55.8)], low: -6.0, high: 0.0 };
-    assert_eq!(arc_end_contour(Some(&near), 40, 0).1, [format!("12 of 40 {why}")]);
+    let (short, said) = arc_end_contour(Some(&near), 40, 0);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(short, arc_end_contour(Some(&near), 28, 0).0);
     // One roughing pass is never trimmed.
     assert_eq!(arc_end_contour(Some(&Nothing), 1, 0).0, one);
 }
@@ -678,7 +682,7 @@ fn a_contour_pass_that_cuts_round_one_of_two_parts_is_not_counted_as_left_out() 
     // Stock 5 mm past the first square only. Its corner stands 5 √2 = 7.07 from the part's, and
     // pass k goes round that at 6.35 + 0.254 + 0.635 k: passes 0 to 10 touch it, 11 to 15 don't.
     let near = said(vec![rect(-5.0, -5.0, 25.0, 25.0)]);
-    assert!(near.len() == 1 && near[0].contains("10 of 32 roughing passes were left out"), "{near:?}");
+    assert!(near.is_empty(), "the second square is cut in air, the first isn't: {near:?}");
 }
 
 /// Stock that can't be read.

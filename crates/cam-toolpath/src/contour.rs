@@ -344,8 +344,8 @@ pub fn contour_passes_around<K: Regions>(
     let mut z_above = passes.top;
     let mut log = FenceLog::default();
     let mut heavy = Heavy::new(stepovers, passes.stepover, cutter.radius, remaining.map_or(0.0, skin_of));
-    // Roughing passes over every depth, and those of them no stock was there for.
-    let (mut roughing, mut no_stock) = (0, 0);
+    // Whether there is stock to read and none of it at any depth, for any pass.
+    let mut in_air = stepovers > 1 && remaining.is_some() && !full_passes;
     let fence_at = |z: f64| -> Result<Option<Vec<(String, Vec<Region2>)>>, ToolpathError> { keep.map(|k| k.at(kernel, z)).transpose() };
     // The passes of one depth run on into each other round each loop where every pass has the same
     // loops; else each pass goes round them all, lifting between.
@@ -415,15 +415,21 @@ pub fn contour_passes_around<K: Regions>(
             }
         }
         log.ended = None;
-        roughing += rough.iter().flatten().count();
-        no_stock += met.iter().filter(|m| m.air && !m.cut).count();
+        let trimmed = if finish.is_empty() { rough.len().saturating_sub(1) } else { rough.len() };
+        in_air &= rough.iter().zip(&met).take(trimmed).all(|(p, m)| p.is_none() || (m.air && !m.cut));
+        if in_air {
+            // The last pass is cut whole, stock or none.
+            let whole = finish.last().or(rough.last()).and_then(Option::as_ref);
+            let loops = || whole.iter().flat_map(|p| &p.loops).map(|l| (l.segs.as_slice(), true));
+            in_air = at_depth.as_ref().map_or(Ok(false), |s| s.misses(kernel, loops(), stop))?;
+        }
         z_above = z;
     }
     if let Some(&z) = levels.last()
-        && no_stock > 0
+        && in_air
     {
         let at = edge.loops.first().and_then(|l| l.segs.first()).map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]);
-        findings.push(Finding { at, kind: FindingKind::note(passes_without_stock(no_stock, roughing), &[]) });
+        findings.push(Finding { at, kind: FindingKind::note(ALL_IN_AIR, &[]) });
     }
     findings.extend(heavy.finding());
     // Only a warning: a middle that can't be read is not said.
@@ -656,12 +662,9 @@ pub(crate) fn stock_unread(why: &ToolpathError) -> String {
     format!("Roughing passes cut full laps: the stock left could not be read ({why})")
 }
 
-/// Said once, so a block bigger than the setup's stock is noticed before the wall pass meets all
-/// of it.
-pub(crate) fn passes_without_stock(no_stock: usize, roughing: usize) -> String {
-    let were = if roughing == 1 { "pass was" } else { "passes were" };
-    format!("{no_stock} of {roughing} roughing {were} left out: the setup's stock, less what the toolpaths before cut, doesn't reach there")
-}
+/// Said once where a contour of several roughing passes meets no stock at all. Some of them left
+/// out for want of stock is as it should be, and nothing is said.
+pub(crate) const ALL_IN_AIR: &str = "Nothing to cut here: the setup's stock, less what the toolpaths before cut, doesn't reach this toolpath";
 
 /// How much wider than the stock its reader may show it.
 pub(crate) fn skin_of(remaining: &dyn Remaining) -> f64 {
@@ -695,6 +698,22 @@ impl StockAt {
         let skinned = reach(true)?;
         let to_finish = if finish { Some(reach(false)?) } else { None };
         Ok(StockAt { section, skinned, to_finish })
+    }
+
+    /// Whether the tool touches none of it along `runs` (each with whether it closes), the skin a
+    /// reader adds counted as stock: only sure air is.
+    pub(crate) fn misses<'s, K: Regions>(
+        &self,
+        kernel: &K,
+        runs: impl Iterator<Item = (&'s [Seg2], bool)>,
+        stop: Stop,
+    ) -> Result<bool, ToolpathError> {
+        for (segs, closed) in runs {
+            if clip::runs_in_stock(kernel, segs, closed, &[], self.for_pass(false, 0.0), stop)?.iter().any(|r| r.kept()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Where a roughing pass is cut; `more` when another comes after it.
