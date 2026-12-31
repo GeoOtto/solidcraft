@@ -152,6 +152,7 @@ fn renamed(copy: &mut Session, program: &mut Option<Value>, op: &Operation, tool
     let program = program.as_mut()?;
     let mut form = OperationForm::edit(&copy.doc, program, &op.id)?;
     form.tool = tool.to_owned();
+    form.read_dims(copy);
     form.name_by_default(&copy.doc, program);
     if form.name == op.name {
         return None;

@@ -227,6 +227,7 @@ mod manufacture_comp;
 mod manufacture_contour_outline;
 mod manufacture_contour_tabs;
 mod manufacture_cut_figure;
+mod manufacture_dim_names;
 mod manufacture_engrave_view;
 mod manufacture_export;
 pub mod manufacture_feeds;

@@ -1073,7 +1073,9 @@ pub struct OperationForm {
     /// the name box still holds it, a new tool or type names the operation again; once typed
     /// over, the name is the person's and stays.
     pub auto_name: String,
-    pub named_for: Option<(String, StrategyChoice, Option<&'static str>)>,
+    pub named_for: Option<(String, StrategyChoice, Option<&'static str>, Option<String>)>,
+    /// The print's dims the picks are on, for the name, and the picks and design they were read for.
+    pub(crate) dims: (Option<(u64, Vec<String>)>, Option<String>),
     /// The heights as the form last filled them itself. Measuring again (a pick added or taken
     /// out, a new type or plane) refills only a height still holding that value: one the person
     /// typed stays (Ben, 2026-12-06).
@@ -1631,6 +1633,7 @@ impl OperationForm {
             all_of_size: Default::default(),
             auto_name: String::new(),
             named_for: None,
+            dims: (None, None),
             filled: Filled::default(),
             shop_feeds: Default::default(),
             clear: Default::default(),
@@ -2712,7 +2715,7 @@ impl OperationForm {
     /// same rule when its saved name is one the form made (George, 2026-12-08).
     pub(crate) fn name_by_default(&mut self, doc: &Document, program: &Value) {
         let stage = stage_word(self.strategy, self.leaves_stock(doc));
-        let key = (self.tool.clone(), self.strategy, stage);
+        let key = (self.tool.clone(), self.strategy, stage, self.dims.1.clone());
         if self.named_for.as_ref() == Some(&key) {
             return;
         }
@@ -2727,9 +2730,20 @@ impl OperationForm {
             .setup(&self.setup)
             .map(|s| s.operations.iter().filter(|o| Some(o.id.as_str()) != editing).map(|o| o.name.as_str()).collect())
             .unwrap_or_default();
-        let name = default_name(doc, p.tool(&self.tool), self.strategy, stage, &taken);
+        let name = default_name(doc, p.tool(&self.tool), self.strategy, self.dims.1.as_deref(), stage, &taken);
         self.name = name.clone();
         self.auto_name = name;
+    }
+
+    /// Read which of the print's dims the picks are on, for the name; again when either changes.
+    pub(crate) fn read_dims(&mut self, session: &solidcraft_engine::Session) {
+        if self.dims.0.as_ref().is_some_and(|(at, picks)| *at == session.revision && *picks == self.geometry) {
+            return;
+        }
+        self.dims.0 = Some((session.revision, self.geometry.clone()));
+        let job = &session.doc.manufacture;
+        let up = job.setup(&self.setup).map_or([0.0, 0.0, 1.0], |s| s.wcs.z_axis);
+        self.dims.1 = session.world_state().ok().and_then(|st| crate::manufacture_dim_names::numbers(job, &st, up, &self.geometry));
     }
 
     /// Fill the boxes that would otherwise open blank from what drives them, every frame (George,
@@ -5261,6 +5275,7 @@ fn made_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, name: 
     };
     // Any stage word is the form's: it follows the stock to leave.
     let base = STAGE_WORDS.iter().find_map(|w| base.strip_suffix(w).and_then(|b| b.strip_suffix(' '))).unwrap_or(base);
+    let base = crate::manufacture_dim_names::without(base);
     let Some(code) = base.strip_suffix(word).map(str::trim_end) else { return false };
     if code.is_empty() {
         return tool.is_none();
@@ -5292,13 +5307,23 @@ fn code_length_in(doc: &Document, mm: f64) -> String {
 
 /// A new operation's name: the tool's code, what the operation does and its stage, numbered
 /// 1, 2... when the setup already has an operation by that name (`EM .5 Pocket SF 1`). Without a
-/// tool, what it does alone.
-fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, stage: Option<&str>, taken: &[&str]) -> String {
+/// tool, what it does alone. `dims` are the print's numbers of what it cuts (`EM .5 Contour 43 FN`).
+fn default_name(
+    doc: &Document,
+    tool: Option<&Tool>,
+    choice: StrategyChoice,
+    dims: Option<&str>,
+    stage: Option<&str>,
+    taken: &[&str],
+) -> String {
     let word = strategy_word(choice);
     let mut base = match tool {
         Some(t) => format!("{} {word}", tool_code(doc, t)),
         None => word.to_string(),
     };
+    if let Some(dims) = dims {
+        base = format!("{base} {dims}");
+    }
     if let Some(stage) = stage {
         base = format!("{base} {stage}");
     }
@@ -5608,6 +5633,7 @@ pub(crate) fn show(
     }
     crate::frame_watch::step(app, "toolpath form: measured, plane");
     read_side(app, form);
+    form.read_dims(&app.session);
     form.name_by_default(&app.session.doc, program);
     // A box cleared to type a new number in stays clear until the person leaves it.
     let typing = form.focus.is_some_and(|id| ui.memory(|m| m.has_focus(id)) && egui::TextEdit::load_state(ui.ctx(), id).is_some());
