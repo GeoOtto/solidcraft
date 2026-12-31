@@ -58,7 +58,7 @@ fn alike_tools_are_told_apart_and_a_code_typed_whole_comes_first() {
     .tools;
     let doc = Document { units: "in".into(), ..Document::default() };
     let look = |find: &str| {
-        let found = Found::look(&shop, find, &doc, &Manufacture::default(), None, StrategyChoice::Drill);
+        let found = Found::look(&shop, find, &doc, &Manufacture::default(), None, StrategyChoice::Drill, "");
         found.tools.into_iter().map(|(_, t)| t.tool).collect::<Vec<Tool>>()
     };
     assert_eq!(look("DR 1").first().map(|t| t.id.clone()).as_deref(), Some("inch"));
@@ -76,7 +76,7 @@ fn the_found_tools_are_kept_until_the_find_the_type_or_the_tools_change() {
     let shop = Shelf::of("500", &[tool("a", 1, "flat_end_mill"), tool("b", 2, "flat_end_mill")]).tools;
     let doc = Document::default();
     let mut job = Manufacture::default();
-    let found = Found::look(&shop, "", &doc, &job, None, StrategyChoice::Contour);
+    let found = Found::look(&shop, "", &doc, &job, None, StrategyChoice::Contour, "");
     assert_eq!(found.tools.len(), 2);
     assert!(found.holds(&shop, "", &doc, &job, None, StrategyChoice::Contour));
     assert!(!found.holds(&shop, "a", &doc, &job, None, StrategyChoice::Contour));

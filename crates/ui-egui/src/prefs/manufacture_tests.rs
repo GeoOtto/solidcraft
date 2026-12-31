@@ -64,6 +64,30 @@ fn the_page_reads_and_saves_the_shops_file() {
     assert_eq!(app.preferences.cam_tool_library, dir.path().to_string_lossy(), "the folder is kept");
 }
 
+/// The drill cart is one of the folder's libraries; one that is gone from the folder stays named
+/// until another is picked.
+#[test]
+fn the_drill_cart_is_picked_from_the_folders_libraries() {
+    let dir = folder("cart");
+    let file = serde_json::json!({"format": "solidcraft-tool-library/1", "name": "Drill Cart", "source": null, "tools": []});
+    std::fs::write(dir.path().join("Drill Cart.json"), file.to_string()).unwrap();
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_tool_library = dir.path().to_string_lossy().into_owned();
+    open_at(&mut h.app, PAGE_MANUFACTURE);
+    h.frames(4);
+    assert_eq!(h.app.prefs_window.cam_defaults.libraries, ["Drill Cart"]);
+    assert_eq!(h.app.prefs_window.cam_defaults.edit.drill_cart, "", "none to start");
+    assert!(crate::scenario::rect_of("prefs:cam_drill_cart").is_some());
+    for cart in ["Drill Cart", "Old Cart"] {
+        h.app.prefs_window.cam_defaults.edit.drill_cart = cart.into();
+        h.frames(3);
+        assert_eq!(h.app.prefs_window.cam_defaults.edit.drill_cart, cart, "drawing the row keeps it");
+        save(&mut h.app);
+        assert_eq!((h.app.prefs_window.cam_defaults.error.clone(), h.app.prefs_window.cam_defaults.saved.drill_cart.as_str()), (None, cart));
+    }
+}
+
 /// A bad value in the file is named on the page and reads as the built-in value.
 #[test]
 fn a_bad_value_in_the_file_is_named_and_never_used() {

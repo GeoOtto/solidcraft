@@ -7,7 +7,7 @@ use solidcraft_engine::doc::manufacture::model::{Machine, Tool, ToolKind};
 use crate::SolveApp;
 use crate::manufacture_operation_form::{DRILL_FITS, OperationForm, StrategyChoice, take_library_tool, tools_for};
 use crate::manufacture_operation_layout::Choosing;
-use crate::manufacture_tool_choice::{Picked, offered};
+use crate::manufacture_tool_choice::{Picked, in_cart, offered};
 use crate::manufacture_tool_shelf::ShopTool;
 use crate::manufacture_window::{Form, ManufactureWindow};
 
@@ -88,9 +88,9 @@ fn lend(app: &mut SolveApp, program: &serde_json::Value, form: &mut OperationFor
 }
 
 /// Puts a new drilling whose tool nobody picked on the drill of the holes picked by hand, once for
-/// each size: the job's of the lowest T number, else the one in the setup's machine. Holes of more
-/// than one size, or drawn at their thread's outside, name no drill, and none of their size leaves
-/// the tool there is and says so: the nearest is never taken.
+/// each size: the job's of the lowest T number, else the one on the drill cart, else the one in the
+/// setup's machine. Holes of more than one size, or drawn at their thread's outside, name no drill,
+/// and none of their size leaves the tool there is and says so: the nearest is never taken.
 pub(crate) fn drill_for_holes(app: &mut SolveApp, program: &serde_json::Value, form: &mut OperationForm) {
     let new = form.strategy == StrategyChoice::Drill && form.editing.is_none() && form.kept_kind.is_none() && !form.hole_chamfer;
     if !new || form.tool_by_hand || form.auto_holes || form.geometry.is_empty() || form.tool_to_start || form.library.reading() {
@@ -125,15 +125,21 @@ pub(crate) fn drill_for_holes(app: &mut SolveApp, program: &serde_json::Value, f
         return;
     }
     let machine = machine_of(p, &form.setup);
-    let free = |t: &ShopTool| drills(&t.tool) && p.tools.iter().all(|x| x.number != t.tool.number);
+    let cart = form.shop.as_ref().map(|s| s.drill_cart.clone()).unwrap_or_default();
+    // A drill off the cart goes in whatever pocket is free.
+    let free = |t: &ShopTool| drills(&t.tool) && (in_cart(t, &cart) || p.tools.iter().all(|x| x.number != t.tool.number));
     let shop = form.library.tools.clone();
-    let its = offered(&shop, p, machine, form.strategy, free).into_iter().filter(|(rank, _)| *rank <= IN_MACHINE);
-    if let Some((_, t)) = its.min_by_key(|(rank, t)| (*rank, t.tool.number)) {
+    let its = offered(&shop, p, machine, form.strategy, free).into_iter().filter(|(rank, t)| in_cart(t, &cart) || *rank <= IN_MACHINE);
+    if let Some((_, t)) = its.min_by_key(|(rank, t)| (!in_cart(t, &cart), *rank, t.tool.number)) {
         lend(app, program, form, crate::manufacture_tool_picker::linked(&t.record, &t.library));
         return;
     }
     let size = crate::length_input::shown(&doc, size);
-    form.note = Some(tr!("ui.cam_op_no_drill_for_holes", size = &size).to_string());
+    form.note = Some(if cart.is_empty() {
+        tr!("ui.cam_op_no_drill_for_holes", size = &size).to_string()
+    } else {
+        tr!("ui.cam_op_no_drill_for_holes_cart", size = &size).to_string()
+    });
 }
 
 /// Takes the tools [`settle`] put in the job out of it again where no toolpath was saved with them

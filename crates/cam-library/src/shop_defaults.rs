@@ -101,6 +101,10 @@ pub struct ShopDefaults {
     /// finds an op's planned machine by them. Empty: none is found.
     #[serde(default, skip_serializing_if = "MachineResources::is_empty")]
     pub machine_resources: MachineResources,
+    /// The tool library that is the shop's drill cart, by its name in the tool library folder;
+    /// empty: no cart. A drilling takes a tool from it after the job's and before the machine's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub drill_cart: String,
 }
 
 /// Each machine's work cells, by the machine's id.
@@ -154,6 +158,7 @@ impl Default for ShopDefaults {
             thread_radial_passes: 1,
             first_op: 50,
             machine_resources: MachineResources::new(),
+            drill_cart: String::new(),
         }
     }
 }
@@ -224,6 +229,11 @@ impl ShopDefaults {
         }
         if let Some(why) = machine_resources_problem(&self.machine_resources) {
             bad.push(Bad { field: "machine_resources", why });
+        }
+        if !self.drill_cart.is_empty()
+            && let Some(why) = solidcraft_cam_model::library_name_problem(&self.drill_cart)
+        {
+            bad.push(Bad { field: "drill_cart", why });
         }
         if self.heavy_bite > 1 {
             bad.push(Bad { field: "heavy_bite", why: format!("{} is not 0 (slow the feed) or 1 (keep the bite even)", self.heavy_bite) });
@@ -297,6 +307,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
     take("heavy_bite", &mut |v| v.as_u64().and_then(|x| u8::try_from(x).ok()).map(|x| d.heavy_bite = x).is_some());
     take("first_op", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.first_op = x).is_some());
     take("machine_resources", &mut |v| serde_json::from_value(v.clone()).map(|x| d.machine_resources = x).is_ok());
+    take("drill_cart", &mut |v| v.as_str().map(|x| d.drill_cart = x.to_owned()).is_some());
     take("bore_finish_turns", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.bore_finish_turns = x).is_some());
     take("thread_radial_passes", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.thread_radial_passes = x).is_some());
     for b in d.problems() {
@@ -338,6 +349,7 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         bore_finish_turns,
         first_op,
         machine_resources,
+        drill_cart,
         spring_pass,
         steep_angle,
         probe_clearance,

@@ -1,0 +1,58 @@
+{
+  "en": {
+    "prefs.manufacture.drill_cart": "Drill cart",
+    "prefs.manufacture.drill_cart_help": "The tool library that holds the shop's drill cart. A Drill toolpath looks for its drill there after the job's tools and before the machine's.",
+    "prefs.manufacture.drill_cart_none": "None",
+    "ui.cam_op_no_drill_for_holes_cart": "No {size} drill in this job, on the drill cart or in the machine. Pick one for these holes.",
+    "ui.cam_op_tools_cart": "From the drill cart"
+  },
+  "ar": {
+    "prefs.manufacture.drill_cart": "عربة المثاقب",
+    "prefs.manufacture.drill_cart_help": "مكتبة الأدوات التي تحمل عربة المثاقب في الورشة. تعرض عمليات الثقب أدواتها مباشرة بعد أدوات المهمة، قبل مكتبة الماكينة.",
+    "prefs.manufacture.drill_cart_none": "لا شيء",
+    "ui.cam_op_no_drill_for_holes_cart": "لا يوجد مثقاب بقياس {size} في هذه المهمة أو على عربة المثاقب أو في الماكينة. اختر واحدًا لهذه الثقوب.",
+    "ui.cam_op_tools_cart": "من عربة المثاقب"
+  },
+  "de": {
+    "prefs.manufacture.drill_cart": "Bohrerwagen",
+    "prefs.manufacture.drill_cart_help": "Die Werkzeugbibliothek mit dem Bohrerwagen der Werkstatt. Bohroperationen zeigen seine Werkzeuge direkt nach denen des Auftrags, vor der Maschinenbibliothek.",
+    "prefs.manufacture.drill_cart_none": "Keiner",
+    "ui.cam_op_no_drill_for_holes_cart": "Kein Bohrer {size} in diesem Auftrag, auf dem Bohrerwagen oder in der Maschine. Wähle einen für diese Bohrungen.",
+    "ui.cam_op_tools_cart": "Vom Bohrerwagen"
+  },
+  "he": {
+    "prefs.manufacture.drill_cart": "עגלת מקדחים",
+    "prefs.manufacture.drill_cart_help": "ספריית הכלים שמחזיקה את עגלת המקדחים של הסדנה. פעולות קידוח מציגות את הכלים שלה מיד אחרי כלי העבודה, לפני ספריית המכונה.",
+    "prefs.manufacture.drill_cart_none": "ללא",
+    "ui.cam_op_no_drill_for_holes_cart": "אין מקדח {size} בעבודה זו, בעגלת המקדחים או במכונה. בחרו מקדח לחורים האלה.",
+    "ui.cam_op_tools_cart": "מעגלת המקדחים"
+  },
+  "ja": {
+    "prefs.manufacture.drill_cart": "ドリルカート",
+    "prefs.manufacture.drill_cart_help": "工場のドリルカートを持つ工具ライブラリ。穴あけ加工では、ジョブの工具のすぐ後、機械のライブラリの前にその工具が並びます。",
+    "prefs.manufacture.drill_cart_none": "なし",
+    "ui.cam_op_no_drill_for_holes_cart": "このジョブ、ドリルカート、機械のどこにも {size} のドリルがありません。これらの穴に使うドリルを選んでください。",
+    "ui.cam_op_tools_cart": "ドリルカートから"
+  },
+  "ko": {
+    "prefs.manufacture.drill_cart": "드릴 카트",
+    "prefs.manufacture.drill_cart_help": "공장의 드릴 카트를 담은 공구 라이브러리입니다. 드릴 작업은 작업 공구 바로 다음, 기계 라이브러리 앞에 그 공구를 보여 줍니다.",
+    "prefs.manufacture.drill_cart_none": "없음",
+    "ui.cam_op_no_drill_for_holes_cart": "이 작업, 드릴 카트, 기계에 {size} 드릴이 없습니다. 이 구멍에 쓸 드릴을 고르세요.",
+    "ui.cam_op_tools_cart": "드릴 카트에서"
+  },
+  "vi": {
+    "prefs.manufacture.drill_cart": "Xe đẩy mũi khoan",
+    "prefs.manufacture.drill_cart_help": "Thư viện dao chứa xe đẩy mũi khoan của xưởng. Nguyên công khoan liệt kê dao của nó ngay sau dao của công việc, trước thư viện của máy.",
+    "prefs.manufacture.drill_cart_none": "Không có",
+    "ui.cam_op_no_drill_for_holes_cart": "Không có mũi khoan {size} trong công việc này, trên xe đẩy mũi khoan hoặc trong máy. Hãy chọn một mũi cho các lỗ này.",
+    "ui.cam_op_tools_cart": "Từ xe đẩy mũi khoan"
+  },
+  "zh": {
+    "prefs.manufacture.drill_cart": "钻头车",
+    "prefs.manufacture.drill_cart_help": "存放车间钻头车的刀具库。钻孔操作会在作业刀具之后、机床刀具库之前列出它的刀具。",
+    "prefs.manufacture.drill_cart_none": "无",
+    "ui.cam_op_no_drill_for_holes_cart": "此作业、钻头车和机床中都没有 {size} 的钻头。请为这些孔选择一个。",
+    "ui.cam_op_tools_cart": "来自钻头车"
+  }
+}

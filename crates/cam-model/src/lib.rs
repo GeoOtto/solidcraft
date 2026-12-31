@@ -63,7 +63,7 @@ pub use setup::{
     FixtureLink, OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, PostLeftOut, Run, RunOn, RunOrder, SawCut, Setup, Stock, StockChange, StockRule,
     TypedStock, Visit, Wcs, WorkOffset, post_slot, run_visits,
 };
-pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
+pub use tool::{Holder, HolderSegment, LIBRARY_NAME_MAX, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource, library_name_problem};
 pub use toolpath::{
     CompSide, CompSpan, Coolant, Finding, FindingKind, JAWS_IN_DOUBT, LIBRARY_GONE, LIBRARY_NEWER, LOCKED_WHY, LeftOutChar, Move, MoveKind, MoveRole, STOCK_STANDS_IN, ShownMove, TOO_LONG, Toolpath,
     check_control_profile, comp_left_off, comp_notes, compensation_spans, engrave_left_out_text, kept_off_as_drawn, made_without_original, note_text, says_too_long, says_why_locked,

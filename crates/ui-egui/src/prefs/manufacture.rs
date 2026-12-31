@@ -17,6 +17,8 @@ pub(crate) struct ShopPage {
     /// The values as saved (the built-ins with no file), and the copy being edited.
     saved: ShopDefaults,
     edit: ShopDefaults,
+    /// The folder's tool libraries, for the drill cart to be picked from.
+    libraries: Vec<String>,
     /// The file's hash as read, handed back on Save (`None`: no file yet).
     sha256: Option<String>,
     /// Whether a newer build wrote the file (Save is then off).
@@ -91,6 +93,12 @@ fn refresh(app: &mut SolveApp) {
             },
             Err(e) => page.error = Some(e.to_string()),
         }
+        page.libraries = app
+            .session
+            .execute("cam.tools.library", &serde_json::json!({ "folder": folder }))
+            .ok()
+            .and_then(|v| v["libraries"].as_array().map(|l| l.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()))
+            .unwrap_or_default();
     }
     app.prefs_window.cam_defaults = page;
 }
@@ -116,6 +124,22 @@ fn save(app: &mut SolveApp) {
         }
         Err(e) => app.prefs_window.cam_defaults.error = Some(e.to_string()),
     }
+}
+
+/// The drill cart: none, or one of the folder's libraries. One the folder no longer lists stays in
+/// the list, so a save never drops it unseen.
+fn drill_cart_row(ui: &mut egui::Ui, app: &mut SolveApp) {
+    let page = &app.prefs_window.cam_defaults;
+    let mut names = page.libraries.clone();
+    if !page.edit.drill_cart.is_empty() && !names.contains(&page.edit.drill_cart) {
+        names.push(page.edit.drill_cart.clone());
+    }
+    let options: Vec<&str> = std::iter::once(tr!(app, "prefs.manufacture.drill_cart_none")).chain(names.iter().map(String::as_str)).collect();
+    let mut picked = names.iter().position(|n| *n == page.edit.drill_cart).map_or(0, |i| i + 1);
+    let response = ui_kit::choice_row(ui, tr!(app, "prefs.manufacture.drill_cart"), "prefs_cam_drill_cart", &mut picked, &options)
+        .backing_on_hover_text(tr!(app, "prefs.manufacture.drill_cart_help"));
+    crate::scenario::publish_target("prefs:cam_drill_cart", response.rect);
+    app.prefs_window.cam_defaults.edit.drill_cart = picked.checked_sub(1).and_then(|i| names.get(i)).cloned().unwrap_or_default();
 }
 
 pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -206,6 +230,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                     length_row(ui, app, "prefs.manufacture.finish_stepover", "cam_finish_stepover", |d| &mut d.finish_stepover);
                     feed_row(ui, app, "prefs.manufacture.free_feed", "cam_free_feed", |d| &mut d.free_feed);
                     length_row(ui, app, "prefs.manufacture.chamfer_tip_offset", "cam_chamfer_tip_offset", |d| &mut d.chamfer_tip_offset);
+                    drill_cart_row(ui, app);
                     length_row(ui, app, "prefs.manufacture.drill_feed_above", "cam_drill_feed_above", |d| &mut d.drill_feed_above);
                     number_row(ui, app, "prefs.manufacture.drill_dwell", "cam_drill_dwell", |d| &mut d.drill_dwell, ("s", 0.0..=60.0));
                     let options = [tr!(app, "prefs.manufacture.heavy_bite_slow"), tr!(app, "prefs.manufacture.heavy_bite_even")];

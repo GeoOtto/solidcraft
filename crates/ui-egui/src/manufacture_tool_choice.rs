@@ -55,14 +55,25 @@ struct Found {
     strategy: StrategyChoice,
     machine: Option<String>,
     job: Vec<String>,
+    /// The drill cart's library, whose tools come first; empty: none.
+    cart: String,
     /// The first [`LISTED`], with their [`shelf::rank`], and how many more there are.
     tools: Vec<(u8, ShopTool)>,
     left: usize,
 }
 
 impl Found {
-    fn look(shop: &Arc<Vec<ShopTool>>, find: &str, doc: &Document, p: &Manufacture, machine: Option<&Machine>, strategy: StrategyChoice) -> Found {
+    fn look(
+        shop: &Arc<Vec<ShopTool>>,
+        find: &str,
+        doc: &Document,
+        p: &Manufacture,
+        machine: Option<&Machine>,
+        strategy: StrategyChoice,
+        cart: &str,
+    ) -> Found {
         let mut all = offered(shop, p, machine, strategy, |t| found(doc, t, find));
+        all.sort_by_key(|(_, t)| !in_cart(t, cart));
         all.sort_by_key(|(_, t)| !is_code(doc, &t.tool, find));
         Found {
             left: all.len().saturating_sub(LISTED),
@@ -73,6 +84,7 @@ impl Found {
             strategy,
             machine: machine.map(|m| m.id.clone()),
             job: p.tools.iter().map(|t| t.id.clone()).collect(),
+            cart: cart.to_string(),
         }
     }
 
@@ -93,6 +105,11 @@ impl Found {
             && self.machine.as_deref() == machine.map(|m| m.id.as_str())
             && self.job.iter().map(String::as_str).eq(p.tools.iter().map(|t| t.id.as_str()))
     }
+}
+
+/// Whether the tool is on the drill cart, the library `cart`.
+pub(crate) fn in_cart(t: &ShopTool, cart: &str) -> bool {
+    !cart.is_empty() && t.library == cart
 }
 
 /// Whether the find box's words are in the shop tool, or are its code.
@@ -136,6 +153,7 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
     let shown = current.map_or_else(|| crate::manufacture_operation_layout::no_tool_word(strategy).to_string(), |t| tool_label(doc, t));
     let machine = crate::manufacture_start_tool::machine_of(p, &form.setup);
     let (tools, reading) = (form.library.tools.clone(), form.library.reading());
+    let cart = if strategy == StrategyChoice::Drill { form.shop.as_ref().map(|s| s.drill_cart.clone()).unwrap_or_default() } else { String::new() };
     let mut state = std::mem::take(&mut form.tool_row);
     let was_open = std::mem::take(&mut state.open);
     let lines_before = std::mem::take(&mut state.lines);
@@ -184,8 +202,8 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                         }
                     }
                 };
-                let kept = state.found.take().filter(|f| f.holds(&tools, &state.find, doc, p, machine, strategy));
-                let shop = kept.unwrap_or_else(|| Found::look(&tools, &state.find, doc, p, machine, strategy));
+                let kept = state.found.take().filter(|f| f.cart == cart && f.holds(&tools, &state.find, doc, p, machine, strategy));
+                let shop = kept.unwrap_or_else(|| Found::look(&tools, &state.find, doc, p, machine, strategy, &cart));
                 // The same number and code more than once: each says what tells it apart.
                 let mut alike: BTreeMap<String, usize> = BTreeMap::new();
                 for t in suited.iter().chain(&others).copied().chain(shop.tools.iter().map(|(_, t)| &t.tool)) {
@@ -202,7 +220,8 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                     group(ui, heading, id, rows);
                 }
                 let left = shop.left;
-                let (its, rest): (Vec<_>, Vec<_>) = shop.tools.iter().partition(|(rank, _)| *rank != shelf::OTHER);
+                let (on_cart, others): (Vec<_>, Vec<_>) = shop.tools.iter().partition(|(_, t)| in_cart(t, &cart));
+                let (its, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(|(rank, _)| *rank != shelf::OTHER);
                 let rows = |tools: Vec<&(u8, ShopTool)>| {
                     let row = |(_, t): &(u8, ShopTool)| {
                         let hover = format!("{}\n{}", list::name_of(&t.record), t.shown);
@@ -214,9 +233,11 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                 let machines = machine
                     .map(|m| tr!("ui.cam_op_tools_machine", machine = solidcraft_engine::cmd::machine_shown_name(&m.id, &m.name)).to_string())
                     .unwrap_or_default();
-                for (heading, id, tools) in
-                    [(machines.as_str(), "cam_op_tools_machine", rows(its)), (tr!("ui.cam_op_tools_shop"), "cam_op_tools_shop", rows(rest))]
-                {
+                for (heading, id, tools) in [
+                    (tr!("ui.cam_op_tools_cart"), "cam_op_tools_cart", rows(on_cart)),
+                    (machines.as_str(), "cam_op_tools_machine", rows(its)),
+                    (tr!("ui.cam_op_tools_shop"), "cam_op_tools_shop", rows(rest)),
+                ] {
                     let rows = tools.iter().map(|(t, label, hover, v)| (t, label.clone(), Some(hover.clone()), Picked::Shop(v.clone()))).collect();
                     group(ui, heading, id, rows);
                 }

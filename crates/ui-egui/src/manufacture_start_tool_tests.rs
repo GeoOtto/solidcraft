@@ -41,8 +41,8 @@ fn the_best_tool_of_the_type_in_the_machine_comes_first() {
     let (_, setup) = crate::manufacture_operation_form::tests::job();
     let umc = crate::manufacture_tool_shelf::tests::machine("haas-umc-500");
     let pick = |job: &[Value], strategy: StrategyChoice| {
-        let mut p = Manufacture::default();
-        p.tools = job.iter().map(|t| serde_json::from_value(t.clone()).unwrap()).collect();
+        let tools = job.iter().map(|t| serde_json::from_value(t.clone()).unwrap()).collect();
+        let p = Manufacture { tools, ..Default::default() };
         match best(&p, &setup, &umc, &shop(), strategy) {
             Some(Picked::Job(id)) => Some((id, false)),
             Some(Picked::Shop(t)) => Some((t["id"].as_str().unwrap().to_string(), true)),
@@ -66,8 +66,8 @@ fn the_best_tool_of_the_type_in_the_machine_comes_first() {
     }
     assert_eq!(pick(&[], S::ThreadMill), None, "the only one is out of the machine");
     let mill = tool("ours", 30, "flat_end_mill");
-    assert_eq!(pick(&[mill.clone()], S::Contour), own("ours"), "one the job uses before one it doesn't");
-    assert_eq!(pick(&[mill.clone()], S::Face), library("face"), "a better kind before one the job uses");
+    assert_eq!(pick(std::slice::from_ref(&mill), S::Contour), own("ours"), "one the job uses before one it doesn't");
+    assert_eq!(pick(std::slice::from_ref(&mill), S::Face), library("face"), "a better kind before one the job uses");
     assert_eq!(pick(&[tool("ours", 8, "flat_end_mill")], S::Drill), library("drill-9"), "T8 is another tool in this job");
     assert_eq!(pick(&[mill, tool("their-face", 31, "face_mill")], S::Face), own("their-face"));
 }
@@ -311,6 +311,10 @@ fn a_pencil_edits_the_tool_and_goes_back_to_the_toolpath() {
 #[test]
 fn a_new_drilling_takes_the_drill_of_the_holes_picked() {
     let folder = Folder::new("holes");
+    let mut cart = [tool("cart-6", 3, "drill"), tool("cart-half", 2, "drill")];
+    cart[0]["diameter"] = json!(6.0);
+    let file = json!({"format": "solidcraft-tool-library/1", "name": "Drill Cart", "source": null, "tools": cart});
+    std::fs::write(folder.0.join("Drill Cart.json"), file.to_string()).unwrap();
     let mut h = folder.window(json!({"machine": "haas-umc-500"}));
     for (x, radius) in [(8, 6.35), (24, 3.0), (34, 2.0)] {
         h.app.run("solid.cylinder", json!({"radius": radius, "height": 20, "base": [x, 15, 0], "operation": "cut", "targets": ["Part"]})).unwrap();
@@ -319,12 +323,13 @@ fn a_new_drilling_takes_the_drill_of_the_holes_picked() {
     small["diameter"] = json!(5.0);
     h.app.run("cam.tools.add", json!({"tools": [small]})).unwrap();
     // The form with the holes `sizes` lets through picked by hand; its tool then, and what it says.
-    let mut picked = |by_hand: bool, sizes: &dyn Fn(f64) -> bool| {
+    let mut picked = |by_hand: bool, cart: &str, sizes: &dyn Fn(f64) -> bool| {
         start(&mut h, StrategyChoice::Drill);
         assert_eq!(form(&mut h).tool, "small", "the job's drill to start on");
         assert!(form(&mut h).geometry.is_empty());
         let mut f = form(&mut h).clone();
         f.tool_by_hand = by_hand;
+        f.shop = Some(solidcraft_cam_library::shop_defaults::ShopDefaults { drill_cart: cart.into(), ..f.shop.unwrap_or_default() });
         crate::manufacture_operation_form::add_holes(&mut h.app, &mut f, sizes);
         assert!(!f.geometry.is_empty() && !f.auto_holes);
         f.note = None;
@@ -339,12 +344,15 @@ fn a_new_drilling_takes_the_drill_of_the_holes_picked() {
         out
     };
     let near = |d: f64| move |mm: f64| (mm - d).abs() < 0.1;
-    assert_eq!(picked(false, &near(12.7)).0, "drill");
-    assert_eq!(picked(true, &near(12.7)).0, "small", "picked by hand");
-    assert_eq!(picked(false, &|_| true).0, "small", "three sizes");
-    let (tool, note) = picked(false, &near(6.0));
+    assert_eq!(picked(false, "", &near(12.7)).0, "drill");
+    assert_eq!(picked(true, "", &near(12.7)).0, "small", "picked by hand");
+    assert_eq!(picked(false, "", &|_| true).0, "small", "three sizes");
+    let (tool, note) = picked(false, "", &near(6.0));
     assert_eq!(tool, "small");
     assert!(note.is_some_and(|n| n.contains('6')), "it says there is none");
+    // The shop's drill cart, between the job and the machine. Its T3 is the job's own T3.
+    assert_eq!(picked(false, "Drill Cart", &near(6.0)), ("cart-6".into(), None));
+    assert_eq!(picked(false, "Drill Cart", &near(12.7)).0, "cart-half", "before the machine's");
 }
 
 /// A tool of the shop's that can't go in the job leaves the job's own, which stays in the job when
