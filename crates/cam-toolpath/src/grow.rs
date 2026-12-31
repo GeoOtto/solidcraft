@@ -603,7 +603,7 @@ fn grow_loop(lp: &Loop2, d: f64) -> Option<Loop2> {
     }
     let grown = Loop2 { segs: out };
     let gone: Vec<Seg2> = (0..n).filter(|&k| swallowed[k]).map(|k| segs[k]).collect();
-    if !notch_cut_holds(&grown, &left_out, &gone, d) {
+    if !notch_cut_holds(&grown, &left_out, &gone, d) || !all_covered(lp, &left_out, d) {
         return None;
     }
     #[cfg(test)]
@@ -638,6 +638,32 @@ fn notch_cut_holds(grown: &Loop2, left_out: &[Seg2], gone: &[Seg2], d: f64) -> b
     }
     gone.iter().all(|o| grown.segs.iter().all(|g| seg_gap(o, g) >= d - 1e-9))
 }
+
+/// Whether no floor is lost behind the pieces left out at a notch: each part of them between the
+/// others lies in `lp`, or nearer than `d` to it. A cut across the mouth of a strip bent nearly
+/// into a ring leaves out the whole wall round the middle: those pieces lie inside the grown loop
+/// too, and the middle, farther than `d` from the strip, was taken for grown over.
+fn all_covered(lp: &Loop2, left_out: &[Seg2], d: f64) -> bool {
+    let near = |q: Vec2| {
+        let at = Seg2::Line { a: q, b: q };
+        (lp.is_ccw() && lp.contains(q)) || lp.segs.iter().any(|s| seg_gap(&at, s) < d - COVERED)
+    };
+    left_out.iter().enumerate().all(|(i, s)| {
+        let mut cuts: Vec<f64> = left_out
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| *k != i)
+            .flat_map(|(_, o)| seg_meets_seg(s, o))
+            .map(|x| s.closest_param(x))
+            .chain([0.0, 1.0])
+            .collect();
+        cuts.sort_by(f64::total_cmp);
+        cuts.windows(2).all(|w| (w[1] - w[0]) * s.length() <= JOINT || near(s.point_at(0.5 * (w[0] + w[1]))))
+    })
+}
+
+/// A left out piece nearer the region than the distance by more than this (mm) is grown over.
+const COVERED: f64 = 1e-7;
 
 /// `s` moved `d` to its right: a line along its normal, an arc to the radius `d` further from its
 /// centre when it turns left (counter-clockwise) and nearer when it turns right.
@@ -843,6 +869,28 @@ mod tests {
                 assert!(area(&off) <= 1e-9 * area(&b), "{d}: {}", area(&off));
             }
         }
+    }
+
+    #[test]
+    fn a_cut_across_the_mouth_of_a_ring_does_not_swallow_its_middle() {
+        // A strip .5 wide bent round a square of 20, its ends .01 apart at (10, 0): grown by 1 its
+        // ends join, and the floor inside, 19 less 1 each side, stays a hole 17 square.
+        let p = [(10.005, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0), (0.0, 0.0), (9.995, 0.0)];
+        let q = [(9.995, 0.5), (0.5, 0.5), (0.5, 19.5), (19.5, 19.5), (19.5, 0.5), (10.005, 0.5)];
+        let all: Vec<Vec2> = p.iter().chain(&q).map(|&(x, y)| Vec2::new(x, y)).collect();
+        let segs: Vec<Seg2> = (0..all.len()).map(|i| Seg2::Line { a: all[i], b: all[(i + 1) % all.len()] }).collect();
+        let strip = Loop2 { segs };
+        assert!(strip.is_ccw());
+        let inner: Vec<Seg2> = strip.segs[6..11].to_vec();
+        let moved: Vec<Seg2> = inner.iter().map(|s| moved_right(s, 1.0).expect("a line moves")).collect();
+        let Region2 { outer: grown, .. } = &grow_exactly(&[square(20.0)], 1.0).expect("a square grows")[0];
+        // Every piece left out lies inside the grown outside and crosses it nowhere, and the walls
+        // they came from are farther than 1 from it, yet the middle is not grown over.
+        assert!(notch_cut_holds(grown, &moved, &inner, 1.0));
+        assert!(!all_covered(&strip, &moved, 1.0));
+        // Grown by more than half the middle, it is.
+        let moved: Vec<Seg2> = inner.iter().map(|s| moved_right(s, 9.6).expect("a line moves")).collect();
+        assert!(all_covered(&strip, &moved, 9.6));
     }
 
     #[test]
