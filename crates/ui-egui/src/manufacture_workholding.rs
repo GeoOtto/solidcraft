@@ -80,6 +80,11 @@ pub struct UseFields {
     pub reversed: usize,
     /// What turning does to them, as the setup last drawn or saved read it off the model.
     pub turns: Vec<JawsTurned>,
+    /// Whether both, only the fixed one and only the moving one can be, as last drawn; `None` while
+    /// that isn't known.
+    pub can_reverse: Option<[bool; 3]>,
+    /// The stock's dovetail doesn't sit in it as last drawn.
+    pub dovetail_wrong: bool,
     /// An index into [`TURNS`].
     pub turn: usize,
     /// 0: closed on the stock; 1: the typed opening; 2: closed on the part an earlier setup cut.
@@ -303,6 +308,8 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
             (false, false) => 0,
         }),
         turns: config.reversed.as_ref().map(|r| r.turns.clone()).unwrap_or_default(),
+        can_reverse: None,
+        dovetail_wrong: false,
         turn: turn_index(config.turn),
         opening: match config.opening {
             Opening::ToStock | Opening::ToLeft { .. } => 0,
@@ -994,6 +1001,35 @@ pub(crate) fn take_turns(f: &mut WorkholdingFields, made: &[FixtureUse]) {
     }
 }
 
+/// Takes from the setup as drawn which jaws can be reversed, and where its dovetail doesn't sit.
+pub(crate) fn take_said(f: &mut WorkholdingFields, drawn: &solidcraft_engine::cmd::manufacture_pick::Preview) {
+    for u in &mut f.uses {
+        let id = u.use_id().to_string();
+        u.can_reverse = drawn.can_reverse.iter().find(|(on, _)| *on == id).map(|(_, can)| *can);
+        u.dovetail_wrong = drawn.dovetail.iter().any(|v| said_of(v) == Some(&id));
+    }
+}
+
+/// The fixture a finding about the stock's dovetail is of.
+fn said_of(v: &SetupFinding) -> Option<&String> {
+    match v {
+        SetupFinding::TenonDoesNotFit { fixture, .. } | SetupFinding::JawSetMissing { fixture, .. } => Some(fixture),
+        _ => None,
+    }
+}
+
+/// Why the stock's dovetail isn't held, for the line over Save.
+pub(crate) fn dovetail_wrong(f: &WorkholdingFields, found: &[SetupFinding]) -> Vec<String> {
+    let line = |v: &SetupFinding| {
+        let name = &f.uses.iter().find(|u| Some(u.use_id()) == said_of(v).map(String::as_str))?.def.name;
+        Some(match v {
+            SetupFinding::TenonDoesNotFit { reason, .. } => tr!("ui.cam.fix_dovetail_off", name = name, why = reason),
+            _ => tr!("ui.cam.fix_dovetail_no_jaws", name = name),
+        })
+    };
+    found.iter().filter_map(line).collect()
+}
+
 /// Which jaws are turned end for end: none, both, or the one on either side of the stock, by the
 /// axes the view shows.
 fn reversed_row(ui: &mut egui::Ui, u: &mut UseFields) {
@@ -1001,17 +1037,28 @@ fn reversed_row(ui: &mut egui::Ui, u: &mut UseFields) {
     let Some([fixed, moving]) = solidcraft_engine::cmd::manufacture_reversed_jaws::sides(&u.def, turn) else { return };
     let (one, two) = (tr!("ui.cam.fix_reversed_one", side = fixed), tr!("ui.cam.fix_reversed_one", side = moving));
     let was = u.reversed;
+    let mut picked = was;
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_reversed_tip"), |ui| {
-        ui_kit::choice_row(
-            ui,
-            tr!("ui.cam.fix_reversed"),
-            "cam_fix_reversed",
-            &mut u.reversed,
-            &[tr!("ui.cam.fix_reversed_none"), tr!("ui.cam.fix_reversed_both"), &one, &two],
-        );
+        let label = tr!("ui.cam.fix_reversed");
+        let ways = [tr!("ui.cam.fix_reversed_none"), tr!("ui.cam.fix_reversed_both"), &one, &two];
+        // As made is always there; the others where the model shows a way to put the jaws back on.
+        let can = |way: usize| way == 0 || u.can_reverse.is_none_or(|can| can.get(way - 1) == Some(&true));
+        ui_kit::row(ui, label, |ui| {
+            ui_kit::dropdown_menu(ui, "cam_fix_reversed", ways.get(was).copied().unwrap_or_default(), |ui| {
+                for (way, words) in ways.iter().enumerate() {
+                    let item = ui.add_enabled_ui(can(way), |ui| ui_kit::list_picker(ui, &format!("cam_fix_reversed_{way}"), words, way == was)).inner;
+                    crate::scenario::publish_target(&format!("dialog:{label}:{words}"), item.rect);
+                    let item = if can(way) { item } else { item.backing_on_disabled_hover_text(tr!("ui.cam.fix_reversed_no_way")) };
+                    if item.clicked() {
+                        picked = way;
+                    }
+                }
+            });
+        });
     });
     // An opening typed for the jaws as they were holds nothing now: they close by themselves.
-    if u.reversed != was {
+    if picked != was {
+        u.reversed = picked;
         (u.opening, u.opening_follows) = (0, true);
     }
 }
@@ -1136,7 +1183,9 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), o
     let stands = on.map(|name| tr!("ui.cam.fix_card_on", name = name).to_string());
     let mut name = stands.map_or_else(|| called.to_string(), |on| format!("{called} ({on})"));
     let small = |words: &str, ink| ui.painter().layout_no_wrap(words.to_owned(), egui::FontId::proportional(t.font_small), ink);
-    let holds = u.holds().then(|| small(tr!("ui.cam.fix_holds_stock"), t.form_success));
+    let holds = u.holds().then(|| {
+        if u.dovetail_wrong { small(tr!("ui.cam.fix_dovetail_badge"), t.warning) } else { small(tr!("ui.cam.fix_holds_stock"), t.form_success) }
+    });
     let changed = changed.then(|| small(tr!("ui.cam.fix_piece_changed"), t.warning));
     let badge_in = |ui: &mut egui::Ui, words: std::sync::Arc<egui::Galley>, fill, ink| {
         let (at, drawn) = ui.allocate_exact_size(words.size() + egui::vec2(t.space_12, t.space_4), egui::Sense::hover());
@@ -1145,7 +1194,8 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), o
         drawn
     };
     let badge = |ui: &mut egui::Ui, words| {
-        badge_in(ui, words, t.form_success_fill, t.form_success);
+        let (fill, ink) = if u.dovetail_wrong { (t.warning.gamma_multiply(0.2), t.warning) } else { (t.form_success_fill, t.form_success) };
+        badge_in(ui, words, fill, ink);
     };
     // In a narrow panel the name keeps the line to itself, never cut short for the badge.
     // What it stands on is left off first: its own row below says that too.

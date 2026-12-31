@@ -561,4 +561,4 @@ fn one_each(ui: &mut egui::Ui, u: &mut UseFields, open: &mut Option<Open>, folde
 
 #[cfg(test)]
 #[path = "manufacture_jaw_pick_tests.rs"]
-mod tests;
+pub(crate) mod tests;

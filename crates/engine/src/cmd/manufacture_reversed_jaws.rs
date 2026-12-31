@@ -105,23 +105,46 @@ fn version(folder: &Path, def: &FixtureDef, set: Option<&JawSet>) -> Option<Jaws
 /// How the jaws of `def` turn, for the jaws its model shows and each of its jaw versions; `None`
 /// when a model of it can't be read now.
 fn turns_of(folder: &Path, def: &FixtureDef) -> Option<Vec<JawsTurned>> {
+    let sets = || std::iter::once(None).chain(def.jaw_sets.iter().map(Some)).map(|set| version(folder, def, set)).collect();
+    kept_of(folder, def, None, sets)
+}
+
+/// `make` of `def`, worked out once for this folder and `what` of it is asked.
+fn kept_of(folder: &Path, def: &FixtureDef, what: Option<&JawSet>, make: impl FnOnce() -> Option<Vec<JawsTurned>>) -> Option<Vec<JawsTurned>> {
+    // By everything but what only names it.
     let key = {
-        let what = FixtureDef { name: String::new(), source: String::new(), configs: Vec::new(), ..def.clone() };
-        sha256_hex(format!("{}\n{}", folder.display(), serde_json::to_string(&what).ok()?).as_bytes())
+        let def = FixtureDef { name: String::new(), source: String::new(), configs: Vec::new(), ..def.clone() };
+        let asked = what.map_or(String::new(), |s| s.name.clone());
+        sha256_hex(format!("{}\n{asked}\n{}", folder.display(), serde_json::to_string(&def).ok()?).as_bytes())
     };
     if let Ok(kept) = READ.lock()
         && let Some((_, turns)) = kept.iter().find(|(k, _)| *k == key)
     {
         return Some(turns.clone());
     }
-    let sets = std::iter::once(None).chain(def.jaw_sets.iter().map(Some));
-    let turns: Vec<JawsTurned> = sets.map(|set| version(folder, def, set)).collect::<Option<_>>()?;
+    let turns = make()?;
     if let Ok(mut kept) = READ.lock() {
         kept.push((key, turns.clone()));
         let over = kept.len().saturating_sub(KEPT);
         kept.drain(..over);
     }
     Some(turns)
+}
+
+/// Whether both jaws of `u`, only its fixed one and only its moving one can be reversed with jaw set
+/// `fitted` in it; `None` while its model isn't read, or can't be.
+pub(super) fn can_turn(s: &Session, u: &FixtureUse, fitted: Option<&str>) -> Option<[bool; 3]> {
+    u.def.slide?;
+    let folder = Path::new(s.cam_fixture_folder.as_deref().unwrap_or_default());
+    let set = u.def.jaw_sets.iter().find(|j| Some(j.name.as_str()) == fitted);
+    // Only the jaws that are on: the others' models may not be read yet.
+    let only = FixtureDef { jaw_sets: set.cloned().into_iter().collect(), ..u.def.clone() };
+    let turns = kept_of(folder, &only, set, || Some(vec![version(folder, &only, set)?]))?;
+    let mut turned = u.clone();
+    Some([[true, true], [true, false], [false, true]].map(|[fixed, moving]| {
+        turned.config.reversed = Some(ReversedJaws { fixed, moving, turns: turns.clone() });
+        reversed::not_turned(&turned, set).is_none()
+    }))
 }
 
 /// Reads off its model how each reversed jaw of `workholding` turns. A fixture whose model can't be

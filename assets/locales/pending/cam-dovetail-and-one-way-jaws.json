@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam.fix_dovetail_badge": "Dovetail doesn't fit",
+    "ui.cam.fix_dovetail_no_jaws": "{name} has no dovetail jaws, so it doesn't hold this stock by its dovetail.",
+    "ui.cam.fix_dovetail_off": "{name} doesn't hold the dovetail: {why}.",
+    "ui.cam.fix_reversed_no_way": "These jaws only go on one way: the vise's model shows no bolts to put them back on reversed."
+  },
+  "ar": {
+    "ui.cam.fix_dovetail_badge": "الغنفاري لا يناسب",
+    "ui.cam.fix_dovetail_no_jaws": "ليس لـ {name} فكوك غنفارية، لذا لا تمسك هذه الخامة من غنفاريها.",
+    "ui.cam.fix_dovetail_off": "{name} لا تمسك الغنفاري: {why}.",
+    "ui.cam.fix_reversed_no_way": "هذه الفكوك تُركَّب باتجاه واحد فقط: لا يُظهر نموذج الملزمة مسامير لإعادة تركيبها معكوسة."
+  },
+  "de": {
+    "ui.cam.fix_dovetail_badge": "Schwalbenschwanz passt nicht",
+    "ui.cam.fix_dovetail_no_jaws": "{name} hat keine Schwalbenschwanzbacken und hält dieses Rohteil daher nicht am Schwalbenschwanz.",
+    "ui.cam.fix_dovetail_off": "{name} hält den Schwalbenschwanz nicht: {why}.",
+    "ui.cam.fix_reversed_no_way": "Diese Backen passen nur in einer Richtung: Das Modell des Schraubstocks zeigt keine Schrauben, um sie umgedreht wieder anzubringen."
+  },
+  "he": {
+    "ui.cam.fix_dovetail_badge": "זנב הסנונית אינו מתאים",
+    "ui.cam.fix_dovetail_no_jaws": "ל-{name} אין לסתות זנב סנונית, ולכן היא אינה מחזיקה את חומר הגלם הזה בזנב הסנונית שלו.",
+    "ui.cam.fix_dovetail_off": "{name} אינה מחזיקה את זנב הסנונית: {why}.",
+    "ui.cam.fix_reversed_no_way": "הלסתות האלה מורכבות בכיוון אחד בלבד: מודל המלחציים אינו מראה ברגים להרכבתן הפוכות."
+  },
+  "ja": {
+    "ui.cam.fix_dovetail_badge": "あり溝が合いません",
+    "ui.cam.fix_dovetail_no_jaws": "{name} にはあり溝用の口金がないため、この素材をあり溝で保持できません。",
+    "ui.cam.fix_dovetail_off": "{name} はあり溝を保持しません: {why}。",
+    "ui.cam.fix_reversed_no_way": "この口金は一方向にしか付きません。バイスのモデルに、逆向きに付け直すボルトがありません。"
+  },
+  "ko": {
+    "ui.cam.fix_dovetail_badge": "도브테일이 맞지 않음",
+    "ui.cam.fix_dovetail_no_jaws": "{name}에 도브테일 조가 없어 이 소재를 도브테일로 잡지 못합니다.",
+    "ui.cam.fix_dovetail_off": "{name}이(가) 도브테일을 잡지 못합니다: {why}.",
+    "ui.cam.fix_reversed_no_way": "이 조는 한 방향으로만 끼워집니다. 바이스 모델에 뒤집어 다시 끼울 볼트가 없습니다."
+  },
+  "vi": {
+    "ui.cam.fix_dovetail_badge": "Đuôi én không khớp",
+    "ui.cam.fix_dovetail_no_jaws": "{name} không có má đuôi én nên không giữ được phôi này bằng đuôi én.",
+    "ui.cam.fix_dovetail_off": "{name} không giữ được đuôi én: {why}.",
+    "ui.cam.fix_reversed_no_way": "Các má này chỉ lắp được một chiều: mô hình ê tô không cho thấy bu lông để lắp chúng ngược lại."
+  },
+  "zh": {
+    "ui.cam.fix_dovetail_badge": "燕尾不合适",
+    "ui.cam.fix_dovetail_no_jaws": "{name} 没有燕尾钳口，因此无法用燕尾夹住此毛坯。",
+    "ui.cam.fix_dovetail_off": "{name} 夹不住燕尾：{why}。",
+    "ui.cam.fix_reversed_no_way": "这些钳口只能朝一个方向安装：虎钳模型中没有可将其反装的螺栓。"
+  }
+}

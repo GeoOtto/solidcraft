@@ -8,7 +8,7 @@ use crate::manufacture_fixture_build::tests::{setup_open, typed, vise};
 use crate::manufacture_window::Form;
 use crate::manufacture_workholding::{WorkholdingFields, as_in_library, config_of, use_fields};
 
-fn set(name: &str, grips: JawGrip, jaw_height: f64) -> JawSet {
+pub(crate) fn set(name: &str, grips: JawGrip, jaw_height: f64) -> JawSet {
     let seat = vise().seat.map(|s| Seat { jaw_height, ..s });
     JawSet {
         name: name.into(),

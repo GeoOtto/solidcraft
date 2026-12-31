@@ -11,7 +11,7 @@ use solidcraft_cam_fixture::holding::stock_holding;
 pub use solidcraft_cam_fixture::holding::{JAW_TOP_TOL, JawsAbove, JawsOver, bar_under};
 pub use solidcraft_cam_fixture::zero_places::{VisePlace, places_of};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{Setup, SetupFinding, Stock, Tenon, Wcs};
+use solidcraft_doc::manufacture::model::{FixtureUse, Setup, SetupFinding, Stock, Tenon, Wcs};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_kernel::api::record::brep::Curve;
@@ -192,6 +192,11 @@ pub struct Preview {
     pub wide_reversed: Vec<(String, [bool; 2], f64)>,
     /// What is wrong with jaws the setup reverses.
     pub reversed: Vec<SetupFinding>,
+    /// Whether both jaws of a vise, only its fixed one and only its moving one can be reversed, by
+    /// what the setup knows it by. A vise whose model isn't read yet is not in it.
+    pub can_reverse: Vec<(String, [bool; 3])>,
+    /// Why a fixture doesn't hold the stock's dovetail: it doesn't fit, or there are no jaws for it.
+    pub dovetail: Vec<SetupFinding>,
     /// What is wrong with where vises are joined to the part or stock (jaws that miss it, or a
     /// point that is gone), and with two different jaws on one.
     pub joined: Vec<SetupFinding>,
@@ -298,14 +303,22 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
         out.open_too_far = placed.findings.iter().filter(too_far).cloned().collect();
         let of_reversed = |f: &&SetupFinding| matches!(f, SetupFinding::JawsNotReversed { .. } | SetupFinding::OpeningTooSmall { .. });
         out.reversed = placed.findings.iter().filter(of_reversed).cloned().collect();
+        let fitted = |id: &str| placed.fixtures.iter().find(|f| f.id == id).and_then(|f| f.jaw_set.as_deref());
+        let can = |u: &FixtureUse| Some((u.use_id().to_string(), super::manufacture_reversed_jaws::can_turn(s, u, fitted(u.use_id()))?));
+        out.can_reverse = setup.workholding.iter().filter_map(can).collect();
+        let of_dovetail = |f: &&SetupFinding| match f {
+            SetupFinding::TenonDoesNotFit { .. } => true,
+            SetupFinding::JawSetMissing { wanted, .. } => wanted == "dovetail",
+            _ => false,
+        };
+        out.dovetail = placed.findings.iter().filter(of_dovetail).cloned().collect();
         out.wide_reversed = setup
             .workholding
             .iter()
             .filter_map(|u| {
                 let id = u.use_id();
                 let found = out.open_too_far.iter().find(|f| matches!(f, SetupFinding::OpeningOutOfRange { fixture, .. } if fixture == id))?;
-                let fitted = placed.fixtures.iter().find(|f| f.id == id).and_then(|f| f.jaw_set.as_deref());
-                let (which, wide) = super::manufacture_reversed_jaws::wide_enough(s, u, fitted, found)?;
+                let (which, wide) = super::manufacture_reversed_jaws::wide_enough(s, u, fitted(id), found)?;
                 Some((id.to_string(), which, wide))
             })
             .collect();

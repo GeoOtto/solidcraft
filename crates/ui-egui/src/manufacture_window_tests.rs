@@ -968,8 +968,8 @@ fn a_toolpaths_kind_is_said_as_its_button_on_the_ribbon_says_it() {
 /// to "Roug..." for numbers that were not there.
 #[test]
 fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave() {
-    use crate::manufacture_tree_row::Row;
     use crate::manufacture_actions::OpCheck;
+    use crate::manufacture_tree_row::Row;
     use crate::manufacture_warnings::Counts;
     let marks = |check, found, before, red, other| Marks { check: Some(check), found, before, own: Counts { red, other, quiet: 0 } };
     let drawn = |m: &Marks| {
@@ -2735,6 +2735,43 @@ fn a_vise_starts_under_the_stocks_top_and_jaws_above_it_are_said() {
     f.workholding.uses[0].grip = format!("{} mm", height - 5.0);
     let (_, _, (checks, _)) = draw(&mut h, &mut f);
     assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_part", name = "VISE", by = &tenths(&h.app.session.doc, 5.0)));
+}
+
+/// A dovetail the vise can't hold is said on its card and over Save, never "Ready to save"; a way
+/// round its jaws don't have can't be picked.
+#[test]
+fn a_dovetail_that_doesnt_fit_is_said_and_jaws_with_no_way_round_stay_as_made() {
+    crate::i18n::install();
+    let (mut h, mut f) = new_setup_open();
+    let doc = h.app.session.doc.clone();
+    let mut def = crate::manufacture_fixture_build::tests::vise();
+    let rule = solidcraft_engine::doc::manufacture::model::DovetailRule {
+        angle: std::f64::consts::FRAC_PI_4,
+        height: 0.08 * 25.4,
+        width_min: 0.5 * 25.4,
+        width_max: 2.0 * 25.4,
+    };
+    def.jaw_sets.push(crate::manufacture_jaw_pick::tests::set(
+        "DT",
+        solidcraft_engine::doc::manufacture::model::JawGrip::Dovetail { rule },
+        0.095 * 25.4,
+    ));
+    crate::manufacture_fixture_build::add(&doc, &mut f.workholding, &def);
+    f.stock.kind = crate::manufacture_stock::index_of(StockType::RelativeDovetail);
+    let panel = Panel::new(340.0);
+    let mut line = |h: &mut Harness, f: &mut SetupForm, width: &str| {
+        f.stock.tenon_width = width.into();
+        for _ in 0..4 {
+            panel.frame(&mut h.app, f, Vec::new());
+        }
+        (f.workholding.uses[0].dovetail_wrong, setup_checks(&h.app.session.doc, f).0.line)
+    };
+    let (wrong, said) = line(&mut h, &mut f, "1.5");
+    assert!(!wrong && !said.contains("dovetail"), "{said}");
+    let (wrong, said) = line(&mut h, &mut f, "2.01");
+    assert!(wrong && said.contains("doesn't hold the dovetail") && said.contains("2.0"), "{said}");
+    // The model isn't there to read, so what can be reversed isn't known, and nothing is gray.
+    assert_eq!(f.workholding.uses[0].can_reverse, None);
 }
 
 /// George, 2026-12-24: with bar left under the part to hold it by, the vise starts on that

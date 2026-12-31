@@ -947,6 +947,12 @@ fn reversed_jaws_are_read_off_the_model_and_stand_turned_in_every_check() {
     // The grip face 30 in front of the bolts, the raised back 10 in front of them the other way:
     // each jaw stands 40 further back turned.
     assert_eq!(drawn.wide_reversed, vec![("vise".to_string(), [true, true], 280.0)], "{:?}", drawn.open_too_far);
+    assert_eq!(drawn.can_reverse, vec![("vise".to_string(), [true; 3])]);
+    // With its own jaws cut to a gripper step there is no way round for either, and none is offered.
+    let mut stepped: FixtureUse = serde_json::from_value(workholding.clone()).unwrap();
+    stepped.config.jaw_set = solidcraft_cam_fixture::pair::fit_step(&mut stepped.def).ok();
+    let drawn = crate::cmd::manufacture_pick::preview(&s, &asked(&serde_json::to_value(stepped).unwrap())).unwrap();
+    assert_eq!(drawn.can_reverse, vec![("vise".to_string(), [false; 3])]);
     workholding["config"]["reversed"] = json!({"fixed": true, "moving": true});
     let drawn = crate::cmd::manufacture_pick::preview(&s, &asked(&workholding)).unwrap();
     assert!(drawn.open_too_far.is_empty() && drawn.reversed.is_empty(), "{drawn:?}");
