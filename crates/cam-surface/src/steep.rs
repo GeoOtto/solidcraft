@@ -1236,12 +1236,11 @@ fn gaps_left(steps: &[Proved], closed: bool, between: f64, theirs: &dyn Fn([f64;
     let mut gaps: Vec<Vec<[f64; 3]>> = Vec::new();
     let mut open = false;
     for step in steps {
-        match step {
-            Err((a, b, true)) => match gaps.last_mut() {
+        if let Err((a, b, true)) = step {
+            match gaps.last_mut() {
                 Some(way) if open => way.push(*b),
                 _ => gaps.push(vec![*a, *b]),
-            },
-            _ => {}
+            }
         }
         open = matches!(step, Err((_, _, true)));
     }
