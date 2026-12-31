@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam_op_tip_contour_edges": "What to cut. Click it in the view while the form is open. To clear the whole floor round a boss, pick just the boss and raise the rough Passes: they reach out to the stock's edge by themselves."
+  },
+  "ar": {
+    "ui.cam_op_tip_contour_edges": "ما سيُقطع. انقره في العرض والنموذج مفتوح. لتسوية الأرضية كلها حول نتوء، حدد النتوء وحده وزد تمريرات التخشين: تصل إلى حافة الخامة من تلقاء نفسها."
+  },
+  "de": {
+    "ui.cam_op_tip_contour_edges": "Was geschnitten wird. Bei offenem Formular in der Ansicht anklicken. Um den ganzen Boden um einen Zapfen zu räumen, nur den Zapfen wählen und die Schruppbahnen erhöhen: Sie reichen von selbst bis zum Rand des Rohteils."
+  },
+  "he": {
+    "ui.cam_op_tip_contour_edges": "מה לחתוך. לחצו עליו בתצוגה כשהטופס פתוח. כדי לנקות את כל הרצפה סביב בליטה, בחרו רק את הבליטה והגדילו את מעברי הגס: הם מגיעים מעצמם עד קצה חומר הגלם."
+  },
+  "ja": {
+    "ui.cam_op_tip_contour_edges": "削る場所。フォームを開いたままビューでクリックします。ボスの周りの底面をすべて削るには、ボスだけを選んで荒パス数を増やします。パスは自動で素材の端まで届きます。"
+  },
+  "ko": {
+    "ui.cam_op_tip_contour_edges": "깎을 곳입니다. 양식이 열린 상태에서 화면에서 클릭하세요. 보스 둘레의 바닥을 모두 깎으려면 보스만 선택하고 황삭 패스 수를 늘리세요. 패스가 알아서 소재 가장자리까지 나갑니다."
+  },
+  "vi": {
+    "ui.cam_op_tip_contour_edges": "Phần cần cắt. Nhấp vào nó trong khung nhìn khi biểu mẫu đang mở. Để phay sạch cả mặt đáy quanh một vấu lồi, chỉ chọn vấu và tăng số đường phay thô: chúng tự vươn ra tới mép phôi."
+  },
+  "zh": {
+    "ui.cam_op_tip_contour_edges": "要加工的部位。表单打开时在视图中单击它。要清空凸台周围的整个底面，只选凸台并增大粗加工刀路数：刀路会自动一直到毛坯边缘。"
+  }
+}

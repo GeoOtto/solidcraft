@@ -4,8 +4,8 @@
 use egui::Color32;
 
 use crate::manufacture_hover_pictures::{
-    self as forms, End, HALF, Height, Pen, Picture, below_edge, cycle, dwell, heights, leave, plate, spin, stylus, thread,
-    tolerance_zone,
+    self as forms, End, HALF, Height, Pen, Picture, below_edge, cycle, dwell, heights, leave, plate, round_boss, spin, stylus,
+    thread, tolerance_zone,
 };
 use crate::manufacture_hover_pictures_setup::{
     Size, ZERO, axis_pick, casting_face, casting_fill, corner_fit, flipped, folder, jaws, join_pick, machine, names, one_tool, slab, soft_jaws, tap,
@@ -460,6 +460,7 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
     ("ui.cam_op_tip_by_colour", COLOUR),
     ("ui.cam_op_tip_clear", CLEARED),
     ("ui.cam_op_tip_colour_only", COLOUR),
+    ("ui.cam_op_tip_contour_edges", Picture::Two([("1", |p| round_boss(p, 1)), ("5", |p| round_boss(p, 5))])),
     ("ui.cam_op_tip_corner_to_leave", Picture::Two([(forms::SMALL, |p| foot_radius(p, 12.0)), (forms::BIG, |p| foot_radius(p, 38.0))])),
     ("ui.cam_op_tip_digits", Picture::Two([("3", |p| text(p, "001")), ("5", |p| text(p, "00001"))])),
     ("ui.cam_op_tip_drill_set_tap", Picture::One(|p| cycle(&p.middle(), 2))),

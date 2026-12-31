@@ -8921,7 +8921,11 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
     // However the picks changed: clicked, taken off a row, by color, or back from the stock.
     measure_what_was_picked(app, form);
     if geometry != Geometry::None && !elsewhere {
-        let help = if geometry == Geometry::Floors { tr!("ui.cam_op_tip_floors_or_edges") } else { tr!("ui.cam_op_tip_geometry") };
+        let help = match form.strategy {
+            _ if geometry == Geometry::Floors => tr!("ui.cam_op_tip_floors_or_edges"),
+            StrategyChoice::Contour => tr!("ui.cam_op_tip_contour_edges"),
+            _ => tr!("ui.cam_op_tip_geometry"),
+        };
         if form.strategy == StrategyChoice::Contour {
             crate::manufacture_contour_outline::rows(ui, form);
         }

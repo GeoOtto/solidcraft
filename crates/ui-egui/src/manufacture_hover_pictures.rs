@@ -356,6 +356,37 @@ fn passes(p: &Pen<'_>, n: usize) {
     p.mill(92.0, wall + r, r);
 }
 
+/// A boss in its stock from above, with `n` passes round it, and what they leave of the floor.
+pub(crate) fn round_boss(p: &Pen<'_>, n: usize) {
+    let (mid, half, boss, r, step) = (69.0f32, 58.0f32, 17.0f32, 8.0f32, 12.0f32);
+    p.rect(mid - half, mid - half, half * 2.0, half * 2.0, p.c.stock);
+    let last = boss + r + step * n.saturating_sub(1) as f32;
+    if last + r < half {
+        p.disc(mid, mid, last + r, p.c.ground, None);
+    } else {
+        p.rect(mid - half, mid - half, half * 2.0, half * 2.0, p.c.ground);
+    }
+    let (low, high) = (mid - half, mid + half);
+    for (a, b) in [((low, low), (high, low)), ((high, low), (high, high)), ((high, high), (low, high)), ((low, high), (low, low))] {
+        p.dashed(a, b, p.c.stock_edge);
+    }
+    p.disc(mid, mid, boss, p.c.part, Some((1.4, p.c.part_edge)));
+    for k in 0..n {
+        let round = boss + r + step * k as f32;
+        let (width, color) = if k == 0 { (2.2, p.c.path) } else { (1.8, p.c.mark) };
+        if round <= half {
+            p.line(&Pen::arc(mid, mid, round, 0.0, 360.0), width, color);
+        } else {
+            // Past the sides only the corners are left.
+            let from = cad_geom::det::DetMath::det_acos(half / round).to_degrees();
+            for corner in 0..4 {
+                let at = corner as f32 * 90.0;
+                p.line(&Pen::arc(mid, mid, round, at + from, at + 90.0 - from), width, color);
+            }
+        }
+    }
+}
+
 /// Which side of the line the tool runs.
 fn side(p: &Pen<'_>, which: i8) {
     let (x, y, w, h, r) = (22.0, 36.0, 38.0, 66.0, 10.0);
@@ -1962,7 +1993,7 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
     ("ui.cam_op_tip_ramp_walls", Picture::Two([("ui.cam_pic.steps", |p| ramp_walls(p, false)), ("ui.cam_pic.one_ramp", |p| ramp_walls(p, true))])),
     ("ui.cam_op_tip_repeat_finish", Picture::Two([(OFF, |p| finish_again(p, false)), (ON, |p| finish_again(p, true))])),
     ("ui.cam_op_tip_retract", Picture::One(|p| heights(p, Height::Retract, End::Flat))),
-    ("ui.cam_op_tip_rough_passes", Picture::Two([("1", |p| passes(p, 1)), ("3", |p| passes(p, 3))])),
+    ("ui.cam_op_tip_rough_passes", Picture::Two([("1", |p| round_boss(p, 1)), ("5", |p| round_boss(p, 5))])),
     ("ui.cam_op_tip_same_diameter", SAME_SIZE),
     ("ui.cam_op_tip_shallow_passes", Picture::Two([("ui.cam_pic.straight", |p| shallow(p, false)), ("ui.cam_pic.along_edge", |p| shallow(p, true))])),
     ("ui.cam_op_tip_sharp_corners", Picture::Two([(OFF, |p| corners(p, false)), (ON, |p| corners(p, true))])),
@@ -2093,6 +2124,7 @@ const MORE_WORDS: &[(&str, usize)] = &[
     ("ui.cam_op_tip_bore_pitch", 2),
     ("ui.cam_op_tip_boundary", 2),
     ("ui.cam_op_tip_compensation", 4),
+    ("ui.cam_op_tip_contour_edges", 3),
     ("ui.cam_op_tip_corner_to_leave", 3),
     ("ui.cam_op_tip_direction", 2),
     ("ui.cam_op_tip_finish_depth", 2),
@@ -2118,6 +2150,7 @@ const MORE_WORDS: &[(&str, usize)] = &[
     ("ui.cam_op_tip_probe_offset", 2),
     ("ui.cam_op_tip_probe_size_tolerance", 2),
     ("ui.cam_op_tip_ramp_angle", 2),
+    ("ui.cam_op_tip_rough_passes", 3),
     ("ui.cam_op_tip_shallow_passes", 2),
     ("ui.cam_op_tip_slopes", 2),
     ("ui.cam_op_tip_start", 3),
