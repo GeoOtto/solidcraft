@@ -305,3 +305,68 @@ fn a_pencil_edits_the_tool_and_goes_back_to_the_toolpath() {
     let (was, now) = (mm(&mut h, &stepover), mm(&mut h, &now));
     assert!((now - 2.0 * was).abs() < 1e-3, "{was} then {now}");
 }
+
+/// Holes of one size picked by hand put a new drilling on that size's drill, the job's or the
+/// machine's; two sizes, a size there is no drill of, or a tool picked by hand leave it.
+#[test]
+fn a_new_drilling_takes_the_drill_of_the_holes_picked() {
+    let folder = Folder::new("holes");
+    let mut h = folder.window(json!({"machine": "haas-umc-500"}));
+    for (x, radius) in [(8, 6.35), (24, 3.0), (34, 2.0)] {
+        h.app.run("solid.cylinder", json!({"radius": radius, "height": 20, "base": [x, 15, 0], "operation": "cut", "targets": ["Part"]})).unwrap();
+    }
+    let mut small = tool("small", 3, "drill");
+    small["diameter"] = json!(5.0);
+    h.app.run("cam.tools.add", json!({"tools": [small]})).unwrap();
+    // The form with the holes `sizes` lets through picked by hand; its tool then, and what it says.
+    let mut picked = |by_hand: bool, sizes: &dyn Fn(f64) -> bool| {
+        start(&mut h, StrategyChoice::Drill);
+        assert_eq!(form(&mut h).tool, "small", "the job's drill to start on");
+        assert!(form(&mut h).geometry.is_empty());
+        let mut f = form(&mut h).clone();
+        f.tool_by_hand = by_hand;
+        crate::manufacture_operation_form::add_holes(&mut h.app, &mut f, sizes);
+        assert!(!f.geometry.is_empty() && !f.auto_holes);
+        f.note = None;
+        let holes = f.geometry.clone();
+        *form(&mut h) = f;
+        h.frames(3);
+        assert_eq!(form(&mut h).geometry, holes, "the holes stay the person's");
+        let out = (form(&mut h).tool.clone(), form(&mut h).note.clone());
+        crate::manufacture_window::close_form(&mut h.app);
+        h.frames(3);
+        assert_eq!(job(&h), ["small"], "canceled, the job is as it was");
+        out
+    };
+    let near = |d: f64| move |mm: f64| (mm - d).abs() < 0.1;
+    assert_eq!(picked(false, &near(12.7)).0, "drill");
+    assert_eq!(picked(true, &near(12.7)).0, "small", "picked by hand");
+    assert_eq!(picked(false, &|_| true).0, "small", "three sizes");
+    let (tool, note) = picked(false, &near(6.0));
+    assert_eq!(tool, "small");
+    assert!(note.is_some_and(|n| n.contains('6')), "it says there is none");
+}
+
+/// A thread's hole drawn at its tap drill's size is drilled at that size; one drawn at the screw's
+/// is not, so no drill is taken for it.
+#[test]
+fn a_hole_drawn_at_its_threads_outside_names_no_drill() {
+    let mut h = Harness::new();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    for (x, radius) in [(8.0, 2.5), (24.0, 3.0), (34.0, 2.0)] {
+        h.app.run("solid.cylinder", json!({"radius": radius, "height": 20, "base": [x, 15, 0], "operation": "cut", "targets": ["Part"]})).unwrap();
+        if radius > 2.0 {
+            h.app.run("solid.thread", json!({"face": [x + radius, 15, 10], "designation": "M6"})).unwrap();
+        }
+    }
+    let setup = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let program = crate::manufacture_window::program(&mut h.app);
+    let mut form = crate::manufacture_window::new_operation_form(&mut h.app, &program, Some(StrategyChoice::Drill)).unwrap();
+    form.setup = setup;
+    let mut holes = crate::manufacture_operation_form::all_holes(&mut h.app, &form);
+    holes.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let st = h.app.session.world_state().unwrap();
+    let said: Vec<(f64, bool)> =
+        holes.iter().map(|(r, d)| (d.round(), solidcraft_engine::cmd::manufacture_tap_holes::drawn_as_drilled(&st, r, *d))).collect();
+    assert_eq!(said, [(4.0, true), (5.0, true), (6.0, false)]);
+}

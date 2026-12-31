@@ -38,17 +38,30 @@ pub fn tap_drill_range(tool: &Tool) -> Option<(f64, f64)> {
 /// Whether the hole wall `geometry` ("<body>::<face>") is marked in the design as `tool`'s thread;
 /// `None` for one marked as no thread.
 pub fn marked_for(st: &ModelState, geometry: &str, tool: &Tool) -> Option<bool> {
+    let its = marks(st, geometry)?.map(|t| same(t.major_diameter, tool.diameter) && tool.thread_pitch.is_some_and(|p| same(t.pitch, p)));
+    its.reduce(|a, b| a || b)
+}
+
+/// Whether the hole wall `geometry` of `diameter` mm is drilled at that size: no thread marked on it
+/// in the design is drawn wider than its tap drill, as one drawn at the screw's size is.
+pub fn drawn_as_drilled(st: &ModelState, geometry: &str, diameter: f64) -> bool {
+    marks(st, geometry).is_none_or(|mut its| its.all(|t| diameter <= t.major_diameter - WIDEST_UNDER_MAJOR * t.pitch + ROUNDED))
+}
+
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() <= SAME_AXIS
+}
+
+/// The threads marked in the design on the hole wall `geometry`.
+fn marks<'a>(st: &'a ModelState, geometry: &'a str) -> Option<impl Iterator<Item = &'a solidcraft_doc::ThreadInfo>> {
     let (Some(name), face) = parse_geometry_ref(geometry) else { return None };
     let body = st.body(name)?;
     let face = solidcraft_doc::naming::face_names(body).iter().position(|n| n == face)?;
     let FaceSurface::Cylinder { origin, axis, radius } = face_surface(&body.body, face)? else { return None };
-    let same = |a: f64, b: f64| (a - b).abs() <= SAME_AXIS;
-    let on_it = st.threads.iter().filter(|t| t.internal && t.body == name && same(t.radius, radius)).filter(|t| {
+    Some(st.threads.iter().filter(move |t| t.internal && t.body == name && same(t.radius, radius)).filter(move |t| {
         let (along, off) = (axis.vec(), t.axis_point - origin);
         t.axis.vec().dot(along).abs() >= 1.0 - SAME_AXIS * SAME_AXIS && off.cross(along).len() <= SAME_AXIS
-    });
-    let its = on_it.map(|t| same(t.major_diameter, tool.diameter) && tool.thread_pitch.is_some_and(|p| same(t.pitch, p)));
-    its.reduce(|a, b| a || b)
+    }))
 }
 
 /// Whether `tool`, a tap, is for the hole wall `geometry` of `diameter` mm.

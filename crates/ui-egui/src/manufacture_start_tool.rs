@@ -2,10 +2,10 @@
 //! the job uses it yet. What is best is [`StrategyChoice::kinds`]' order; change it there.
 
 use solidcraft_engine::doc::manufacture::Manufacture;
-use solidcraft_engine::doc::manufacture::model::{Machine, Tool};
+use solidcraft_engine::doc::manufacture::model::{Machine, Tool, ToolKind};
 
 use crate::SolveApp;
-use crate::manufacture_operation_form::{OperationForm, StrategyChoice, take_library_tool, tools_for};
+use crate::manufacture_operation_form::{DRILL_FITS, OperationForm, StrategyChoice, take_library_tool, tools_for};
 use crate::manufacture_operation_layout::Choosing;
 use crate::manufacture_tool_choice::{Picked, offered};
 use crate::manufacture_tool_shelf::ShopTool;
@@ -79,6 +79,56 @@ pub(crate) fn settle(app: &mut SolveApp, program: &serde_json::Value, form: &mut
         }
         Some(Picked::Job(_) | Picked::Edit(_)) | None => {}
     }
+}
+
+/// Puts a new drilling whose tool nobody picked on the drill of the holes picked by hand, once for
+/// each size: the job's of the lowest T number, else the one in the setup's machine. Holes of more
+/// than one size, or drawn at their thread's outside, name no drill, and none of their size leaves
+/// the tool there is and says so: the nearest is never taken.
+pub(crate) fn drill_for_holes(app: &mut SolveApp, program: &serde_json::Value, form: &mut OperationForm) {
+    let new = form.strategy == StrategyChoice::Drill && form.editing.is_none() && form.kept_kind.is_none() && !form.hole_chamfer;
+    if !new || form.tool_by_hand || form.auto_holes || form.geometry.is_empty() || form.tool_to_start || form.library.reading() {
+        return;
+    }
+    let of = |r: &String| form.diameters.iter().find(|(d, _)| d == r).map(|(_, mm)| *mm);
+    let Some(sizes) = form.geometry.iter().map(of).collect::<Option<Vec<f64>>>() else { return };
+    let Some(size) = sizes.first().copied().filter(|size| sizes.iter().all(|mm| (mm - size).abs() <= DRILL_FITS)) else {
+        form.drilled_size = None;
+        return;
+    };
+    if form.drilled_size.is_some_and(|last| (last - size).abs() <= DRILL_FITS) {
+        return;
+    }
+    form.drilled_size = Some(size);
+    let drills = |t: &Tool| t.kind == ToolKind::Drill && (t.diameter - size).abs() <= DRILL_FITS;
+    let doc = app.session.doc.clone();
+    let p = &doc.manufacture;
+    if p.tool(&form.tool).is_some_and(drills) || form.mine.any_typed() {
+        return;
+    }
+    let as_drilled = app
+        .session
+        .world_state()
+        .is_ok_and(|st| form.geometry.iter().all(|r| solidcraft_engine::cmd::manufacture_tap_holes::drawn_as_drilled(&st, r, size)));
+    if !as_drilled {
+        return;
+    }
+    let (suited, _) = tools_for(p, &form.setup, form.strategy);
+    if let Some(tool) = suited.into_iter().filter(|t| drills(t)).min_by_key(|t| t.number) {
+        form.take_tool(&doc, tool);
+        return;
+    }
+    let machine = machine_of(p, &form.setup);
+    let free = |t: &ShopTool| drills(&t.tool) && p.tools.iter().all(|x| x.number != t.tool.number);
+    let shop = form.library.tools.clone();
+    let its = offered(&shop, p, machine, form.strategy, free).into_iter().filter(|(rank, _)| *rank <= IN_MACHINE);
+    if let Some((_, t)) = its.min_by_key(|(rank, t)| (*rank, t.tool.number)) {
+        take_library_tool(app, program, form, crate::manufacture_tool_picker::linked(&t.record, &t.library));
+        form.tool_lent = app.session.doc.manufacture.tool(&form.tool).cloned();
+        return;
+    }
+    let size = crate::length_input::shown(&doc, size);
+    form.note = Some(tr!("ui.cam_op_no_drill_for_holes", size = &size).to_string());
 }
 
 /// Takes the tools [`settle`] put in the job out of it again where no toolpath was saved with them

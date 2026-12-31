@@ -646,6 +646,10 @@ pub struct OperationForm {
     pub(crate) tool_to_start: bool,
     /// It has been put on the job's best tool while the shop's folder was looked for.
     pub(crate) tool_early: bool,
+    /// The person picked the tool, or changed it.
+    pub(crate) tool_by_hand: bool,
+    /// The size of the holes a drill was last looked for, mm.
+    pub(crate) drilled_size: Option<f64>,
     /// The machine's tool that was put in the job for it to start on.
     pub(crate) tool_lent: Option<Tool>,
     /// The boxes of the tool's stick-out and flute length.
@@ -1373,6 +1377,8 @@ impl OperationForm {
             tool: String::new(),
             tool_to_start: true,
             tool_early: false,
+            tool_by_hand: false,
+            drilled_size: None,
             tool_lent: None,
             tool_sizes: Default::default(),
             spindle_rpm: String::new(),
@@ -5266,7 +5272,7 @@ pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut 
 /// and the tool's own form opens beside it.
 fn edit_tool(app: &mut SolveApp, program: &Value, form: &mut OperationForm, picked: crate::manufacture_tool_choice::Picked) {
     use crate::manufacture_tool_choice::Picked;
-    form.tool_to_start = false;
+    (form.tool_to_start, form.tool_by_hand) = (false, true);
     match picked {
         Picked::Job(id) if id != form.tool => {
             if let Some(tool) = program_of(program).tool(&id) {
@@ -5460,6 +5466,7 @@ pub(crate) fn show(
     chamfer_holes::refresh(app, form);
     drop_covered(app, Some(ui.ctx()), form);
     crate::manufacture_same_size::follow(app, form);
+    crate::manufacture_start_tool::drill_for_holes(app, program, form);
     // A tool lent just now isn't in the program read before the frame: the Tool row would put the
     // form back on one of the job's.
     let known = program["tools"].as_array().is_some_and(|tools| tools.iter().any(|t| t["id"] == form.tool.as_str()));
@@ -5610,19 +5617,19 @@ pub(crate) fn show(
         }
         Press::PickInto(into) => form.pick_into = into,
         Press::Tool(id) => {
-            form.tool_to_start = false;
+            (form.tool_to_start, form.tool_by_hand) = (false, true);
             if let Some(tool) = program_of(program).tool(&id) {
                 form.take_tool(&app.session.doc, tool);
             }
         }
         Press::ToolSizes(sizes) => {
-            form.tool_to_start = false;
+            (form.tool_to_start, form.tool_by_hand) = (false, true);
             if let Err(e) = crate::manufacture_stick_out::give(app, form, sizes) {
                 *error = Some(crate::manufacture_window::shop_error(&e).to_owned());
             }
         }
         Press::LibraryTool(tool) => {
-            form.tool_to_start = false;
+            (form.tool_to_start, form.tool_by_hand) = (false, true);
             take_library_tool(app, program, form, tool);
         }
         Press::EditTool(picked) => edit_tool(app, program, form, picked),
@@ -7706,7 +7713,7 @@ fn measure_with(app: &mut SolveApp, form: &mut OperationForm, heights: bool) {
 }
 
 /// How close a hole must be to a drill's diameter for the drill to be picked for it, mm.
-const DRILL_FITS: f64 = 0.01;
+pub(crate) const DRILL_FITS: f64 = 0.01;
 
 /// A new drilling picks every hole of its tool's size (George, 2026-12-07: the holes for the
 /// tool, in one operation), once per tool and way it looks, while its holes are empty or still
@@ -7959,7 +7966,7 @@ pub(crate) fn on_bosses(form: &OperationForm) -> bool {
 }
 
 /// Add to the picks every hole whose diameter passes `keep`, and say how many came in.
-fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) -> bool) {
+pub(crate) fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) -> bool) {
     if form.strategy == StrategyChoice::Chamfer {
         return chamfer_holes::add_by_diameter(app, form, keep);
     }
