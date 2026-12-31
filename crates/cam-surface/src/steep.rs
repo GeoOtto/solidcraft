@@ -3232,7 +3232,39 @@ mod tests {
         }
     }
 
-    /// Just past a sharp edge the ground is cut from the face beside it; out on the open face it is not.
+    /// The same with a fixture's keep-out beside the corner: a small step into it takes the touch over to the
+    /// fixture, and the step the other way tells which way the edge runs.
+    #[test]
+    fn the_edge_touched_by_a_corner_beside_a_fixture_runs_its_own_way() {
+        let flat = |a: [f64; 2], b: [f64; 2]| {
+            let (p, q, r, s) = ([a[0], a[1], 0.0], [b[0], a[1], 0.0], [b[0], b[1], 0.0], [a[0], b[1], 0.0]);
+            [([p, q, r], 0usize), ([p, r, s], 0)]
+        };
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 3.0, slope: 0.0, radius: 3.0, part: Part::Flutes };
+        let keep_off = 1.0;
+        let stack = Stack { pieces: vec![ball], groups: vec![vec![ball.grown(keep_off, 0.0)]] };
+        let roll = Roll::of(&stack, 0.05).unwrap();
+        // The tool stands clear of the fixture by a quarter of the step it is moved to find the way.
+        let step = 2.0 * roll.slack();
+        let reach = 3.0 + keep_off + 0.25 * step;
+        for (tip, along, runs) in [([2.8, 2.0], 0, [1.0, 0.0]), ([2.0, 2.8], 1, [0.0, 1.0])] {
+            // A tall jaw in the pocket, its face across the way the edge runs.
+            let wall = |s: f64, z: f64| if along == 0 { [tip[0] + reach, s, z] } else { [s, tip[1] + reach, z] };
+            let jaw = [([wall(0.5, -5.0), wall(20.0, -5.0), wall(20.0, 30.0)], 1usize), ([wall(0.5, -5.0), wall(20.0, 30.0), wall(0.5, 30.0)], 1)];
+            let faces = flat([-40.0, -40.0], [40.0, 0.0]).into_iter().chain(flat([-40.0, 0.0], [0.0, 40.0])).chain(jaw);
+            let part = crate::facets::Facets::new(faces, 1e-3).unwrap();
+            let at = |x: f64, y: f64| part.drop_touching(&stack, x, y, roll.touch_tol, Stop::NEVER).unwrap();
+            let t = at(tip[0], tip[1]);
+            assert!(t.drop.z.unwrap() < 0.0, "the tool stands on the pocket's edge");
+            let into = if along == 0 { at(tip[0] + step, tip[1]) } else { at(tip[0], tip[1] + step) };
+            assert!(into.drop.z.unwrap() > 20.0, "a step on, it stands on the jaw's keep-out");
+            let e = roll.edge_run(&part, &stack, [tip[0], tip[1], t.drop.z.unwrap()], t.at.unwrap(), Stop::NEVER).unwrap().unwrap();
+            assert!((e[0] * runs[0] + e[1] * runs[1]).abs() > 0.99, "at {tip:?}: {e:?}");
+        }
+    }
+
+    /// Wall the passes skip counts as a gap only where it is wider than they stand apart and the shallow
+    /// passes don't go over it.
     #[test]
     fn a_stretch_the_passes_skip_is_told_from_a_gap_they_leave_nothing_in() {
         let none = |_: [f64; 2]| false;
