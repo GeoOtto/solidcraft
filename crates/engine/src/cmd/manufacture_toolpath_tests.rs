@@ -10600,3 +10600,32 @@ fn a_block_is_cut_the_same_without_the_moves_that_stay_clear_of_it() {
     tipped.moves[5].axis = [0.6, 0.0, 0.8];
     assert_eq!(near_block(&Arc::new(tipped), tool, &setup.wcs, &[[500.0, 500.0, 0.0]], cell).moves.len(), whole.moves.len());
 }
+
+/// The stock over a hole is read without the operations before it that could not be made, and they
+/// are named. A probe among them takes nothing off, so it isn't.
+#[test]
+fn a_probe_that_cannot_be_made_is_not_named_in_the_stock_over_a_hole() {
+    let (mut s, setup, hole, _) = counterbored_inch_plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let probe = json!({"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": ["Part::no such face"]});
+    let probe = add_op_with(&mut s, &setup, "P", probe);
+    let cycle = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let before = add_op_with(&mut s, &setup, "drill", cycle.clone());
+    let drill = add_op_with(&mut s, &setup, "drill", cycle);
+    let named = |s: &Session| -> Vec<String> {
+        let (si, oi) = s.doc.manufacture.find_operation(&drill).unwrap();
+        let chain = rest_chain(&s.doc.manufacture, si, oi).unwrap();
+        stock_before(s, &s.world_state().unwrap(), &chain, si, oi, Stop::NEVER).unwrap().1.into_iter().map(|(name, _)| name).collect()
+    };
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    let made = g["generated"].as_array().unwrap().iter().any(|t| t["stats"]["moves"].as_u64() != Some(0));
+    assert!(!made, "the probe could be made after all: {g}");
+    assert!(named(&s).is_empty(), "{:?}", named(&s));
+    for id in [&probe, &before] {
+        let (si, oi) = s.doc.manufacture.find_operation(id).unwrap();
+        Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].tool = "T9".into();
+    }
+    let (si, oi) = s.doc.manufacture.find_operation(&before).unwrap();
+    let name = s.doc.manufacture.setups[si].operations[oi].name.clone();
+    assert_eq!(named(&s), [name]);
+}

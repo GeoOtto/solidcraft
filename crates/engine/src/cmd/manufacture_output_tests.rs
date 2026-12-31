@@ -3647,3 +3647,82 @@ fn a_line_said_in_one_unit_and_in_two_is_said_once() {
     let lines = vec![alone, "other".to_string(), both.clone(), "other".to_string()];
     assert_eq!(super::once_each(lines, units), [both, "other".to_string()]);
 }
+
+#[test]
+fn a_contour_with_g41_is_timed_like_the_same_one_without() {
+    // The time is read off the program: with Wear its cut lies between G41 and G40, and those moves
+    // are timed only where the reader is told the operation writes the tool's centre.
+    use crate::cmd::manufacture_toolpath::tests::{add_op, part_edge, passes, plate};
+    let (mut s, setup) = plate();
+    let edge = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+    let mut p = passes(20.0, 15.0);
+    p["lead_radius"] = json!(4.0);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}));
+    with_machine(&mut s, &setup);
+    let dir = scratch("timed-comp");
+    let mut feeds = Vec::new();
+    for comp in ["computer", "wear"] {
+        if comp == "wear" {
+            run(&mut s, "cam.operation.update", json!({"operation": op, "compensation": comp}));
+        }
+        run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        let path = dir.join(format!("{comp}.nc"));
+        let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.contains("G41"), comp == "wear", "{text}");
+        assert_eq!(posted["operation_times"][0]["operation"], json!(op), "{posted}");
+        feeds.push(posted["operation_times"][0]["feed"].as_f64().unwrap());
+    }
+    assert!(feeds[0] > 0.0 && (feeds[1] - feeds[0]).abs() < 0.05 * feeds[0], "computer and wear: {feeds:?} s");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One operation the post refuses (tilted, on a vertical) and one the program
+/// leaves out (a length offset the control lacks) cut nothing between them, so nothing is moved or written.
+#[test]
+fn a_refused_operation_and_one_left_out_leave_the_folder_as_it_is() {
+    let (mut s, setup, _) = session_with_setup("OP50-1A");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "refused-and-left-out");
+    let op = gcode.join("OP50");
+    let mut kind = json!({"kind": "positional", "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, -1.0, 0.0]});
+    kind["strategy"] = json!({"strategy": "face", "passes": face()["passes"].clone()});
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "name": "Side face", "kind": kind, "spindle_rpm": 9000.0, "cutting_feed": 600.0, "plunge_feed": 300.0}),
+    );
+    // The first operation posts, so a program is there to be left alone.
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(says(&r, "alerts", "Side face is left out of the program"), "refused by the post, not for want of a toolpath: {r}");
+    assert_eq!(r["programs"].as_array().unwrap().len(), 1, "{r}");
+    run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
+    let there = files_in(&op);
+    assert_eq!(there, ["123456_OP50.nc", "123456_OP50BR1.nc", "Setup sheet"]);
+    let texts = || ["123456_OP50.nc", "123456_OP50BR1.nc"].map(|f| std::fs::read(op.join(f)).unwrap());
+    let before = texts();
+    for t in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools {
+        t.length_offset = 999;
+    }
+    for post_as in ["program", "proven"] {
+        let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": post_as}));
+        assert_eq!(r["programs"], json!([]), "{r}");
+        assert!(says(&r, "alerts", "Side face is left out of the program"), "{r}");
+        assert!(says(&r, "alerts", "no toolpath was posted, so no program was written"), "{r}");
+        assert_eq!(files_in(&op), there);
+        assert_eq!(texts(), before);
+        assert!(!gcode.join("Archive G-code").exists(), "{r}");
+    }
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+/// An optional stop has no tool: Simulate and Post don't name one as missing in red.
+#[test]
+fn a_manual_nc_entry_is_never_said_to_use_a_missing_tool() {
+    let (mut s, setup) = too_deep_pocket();
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "optional_stop"});
+    run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}));
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(!r["alerts"].to_string().contains("not in the program") && !r["unchecked"].to_string().contains("not in the program"), "{r}");
+    assert!(r["warnings"].to_string().contains("the machine stops here"), "{r}");
+}
