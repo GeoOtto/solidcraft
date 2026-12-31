@@ -398,9 +398,8 @@ pub(crate) fn view(
     // A side of a plain stock is filled in as well, the way a face of the part lights up.
     let plain = o.on == STOCK && !matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. });
     let fill = |lines: &[Line], strength: f32| {
-        let shown = around(lines.iter().flatten().filter_map(|p| proj.to_screen((*p).into())).collect());
-        if plain && shown.len() > 2 {
-            painter.add(egui::Shape::convex_polygon(shown, tk.sel_edge.gamma_multiply(strength), Stroke::NONE));
+        if plain {
+            fill_side(painter, proj, lines, tk.sel_edge.gamma_multiply(strength));
         }
     };
     let whole = f.stock_alone();
@@ -415,6 +414,14 @@ pub(crate) fn view(
     if let Some(Some((_, lines))) = o.under.read.as_ref().filter(|u| u.as_ref().is_some_and(|(p, _)| !o.picks.contains(p))) {
         fill(lines, 0.15);
         draw(lines, Stroke::new(2.0, tk.sel_edge));
+    }
+}
+
+/// Fills in the side of a stock that `lines` go round.
+fn fill_side(painter: &egui::Painter, proj: &Proj, lines: &[Line], color: egui::Color32) {
+    let shown = around(lines.iter().flatten().filter_map(|p| proj.to_screen((*p).into())).collect());
+    if shown.len() > 2 {
+        painter.add(egui::Shape::convex_polygon(shown, color, Stroke::NONE));
     }
 }
 
