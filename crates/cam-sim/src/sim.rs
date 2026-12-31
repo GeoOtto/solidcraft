@@ -205,12 +205,16 @@ impl Events {
     }
 }
 
+/// How close [`aside`] is read, mm (.0002 in). It is held against the skin the check keeps along a
+/// wall to within .001 in, so a reading rounded up by more than that makes a hit of the skin: to a
+/// quarter of a cell, a lift beside a wall .0001 in out of line read .005 in over the skin.
+const ASIDE_STEP: f64 = 0.005;
+
 /// How far in from its side the stock reaches into a part of the tool, `radius` wide: the most it
-/// can be made less all round and still `meets` some, looked for from `from` up, to a quarter of a
-/// `cell`. `sure`: never more than there is, else never less. Infinite where the stock reaches its
-/// center.
+/// can be made less all round and still `meets` some, looked for from `from` up, to [`ASIDE_STEP`].
+/// `sure`: never more than there is, else never less. Infinite where the stock reaches its center.
 fn aside(cell: f64, radius: f64, from: f64, sure: bool, mut meets: impl FnMut(f64) -> bool) -> f64 {
-    let fine = cell / 4.0;
+    let fine = ASIDE_STEP.min(cell / 4.0);
     let (mut met, mut clear) = (from, radius - least_radius(cell));
     if !(fine > 0.0 && clear > met) || meets(clear) {
         return f64::INFINITY;

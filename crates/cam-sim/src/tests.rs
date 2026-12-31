@@ -7832,3 +7832,38 @@ fn a_slot_s_ends_a_boss_and_a_bored_hole_are_round_walls() {
     let whole: Vec<_> = bore.iter().filter(|w| w.sweep > 6.2).map(|w| (w.hole, (w.radius * 1e3).round())).collect();
     assert_eq!(whole, [(true, 25_000.0), (false, 15_000.0)], "{bore:?}");
 }
+
+#[test]
+fn a_lift_beside_a_wall_a_hair_out_of_line_reads_no_further_in_than_the_skin_and_that_hair() {
+    // Up out of the end of a slot with 3 long flutes on a thinner shank: the levels over it end
+    // `short` before it. Read to a quarter of a cell, .01 short was .11 over the skin.
+    let mut thin = tool(ToolKind::FlatEndMill, 10.0, 0.0, 3.0, 40.0, 8.0);
+    thin.shoulder_length = 40.0;
+    let cell = 0.65;
+    let skin = cell * std::f64::consts::FRAC_1_SQRT_2;
+    for (short, real) in [(0.0, false), (0.01, false), (0.02, false), (0.15, true)] {
+        let (mut over, mut sure) = (0, 0);
+        for k in 0..20 {
+            let (sn, cs) = (0.63 * f64::from(k)).sin_cos();
+            let p = |y: f64, z: f64| [50.0 + 0.411 * f64::from(k) - y * sn, 20.0 + 0.0713 * f64::from(k % 5) + y * cs, z];
+            let mut moves = vec![rapid(p(-90.0, 5.0))];
+            for z in [-2.5, -5.0, -7.5] {
+                moves.extend([rapid(p(-90.0, z)), line(p(-short, z)), line(p(-90.0, z))]);
+            }
+            moves.push(rapid(p(-90.0, 5.0)));
+            let lift = named("lift", vec![rapid(p(-90.0, 5.0)), rapid(p(-90.0, -10.0)), line(p(0.0, -10.0)), rapid(p(0.0, 5.0))]);
+            let ops = [(named("open", moves), thin.clone()), (lift, thin.clone())];
+            let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+            let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+            let options = ProcessOptions { cell: Some(cell), model: StockModel::Conservative, ..ProcessOptions::default() };
+            let p = process::run(&[run], &[], &options, &|| false).unwrap();
+            let events = &p.operation("op1", "lift").unwrap().report.as_ref().unwrap().events;
+            for by in events.iter().filter(|e| e.move_index == 3).filter_map(|e| e.aside).map(|a| a.by) {
+                assert!(by <= skin + short + 0.006, "{k}, {short}: {by} over {skin}");
+                over += usize::from(by > skin + 0.025);
+            }
+            sure += usize::from(closer_in(plate(), cell, &ops).iter().any(|(op, e)| op == "lift" && e.iter().any(|e| e.move_index == 3)));
+        }
+        assert_eq!((over > 0, sure), (real, if real { 20 } else { 0 }), "{short}: {over} over the skin");
+    }
+}
