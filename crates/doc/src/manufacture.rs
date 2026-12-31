@@ -47,6 +47,9 @@ pub struct Manufacture {
     /// Mazak: `12A3` in `12A3_OP50-1B`). `None`: the end of the part number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_part: Option<String>,
+    /// The setups' saved programs, in the order the panel lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nc_programs: Vec<crate::manufacture_program::NcProgram>,
 }
 
 /// The longest short part name, in characters: the Mazak's 16 less the shortest ending.
@@ -105,7 +108,12 @@ fn follow_bodies(saved: &mut serde_json::Value, key: &str, renames: &std::collec
 
 impl Manufacture {
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty() && self.prints.is_empty() && self.short_part.is_none()
+        self.tools.is_empty()
+            && self.machines.is_empty()
+            && self.setups.is_empty()
+            && self.prints.is_empty()
+            && self.short_part.is_none()
+            && self.nc_programs.is_empty()
     }
 
     pub fn setup(&self, id: &str) -> Option<&Setup> {
@@ -140,6 +148,15 @@ impl Manufacture {
             }
         }
         any
+    }
+
+    /// Before a toolpath comes into setup `id`: its programs that were posted keep the toolpaths
+    /// they have, also one that was saved as taking all of the setup's.
+    pub fn keep_posted_toolpaths(&mut self, id: &str) {
+        let Some(setup) = self.setups.iter().find(|s| s.id == id) else { return };
+        for p in self.nc_programs.iter_mut().filter(|p| p.setup == id && p.last_post.is_some() && p.operations.is_none()) {
+            p.operations = Some(setup.operations.iter().map(|o| o.id.clone()).collect());
+        }
     }
 
     /// The setup holding operation `id`, and the operation's index in it.

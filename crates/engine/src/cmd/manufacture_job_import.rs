@@ -137,8 +137,7 @@ fn part_of(export: &Path) -> Option<(String, Option<String>)> {
     let exports = export.parent().filter(|p| named(p, EXPORTS))?;
     let cam_data = exports.parent().filter(|p| named(p, "CAM_Data"))?;
     let part = cam_data.parent()?;
-    let programs = part.join("G-Code");
-    Some((part.file_name()?.to_string_lossy().into_owned(), programs.is_dir().then(|| programs.to_string_lossy().into_owned())))
+    Some((part.file_name()?.to_string_lossy().into_owned(), super::manufacture_job::programs_in(part)))
 }
 
 /// The design's bodies by the name the job's model file gives their solid. The design tells a solid

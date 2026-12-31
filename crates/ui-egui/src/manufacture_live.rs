@@ -375,4 +375,4 @@ pub(crate) fn saved_due(ctx: &egui::Context, saved: &mut Saved, revision: u64, n
 
 #[cfg(test)]
 #[path = "manufacture_live_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -75,6 +75,8 @@ pub enum Form {
     /// A Manual NC entry: a stop, dwell, note, typed lines or tool break check (plan "Manual NC
     /// finish").
     Manual(Box<crate::manufacture_manual_form::ManualForm>),
+    /// An NC program: its name, number, machine, folder and toolpaths.
+    Program(Box<crate::manufacture_nc_program::ProgramForm>),
 }
 
 /// The open window.
@@ -82,6 +84,11 @@ pub struct ManufactureWindow {
     document: String,
     pub pick: Option<Pick>,
     pub form: Option<Form>,
+    /// The NC program picked in the list; its setup is then the [`Self::pick`].
+    pub(crate) nc: Option<String>,
+    /// The NC program form was pressed: what its program posts as, and whether it is posted once
+    /// it is saved.
+    pub(crate) nc_pressed: Option<(usize, bool)>,
     pub error: Option<String>,
     /// Something the last command did that is worth knowing; nothing failed.
     pub(crate) note: Option<String>,
@@ -100,6 +107,8 @@ pub struct ManufactureWindow {
     pub(crate) fixture_files: crate::manufacture_fixture_read::FixtureFiles,
     /// The toolpaths kept in the job file, being taken in hand.
     pub(crate) saved_toolpaths: crate::manufacture_saved_toolpaths::Taking,
+    /// The look at whether the posted programs are still what the design makes.
+    pub(crate) posted_looks: crate::manufacture_out_of_date::Looks,
     /// More operations picked with Ctrl+click or Shift+click, besides `pick`; dragged together.
     pub also: Vec<String>,
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
@@ -183,6 +192,9 @@ pub fn open(app: &mut SolveApp) {
         live_saved: crate::manufacture_live::Saved::default(),
         fixture_files: Default::default(),
         saved_toolpaths: Default::default(),
+        posted_looks: Default::default(),
+        nc: None,
+        nc_pressed: None,
         also: Vec::new(),
         drag: None,
         folded: Vec::new(),
@@ -902,6 +914,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     if !w.live_on {
         w.saved_toolpaths.tick(app, ctx);
     }
+    w.posted_looks.tick(app, ctx);
     let program = program(app);
     // The open operation form's toolpath, made while it is open.
     let draft = match (&w.form, w.live_on) {
@@ -1025,6 +1038,7 @@ pub(crate) fn form_title(app: &SolveApp) -> String {
         Some(Form::SaveTemplate(_)) => tr!("cmd.cam.setup.save_template").to_string(),
         Some(Form::Fixtures(_)) => tr!("ui.cam.fixlib_heading").to_string(),
         Some(Form::Manual(_)) => tr!("cmd.cam.operation.manual_nc").to_string(),
+        Some(Form::Program(_)) => tr!("ui.cam.nc.title").to_string(),
         _ => tr!("ui.cam.operation_title").to_string(),
     }
 }
@@ -1105,6 +1119,13 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
                 Some(Form::Manual(mut f)) => {
                     w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
                 }
+                Some(Form::Program(mut f)) => {
+                    let mut pressed = None;
+                    w.form = crate::manufacture_nc_program::show_form(app, ui, &program, &mut f, &mut pressed, &mut w.error).then_some(Form::Program(f));
+                    if let Some(p) = pressed {
+                        (run, w.nc_pressed) = (Some(p.run), Some((p.post_as, p.post)));
+                    }
+                }
                 None => {}
             });
         });
@@ -1118,7 +1139,14 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     let ctx = ui.ctx().clone();
     apply(app, &ctx, &mut w, run, AskedBy::Form);
+    let post = w.nc_pressed.take().filter(|_| w.error.is_none()).and_then(|(post_as, post)| Some((w.nc.clone()?, post_as, post)));
     app.manufacture = Some(w);
+    if let Some((id, post_as, post)) = post {
+        crate::manufacture_post_as::pick(&mut app.manufacture_actions.post_as, &id, post_as);
+        if post {
+            crate::manufacture_actions::post_program(app, &id, None);
+        }
+    }
 }
 
 /// Whether the docked Manufacture panel has content: the program of the open design.
@@ -1144,14 +1172,17 @@ pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
 
 /// Simulate and Post, above the part of the panel that scrolls: always in sight and always in one
 /// place, however many toolpaths and red lines there are (George's laptop, 2026-12-23).
-fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &ManufactureWindow) {
+fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut ManufactureWindow) {
     let setups = program["setups"].as_array().map(Vec::as_slice).unwrap_or_default();
     // They act on the picked setup, or the setup of the picked operation; with one setup and
     // nothing picked, on that one. With several setups and none picked they still show, greyed
     // with the reason.
     if !setups.is_empty() || app.manufacture_actions.running.is_some() {
         let target = target_setup(w, setups);
-        crate::manufacture_actions::buttons(app, ui, target.as_deref());
+        if let Some((form, why)) = crate::manufacture_actions::buttons(app, ui, target.as_deref(), w.nc.as_deref()) {
+            w.open_form(Form::Program(Box::new(form)));
+            w.error = why;
+        }
     }
 }
 
@@ -1165,7 +1196,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let mut run: Option<(&'static str, Value)> = None;
     let mut import = false;
     let icons = crate::manufacture_label_icons::for_label;
-    side_room(ui, |ui| ui_kit::with_label_icons(ui, icons, |ui| pinned(app, ui, &program, &w)));
+    side_room(ui, |ui| ui_kit::with_label_icons(ui, icons, |ui| pinned(app, ui, &program, &mut w)));
     // The rest scrolls, so nothing in it can push the other lines out of reach (George,
     // 2026-12-23: "i still cant scroll when all of these errors pile up").
     egui::ScrollArea::vertical().id_salt("cam_panel").max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
@@ -1248,6 +1279,10 @@ fn keep_form(doc: &solidcraft_engine::doc::Document, form: Form) -> Option<Form>
         }
         Form::SaveTemplate(f) => has(&f.setup).then_some(Form::SaveTemplate(f)),
         Form::Fixtures(f) => Some(Form::Fixtures(f)),
+        Form::Program(f) => {
+            let kept = f.editing.as_deref().is_none_or(|id| doc.manufacture.nc_programs.iter().any(|p| p.id == id));
+            (kept && has(&f.setup)).then_some(Form::Program(f))
+        }
     }
 }
 
@@ -1291,6 +1326,15 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
             };
             if let Some(op) = v["operation"].as_str() {
                 w.pick = Some(Pick::Operation(op.to_string()));
+            } else if let Some(p) = v["program"].as_str().and_then(|p| crate::manufacture_nc_program::find(app, p)) {
+                (w.pick, w.nc) = (Some(Pick::Setup(p.setup.clone())), Some(p.id.clone()));
+                w.also.clear();
+                // A copy is made to split the toolpaths, which its form does.
+                if id == "cam.program.copy"
+                    && let Some(form) = crate::manufacture_nc_program::ProgramForm::edit(app, &p.id)
+                {
+                    w.open_form(Form::Program(Box::new(form)));
+                }
             } else if let Some(setup) = v["setup"].as_str() {
                 w.pick = Some(Pick::Setup(setup.to_string()));
             }
@@ -1385,6 +1429,14 @@ pub(crate) enum RowAction {
         setup: String,
         operation: Option<String>,
     },
+    /// Post a saved NC program again, this once as `post_as` when one is given.
+    PostProgram {
+        program: String,
+        post_as: Option<&'static str>,
+    },
+    EditProgram(String),
+    /// Show a file in its folder.
+    ShowFile(String),
 }
 
 /// A setup row's right-click menu.
@@ -1592,6 +1644,19 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             }
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
+        RowAction::PostProgram { program, post_as } => match crate::manufacture_nc_program::first_asked(app, "", Some(&program), Some(&program)) {
+            Some((form, why)) => {
+                w.open_form(Form::Program(Box::new(form)));
+                w.error = why;
+            }
+            None => crate::manufacture_actions::post_program(app, &program, post_as),
+        },
+        RowAction::EditProgram(id) => {
+            if let Some(form) = crate::manufacture_nc_program::ProgramForm::edit(app, &id) {
+                w.open_form(Form::Program(Box::new(form)));
+            }
+        }
+        RowAction::ShowFile(path) => crate::manufacture_nc_program::show_file(app, &path),
         // Opens the playback, which needs the app to change: done where the tree is drawn.
         RowAction::Simulate { .. } => {}
     }
@@ -1879,6 +1944,12 @@ fn program_view(
     if matches!(&w.pick, Some(Pick::Operation(o)) if !order.contains(&o.as_str())) {
         w.pick = (!w.also.is_empty()).then(|| Pick::Operation(w.also.remove(0)));
     }
+    // A picked NC program is let go with its setup, and once it is gone.
+    let nc_setup = w.nc.as_deref().and_then(|id| crate::manufacture_nc_program::find(app, id)).map(|p| Pick::Setup(p.setup.clone()));
+    if nc_setup.is_none() || w.pick != nc_setup {
+        w.nc = None;
+    }
+    let nc_rows = solidcraft_engine::cmd::manufacture_nc_program::program_rows(&app.session);
     let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
@@ -1889,9 +1960,18 @@ fn program_view(
         let cuts = |o: &&Value| o["suppressed"] != true && o["kind"]["strategy"] != "manual_nc";
         let live: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter(cuts).filter_map(|o| o["id"].as_str()).collect();
         let cut_time = made.cut_time(&live);
-        let room = mark + cut_time_room(ui, cut_time.as_ref());
-        let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, room);
-        let row = cut_time_mark(ui, row, mark, &id, cut_time.as_ref());
+        let time_room = cut_time_room(ui, cut_time.as_ref());
+        // A posted program of it that is out of date is seen on its row, folded or not.
+        let out_of_date = crate::manufacture_out_of_date::of_setup(app, &nc_rows, &id);
+        let out_room = if out_of_date.is_empty() { 0.0 } else { crate::manufacture_out_of_date::room() };
+        let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, mark + time_room + out_room);
+        let mut row = cut_time_mark(ui, row, mark, &id, cut_time.as_ref());
+        if !out_of_date.is_empty() {
+            let at = egui::pos2(row.rect.right() - mark - time_room - out_room / 2.0, row.rect.center().y);
+            crate::manufacture_out_of_date::mark(ui.painter(), at, ui_kit::row_height() * 0.48, solidcraft_theme::Tokens::get().warning);
+            solidcraft_ui_registry::publish_handle(&format!("cam:{id}:out-of-date"), at);
+            row = row.on_hover_text(crate::manufacture_out_of_date::all_words(&out_of_date, text(&s["name"])));
+        }
         setup_mark(ui, &row, lines, &id);
         // The arrow before a setup folds its operations away and back.
         let open = !w.folded.contains(&id);
@@ -1907,7 +1987,7 @@ fn program_view(
             }
         }
         if row.clicked() || row.secondary_clicked() {
-            w.pick = Some(Pick::Setup(id.clone()));
+            (w.pick, w.nc) = (Some(Pick::Setup(id.clone())), None);
             w.also.clear();
         }
         // A setup is not dragged anywhere, so a drag from its row picks operations.
@@ -2058,6 +2138,12 @@ fn program_view(
                 });
             }
         }
+        let programs = crate::manufacture_nc_program::show_rows(app, ui, &nc_rows, &id, w.nc.as_deref());
+        if programs.picked.is_some() {
+            (w.pick, w.nc) = (Some(Pick::Setup(id.clone())), programs.picked);
+            w.also.clear();
+        }
+        asked = programs.action.or(asked);
     }
     // The space under the last row, where a drag up over the rows can start.
     if !rows.is_empty() {
@@ -2145,7 +2231,7 @@ fn program_view(
     // setups and none picked a running Simulate or Post keeps its line and Stop.
     let target = target_setup(w, &setups);
     if !setups.is_empty() || app.manufacture_actions.running.is_some() {
-        crate::manufacture_actions::show(app, ui, target.as_deref());
+        crate::manufacture_actions::show(app, ui, target.as_deref(), w.nc.as_deref());
     }
     // The simulation plays the same setup. Simulate opens it, so the playback has no button of
     // its own (George, 2026-12-08).
@@ -2982,7 +3068,29 @@ pub(crate) fn form_buttons(
     run: &mut Option<(&'static str, Value)>,
     error: &mut Option<String>,
 ) -> bool {
-    let mut open = true;
+    form_buttons_after(ui, None, params, run, error).0
+}
+
+/// [`form_buttons`] with `first` (its words, picture and whether it can be pressed) in front, which
+/// saves the form too. Whether the form stays open, and whether `first` was the one pressed.
+pub(crate) fn form_buttons_first(
+    ui: &mut egui::Ui,
+    first: (&str, &str, bool),
+    params: impl FnOnce() -> Result<(&'static str, Value), String>,
+    run: &mut Option<(&'static str, Value)>,
+    error: &mut Option<String>,
+) -> (bool, bool) {
+    form_buttons_after(ui, Some(first), params, run, error)
+}
+
+fn form_buttons_after(
+    ui: &mut egui::Ui,
+    first: Option<(&str, &str, bool)>,
+    params: impl FnOnce() -> Result<(&'static str, Value), String>,
+    run: &mut Option<(&'static str, Value)>,
+    error: &mut Option<String>,
+) -> (bool, bool) {
+    let (mut open, mut firsts) = (true, false);
     // Inside [`with_pinned_checks`] the buttons sit in its bottom strip, not after the fields.
     let pinned = ui.ctx().data(|d| d.get_temp::<egui::Rect>(footer_id()));
     let mut child;
@@ -2996,7 +3104,12 @@ pub(crate) fn form_buttons(
         None => ui,
     };
     ui.horizontal(|ui| {
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.save"), "check", true, false).clicked() {
+        if let Some((words, icon, on)) = first {
+            let button = ui_kit::icon_label_button(ui, words, icon, on, false);
+            crate::scenario::publish_target("cam:form-first", button.rect);
+            firsts = button.clicked();
+        }
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.save"), "check", true, false).clicked() || firsts {
             match params() {
                 Ok(call) => *run = Some(call),
                 Err(e) => *error = Some(e),
@@ -3009,12 +3122,12 @@ pub(crate) fn form_buttons(
     });
     // The form stays until its command succeeds (`show` clears it then), so a refusal keeps
     // what was typed.
-    open
+    (open, firsts)
 }
 
 #[cfg(test)]
 #[path = "manufacture_window_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 /// The operation types the right-click menu offers: the ribbon's own buttons on the MANUFACTURE
 /// tab that open an operation form, in the ribbon's order, so a type added to the ribbon is in the

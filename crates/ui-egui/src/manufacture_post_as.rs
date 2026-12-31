@@ -1,5 +1,4 @@
-//! What a post is for, picked under the Simulate and Post buttons (George, 2026-12-23: "do we have
-//! a way to do try posts when proving a program?"), and the short part name for a control that
+//! What a post is for, picked in an NC program's form or its menu, and the short part name for a control that
 //! can't take a long program name ("a machine that can't have a long name like the mazak"). The
 //! names, numbers and what goes to the archive are the engine's (`cam.post`'s `post_as`).
 
@@ -10,12 +9,25 @@ use crate::{SolveApp, tr, ui_kit};
 /// `cam.post`'s `post_as` for each choice, in the order the list shows them.
 pub(crate) const CHOICES: [&str; 8] = ["program", "try_rough", "try_semi_finish", "try_finish", "try_drill", "try_other", "proven", "next_revision"];
 
+/// The names of [`CHOICES`], in their order.
+pub(crate) fn names() -> [&'static str; 8] {
+    [
+        tr!("manufacture.post_as.program"),
+        tr!("manufacture.post_as.try_rough"),
+        tr!("manufacture.post_as.try_semi_finish"),
+        tr!("manufacture.post_as.try_finish"),
+        tr!("manufacture.post_as.try_drill"),
+        tr!("manufacture.post_as.try_other"),
+        tr!("manufacture.post_as.proven"),
+        tr!("manufacture.post_as.next_revision"),
+    ]
+}
+
 /// What is picked, and the short part name being typed.
 #[derive(Default)]
 pub(crate) struct State {
-    /// The setup the choice was made for: another setup starts on "Program" again.
-    setup: String,
-    pick: usize,
+    /// The choice each saved program posts as, by its id; one not here posts as "Program".
+    picks: std::collections::BTreeMap<String, usize>,
     /// The choice a post is running with that is posted once: Proven, or a new revision.
     once: Option<usize>,
     /// The name as typed; `None` when it is the design's own.
@@ -23,30 +35,35 @@ pub(crate) struct State {
     refused: Option<String>,
 }
 
-/// The choice for `setup`, as `cam.post` takes it.
-pub(crate) fn choice(state: &State, setup: &str) -> &'static str {
-    let pick = if state.setup == setup { state.pick } else { 0 };
-    CHOICES.get(pick).copied().unwrap_or(CHOICES[0])
+/// The choice for saved program `program`, as `cam.post` takes it.
+pub(crate) fn choice(state: &State, program: &str) -> &'static str {
+    state.picks.get(program).and_then(|i| CHOICES.get(*i)).copied().unwrap_or(CHOICES[0])
 }
 
-/// Adds the choice to a post of `setup` into the job's folder, saving a short part name typed and
-/// not entered yet.
-pub(crate) fn add_to(app: &mut SolveApp, setup: &str, params: &mut Value) {
+/// Saved program `program` posts as the choice at `pick` of [`CHOICES`] from now on.
+pub(crate) fn pick(state: &mut State, program: &str, pick: usize) {
+    state.picks.insert(program.to_string(), pick);
+}
+
+/// Adds the choice to a post of `program` into its folder: `only_now`, or what is picked for it.
+/// A short part name typed and not entered yet is saved first.
+pub(crate) fn add_to(app: &mut SolveApp, program: &str, only_now: Option<&'static str>, params: &mut Value) {
     save_short_part(app);
     let state = &mut app.manufacture_actions.post_as;
-    let picked = choice(state, setup);
+    let picked = only_now.unwrap_or_else(|| choice(state, program));
     params["post_as"] = json!(picked);
-    state.once = matches!(picked, "proven" | "next_revision").then_some(state.pick);
+    let once = only_now.is_none() && matches!(picked, "proven" | "next_revision");
+    state.once = state.picks.get(program).copied().filter(|_| once);
 }
 
-/// Takes `cam.post`'s answer for `setup`. A program posted as proven, or as a new revision, is
+/// Takes `cam.post`'s answer for `program`. A program posted as proven, or as a new revision, is
 /// posted once: the next post is the plain one again. A post that was stopped or refused, or that
 /// wrote no program, leaves the choice as it was.
-pub(crate) fn answered(state: &mut State, setup: &str, answer: &Result<Value, String>) {
-    let Some(pick) = state.once.take() else { return };
+pub(crate) fn answered(state: &mut State, program: &str, answer: &Result<Value, String>) {
+    let Some(once) = state.once.take() else { return };
     let written = answer.as_ref().is_ok_and(|v| v["held"] != json!(true) && v["program"].is_string());
-    if written && state.setup == setup && state.pick == pick {
-        state.pick = 0;
+    if written && state.picks.get(program) == Some(&once) {
+        state.picks.remove(program);
     }
 }
 
@@ -65,29 +82,12 @@ fn save_short_part(app: &mut SolveApp) {
     }
 }
 
-/// The rows for `setup`: what the post is for, and for the Mazak the short part name.
-pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str, files_into_job: bool) {
-    if files_into_job {
-        let names = [
-            tr!("manufacture.post_as.program"),
-            tr!("manufacture.post_as.try_rough"),
-            tr!("manufacture.post_as.try_semi_finish"),
-            tr!("manufacture.post_as.try_finish"),
-            tr!("manufacture.post_as.try_drill"),
-            tr!("manufacture.post_as.try_other"),
-            tr!("manufacture.post_as.proven"),
-            tr!("manufacture.post_as.next_revision"),
-        ];
-        let state = &mut app.manufacture_actions.post_as;
-        if state.setup != setup {
-            state.setup = setup.to_string();
-            state.pick = 0;
-        }
-        ui_kit::with_row_label_tooltip(ui, tr!("manufacture.post_as.tip"), |ui| {
-            ui_kit::choice_row(ui, tr!("manufacture.post_as.label"), "cam_post_as", &mut state.pick, &names);
-        });
-    }
-    if crate::manufacture_actions::program_ext(app, setup) != "eia" {
+/// The row under the buttons for the Mazak, picked for `setup` or for one of its saved programs: the
+/// short part name its programs take.
+pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
+    use crate::manufacture_actions::{ext_of, program_ext};
+    let mut programs = app.session.doc.manufacture.nc_programs.iter().filter(|p| p.setup == setup);
+    if program_ext(app, setup) != "eia" && !programs.any(|p| ext_of(app, p) == "eia") {
         return;
     }
     let saved = app.session.doc.manufacture.short_part.clone().unwrap_or_default();

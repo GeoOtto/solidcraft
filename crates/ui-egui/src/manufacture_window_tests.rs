@@ -400,6 +400,9 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         live_saved: crate::manufacture_live::Saved::default(),
         fixture_files: Default::default(),
         saved_toolpaths: Default::default(),
+        posted_looks: Default::default(),
+        nc: None,
+        nc_pressed: None,
         also: Vec::new(),
         drag: None,
         folded: Vec::new(),
@@ -1286,7 +1289,7 @@ fn proshops_size_reaches_the_forms_boxes() {
 }
 
 /// A part with two faces to mill, their toolpaths not made yet.
-fn two_listed_faces() -> Harness {
+pub(crate) fn two_listed_faces() -> Harness {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
@@ -1307,8 +1310,8 @@ fn two_listed_faces() -> Harness {
     h
 }
 
-/// A Face down to `bottom` on [`two_faces`]' part, its tool the setup's only one.
-fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
+/// A Face down to `bottom` on [`two_listed_faces`]' part, its tool the setup's only one.
+pub(crate) fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
     let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
         "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
     h.app

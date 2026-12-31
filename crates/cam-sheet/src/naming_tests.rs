@@ -8,26 +8,26 @@ fn named(part: &str, op: u32, setup: &str) -> String {
 
 #[test]
 fn a_setup_posts_under_the_shops_standard_name() {
-    assert_eq!(named("123456-5007-0010", 98, "OP98"), "123456-5007-0010_OP98-1A");
-    assert_eq!(named("123456", 98, "Setup 1"), "123456_OP98-1A");
-    assert_eq!(named("123456", 20, "OP20 rough"), "123456_OP20-1A");
+    assert_eq!(named("123456-5007-0010", 98, "OP98"), "123456-5007-0010_OP98");
+    assert_eq!(named("123456", 98, "Setup 1"), "123456_OP98");
+    assert_eq!(named("123456", 20, "OP20 rough"), "123456_OP20");
     // The setup's own stage, revision and try are kept; a setup that only probes is stage 0.
     assert_eq!(named("1234-501.a", 50, "1234-501.a_OP50-2B"), "1234-501.a_OP50-2B");
-    assert_eq!(named("1234-501.a", 60, "OP60B"), "1234-501.a_OP60-1B");
-    assert_eq!(setup_program("1234-501.a", 50, "OP50", true).0.to_string(), "1234-501.a_OP50-0A");
-    assert_eq!(named("1234-501.a", 50, "OP50 finish and probe"), "1234-501.a_OP50-1A");
+    assert_eq!(named("1234-501.a", 60, "OP60B"), "1234-501.a_OP60B");
+    assert_eq!(setup_program("1234-501.a", 50, "OP50", true).0.to_string(), "1234-501.a_OP50-0");
+    assert_eq!(named("1234-501.a", 50, "OP50 finish and probe"), "1234-501.a_OP50");
     // A fixture's program keeps the part its own name gives.
-    assert_eq!(named("1234-501.a", 10, "1234-501.a-FX50_OP10"), "1234-501.a-FX50_OP10-1A");
+    assert_eq!(named("1234-501.a", 10, "1234-501.a-FX50_OP10"), "1234-501.a-FX50_OP10");
 }
 
 #[test]
 fn an_ending_the_standard_cant_read_is_said_and_a_try_is_kept() {
     let (name, notes) = setup_program("P", 50, "OP50-1AX2", false);
-    assert_eq!(name.to_string(), "P_OP50-1A");
+    assert_eq!(name.to_string(), "P_OP50");
     assert!(notes.iter().any(|n| n.contains("OP50-1AX2")), "{notes:?}");
     // A try is kept; the post marks it (`tries::try_line`).
     let (name, _) = setup_program("P", 50, "OP50-1ar3", false);
-    assert_eq!(name.to_string(), "P_OP50-1AR3");
+    assert_eq!(name.to_string(), "P_OP50R3");
     assert!(setup_program("P", 50, "Setup 1", false).1.is_empty());
 }
 
@@ -76,9 +76,32 @@ fn a_lettered_op_is_read_from_the_setups_name_and_has_its_own_folder() {
         let found = read(name, op);
         assert_eq!(found, None, "{name} {op:?}");
     }
-    assert_eq!(op_folder_name(50, lettered_op(&job, "OP50.a", None)), "OP50.A");
-    assert_eq!(op_folder_name(50, None), "OP50");
+    assert_eq!(op_folder_names(&job, 50, "OP50.a"), ["OP50.A", "1234-501.a_OP50"]);
+    assert_eq!(op_folder_names(&job, 50, "OP50"), ["OP50", "1234-501_OP50"]);
     assert_eq!(part_with_letter("1234-501", "B").as_deref(), Some("1234-501.b"));
     assert_eq!(part_with_letter("1234-501.50", "b").as_deref(), Some("1234-501.50.b"), "a number is not a piece's letter");
     assert_eq!(part_with_letter("1234-501.a", "b"), None);
+}
+
+#[test]
+fn an_op_folder_can_carry_the_part_like_its_program() {
+    let job = |part: &str, folder: Option<&str>, letter: Option<&str>| JobContext {
+        part_number: Some(part.into()),
+        sheet_folder: folder.map(str::to_string),
+        ops: letter.map(|l| JobOp { op: 50, letter: Some(l.into()), ..JobOp::default() }).into_iter().collect(),
+        ..JobContext::default()
+    };
+    let part = |j: &JobContext, setup: &str| folder_names(j, 50, setup, true);
+    // The part as the program has it; its revision, stage and try stay out.
+    let k = job("CUS1-1234-501", Some(r"K:\Current Projects\Customer\1234-501\G-Code"), None);
+    assert_eq!(part(&k, "1234-501_OP50-2BR3"), ["1234-501_OP50", "OP50"]);
+    assert_eq!(part(&k, "Setup 1"), ["1234-501_OP50", "OP50"]);
+    // A fixture's own program has its own folder.
+    assert_eq!(part(&k, "1234-501-FX50_OP50-1A"), ["1234-501-FX50_OP50", "OP50"]);
+    // Two pieces of a part never share one, also when the part's number ends in a letter already.
+    assert_eq!(part(&job("1234-501", None, Some("B")), "OP50.b"), ["1234-501.b_OP50", "OP50.B"]);
+    assert_eq!(part(&job("1234-501.a", None, Some("B")), "OP50.b"), ["1234-501.a_OP50.B", "OP50.B"]);
+    // Characters Windows refuses, and no part at all.
+    assert_eq!(part(&job("1234/501", None, None), "OP50"), ["1234-501_OP50", "OP50"]);
+    assert_eq!(part(&job(" ", None, None), "OP50"), ["OP50", "OP50"]);
 }

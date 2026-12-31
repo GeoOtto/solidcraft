@@ -13,6 +13,11 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.name", "rename"),
     ("ui.cam.op_number", "cam_op_number"),
     ("ui.cam.machine", "cam_machine"),
+    // An NC program's form.
+    ("ui.cam.nc.number", "cam_op_number"),
+    ("manufacture.post_as.label", "cam_post"),
+    ("ui.cam.nc.folder", "folder"),
+    ("ui.cam.nc.toolpaths", "cam_generate"),
     ("ui.cam.section_part", "body"),
     ("ui.cam.section_stock", "cam_stock"),
     ("ui.cam.stock_type", "cam_stock"),

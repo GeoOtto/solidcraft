@@ -26,6 +26,16 @@ pub(crate) fn words(ui: &egui::Ui, text: &str, font: FontId, ink: Color32, width
     ui.painter().layout_job(job)
 }
 
+/// A count on a round spot of `colour` (red for problems), its right edge in the middle of `right`;
+/// the place it takes.
+pub(crate) fn pill(ui: &egui::Ui, right: egui::Pos2, count: usize, colour: Color32) -> Rect {
+    let t = Tokens::get();
+    let text = count.to_string();
+    let words = ui.painter().layout_no_wrap(text.clone(), ui_kit::type_face::semibold(t.font_small), t.panel);
+    let wide = (words.size().x + 2.0 * t.space_4).max(PILL + 1.0);
+    pill_of(ui, right - vec2(wide, 0.0), &text, colour, t.panel)
+}
+
 /// `text` on a round spot of `colour`, its left edge in the middle of `left`; the place it takes.
 fn pill_of(ui: &egui::Ui, left: egui::Pos2, text: &str, colour: Color32, ink: Color32) -> Rect {
     let t = Tokens::get();

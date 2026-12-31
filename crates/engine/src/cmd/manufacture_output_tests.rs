@@ -10,11 +10,11 @@ use solidcraft_doc::manufacture::model::{Coolant, Move, MoveKind, Stock, Toolpat
 use super::*;
 use crate::Session;
 
-fn run(s: &mut Session, id: &str, params: Value) -> Value {
+pub(crate) fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
 
-fn refused(s: &mut Session, id: &str, params: Value) -> String {
+pub(crate) fn refused(s: &mut Session, id: &str, params: Value) -> String {
     match s.execute(id, &params) {
         Ok(v) => panic!("{id} {params} should be refused, gave {v}"),
         Err(e) => e.to_string(),
@@ -32,7 +32,7 @@ fn end_mill() -> Value {
     })
 }
 
-fn face() -> Value {
+pub(crate) fn face() -> Value {
     json!({"kind": "three_axis", "strategy": "face", "passes": {"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 7.0,
         "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0, "clearance_height": 15.0, "retract_height": 5.0,
         "ramp_angle": null, "lead_radius": 1.0}})
@@ -42,7 +42,7 @@ fn face() -> Value {
 /// setup's and the operation's ids. The setup checks against no part body: the exact part check
 /// takes minutes in a test build, and these tests are about the rest (the plate tests below
 /// check the part).
-fn session_with_setup(name: &str) -> (Session, String, String) {
+pub(crate) fn session_with_setup(name: &str) -> (Session, String, String) {
     let (mut s, setup, op) = session_with_part(name);
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     if let Some(su) = m.setups.iter_mut().find(|x| x.id == setup) {
@@ -97,7 +97,7 @@ fn hand_path(op: &str) -> Toolpath {
 }
 
 /// A folder of its own under the system's temp folder, empty.
-fn scratch(name: &str) -> PathBuf {
+pub(crate) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("solidcraft-cam-post-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -188,20 +188,20 @@ fn posting_files_the_program_by_the_shop_standard_in_the_ops_folder_and_the_shee
     assert!(folder.is_dir(), "the OP folder is made");
     // The program alone in the op's folder, named <part>_OP<op>-<stage><rev> (proshop-project #14)
     // with that name in its first comment line; the sheet in the Setup sheet folder inside it.
-    let program = folder.join("123456-5007-0010_OP20-1A.nc");
+    let program = folder.join("123456-5007-0010_OP20.nc");
     assert_eq!(r["program"], json!(program.to_string_lossy()));
     let text = std::fs::read_to_string(&program).unwrap();
-    assert!(text.contains("O02001") && text.contains("123456-5007-0010_OP20-1A"), "O = op x 100 + stage: {text}");
-    let sheet = folder.join("Setup sheet").join("123456-5007-0010_OP20-1A.sheet.json");
+    assert!(text.contains("O02001") && text.contains("123456-5007-0010_OP20"), "O = op x 100 + stage: {text}");
+    let sheet = folder.join("Setup sheet").join("123456-5007-0010_OP20.sheet.json");
     assert_eq!(r["sheet"], json!(sheet.to_string_lossy()));
     assert_eq!(r["folder"], json!(folder.to_string_lossy()));
     let only: Vec<String> =
         std::fs::read_dir(&folder).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    assert!(only.iter().all(|n| n == "123456-5007-0010_OP20-1A.nc" || n == "Setup sheet"), "{only:?}");
+    assert!(only.iter().all(|n| n == "123456-5007-0010_OP20.nc" || n == "Setup sheet"), "{only:?}");
     let read = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(&sheet).unwrap()).unwrap();
     assert_eq!(read.job.work_order.as_deref(), Some("99-0001"));
     assert_eq!(read.program.as_ref().and_then(|p| p.number), Some(2001), "op x 100 + stage by default");
-    assert_eq!(read.program.and_then(|p| p.file).as_deref(), Some("123456-5007-0010_OP20-1A.nc"));
+    assert_eq!(read.program.and_then(|p| p.file).as_deref(), Some("123456-5007-0010_OP20.nc"));
     assert_eq!(read.setups.len(), 1);
     assert!(read.warnings.first().is_some_and(|w| w.starts_with("WARNING: ") && w.contains("no part body")), "{:?}", read.warnings);
     // Dimensions in both units unless the caller says one (the Preferences switch).
@@ -235,7 +235,7 @@ fn job_folder(s: &mut Session, name: &str) -> PathBuf {
 }
 
 /// A second setup like the first, called `name`.
-fn second_setup(s: &mut Session, setup: &str, name: &str) -> String {
+pub(crate) fn second_setup(s: &mut Session, setup: &str, name: &str) -> String {
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     let mut second = m.setups.iter().find(|x| x.id == setup).unwrap().clone();
     second.id = "second".into();
@@ -259,7 +259,7 @@ fn two_setups_of_one_op_are_said_in_red_and_never_share_a_number() {
             .unwrap()
             .iter()
             .filter_map(Value::as_str)
-            .any(|a| a.contains(other) && a.contains("123456_OP50-1A") && a.contains("OP50-2"))
+            .any(|a| a.contains(other) && a.contains("123456_OP50") && a.contains("OP50-2"))
     };
     let r = run(&mut s, "cam.post", json!({"setup": setup}));
     assert!(red(&r, "Setup 2"), "{r}");
@@ -275,7 +275,7 @@ fn two_setups_of_one_op_are_said_in_red_and_never_share_a_number() {
     }
     let r = run(&mut s, "cam.post", json!({"setup": second}));
     assert!(!r["alerts"].to_string().contains("same program name"), "{r}");
-    assert!(r["program"].as_str().unwrap().ends_with("123456_OP50-2A.nc"), "{r}");
+    assert!(r["program"].as_str().unwrap().ends_with("123456_OP50-2.nc"), "{r}");
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
@@ -289,7 +289,7 @@ fn an_op_with_a_letter_posts_as_its_own_piece() {
     let second = second_setup(&mut s, &setup, "123456.a_OP50-1A");
     let gcode = job_folder(&mut s, "lettered-op");
     s.cam_job.ops = [None, Some("A")].map(|l| JobOp { op: 50, letter: l.map(String::from), ..JobOp::default() }).to_vec();
-    for (setup, folder, name) in [(&setup, "OP50", "123456_OP50-1A"), (&second, "OP50.A", "123456.a_OP50-1A")] {
+    for (setup, folder, name) in [(&setup, "OP50", "123456_OP50"), (&second, "OP50.A", "123456.a_OP50")] {
         let r = run(&mut s, "cam.post", json!({"setup": setup}));
         let program = gcode.join(folder).join(format!("{name}.nc"));
         assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
@@ -323,18 +323,18 @@ fn a_hand_loaded_tools_program_never_takes_another_setups_number() {
     by_hand.tool = "big".into();
     first.operations.push(by_hand);
     let su = s.doc.manufacture.setup(&setup).unwrap().clone();
-    let names = crate::cmd::manufacture_program_names::program_names(&s, &su, None).unwrap();
+    let names = crate::cmd::manufacture_program_names::program_names(&s, &su, None, None).unwrap();
     assert_eq!(names.numbers, vec![5001, 5003], "OP50-2 keeps O05002");
     assert!(names.others.contains(&5002) && names.alerts.is_empty(), "{names:?}");
     let mut hand = hand_path("by-hand");
     hand.tool = "big".into();
-    let programs = post_program(&s.doc.manufacture, &su, &names.numbers, &names.others, "OP50", &[hand_path(&op), hand]).unwrap();
+    let programs = post_program(&s.doc.manufacture, &su, &names.numbers, &names.others, "OP50", &[hand_path(&op), hand], None).unwrap();
     assert_eq!(programs.iter().map(|p| p.number).collect::<Vec<_>>(), vec![5001, 5003]);
     assert!(programs[1].text.contains("O05003"), "{}", programs[1].text);
     // A number typed for this post that is another setup's is said in red; the 9000s are refused.
-    let typed = crate::cmd::manufacture_program_names::program_names(&s, &su, Some(5002)).unwrap();
+    let typed = crate::cmd::manufacture_program_names::program_names(&s, &su, None, Some(5002)).unwrap();
     assert!(typed.alerts.iter().any(|a| a.contains("O05002")), "{typed:?}");
-    assert!(crate::cmd::manufacture_program_names::program_names(&s, &su, Some(9810)).is_err());
+    assert!(crate::cmd::manufacture_program_names::program_names(&s, &su, None, Some(9810)).is_err());
 }
 
 #[test]
@@ -492,7 +492,7 @@ fn a_setup_with_no_op_number_still_posts() {
     other.id = "second".into();
     other.name = "Setup 2".into();
     let names = |s: &Session, x: &solidcraft_doc::manufacture::model::Setup| {
-        super::super::manufacture_program_names::program_names(s, x, None).unwrap().numbers
+        super::super::manufacture_program_names::program_names(s, x, None, None).unwrap().numbers
     };
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups.push(other.clone());
     let first = s.doc.manufacture.setups[0].clone();
@@ -691,10 +691,10 @@ fn posting_writes_a_haas_program_for_the_setups_machine() {
     let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     let paths = vec![hand_path(&op)];
     // No machine on the setup: refused, saying how to fix it.
-    let e = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &paths).unwrap_err();
+    let e = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &paths, None).unwrap_err();
     assert!(e.contains("no machine"), "{e}");
     setup.machine = Some("vf2ss".into());
-    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20 ACME-1234", &paths).unwrap();
+    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20 ACME-1234", &paths, None).unwrap();
     assert_eq!(programs.len(), 1);
     let text = &programs[0].text;
     assert!(text.contains("O00020"), "{text}");
@@ -706,7 +706,7 @@ fn posting_writes_a_haas_program_for_the_setups_machine() {
     other.post = "nope".into();
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(other);
     setup.machine = Some("x".into());
-    assert!(post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &paths).unwrap_err().contains("nope"));
+    assert!(post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &paths, None).unwrap_err().contains("nope"));
 }
 
 #[test]
@@ -763,7 +763,7 @@ fn a_tilted_setup_posts_through_dwo_on_the_umc_and_simulates_in_its_plane() {
     setup.machine = Some("haas-umc-750".into());
     setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0], tenon: None };
     let paths = vec![side_path(&op)];
-    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &paths).unwrap();
+    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &paths, None).unwrap();
     let text = &programs[0].text;
     // The table turns B a quarter turn (its sign is the machine's B direction), then G254 runs the
     // plane's program in machine-aligned axes, and G255 cancels it before the rotaries go home.
@@ -781,7 +781,7 @@ fn a_tilted_setup_on_a_vertical_is_refused_in_plain_words() {
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
     let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     setup.machine = Some("vf2ss".into());
-    let e = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &[side_path(&op)]).unwrap_err();
+    let e = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &[side_path(&op)], None).unwrap_err();
     assert_eq!(e, "Haas VF-2SS has no rotary axes, so it cannot tilt the tool for Face 1 (3+2 or 5-axis): post this setup for a 5-axis machine");
 }
 
@@ -969,49 +969,72 @@ fn says(r: &Value, list: &str, words: &str) -> bool {
     r[list].as_array().is_some_and(|l| l.iter().any(|a| a.as_str().is_some_and(|a| a.contains(words))))
 }
 
+/// Posts the setup's own program as `post_as` and keeps what was posted with it, as the Post form does.
+fn post_again(s: &mut Session, setup: &str, post_as: &str) -> Value {
+    let own = s.doc.manufacture.nc_programs.iter().find(|p| p.setup == setup).map(|p| p.id.clone());
+    let own = own.unwrap_or_else(|| run(s, "cam.program.create", json!({"setup": setup}))["program"].as_str().unwrap().to_string());
+    let r = run(s, "cam.post", json!({"setup": setup, "program": own, "post_as": post_as}));
+    run(s, "cam.program.posted", json!({"setup": setup, "program": own, "posted": r["posted"], "toolpaths": r["toolpaths"]}));
+    r
+}
+
 /// George, 2026-12-23: "do we have a way to do try posts when proving a program?" and "try setup
 /// sheets".
 #[test]
 fn a_try_counts_up_with_its_own_sheet_and_proven_archives_them() {
-    let (mut s, setup, _) = session_with_setup("OP50-1A");
+    let (mut s, setup, _) = session_with_setup("OP50");
     with_machine(&mut s, &setup);
     let gcode = job_folder(&mut s, "tries");
     let (op, archive) = (gcode.join("OP50"), gcode.join("Archive G-code"));
-    let first = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
-    assert_eq!(first["program"], json!(op.join("123456_OP50-1AR1.nc").to_string_lossy()), "{first}");
+    let first = post_again(&mut s, &setup, "try_rough");
+    assert_eq!(first["program"], json!(op.join("123456_OP50R1.nc").to_string_lossy()), "{first}");
     assert!(first["warnings"][0].as_str().unwrap().starts_with("TRY R1"), "{first}");
-    let text = std::fs::read_to_string(op.join("123456_OP50-1AR1.nc")).unwrap();
-    assert!(text.contains("O05001") && text.contains("123456_OP50-1AR1"), "the number stays the op's: {text}");
-    let read = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(op.join("Setup sheet/123456_OP50-1AR1.sheet.json")).unwrap()).unwrap();
+    let text = std::fs::read_to_string(op.join("123456_OP50R1.nc")).unwrap();
+    assert!(text.contains("O05001") && text.contains("123456_OP50R1"), "the number stays the op's: {text}");
+    let read = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(op.join("Setup sheet/123456_OP50R1.sheet.json")).unwrap()).unwrap();
     assert_eq!(read.program.and_then(|p| p.try_mark).as_deref(), Some("R1"));
     assert!(read.warnings[0].starts_with("TRY R1"), "the machinist reads it first: {:?}", read.warnings);
 
     // The second try takes the next number; the first one and its sheet go to the archive.
-    run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
-    assert_eq!(files_in(&op), ["123456_OP50-1AR2.nc", "Setup sheet"]);
-    assert!(files_in(&op.join("Setup sheet")).iter().all(|f| f.starts_with("123456_OP50-1AR2")), "{:?}", files_in(&op.join("Setup sheet")));
+    post_again(&mut s, &setup, "try_rough");
+    assert_eq!(files_in(&op), ["123456_OP50R2.nc", "Setup sheet"]);
+    assert!(files_in(&op.join("Setup sheet")).iter().all(|f| f.starts_with("123456_OP50R2")), "{:?}", files_in(&op.join("Setup sheet")));
     let gone = files_in(&archive);
     assert_eq!(gone.len(), 2, "{gone:?}");
     let sheet = gone.iter().find(|f| f.ends_with("setup sheet")).unwrap();
-    assert!(files_in(&archive.join(sheet)).contains(&"123456_OP50-1AR1.sheet.json".to_string()));
+    assert!(files_in(&archive.join(sheet)).contains(&"123456_OP50R1.sheet.json".to_string()));
+
+    // A try of other toolpaths may be running: the next one leaves it where it is.
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "name": "Finish", "kind": face(), "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+    );
+    let all: Vec<String> = s.doc.manufacture.setup(&setup).unwrap().operations.iter().map(|o| o.id.clone()).collect();
+    let program = s.doc.manufacture.nc_programs[0].id.clone();
+    run(&mut s, "cam.program.update", json!({"program": program, "operations": all}));
+    post_again(&mut s, &setup, "try_rough");
+    assert_eq!(files_in(&op), ["123456_OP50R2.nc", "123456_OP50R3.nc", "Setup sheet"]);
+    run(&mut s, "cam.operation.delete", json!({"operation": all[1]}));
+    post_again(&mut s, &setup, "try_rough");
 
     // Proven as it was tried: no red line, and only the program is left.
     let proven = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
-    assert_eq!(files_in(&op), ["123456_OP50-1A.nc", "Setup sheet"], "{proven}");
+    assert_eq!(files_in(&op), ["123456_OP50.nc", "Setup sheet"], "{proven}");
     assert!(!says(&proven, "alerts", "not the same as the last try"), "{proven}");
-    let sheet = std::fs::read_to_string(op.join("Setup sheet/123456_OP50-1A.sheet.json")).unwrap();
+    let sheet = std::fs::read_to_string(op.join("Setup sheet/123456_OP50.sheet.json")).unwrap();
     assert!(!sheet.contains("try_mark") && !sheet.contains("TRY"), "{sheet}");
 
     // The next try is for B; edited at the machine since, proving it says so in red.
-    run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_finish", "try_number": 4}));
-    let tried = op.join("123456_OP50-1BF4.nc");
+    run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_finish", "try_number": 5}));
+    let tried = op.join("123456_OP50BF5.nc");
     let edited = std::fs::read_to_string(&tried).unwrap() + "(EDITED)\n";
     std::fs::write(&tried, edited).unwrap();
     let proven = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
-    assert_eq!(files_in(&op), ["123456_OP50-1B.nc", "Setup sheet"], "A goes too: {proven}");
+    assert_eq!(files_in(&op), ["123456_OP50B.nc", "Setup sheet"], "A goes too: {proven}");
     assert!(says(&proven, "alerts", "not the same as the last try"), "{proven}");
     let next = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "next_revision"}));
-    assert!(next["program"].as_str().unwrap().ends_with("123456_OP50-1C.nc"), "{next}");
+    assert!(next["program"].as_str().unwrap().ends_with("123456_OP50C.nc"), "{next}");
 
     // A try needs the job's folder: with a path the name is the person's own.
     let elsewhere = gcode.join("mine.nc");
@@ -1060,8 +1083,8 @@ fn a_hand_loaded_tools_program_is_tried_and_proven_with_the_first() {
             names.sort();
             names
         };
-        run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
-        let second = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
+        post_again(&mut s, &setup, "try_rough");
+        let second = post_again(&mut s, &setup, "try_rough");
         assert_eq!(programs(&second).len(), 2, "{second}");
         assert_eq!(files_in(&gcode.join("OP50")), kept(&second), "both programs of the first try are gone");
         let proven = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
@@ -1110,7 +1133,7 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     assert_eq!(r["programs"], json!([]), "{r}");
     assert!(says(&r, "alerts", "no toolpath was posted, so no program was written"), "{r}");
     let there = files_in(&op);
-    assert_eq!(there, ["123456_OP50-1A.nc", "123456_OP50-1BR1.nc", "Setup sheet"]);
+    assert_eq!(there, ["123456_OP50.nc", "123456_OP50BR1.nc", "Setup sheet"]);
     // The same with an operation whose toolpath can't be made.
     length_offset(&mut s, 1);
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].tool = "gone".into();
@@ -1168,8 +1191,8 @@ fn a_refused_operation_and_one_left_out_leave_the_folder_as_it_is() {
     assert_eq!(r["programs"].as_array().unwrap().len(), 1, "{r}");
     run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
     let there = files_in(&op);
-    assert_eq!(there, ["123456_OP50-1A.nc", "123456_OP50-1BR1.nc", "Setup sheet"]);
-    let texts = || ["123456_OP50-1A.nc", "123456_OP50-1BR1.nc"].map(|f| std::fs::read(op.join(f)).unwrap());
+    assert_eq!(there, ["123456_OP50.nc", "123456_OP50BR1.nc", "Setup sheet"]);
+    let texts = || ["123456_OP50.nc", "123456_OP50BR1.nc"].map(|f| std::fs::read(op.join(f)).unwrap());
     let before = texts();
     for t in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools {
         t.length_offset = 999;
@@ -1192,7 +1215,7 @@ fn a_replaced_programs_sheet_goes_to_the_archive_with_it() {
     with_machine(&mut s, &setup);
     let gcode = job_folder(&mut s, "sheet-archive");
     run(&mut s, "cam.post", json!({"setup": setup}));
-    std::fs::write(gcode.join("OP50/123456_OP50-1A.nc"), "%\nO05001\n%\n").unwrap();
+    std::fs::write(gcode.join("OP50/123456_OP50.nc"), "%\nO05001\n%\n").unwrap();
     run(&mut s, "cam.post", json!({"setup": setup}));
     let gone = files_in(&gcode.join("Archive G-code"));
     assert!(gone.len() == 2 && gone.iter().any(|f| f.ends_with(".nc setup sheet")), "{gone:?}");
@@ -1212,13 +1235,13 @@ fn a_mazak_program_gets_a_name_its_control_takes() {
     run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
     let op = gcode.join("OP50");
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
-    assert_eq!(r["program"], json!(op.join("7-0010_OP50-1AR1.eia").to_string_lossy()), "{r}");
-    let text = std::fs::read_to_string(op.join("7-0010_OP50-1AR1.eia")).unwrap();
-    assert!(text.lines().take(2).any(|l| l.contains("123456-5007-0010_OP50-1AR1")), "the whole name is in the first line: {text}");
+    assert_eq!(r["program"], json!(op.join("5007-0010_OP50R1.eia").to_string_lossy()), "{r}");
+    let text = std::fs::read_to_string(op.join("5007-0010_OP50R1.eia")).unwrap();
+    assert!(text.lines().take(2).any(|l| l.contains("123456-5007-0010_OP50R1")), "the whole name is in the first line: {text}");
 
     assert_eq!(run(&mut s, "cam.short_part.set", json!({"name": " 12A3 "})), json!({"name": "12A3"}));
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
-    assert_eq!(r["program"], json!(op.join("12A3_OP50-1AR2.eia").to_string_lossy()), "the first try still counts: {r}");
+    assert_eq!(r["program"], json!(op.join("12A3_OP50R2.eia").to_string_lossy()), "the first try still counts: {r}");
     for wrong in ["0123", "a b", "123456789", "é"] {
         refused(&mut s, "cam.short_part.set", json!({"name": wrong}));
     }
@@ -2167,6 +2190,9 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
     };
     let on = super::issue_on("op", "Slot", &e, true, DisplayUnits::Inches);
     assert_eq!((on.message.as_str(), on.rapid), ("RAPID into a fixture: Slot, move 2, the holder, at least 0.1000 in deep", true));
+    // Down to the vise's seat and no further.
+    let on = super::issue_on("op", "Slot", &SimEvent { depth: 1e-5, ..e }, true, DisplayUnits::Inches);
+    assert_eq!((on.message.as_str(), on.kind.as_str()), ("RAPID into a fixture: Slot, move 2, the holder, touching, maybe deeper", "fixture"));
 }
 
 #[test]
@@ -2319,7 +2345,7 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(machine);
     let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
     setup.machine = Some("vf2ss".into());
-    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &[hand_path(&op)]).unwrap();
+    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &[hand_path(&op)], None).unwrap();
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.alerts.is_empty(), "{found:?}");
     for axis in ['X', 'Y', 'Z'] {
@@ -2389,7 +2415,7 @@ fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_p
     let at = [mid('X') - 101.6, mid('Y'), mid('Z')];
     let typed = |at: [f64; 3]| Some(OffsetPlace { at, from: OffsetFrom::Typed });
     setup.offset_place = typed(at);
-    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &[hand_path(&op)]).unwrap();
+    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &[hand_path(&op)], None).unwrap();
     assert!(programs.iter().any(|p| p.text.contains("G55")), "{:?}", programs.iter().map(|p| &p.text).collect::<Vec<_>>());
     // G55's place not typed: every offset gets its range, and the missing place is named.
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);

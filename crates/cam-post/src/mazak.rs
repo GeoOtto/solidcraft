@@ -435,6 +435,9 @@ impl<'a> Mazak<'a> {
         if job.options.write_machine_name {
             self.w.comment(&job.machine.name);
         }
+        for line in crate::part_file_lines(job) {
+            self.w.long_comment(&line);
+        }
         // Before the tool list, where the operator reads first: a tool on another tool's length
         // offset. This post writes no D word, so the diameter offset is not judged.
         for w in tools.iter().filter_map(|t| crate::offset_warning(t, false)) {

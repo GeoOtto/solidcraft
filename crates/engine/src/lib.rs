@@ -2998,6 +2998,7 @@ impl Session {
         self.auto_project = auto_project;
         self.project_construction = project_construction;
         self.cam_job = cam_job;
+        self.follow_part_folder(None);
         self.cam_fixture_folder = cam_fixture_folder;
         // The user's, like `auto_project`: the commands that open a design evaluate it under it
         // already (`Session::opened_validating`).

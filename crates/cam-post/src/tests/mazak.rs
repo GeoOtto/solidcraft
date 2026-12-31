@@ -40,6 +40,7 @@ fn posted(machine: &Machine, paths: &[Toolpath], options: PostOptions, kin: Opti
         kinematics: kin,
         options,
         program_names: Vec::new(),
+        part_file: None,
     };
     match crate::post_with_warnings(&job) {
         Ok(out) => out,
@@ -422,6 +423,7 @@ fn a_toolpath_under_control_or_wear_comp_is_left_out_and_the_rest_posts() {
             kinematics: None,
             options: PostOptions::default(),
             program_names: Vec::new(),
+            part_file: None,
         };
         let (text, warnings) = crate::post_with_warnings(&job).unwrap_or_default();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -453,6 +455,7 @@ fn a_hand_loaded_tool_gets_its_own_mazak_program_without_a_tool_change() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     assert_eq!(plan_programs(&job).map(|p| p.len()), Ok(2));
     assert!(matches!(post(&job), Err(PostError::SeveralPrograms(2))));
@@ -764,6 +767,7 @@ fn a_probe_that_corrects_a_tool_is_only_left_out_on_the_mazak() {
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let programs = post_programs(&job).unwrap_or_else(|e| panic!("{e}"));
     let warnings: Vec<&str> = programs.iter().flat_map(|p| &p.warnings).map(|w| w.text.as_str()).collect();

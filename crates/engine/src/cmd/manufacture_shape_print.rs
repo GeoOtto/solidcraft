@@ -8,7 +8,6 @@ use std::sync::{Mutex, PoisonError};
 use serde::Serialize;
 use serde_json::ser::{Formatter, Serializer};
 use sha2::{Digest, Sha256};
-#[cfg(test)]
 use solidcraft_doc::manufacture::model::{MoveKind, Toolpath};
 use solidcraft_kernel::{Body, MeshTolerance, WeakBodyIdentity};
 
@@ -87,7 +86,6 @@ pub(super) fn print_of(value: &impl Serialize) -> Option<String> {
 
 /// The print of `toolpath`'s moves: where the tool goes, how it stands and how fast. `None` for one
 /// that can't be read.
-#[cfg(test)]
 pub(super) fn moves_print(toolpath: &Toolpath) -> Option<String> {
     let mut hash = Sha256::new();
     for m in &toolpath.moves {

@@ -22,6 +22,8 @@ pub(crate) enum Of {
     Operation(String),
     /// What the background check and the last Post found in a setup.
     Output(String),
+    /// The red lines a saved NC program was last posted with.
+    Program(String),
 }
 
 #[derive(Clone)]
@@ -272,6 +274,7 @@ pub(crate) fn summary_line(app: &SolveApp, ui: &mut egui::Ui, of: Of, counts: Co
     let key = match &of {
         Of::Operation(op) => format!("cam:warnings:{op}"),
         Of::Output(setup) => format!("cam:found:{setup}"),
+        Of::Program(id) => format!("cam:nc-found:{id}"),
     };
     crate::scenario::publish_target(&key, rect);
     if open_it {
@@ -300,6 +303,11 @@ fn contents(app: &SolveApp, of: &Of) -> Option<(String, Vec<Line>)> {
         Of::Output(id) => {
             let name = app.session.doc.manufacture.setup(id)?.name.clone();
             Some((tr!("ui.cam.warnings.output_title", name = &name).to_string(), crate::manufacture_actions::found_lines(app, id)))
+        }
+        Of::Program(id) => {
+            let last = crate::manufacture_nc_program::find(app, id)?.last_post.as_ref()?;
+            let lines = last.alerts.iter().map(|a| Line { red: true, ..Line::of_toolpath(a.clone(), None, None) }).collect();
+            Some((tr!("ui.cam.warnings.title", name = &last.name).to_string(), lines))
         }
     }
 }

@@ -56,7 +56,6 @@ fn warnings_for_tries_and_missing_pieces() {
     assert!(p.warnings.iter().any(|w| w.contains("must not run production")));
     let p = parse_program_name("OP50A");
     assert!(p.warnings.iter().any(|w| w.contains("no part number")));
-    assert!(p.warnings.iter().any(|w| w.contains("no stage")));
     assert!(parse_program_name("1234-501.a_OP50-2B").warnings.is_empty());
 }
 
@@ -191,6 +190,20 @@ fn a_name_given_twice_is_filed_once() {
     assert_eq!(plan.warnings, vec!["X_OP50-1A.NC was given twice, so it is filed once".to_string()]);
     let plan = filing_plan("50", &s(&["x_OP50-1A.nc", "x_OP50-1A.nc"]), &s(&["x_OP50-1A.nc"]), &s(&["Archive G-code"]), &[], WHEN);
     assert_eq!(plan.steps.len(), 1, "one replace, one archived copy");
+}
+
+/// What is implied is written only where the name said it, and both ways are one program.
+#[test]
+fn a_name_is_written_the_way_it_was_read() {
+    for text in ["x_OP50", "x_OP50A", "x_OP50-1", "x_OP50-1A", "x_OP50R1", "x_OP50-1AR1", "x_OP50B", "x_OP50-2", "x_OP50-0", "x_OP40.B-1R1"] {
+        assert_eq!(name(text).to_string(), text);
+    }
+    assert!(name("x_OP50").is(&name("X_OP50-1A")) && name("x_OP50R1").is(&name("x_OP50-1AR1")));
+    for other in ["x_OP50-2", "x_OP50-0", "x_OP50B", "x_OP50R1", "x_OP60", "y_OP50"] {
+        assert!(!name("x_OP50").is(&name(other)), "{other}");
+    }
+    let lettered = solidcraft_cam_sheet::filing::ProgramName { spelled: Default::default(), ..name("x_OP40.B-1AR1") };
+    assert!(name(&lettered.to_string()).is(&lettered), "{lettered}");
 }
 
 #[test]
