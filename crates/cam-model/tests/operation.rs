@@ -243,6 +243,7 @@ fn drill_tip_through_and_break_through_read_off_from_older_files_and_round_trip(
         to_stock_bottom: true,
         bottom_face: Some("Part::f7".into()),
         feed_height: Some(7.62),
+        top: None,
     };
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
@@ -461,6 +462,7 @@ fn a_drill_saved_before_hole_chamfers_reads_with_none_and_a_chamfer_round_trips(
             to_stock_bottom: false,
             bottom_face: None,
             feed_height: None,
+            top: None,
         };
         assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&s).unwrap()).unwrap(), s);
     }

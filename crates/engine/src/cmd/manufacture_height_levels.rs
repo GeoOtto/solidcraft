@@ -10,7 +10,7 @@ use solidcraft_kernel::Body;
 use super::manufacture_clear_top::WorkPlane;
 use super::manufacture_fixture_keepout::{Library, SAME_FRAME, fixture_keepout, wcs_to_operation, wcs_to_work_plane};
 use super::manufacture_height_pick::begin_height_look;
-use super::manufacture_heights::{measurable, passes_of, plane_of, span_of, stock_span};
+use super::manufacture_heights::{measurable, plane_of, span_of, stock_span};
 use super::manufacture_toolpath::{Frame, fixture_stock_box, measure_one};
 use crate::Session;
 
@@ -88,8 +88,7 @@ pub(super) fn frame_in(setup: &Setup, plane: Option<&WorkPlane>) -> Option<Frame
 
 /// Whether one of `op`'s heights is measured from what holds the part.
 pub(super) fn from_fixtures(op: &Operation) -> bool {
-    let refs = passes_of(&op.kind).and_then(|p| p.height_refs.as_deref());
-    refs.is_some_and(|r| {
+    super::manufacture_heights::refs_of(&op.kind).is_some_and(|r| {
         [&r.top, &r.bottom, &r.clearance, &r.retract].iter().any(|h| matches!(h.from, HeightFrom::FixtureTop | HeightFrom::FixtureFace { .. }))
     })
 }

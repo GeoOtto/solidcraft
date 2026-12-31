@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    Boundary3d, BoundaryAround, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup,
+    Boundary3d, BoundaryAround, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup,
     SetupFinding, Stock, StockRule, Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
@@ -917,10 +917,15 @@ fn check_height_refs(h: &HeightRefs) -> Result<(), Refusal> {
         return Err("`passes.height_refs.top` can't be measured from the top itself".into());
     }
     for (name, r) in [("top", &h.top), ("bottom", &h.bottom), ("clearance", &h.clearance), ("retract", &h.retract)] {
-        length(&format!("passes.height_refs.{name}.offset"), r.offset)?;
-        if let HeightFrom::Face { face } = &r.from {
-            refs(&format!("passes.height_refs.{name}.face"), std::slice::from_ref(face))?;
-        }
+        check_height_ref(&format!("passes.height_refs.{name}"), r)?;
+    }
+    Ok(())
+}
+
+fn check_height_ref(name: &str, r: &HeightRef) -> Result<(), Refusal> {
+    length(&format!("{name}.offset"), r.offset)?;
+    if let HeightFrom::Face { face } = &r.from {
+        refs(&format!("{name}.face"), std::slice::from_ref(face))?;
     }
     Ok(())
 }
@@ -1123,12 +1128,20 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 None => Ok(()),
             }
         }
-        Strategy::Drill { holes, cycle, chamfer, break_through, bottom_face, feed_height, .. } => {
+        Strategy::Drill { holes, cycle, chamfer, break_through, bottom_face, feed_height, top, .. } => {
             refs("holes", holes)?;
             refs("bottom_face", bottom_face.as_slice())?;
             non_negative_length("break_through", *break_through)?;
             if let Some(h) = feed_height {
                 positive_length("feed_height", *h)?;
+            }
+            if let Some(t) = top {
+                length("top.z", t.z)?;
+                match t.from.as_deref() {
+                    Some(r) if r.from == HeightFrom::Top => return Err("`top` can't be measured from the top itself".into()),
+                    Some(r) => check_height_ref("top.from", r)?,
+                    None => {}
+                }
             }
             match chamfer {
                 Some(HoleChamfer::Width { width }) => positive_length("chamfer width", *width)?,
@@ -2487,7 +2500,7 @@ mod tests {
 
     #[test]
     fn height_refs_need_finite_offsets_named_faces_and_a_top_not_from_itself() {
-        use solidcraft_cam_model::{HeightFrom as F, HeightRef};
+        use solidcraft_cam_model::HeightFrom as F;
         let r = |from: F, offset: f64| HeightRef { from, offset, follows: false, lost_over_top: None };
         let good = HeightRefs {
             top: r(F::ModelTop, 0.0),

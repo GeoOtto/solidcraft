@@ -544,6 +544,10 @@ pub enum Strategy {
         /// `None` (older files) is [`DEFAULT_DRILL_FEED_HEIGHT`]. Above 0.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         feed_height: Option<f64>,
+        /// Where every hole is started from, typed or picked. `None` (older files): each from its own
+        /// top, or over the stock still standing on it. Left out of the file then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top: Option<DrillTop>,
     },
     /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
     /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a
@@ -1915,6 +1919,17 @@ pub enum HoleChamfer {
     Width { width: f64 },
     /// The chamfer's diameter where it meets the top face (mm).
     TopDiameter { diameter: f64 },
+}
+
+/// Where a drill starts, as a person set it: the level its feed height is measured up from. A hole
+/// whose own top is higher starts from that.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DrillTop {
+    /// The level in the operation's work plane (mm).
+    pub z: f64,
+    /// What it is measured from; `None`: a plain height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Box<HeightRef>>,
 }
 
 /// Canned drilling cycles; the post maps each to the control's own code (G81, G83, G84, ...).

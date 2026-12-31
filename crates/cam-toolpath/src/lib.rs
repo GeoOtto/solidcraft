@@ -1574,7 +1574,6 @@ fn made<K: Regions>(
                 reached.iter().map(|h| drill::Hole { depth: h.depth + drill::extra_of(h, extra, point, by_hole, stock_bottom), ..*h }).collect();
             // Material standing over a hole lifts its R plane; the rapids between stay over it.
             let clearance = deep.iter().map(|h| h.r_plane(above)).fold(clearance, f64::max);
-            findings.extend(drill::standing_findings(&deep));
             if !by_hole {
                 findings.extend(drill::through_findings(&reached, extra, stock_bottom));
             }

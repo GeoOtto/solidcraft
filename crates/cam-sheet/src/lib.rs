@@ -1273,6 +1273,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             "hole_not_open",
             format!("Hole not open {place}: {} of material may still stand in it where the tool comes down. Drill it first", length(*stands, units, true)),
         ),
+        FindingKind::RapidsIntoStock { into } => (
+            "rapids_into_stock",
+            format!("Rapid into stock {place}: {} of stock still stands over a hole below where the feed starts. Raise the Top, or cut that stock away first", length(*into, units, true)),
+        ),
         FindingKind::DeeperThanFlutes { cut, flutes } => (
             "deeper_than_flutes",
             format!(

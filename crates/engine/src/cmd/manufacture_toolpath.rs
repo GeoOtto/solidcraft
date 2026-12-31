@@ -9299,45 +9299,49 @@ fn start_over_stock<'a>(
     let first = g.holes.first().map(|h| h.at).or_else(|| g.bores.first().map(|b| b.at)).or_else(|| g.threads.first().map(|t| t.at)).unwrap_or(Vec2::new(0.0, 0.0));
     let radius = 0.5 * tool.diameter.max(0.0);
     let mut notes = Vec::new();
+    // A start somebody set stands, over the stock or in it.
+    let set = match strategy_of(op) {
+        Some(Strategy::Drill { top: Some(t), feed_height, .. }) => Some((t.z, feed_height.unwrap_or(solidcraft_doc::manufacture::model::DEFAULT_DRILL_FEED_HEIGHT))),
+        _ => None,
+    };
     let (tops, skin) = match left.filter(|l| l.top_near(first.x, first.y, radius).is_ok()) {
         Some(l) => (StockTops::Left(l), l.floor_skin()),
         None => {
             let (_, hi) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, work_plane.as_ref()).ok()?;
             let why = unread.map(|w| format!(" ({w})")).unwrap_or_default();
-            let text = format!("The stock left by the toolpaths before could not be read{why}: it starts from above the raw stock's top");
+            let text = format!("The stock left by the toolpaths before could not be read{why}: it starts from {}", if set.is_some() { "the Top as it is set" } else { "above the raw stock's top" });
             notes.push(Finding { at: [first.x, first.y, hi[2]], kind: FindingKind::note(&text, &[]) });
             (StockTops::Raw(hi[2]), 0.0)
         }
     };
+    let mut worst: Option<([f64; 3], f64)> = None;
     for h in &mut g.holes {
         h.standing = tops.near_whole(h.at.x, h.at.y, radius).flatten().map(|top| Standing { top, skin });
+        let Some((z, above)) = set else { continue };
+        let stands = h.standing.map(|s| s.top).filter(|t| t.is_finite() && matches!(tops, StockTops::Left(_)));
+        h.standing = Some(Standing { top: z, skin: 0.0 });
+        let into = stands.map_or(0.0, |top| top - skin - h.r_plane(above));
+        if into > RAPID_INTO && worst.is_none_or(|(_, w)| into > w) {
+            worst = Some(([h.at.x, h.at.y, h.r_plane(above) + into], into));
+        }
+    }
+    if let Some((at, into)) = worst {
+        notes.push(Finding { at, kind: FindingKind::RapidsIntoStock { into } });
     }
     let mut op = op.clone();
     if matches!(strategy_of(&op), Some(Strategy::Bore { internal: true, .. })) {
         // Over the whole hole; on a cone the tool sticks out past the hole's edge.
         let across = |b: &BoreHole| b.cone.as_ref().map_or(0.5 * b.diameter, |c| solidcraft_cam_toolpath::bore_cone::swept_radius(c, tool));
-        let standing = g
-            .bores
-            .iter()
-            .filter_map(|b| tops.near(b.at.x, b.at.y, across(b)).flatten().map(|top| (b.at, top)))
-            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let standing = g.bores.iter().filter_map(|b| tops.near(b.at.x, b.at.y, across(b)).flatten()).reduce(f64::max);
         // Where its rapid down may end: over all that stands anywhere over the holes. Slots' and
         // pockets' walls are not read here, so with any of those the whole stock's top counts.
         if !g.bores.is_empty() && g.wall_loops.is_empty() && g.open_slots.is_empty() {
             let over: Option<Vec<Option<f64>>> = g.bores.iter().map(|b| tops.near_whole(b.at.x, b.at.y, across(b))).collect();
             g.bore_material_top = over.map(|o| o.into_iter().flatten().fold(f64::NEG_INFINITY, f64::max));
         }
-        if let (Some((at, top)), Some(p)) = (standing, super::manufacture_heights::passes_mut(&mut op.kind))
+        if let (Some(top), Some(p)) = (standing, super::manufacture_heights::passes_mut(&mut op.kind))
             && top > p.top + skin
         {
-            let up = top - p.top;
-            notes.push(Finding {
-                at: [at.x, at.y, p.top],
-                kind: FindingKind::note(
-                    "Starts {} above its top: that much material may still stand over the hole (a counterbore or face not cut yet)",
-                    &[up],
-                ),
-            });
             p.top = top;
             p.retract_height = p.retract_height.max(top + super::manufacture_surface::PLUNGE_FROM);
             p.clearance_height = p.clearance_height.max(p.retract_height);
@@ -9345,6 +9349,9 @@ fn start_over_stock<'a>(
     }
     Some(Lifted { op, tops, notes })
 }
+
+/// How deep in the stock a rapid may end before it is said (mm): less is the reading's own coarseness.
+const RAPID_INTO: f64 = 0.05;
 
 /// A hole a thread mill comes down into where stock may still stand.
 struct Closed {

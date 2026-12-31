@@ -55,19 +55,6 @@ impl Hole {
     }
 }
 
-/// A note for the holes that start over material still standing on them ([`Hole::starts_over`]):
-/// how many, and the most there is. At the first of them; empty when there is none.
-pub fn standing_findings(holes: &[Hole]) -> Vec<Finding> {
-    let over: Vec<(&Hole, f64)> = holes.iter().map(|h| (h, h.starts_over() - h.top)).filter(|(_, d)| *d > 0.0).collect();
-    let Some((first, _)) = over.first() else { return Vec::new() };
-    let most = over.iter().map(|(_, d)| *d).fold(0.0, f64::max);
-    let text = match over.len() {
-        1 => "Starts {} above the hole's top: that much material may still stand over it (a counterbore or face not cut yet)".to_string(),
-        n => format!("{n} holes start up to {{}} above their tops: that much material may still stand over them (a counterbore or face not cut yet)"),
-    };
-    vec![Finding { at: [first.at.x, first.at.y, first.top], kind: FindingKind::note(&text, &[most]) }]
-}
-
 pub use solidcraft_cam_model::DRILL_USUAL_POINT as USUAL_POINT;
 
 /// How much bigger than a hole a drill may be before it is taken for the wrong one: a hole drawn at a

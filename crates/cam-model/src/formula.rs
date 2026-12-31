@@ -131,6 +131,14 @@ impl Strategy {
         }
     }
 
+    /// The height `field` and what it is measured from: one of the passes', or a drill's set start.
+    fn height(&mut self, field: &str) -> Option<(&mut f64, Option<&mut HeightRef>)> {
+        match (field, self) {
+            ("top", Strategy::Drill { top: Some(top), .. }) => Some((&mut top.z, top.from.as_deref_mut())),
+            (_, strategy) => strategy.passes_mut()?.height(field),
+        }
+    }
+
     /// The strategy's own number `field`, when it has one and it is set.
     fn number(&mut self, field: &str) -> Option<&mut f64> {
         match (field, self) {
@@ -207,10 +215,10 @@ impl Operation {
             let Some(value) = there.formula_number(&f.field) else { continue };
             op.set_formula_number(&f.field, value);
             // The height itself, worked out from what it is measured from, to its last digit too.
-            let height = |op: &mut Operation| op.strategy_mut().and_then(Strategy::passes_mut).and_then(|p| p.height(&f.field).map(|(z, _)| *z));
+            let height = |op: &mut Operation| op.strategy_mut().and_then(|s| s.height(&f.field)).map(|(z, _)| *z);
             if let (Some(a), Some(b)) = (height(&mut op), height(&mut there))
                 && (a - b).abs() <= SAME
-                && let Some((z, _)) = op.strategy_mut().and_then(Strategy::passes_mut).and_then(|p| p.height(&f.field))
+                && let Some((z, _)) = op.strategy_mut().and_then(|s| s.height(&f.field))
             {
                 *z = b;
             }
@@ -245,7 +253,7 @@ impl Operation {
     pub fn formula_number(&self, field: &str) -> Option<f64> {
         let mut op = Operation { edits: Vec::new(), formulas: Vec::new(), ..self.clone() };
         let strategy = op.strategy_mut()?;
-        if let Some((z, from)) = strategy.passes_mut().and_then(|p| p.height(field)) {
+        if let Some((z, from)) = strategy.height(field) {
             return Some(from.map_or(*z, |r| if r.from == HeightFrom::Absolute { *z } else { r.offset }));
         }
         strategy.number(field).map(|v| *v)
@@ -254,7 +262,7 @@ impl Operation {
     /// Puts what `field`'s math came to in the operation; `false` when it has no such number.
     pub fn set_formula_number(&mut self, field: &str, value: f64) -> bool {
         let Some(strategy) = self.strategy_mut() else { return false };
-        if let Some((z, from)) = strategy.passes_mut().and_then(|p| p.height(field)) {
+        if let Some((z, from)) = strategy.height(field) {
             match from {
                 Some(r) if r.from != HeightFrom::Absolute => {
                     *z += value - r.offset;

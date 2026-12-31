@@ -683,7 +683,8 @@ fn a_faces_box_circle_chain_and_sketch_are_saved_and_read_back() {
         let (id, params) = form.command(&app.session.doc).unwrap();
         assert!(params["kind"].get("outline").is_none_or(|o| *o == json!([])), "{params}");
         let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
-        let back = OperationForm::edit(&app.session.doc, &program(&mut app), &op).unwrap();
+        let prog = program(&mut app);
+        let back = OperationForm::edit(&app.session.doc, &prog, &op).unwrap();
         assert_eq!((back.boundary, back.limit.offset.as_str()), (choice, "2 mm"));
         let tool = app.session.doc.manufacture.tool(&back.tool).cloned();
         let mut other = back;
@@ -7466,6 +7467,66 @@ fn a_bore_starts_just_over_its_hole() {
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     run(&mut app, "cam.operation.generate", json!({"operation": op}));
     assert_eq!(top(&mut app, "").0, shown(&app, 20.0 + 1.27));
+}
+
+/// A drill's Top shows where it starts: over the stock standing on the hole, and at the hole once that is
+/// cut away, with nothing saved. A typed or measured one is saved, read back, and let go when cleared.
+#[test]
+fn a_drills_top_follows_the_stock_until_it_is_typed() {
+    let (mut app, setup) = job();
+    let mut drill = end_mill();
+    (drill["id"], drill["number"], drill["kind"], drill["tip_angle"]) = (json!("dr8"), json!(5), json!("drill"), json!(118f64.to_radians()));
+    drill["diameter"] = json!(8.0);
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    let form = |app: &mut SolveApp| {
+        let p = program(app);
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+        form.tool = "dr8".into();
+        holes_for_tool(app, &mut form);
+        assert_eq!(form.geometry.len(), 1);
+        read_clear(app, None, &mut form);
+        form.drive_defaults(&app.session.doc);
+        form
+    };
+    // The raw stock is 1 mm over the part's 20.
+    let mut f = form(&mut app);
+    assert_eq!(f.top, "21 mm");
+    assert!(f.kind(&app.session.doc).unwrap().get("top").is_none());
+    let prog = program(&mut app);
+    let mut p = OperationForm::new(&app.session.doc, &prog, &setup, StrategyChoice::Face);
+    measure(&mut app, &mut p);
+    p.bottom = "20 mm".into();
+    p.drive_defaults(&app.session.doc);
+    let (id, params) = p.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    run(&mut app, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(form(&mut app).top, "20 mm");
+
+    f.top = "23 mm".into();
+    f.drive_defaults(&app.session.doc);
+    assert_eq!(f.top, "23 mm", "typed: it stays");
+    let (id, params) = f.command(&app.session.doc).unwrap();
+    assert!((params["kind"]["top"]["z"].as_f64().unwrap() - 23.0).abs() < 1e-9, "{params}");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let prog = program(&mut app);
+    let mut back = OperationForm::edit(&app.session.doc, &prog, &op).unwrap();
+    opened_again(&mut app, &mut back);
+    read_clear(&app, None, &mut back);
+    back.drive_defaults(&app.session.doc);
+    assert_eq!(back.top, "23 mm");
+    back.top.clear();
+    back.drive_defaults(&app.session.doc);
+    assert_eq!(back.top, "20 mm");
+    assert!(back.kind(&app.session.doc).unwrap().get("top").is_none());
+    // Measured from the part's top, and so read back.
+    crate::manufacture_height_from::picked(&app.session.doc, &mut back, crate::manufacture_height_view::Height::Top, 20.0, Some(solidcraft_engine::doc::manufacture::model::HeightFrom::ModelTop));
+    let kind = back.kind(&app.session.doc).unwrap();
+    assert_eq!(kind["top"]["from"]["from"]["kind"], "model_top", "{kind}");
+    let (id, params) = back.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    let prog = program(&mut app);
+    let again = OperationForm::edit(&app.session.doc, &prog, &op).unwrap();
+    assert_eq!(again.kind(&app.session.doc).unwrap()["top"], kind["top"]);
 }
 
 /// On stock left by another setup a face, and a 3D toolpath, start at that stock's top: the face

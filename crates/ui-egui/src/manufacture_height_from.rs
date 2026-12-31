@@ -12,7 +12,7 @@ use solidcraft_engine::cmd::manufacture_height_levels::{HeightLevelsNow, face_le
 use solidcraft_engine::cmd::manufacture_height_pick::begin_height_look;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
-use solidcraft_engine::doc::manufacture::model::{HeightFrom, HeightRef, HeightRefs, Passes};
+use solidcraft_engine::doc::manufacture::model::{DrillTop, HeightFrom, HeightRef, HeightRefs, Passes};
 
 use crate::manufacture_height_view::Height;
 use crate::manufacture_operation_form::{OperationForm, tip};
@@ -63,6 +63,19 @@ impl Default for Measured {
     }
 }
 
+impl Measured {
+    /// A height saved at `z`, measured by `r`, of an operation whose top is `top`.
+    fn saved(doc: &Document, r: &HeightRef, z: f64, top: f64) -> Self {
+        if r.from == HeightFrom::Absolute {
+            return Self::default();
+        }
+        let (offset, level) = (length_input::shown(doc, r.offset), z - r.offset);
+        let set_by = Some((offset.clone(), level));
+        let (set_to, kept) = (length_input::shown(doc, z), Some((level, top)));
+        Self { from: r.from.clone(), offset, level: Some(level), set_by, set_to, read_in: None, lost: false, kept }
+    }
+}
+
 /// What each height of a form is measured from, in [`ORDER`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HeightsFrom([Measured; 4]);
@@ -91,16 +104,17 @@ impl HeightsFrom {
     /// As `p` was saved.
     pub(crate) fn saved(doc: &Document, p: &Passes) -> Self {
         let Some(r) = p.height_refs.as_deref() else { return Self::default() };
-        let one = |r: &HeightRef, z: f64| {
-            if r.from == HeightFrom::Absolute {
-                return Measured::default();
-            }
-            let (offset, level) = (length_input::shown(doc, r.offset), z - r.offset);
-            let set_by = Some((offset.clone(), level));
-            let (set_to, kept) = (length_input::shown(doc, z), Some((level, p.top)));
-            Measured { from: r.from.clone(), offset, level: Some(level), set_by, set_to, read_in: None, lost: false, kept }
-        };
+        let one = |r: &HeightRef, z: f64| Measured::saved(doc, r, z, p.top);
         Self([one(&r.top, p.top), one(&r.bottom, p.bottom), one(&r.clearance, p.clearance_height), one(&r.retract, p.retract_height)])
+    }
+
+    /// As a drill's start `top` was saved.
+    pub(crate) fn of_drill(doc: &Document, top: &DrillTop) -> Self {
+        let mut all = Self::default();
+        if let Some(r) = top.from.as_deref() {
+            *all.of_mut(Height::Top) = Measured::saved(doc, r, top.z, top.z);
+        }
+        all
     }
 
     /// Whether `height` is measured from something, not typed or filled in.

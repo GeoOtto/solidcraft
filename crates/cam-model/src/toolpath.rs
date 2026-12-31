@@ -230,6 +230,9 @@ pub enum FindingKind {
     /// material may still stand where it comes down, which it feeds through and can't cut. `at`
     /// is the hole, at the material's top.
     HoleNotOpen { stands: f64 },
+    /// A drill's start was set lower than the stock still over a hole: it rapids down through `into`
+    /// (mm) of it before it feeds, as was asked. `at` is the first such hole, at that stock's top.
+    RapidsIntoStock { into: f64 },
     /// The step-down typed (or saved) cuts `cut` (mm) deep at a time, and the tool has only
     /// `flutes` (mm) of flute: the shank meets the material above them. It is cut as typed. `at`
     /// is where the operation starts cutting (George, 2026-12-23).

@@ -2003,8 +2003,15 @@ impl OperationForm {
                 self.chamfer_profile = *profile;
                 self.chamfer_cusp = *cusp;
             }
-            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, through_only, to_stock_bottom, bottom_face, feed_height } => {
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, through_only, to_stock_bottom, bottom_face, feed_height, top } => {
                 self.geometry = holes.clone();
+                match top {
+                    Some(t) => {
+                        (self.top, self.filled.top) = (len(t.z), None);
+                        self.heights_from = crate::manufacture_height_from::HeightsFrom::of_drill(doc, t);
+                    }
+                    None => self.filled.top = Some(self.top.clone()),
+                }
                 self.drill_feed_height = len(feed_height.unwrap_or(DEFAULT_DRILL_FEED_HEIGHT));
                 self.drill_feed_height_unset = feed_height.is_none();
                 self.drill_depth = if bottom_face.is_some() { DRILL_TO_FACE } else { usize::from(*to_stock_bottom) };
@@ -3228,6 +3235,29 @@ impl OperationForm {
         bores.then(|| self.clear.answer()?.picked_top).flatten().map(|top| top + BORE_ABOVE)
     }
 
+    /// Where a drill starts until somebody sets it: the highest of the picked holes, or the stock still
+    /// standing over them. The holes' own tops until that is read.
+    fn drill_top_filled(&self) -> Option<f64> {
+        if self.strategy != StrategyChoice::Drill || self.geometry.is_empty() {
+            return None;
+        }
+        let holes = || self.walls.iter().map(|[top, ..]| *top).reduce(f64::max);
+        self.clear.answer().and_then(|c| c.picked_top).or_else(holes)
+    }
+
+    /// The start somebody set for a drill's holes; `None` while the form fills it in: each hole then
+    /// starts from its own top, or over the stock there.
+    fn drill_top(&self, doc: &Document) -> Result<Option<solidcraft_engine::doc::manufacture::model::DrillTop>, String> {
+        let chosen = self.heights_from.chosen(Height::Top);
+        if !chosen && (Height::Top.is_filled(self) || self.top.trim().is_empty()) {
+            return Ok(None);
+        }
+        let z = self.eval(doc, &self.top, ValueKind::Length);
+        let z = z.map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_top"), reason = &e.to_string()).to_string())?;
+        let refs = crate::manufacture_height_from::refs(doc, self, [z; 4], [false; 4]).filter(|_| chosen);
+        Ok(Some(solidcraft_engine::doc::manufacture::model::DrillTop { z, from: refs.map(|r| Box::new(r.top)) }))
+    }
+
     /// Whether [`Self::stock_in_picks`] may say where it starts, once it is read.
     fn starts_in_picks(&self) -> bool {
         matches!(self.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Bore) && !self.geometry.is_empty()
@@ -3247,7 +3277,7 @@ impl OperationForm {
 
     /// The Top box where the stock decides it.
     fn top_by_stock(&self, doc: &Document) -> Option<f64> {
-        self.stock_over_picks().or_else(|| self.bore_top()).or_else(|| self.stock_in_picks(doc)).or_else(|| self.unsized_stock_top(doc))
+        self.stock_over_picks().or_else(|| self.bore_top()).or_else(|| self.drill_top_filled()).or_else(|| self.stock_in_picks(doc)).or_else(|| self.unsized_stock_top(doc))
     }
 
     /// Whether the drill's point goes out through the bottom of every picked hole without meeting
@@ -4059,6 +4089,7 @@ impl OperationForm {
                     to_stock_bottom: self.drill_depth == 1,
                     bottom_face: self.drill_bottom_face.clone().filter(|_| self.drill_depth == DRILL_TO_FACE),
                     feed_height: (!as_saved).then_some(above),
+                    top: self.drill_top(doc)?,
                 }
             }
         };
@@ -5358,7 +5389,7 @@ pub(crate) fn read_shop_feeds(app: &SolveApp, ctx: Option<&egui::Context>, form:
 
 /// Ask what stands highest over the form's operation, and put its heights over it.
 pub(crate) fn read_clear(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
-    if !form.strategy.has_passes() || form.kept_kind.is_some() {
+    if !(form.strategy.has_passes() || form.strategy == StrategyChoice::Drill) || form.kept_kind.is_some() {
         return;
     }
     let saved = form.editing.as_ref().and_then(|id| {
@@ -5372,11 +5403,11 @@ pub(crate) fn read_clear(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut
         work_plane: form.plane().copied(),
         fixtures_ignored: saved.map(|o| o.fixtures_ignored.clone()).unwrap_or_default(),
         picks: match form.strategy {
-            StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Bore => form.geometry.clone(),
+            StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Bore | StrategyChoice::Drill => form.geometry.clone(),
             _ => Vec::new(),
         },
-        bored: (form.strategy == StrategyChoice::Bore).then(|| {
-            let round_a_boss = app.session.doc.manufacture.tool(&form.tool).filter(|_| !form.internal);
+        bored: matches!(form.strategy, StrategyChoice::Bore | StrategyChoice::Drill).then(|| {
+            let round_a_boss = app.session.doc.manufacture.tool(&form.tool).filter(|_| form.strategy == StrategyChoice::Bore && !form.internal);
             round_a_boss.map_or(0.0, |t| t.diameter)
         }),
     };
@@ -8495,7 +8526,7 @@ fn warns(doc: &Document, form: &OperationForm, key: &str) -> bool {
             let fit = tool_fit_lines(doc, form).iter().any(|(_, tone)| *tone != ui_kit::StatusTone::Dim);
             fit || form.note.is_some() || !unread_loops(form).is_empty()
         }
-        "depth" if form.strategy == StrategyChoice::Drill => form.not_a_drill(doc).is_some(),
+        "depth" if form.strategy == StrategyChoice::Drill => form.not_a_drill(doc).is_some() || lost(form, Height::Top),
         "depth" => lost(form, Height::Top) || lost(form, Height::Bottom),
         "size" => match form.strategy {
             StrategyChoice::Chamfer => chamfer_angle_off(doc, form).is_some(),
@@ -9401,7 +9432,7 @@ fn draw_extension(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
 
 /// A drill's cycle and depths, under the picture.
 fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>) -> Press {
-    let press = cycle_row(doc, ui, form);
+    let mut press = cycle_row(doc, ui, form);
     if matches!(CYCLES.get(form.cycle).copied(), Some("peck" | "chip_break")) {
         layout::watch(ui, hot, CutDim::Peck, |ui| {
             my_defaults::row(doc, ui, form, Own::Peck, |ui, form| {
@@ -9409,6 +9440,11 @@ fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm
             })
         });
     }
+    let top = layout::watch(ui, hot, CutDim::Top, |ui| {
+        height_row(doc, ui, form, HeightPick::Top, tr!("ui.cam_op_top"), tr!("ui.cam_op_tip_drill_top"))
+    });
+    press = top.unwrap_or(press);
+    crate::manufacture_height_from::lost_line(ui, form, Height::Top);
     layout::watch(ui, hot, CutDim::FeedHeight, |ui| {
         my_defaults::row(doc, ui, form, Own::DrillFeedHeight, |ui, form| {
             tip(ui, tr!("ui.cam_op_tip_drill_feed_height"), |ui| {

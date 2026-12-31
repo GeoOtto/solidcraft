@@ -1066,6 +1066,15 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
                 }
             }
         }
+        // A drill's own heights come from its holes, but not a start somebody set.
+        S::Drill { top, .. } => {
+            if let Some(top) = top {
+                top.z -= d[2];
+                if let Some(r) = top.from.as_deref_mut().filter(|r| r.from == crate::HeightFrom::Absolute) {
+                    r.offset -= d[2];
+                }
+            }
+        }
         S::ThreadMill { top, bottom, .. } => {
             for z in [top, bottom].into_iter().flatten() {
                 *z -= d[2];
@@ -1086,7 +1095,6 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         // A scribe's heights are distances above the top of the stock and part, not WCS heights.
         // A probe stores picked geometry and distances (overtravel, clearance), no WCS place.
         S::Chamfer2d { .. }
-        | S::Drill { .. }
         | S::Scribe { .. }
         | S::Probe(_) => {}
         // A Manual NC entry has no place or height.

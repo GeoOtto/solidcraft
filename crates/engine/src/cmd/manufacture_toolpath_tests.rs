@@ -4003,10 +4003,8 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
     assert!(b.full && b.start_diameter.is_some_and(|d| (d - 8.0).abs() < 1e-6), "from the hole bored before it: {b:?}");
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let found: Vec<Finding> = serde_json::from_value(made["generated"][0]["findings"].clone()).unwrap();
-    // Nothing but that the ball, wider at the top than the cone, starts over the 1 mm of raw stock
-    // no facing took off the plate.
-    let raw_stock = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Starts {} above its top"));
-    assert!(found.len() <= 1 && found.iter().all(raw_stock), "{found:?}");
+    // The ball starts over the 1 mm of raw stock no facing took off the plate, with nothing to say.
+    assert!(found.is_empty(), "{found:?}");
     let deepest = |s: &mut Session, op: &str| moves_of(s, op).iter().filter(|m| m.to[2] > 1.0).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
     // The ball touches the bottom edge with its tip 2 (1 - sin 45) under it.
     let under = 2.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
@@ -4416,6 +4414,7 @@ fn a_hole_over_another_flange_is_not_drilled_on_to_the_stocks_bottom() {
         to_stock_bottom: true,
         bottom_face: None,
         feed_height: None,
+        top: None,
     };
     let (g, used, left) = geometry(&st, su, &frame, &strategy, &serde_json::from_value::<Tool>(end_mill("T1")).unwrap()).unwrap();
     assert!(left.is_empty(), "{left:?}");
@@ -4478,6 +4477,7 @@ fn holes_are_drilled_down_to_the_face_picked_for_their_bottom() {
             to_stock_bottom: false,
             bottom_face: Some(face),
             feed_height: None,
+            top: None,
         };
         let (g, _, left) = geometry(&st, su, &frame, &strategy, &serde_json::from_value::<Tool>(end_mill("T1")).unwrap()).unwrap();
         let depths: Vec<f64> = g.holes.iter().map(|h| (h.depth * 1e6).round() / 1e6).collect();
@@ -4512,6 +4512,7 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
         to_stock_bottom: false,
         bottom_face: None,
         feed_height: None,
+        top: None,
     };
     let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
     let (g, used, left) = geometry(&st, su, &frame, &strategy, &tool)?;
@@ -4583,6 +4584,7 @@ fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_po
         to_stock_bottom: false,
         bottom_face: None,
         feed_height: None,
+        top: None,
     };
     let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
     let (g, _, left) = geometry(&st, su, &frame, &strategy, &tool).unwrap();
@@ -4778,9 +4780,8 @@ fn a_drill_chamfer_picked_by_the_rim_plunges_as_deep_as_the_width_needs() {
         .unwrap()
         .to_string();
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    // The 1 mm of stock over the plate still stands over the hole: said, and the only finding.
-    let findings = made["generated"][0]["findings"].as_array().unwrap();
-    assert!(findings.len() == 1 && findings[0]["text"].as_str().is_some_and(|t| t.contains("that much material may still stand over it")), "{made}");
+    // It starts over the 1 mm of stock still standing on the hole, which is nothing to say.
+    assert_eq!(made["generated"][0]["findings"], json!([]));
     let cycles: Vec<(f64, f64)> = moves_of(&mut s, &op)
         .into_iter()
         .filter_map(|m| match m.kind {
@@ -6772,10 +6773,10 @@ fn a_drill_starts_over_a_counterbore_not_cut_yet_and_down_in_one_already_cut() {
         }
         run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
     };
-    // The cycle's top, its R plane, and whether a note says the start was raised.
+    // The cycle's top, its R plane, and whether it says that the rapid ends in stock.
     let start = |s: &mut Session, op: &str| -> (f64, f64, bool) {
         let g = run(s, "cam.operation.generate", json!({"operation": op}));
-        let said = g["generated"][0]["findings"].to_string().contains("above the hole's top");
+        let said = g["generated"][0]["findings"].to_string().contains("rapids_into_stock");
         let at = moves_of(s, op).iter().find_map(|m| if let MoveKind::Cycle { retract, .. } = &m.kind { Some((m.to[2], *retract)) } else { None });
         let (top, r) = at.expect("a drilling cycle");
         (top / IN, r / IN, said)
@@ -6786,12 +6787,28 @@ fn a_drill_starts_over_a_counterbore_not_cut_yet_and_down_in_one_already_cut() {
         ("drill", json!({"cycle": "bore", "dwell_s": 0.0})),
         ("tap", json!({"cycle": "tap", "rigid": true})),
     ] {
-        let drill = make(&mut s, tool, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": cycle}), None);
+        let kind = |top: Value| json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": cycle, "top": top});
+        let drill = make(&mut s, tool, kind(Value::Null), None);
         // Not cut: 0.704 is the small hole's top, 1.04 the stock's.
         let (top, r, said) = start(&mut s, &drill);
         assert!((top - 0.704).abs() < 1e-6, "the depth stays measured from the hole's own top: {top}");
         assert!((1.04..1.04 + 0.13).contains(&r), "R {r} is just over the stock's top");
-        assert!(said, "it says why it starts high");
+        assert!(!said, "it starts clear of the stock: nothing to say");
+        // A start somebody set stands: in the stock it says so, over it there is nothing to say, and
+        // under the hole's own top it is that.
+        let on_part = json!({"kind": "model_top"});
+        for (set, r_over, into) in [
+            (json!({"z": 0.8 * IN}), 0.8, true),
+            (json!({"z": 1.1 * IN}), 1.1, false),
+            (json!({"z": 0.5 * IN}), 0.704, true),
+            (json!({"z": 0.0, "from": {"from": on_part, "offset": 0.1 * IN}}), 1.1, false),
+        ] {
+            run(&mut s, "cam.operation.update", json!({"operation": drill, "kind": kind(set.clone())}));
+            let (top, r, said) = start(&mut s, &drill);
+            assert!((top - 0.704).abs() < 1e-6 && (r - r_over - 2.5 / IN).abs() < 1e-6, "{set}: top {top}, R {r}");
+            assert_eq!(said, into, "{set}");
+        }
+        run(&mut s, "cam.operation.update", json!({"operation": drill, "kind": kind(Value::Null)}));
         // Cut before it: down at the small hole, 0.0984 over it as it always was.
         let heights = json!({"top": 1.04 * IN, "bottom": 0.704 * IN, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
             "axial_stock_to_leave": 0.0, "clearance_height": 1.6 * IN, "retract_height": 1.2 * IN, "ramp_angle": null, "lead_radius": 0.0});

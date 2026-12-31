@@ -144,6 +144,7 @@ impl FindingKind {
             | Self::CoreLeft { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::HoleNotOpen { .. }
+            | Self::RapidsIntoStock { .. }
             | Self::DeeperThanFlutes { .. }
             | Self::StockNotRoughed { .. }
             | Self::StraightIntoStock { .. }

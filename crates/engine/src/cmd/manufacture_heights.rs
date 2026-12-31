@@ -7,10 +7,12 @@
 //! or retract going up with the top; heights out of order all keep theirs. Both say so as a finding. `cam.operation.resolve_heights` writes the resolved values into the
 //! saved operation, only where they changed.
 
+use std::borrow::Cow;
+
 use serde_json::{Value, json};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    HeightFrom, HeightLevels, HeightRef, HeightRefs, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Setup, Stock, StockRule,
+    DrillTop, HeightFrom, HeightLevels, HeightRef, HeightRefs, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Setup, Stock, StockRule,
     Strategy, UnresolvedHeight,
 };
 
@@ -100,6 +102,50 @@ pub(super) fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
     }
 }
 
+/// Stands in for the heights a drill has none of (mm): over and under everything.
+const FAR: f64 = 1e9;
+
+fn drill_top(kind: &OperationKind) -> Option<&DrillTop> {
+    match kind.strategy() {
+        Some(Strategy::Drill { top, .. }) => top.as_ref(),
+        _ => None,
+    }
+}
+
+fn drill_top_mut(kind: &mut OperationKind) -> Option<&mut DrillTop> {
+    match kind {
+        OperationKind::ThreeAxis(Strategy::Drill { top, .. }) | OperationKind::Positional { strategy: Strategy::Drill { top, .. }, .. } => top.as_mut(),
+        _ => None,
+    }
+}
+
+/// What `kind`'s heights are measured from; `None` when each is a plain one. Of a drill only the top.
+pub(super) fn refs_of(kind: &OperationKind) -> Option<Cow<'_, HeightRefs>> {
+    if let Some(p) = passes_of(kind) {
+        return p.height_refs.as_deref().map(Cow::Borrowed);
+    }
+    let top = drill_top(kind)?.from.as_deref()?.clone();
+    let at = |offset: f64| HeightRef { from: HeightFrom::Absolute, offset, follows: false, lost_over_top: None };
+    Some(Cow::Owned(HeightRefs { top, bottom: at(-FAR), clearance: at(FAR), retract: at(FAR) }))
+}
+
+/// `kind`'s heights as they are saved.
+fn saved(kind: &OperationKind) -> Option<ResolvedHeights> {
+    match passes_of(kind) {
+        Some(p) => Some(ResolvedHeights { top: p.top, bottom: p.bottom, clearance: p.clearance_height, retract: p.retract_height }),
+        None => drill_top(kind).map(|t| ResolvedHeights { top: t.z, bottom: -FAR, clearance: FAR, retract: FAR }),
+    }
+}
+
+/// Writes `h` as `kind`'s heights.
+fn put(kind: &mut OperationKind, h: &Heights) {
+    if let Some(p) = passes_mut(kind) {
+        set_heights(p, h);
+    } else if let Some(t) = drill_top_mut(kind) {
+        t.z = h.now.top;
+    }
+}
+
 /// A height that could not be resolved: which one (`top`, `bottom`, `clearance`, `retract`) and
 /// why, in the machinist's words.
 #[derive(Clone, Debug, PartialEq)]
@@ -126,25 +172,20 @@ pub(crate) const NO_FIXTURES: FixtureLevel<'static> = &|_| None;
 
 /// What `op`'s height references give now: `None` when it has none (its typed heights stand).
 pub(crate) fn resolve(st: &ModelState, setup: &Setup, op: &Operation, fixtures: FixtureLevel<'_>) -> Option<Heights> {
-    let passes = passes_of(&op.kind)?;
-    let refs = passes.height_refs.as_deref()?;
-    let last = ResolvedHeights { top: passes.top, bottom: passes.bottom, clearance: passes.clearance_height, retract: passes.retract_height };
-    Some(resolve_refs(st, setup, op, refs, last, fixtures))
+    let refs = refs_of(&op.kind)?;
+    Some(resolve_refs(st, setup, op, &refs, saved(&op.kind)?, fixtures))
 }
 
 /// Whether one of `op`'s heights is measured from the bottom of the stock.
 pub(crate) fn from_stock_bottom(op: &Operation) -> bool {
-    let refs = passes_of(&op.kind).and_then(|p| p.height_refs.as_deref());
-    refs.is_some_and(|r| [&r.top, &r.bottom, &r.clearance, &r.retract].iter().any(|h| matches!(h.from, HeightFrom::StockBottom)))
+    refs_of(&op.kind).is_some_and(|r| [&r.top, &r.bottom, &r.clearance, &r.retract].iter().any(|h| matches!(h.from, HeightFrom::StockBottom)))
 }
 
 /// `op` with its heights resolved, and those that could not be (each at its last number).
 pub(crate) fn resolved_operation(st: &ModelState, setup: &Setup, op: &Operation, fixtures: FixtureLevel<'_>) -> (Option<Operation>, Vec<Unresolved>) {
     let Some(h) = resolve(st, setup, op, fixtures) else { return (None, Vec::new()) };
     let mut moved = op.clone();
-    if let Some(p) = passes_mut(&mut moved.kind) {
-        set_heights(p, &h);
-    }
+    put(&mut moved.kind, &h);
     (Some(moved), h.lost)
 }
 
@@ -280,11 +321,11 @@ fn raise_lost(now: &mut ResolvedHeights, last: ResolvedHeights, refs: &HeightRef
 /// ([`super::manufacture::stock_as_box`]: top never below the stock, bottom never below the
 /// part), so stock top and bottom can be measured: George's go-through rule. Other stocks are
 /// measured as they are (a body exactly).
-pub(crate) fn measurable<'a>(s: &Session, setup: &'a Setup) -> std::borrow::Cow<'a, Setup> {
+pub(crate) fn measurable<'a>(s: &Session, setup: &'a Setup) -> Cow<'a, Setup> {
     match (&setup.stock, super::manufacture::stock_as_box(s, setup)) {
         // The part's box standing in is no measure of the stock: its heights stay unresolved.
-        (Stock::FromSetup { .. }, Some(b)) if !b.part_box => std::borrow::Cow::Owned(Setup { stock: b.stock, ..setup.clone() }),
-        _ => std::borrow::Cow::Borrowed(setup),
+        (Stock::FromSetup { .. }, Some(b)) if !b.part_box => Cow::Owned(Setup { stock: b.stock, ..setup.clone() }),
+        _ => Cow::Borrowed(setup),
     }
 }
 
@@ -535,7 +576,7 @@ pub(super) fn stock_span(st: &ModelState, setup: &Setup, plane: Option<&WorkPlan
 /// The bodies a height reference reads (besides the setup's part bodies and stock body): the
 /// bodies of its picked faces, so a change to them makes the toolpath out of date.
 pub(crate) fn bodies_read(op: &Operation) -> Vec<String> {
-    let Some(refs) = passes_of(&op.kind).and_then(|p| p.height_refs.as_deref()) else { return Vec::new() };
+    let Some(refs) = refs_of(&op.kind) else { return Vec::new() };
     [&refs.top, &refs.bottom, &refs.clearance, &refs.retract]
         .iter()
         .filter_map(|r| match &r.from {
@@ -576,10 +617,7 @@ fn resolve_command(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(h) = resolve(&st, &measurable(s, su), op, &fixtures) else { continue };
             let items = h.lost.iter().map(|u| UnresolvedHeightItem { operation: op.id.clone(), height: u.height.to_string(), why: u.why.clone() });
             unresolved.extend(items);
-            let differs = passes_of(&op.kind).is_some_and(|p| {
-                (p.top, p.bottom, p.clearance_height, p.retract_height) != (h.now.top, h.now.bottom, h.now.clearance, h.now.retract)
-            });
-            if differs {
+            if saved(&op.kind).is_some_and(|was| was != h.now) {
                 changes.push((si, oi, h));
             }
         }
@@ -588,8 +626,8 @@ fn resolve_command(s: &mut Session, p: &Value) -> Result<Value> {
     if !changes.is_empty() {
         let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
         for (si, oi, h) in changes {
-            if let Some(p) = mfg.setups.get_mut(si).and_then(|su| su.operations.get_mut(oi)).and_then(|op| passes_mut(&mut op.kind)) {
-                set_heights(p, &h);
+            if let Some(op) = mfg.setups.get_mut(si).and_then(|su| su.operations.get_mut(oi)) {
+                put(&mut op.kind, &h);
             }
         }
     }

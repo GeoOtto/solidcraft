@@ -199,8 +199,8 @@ fn paint(ui: &egui::Ui, form: &OperationForm, doc: &Document, pic: Rect, hot: Op
     let drill = form.strategy == StrategyChoice::Drill;
     let text = |d: CutDim| -> String {
         match d {
-            // A drill's top and bottom are each hole's own.
-            CutDim::Top | CutDim::Bottom if drill => "",
+            // A drill's bottom is each hole's own.
+            CutDim::Bottom if drill => "",
             CutDim::Top => form.top.trim(),
             CutDim::Bottom => form.bottom_text().trim(),
             CutDim::Stepdown => form.stepdown.trim(),

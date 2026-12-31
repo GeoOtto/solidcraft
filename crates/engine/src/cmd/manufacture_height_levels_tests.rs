@@ -46,7 +46,7 @@ fn a_height_from_the_fixture_top_follows_the_fixture() {
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": p}));
     let bottom = |s: &Session| {
         let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
-        passes_of(&s.doc.manufacture.setups[si].operations[oi].kind).unwrap().bottom
+        super::super::manufacture_heights::passes_of(&s.doc.manufacture.setups[si].operations[oi].kind).unwrap().bottom
     };
     run(&mut s, "cam.operation.resolve_heights", json!({}));
     assert!((bottom(&s) - 13.5).abs() < 1e-6, "{}", bottom(&s));
