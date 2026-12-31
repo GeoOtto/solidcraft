@@ -51,7 +51,8 @@ use solidcraft_engine::cmd::manufacture_tap_holes as tap_holes;
 
 use crate::manufacture_chamfer_holes as chamfer_holes;
 use solidcraft_engine::cmd::manufacture_toolpath::{
-    BorePasses, FLUTE_SLACK, PicksRead, ProbeFaces, begin_picks_fit, bore_passes, drill_depths, floor_over, flute_passes, probe_faces, toolpaths_made,
+    BorePasses, FLUTE_SLACK, PicksRead, ProbeFaces, begin_picks_fit, bore_passes, drill_depths, floor_over, flute_passes, probe_faces,
+    toolpaths_made, walls_round_top,
 };
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
@@ -404,6 +405,18 @@ pub(crate) const PROBE_KINDS: &[ProbeKind] = &[
     ProbeKind::RectPocket,
     ProbeKind::CornerInternal,
 ];
+
+/// The types a whole stock is measured as with nothing picked, `round` for a round one.
+fn whole_stock_kinds(round: bool) -> &'static [ProbeKind] {
+    if round { &[ProbeKind::SurfaceZ, ProbeKind::Boss] } else { &[ProbeKind::SurfaceZ, ProbeKind::RectBoss, ProbeKind::WebX, ProbeKind::WebY] }
+}
+
+/// The picks that measure a top and the middle of what is under it in one toolpath.
+pub(crate) enum TopAndCenter {
+    Stock(Vec<solidcraft_engine::doc::manufacture::model::ZeroPick>),
+    /// The top, then the walls round it.
+    Part(Vec<String>),
+}
 
 /// What Probe Geometry starts on: a bore (index into [`PROBE_KINDS`]).
 const SIZE_KIND: usize = 8;
@@ -937,6 +950,11 @@ pub struct OperationForm {
     /// it was last set or read for ([`measure_what_was_picked`]).
     probe_kind_picked: Option<usize>,
     pub(crate) probe_kind_for: Vec<String>,
+    /// What those faces are to a probe, and the faces it was read for: the types they can be measured
+    /// as ([`Self::kinds_offered`]). `None`: not read yet.
+    pub(crate) probe_faces: Option<(Vec<String>, Option<ProbeFaces>)>,
+    /// A top of the part picked by itself, and the walls that stand round it, for Top and center.
+    pub(crate) probe_round_top: Option<(String, Vec<String>)>,
     pub overtravel: String,
     pub probe_feed: String,
     pub probe_clearance: String,
@@ -1523,6 +1541,8 @@ impl OperationForm {
             probe_kind: if strategy == StrategyChoice::ProbeGeometry { SIZE_KIND } else { 0 },
             probe_kind_picked: None,
             probe_kind_for: Vec::new(),
+            probe_faces: None,
+            probe_round_top: None,
             probe_corrects: false,
             probe_update_tool: String::new(),
             probe_null_band: len(0.0),
@@ -3331,6 +3351,78 @@ impl OperationForm {
         }
     }
 
+    /// What the part's picked faces are to a probe, once read.
+    fn part_faces(&self) -> Option<&ProbeFaces> {
+        self.probe_faces.as_ref().filter(|(of, _)| *of == self.geometry).and_then(|(_, faces)| faces.as_ref())
+    }
+
+    /// The types the Type list offers, as indexes into [`PROBE_KINDS`]: only those that measure what
+    /// is picked, or a stock with no side of it picked. Empty: nothing is picked, or no one type measures it all.
+    pub(crate) fn kinds_offered(&self, stock: Option<&Stock>) -> Vec<usize> {
+        let sizes = self.strategy == StrategyChoice::ProbeGeometry;
+        let now = PROBE_KINDS.get(self.probe_kind).copied();
+        let faces = if self.probe_on.on_part() {
+            if self.geometry.is_empty() {
+                return Vec::new();
+            }
+            self.part_faces()
+        } else {
+            self.probe_on.faces()
+        };
+        let fits: Vec<ProbeKind> = match faces {
+            // One chosen before that still wants another wall stays, so what a saved one is shows.
+            Some(faces) => faces.kinds().into_iter().chain(now.filter(|k| faces.fit(*k))).collect(),
+            None if self.probe_on.whole_stock() => {
+                let round = matches!(stock, Some(Stock::Cylinder { .. } | Stock::Tube { .. }));
+                // A saved one that goes by walls of the part.
+                let kept = self.probe_on.by_part_walls();
+                whole_stock_kinds(round).iter().copied().chain(now.filter(|_| kept)).collect()
+            }
+            // Not read yet, or it can't be: what it is stays as it is.
+            None => now.into_iter().collect(),
+        };
+        let offered = |k: &ProbeKind| fits.contains(k) && (!sizes || k.measures_size() || now == Some(*k));
+        PROBE_KINDS.iter().enumerate().filter(|(_, k)| offered(k)).map(|(i, _)| i).collect()
+    }
+
+    /// The picks that measure the top and the middle in one go, and whether they are what is picked
+    /// now: on the stock, or round a top of the part picked by itself.
+    pub(crate) fn top_and_center(&self, bar: Option<&Stock>) -> Option<(TopAndCenter, bool)> {
+        if self.strategy != StrategyChoice::Probe {
+            return None;
+        }
+        if !self.probe_on.on_part() {
+            // The stock's sides go by the setup's axes, not a tilted plane's.
+            return self.probe_on.top_and_center(bar.filter(|_| self.plane().is_none())).map(|(picks, now)| (TopAndCenter::Stock(picks), now));
+        }
+        let (top, walls) = self.probe_round_top.as_ref()?;
+        let all: Vec<String> = std::iter::once(top).chain(walls).cloned().collect();
+        let now = all.len() == self.geometry.len() && all.iter().all(|r| self.geometry.contains(r));
+        (now || self.geometry == all[..1]).then_some((TopAndCenter::Part(all), now))
+    }
+
+    /// Picks the top and the walls round it, or with a type of [`PROBE_KINDS`] goes back to the top
+    /// alone, or the whole stock.
+    pub(crate) fn pick_top_and_center(&mut self, picks: TopAndCenter, instead: Option<usize>) {
+        let round = match &picks {
+            TopAndCenter::Stock(p) => p.len() == 2,
+            TopAndCenter::Part(p) => p.len() == 2,
+        };
+        match picks {
+            TopAndCenter::Stock(p) => self.probe_on.pick_all(if instead.is_some() { Vec::new() } else { p }),
+            TopAndCenter::Part(mut p) => {
+                if instead.is_some() {
+                    p.truncate(1);
+                }
+                self.geometry = p;
+            }
+        }
+        let middle = if round { ProbeKind::Boss } else { ProbeKind::RectBoss };
+        if let Some(at) = instead.or_else(|| PROBE_KINDS.iter().position(|k| *k == middle)) {
+            (self.probe_kind, self.probe_kind_picked) = (at, Some(at));
+        }
+    }
+
     /// Whether the probe measures the stock with nothing to pick (`ProbeKind::found_on_stock`).
     pub(crate) fn stock_alone(&self) -> bool {
         self.probe_on.whole_stock() && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock())
@@ -4090,6 +4182,7 @@ impl OperationForm {
         }
         // What the picks are is a question of the tool axis, the same faces picked again included.
         self.probe_kind_for.clear();
+        (self.probe_faces, self.probe_round_top) = (None, None);
         self.probe_on.read_again();
         if after.is_some() {
             let len = |mm: f64| length_input::shown(doc, mm);
@@ -7353,14 +7446,28 @@ fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, wan
 /// set or read (George, 2026-12-26: "it should be able to determine that from the faces I select").
 /// Faces on the stock and the fixtures are read in `manufacture_probe_pick`.
 fn measure_what_was_picked(app: &SolveApp, form: &mut OperationForm) {
-    if !form.strategy.is_probe() || !form.probe_on.on_part() || form.probe_kind_for == form.geometry {
+    if !form.strategy.is_probe() || !form.probe_on.on_part() {
+        return;
+    }
+    let changed = form.probe_kind_for != form.geometry;
+    if !changed && form.probe_faces.as_ref().is_some_and(|(of, _)| *of == form.geometry) {
         return;
     }
     form.probe_kind_for.clone_from(&form.geometry);
     let (Ok(st), Some(setup)) = (app.session.world_state(), app.session.doc.manufacture.setup(&form.setup)) else { return };
-    if let Some(faces) = probe_faces(&st, setup, form.plane(), &form.geometry) {
-        form.measure_by(&faces);
+    let faces = probe_faces(&st, setup, form.plane(), &form.geometry);
+    if let Some(faces) = faces.as_ref().filter(|_| changed) {
+        form.measure_by(faces);
     }
+    // Read with the top picked by itself, and kept while the walls round it are picked with it.
+    let round = |top: &String| walls_round_top(&st, setup, form.plane(), top).map(|walls| (top.clone(), walls));
+    if let [top] = &form.geometry[..] {
+        form.probe_round_top = round(top);
+    } else if form.probe_round_top.is_none() && faces.as_ref().is_some_and(ProbeFaces::top_first) {
+        // A saved one: the top is any of its picks.
+        form.probe_round_top = form.geometry.iter().find_map(round);
+    }
+    form.probe_faces = Some((form.geometry.clone(), faces));
 }
 
 /// Engraved text kept on a spot: which point of its box sits where, and the Start X and Y that
@@ -10018,6 +10125,76 @@ fn cuts_walls(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::FlatEndMill | ToolKind::BullNoseEndMill | ToolKind::BallEndMill | ToolKind::SlotMill | ToolKind::TaperedMill)
 }
 
+/// The stock `setup` began with, before an earlier setup cut it or it was changed in Design: which
+/// sides it has.
+fn bar_of<'a>(p: &'a Manufacture, setup: &'a Setup) -> &'a Stock {
+    let mut at = setup;
+    for _ in 0..p.setups.len() {
+        let Stock::FromSetup { setup, .. } = at.typed_stock() else { break };
+        let Some(before) = p.setup(setup) else { break };
+        at = before;
+    }
+    at.typed_stock()
+}
+
+/// What the probe measures: said where what is picked leaves one type, a list where it leaves more.
+fn draw_probe_kinds(ui: &mut egui::Ui, form: &mut OperationForm, kinds: &[&str], bar: Option<&Stock>, help: &str) {
+    let label = tr!("ui.cam_op_probe_kind");
+    let together = form.top_and_center(bar);
+    let picked = together.as_ref().is_some_and(|(_, now)| *now);
+    // With the top and the sides picked, the list goes back to one of them.
+    let offered = match &together {
+        Some((TopAndCenter::Stock(_), true)) => {
+            let round = matches!(bar, Some(Stock::Cylinder { .. } | Stock::Tube { .. }));
+            whole_stock_kinds(round).iter().filter_map(|k| PROBE_KINDS.iter().position(|p| p == k)).collect()
+        }
+        Some((TopAndCenter::Part(_), true)) => vec![0],
+        _ => form.kinds_offered(bar),
+    };
+    let top_first = if form.probe_on.on_part() { form.part_faces() } else { form.probe_on.faces() }.is_some_and(ProbeFaces::top_first);
+    let name = |i: &usize| {
+        let kind = kinds.get(*i).copied().unwrap_or_default();
+        match PROBE_KINDS.get(*i) {
+            _ if !top_first || picked => kind.to_string(),
+            Some(ProbeKind::RectBoss | ProbeKind::Boss | ProbeKind::RectPocket | ProbeKind::Bore) => tr!("ui.cam_op_probe_top_center").to_string(),
+            _ => tr!("ui.cam_op_probe_top_then", kind = kind).to_string(),
+        }
+    };
+    let mut labels: Vec<String> = offered.iter().map(name).collect();
+    if together.is_some() {
+        labels.push(tr!("ui.cam_op_probe_top_center").to_string());
+    }
+    match &labels[..] {
+        [] if form.probe_on.on_part() && form.geometry.is_empty() => {
+            tip(ui, help, |ui| ui_kit::value_row(ui, label, tr!("ui.cam_op_probe_kind_by_pick")));
+        }
+        [] => {
+            ui_kit::status_line(ui, tr!("ui.cam_op_probe_kind_none"), ui_kit::StatusTone::Error);
+        }
+        [only] => {
+            form.probe_kind = offered.first().copied().unwrap_or(form.probe_kind);
+            tip(ui, help, |ui| ui_kit::value_row(ui, label, only));
+        }
+        _ => {
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let was = if picked { offered.len() } else { offered.iter().position(|i| *i == form.probe_kind).unwrap_or(0) };
+            let mut at = was;
+            // The longest kind sets the width, so the list doesn't jump from one to the next.
+            let room = ui_kit::ContentWidth::dropdown(ui, &labels) + solidcraft_theme::Tokens::get().space_24;
+            tip(ui, help, |ui| ui_kit::with_control_room(ui, room, |ui| ui_kit::choice_row(ui, label, "cam_op_probe_kind", &mut at, &labels)));
+            match (offered.get(at).copied(), together) {
+                (None, Some((picks, false))) => form.pick_top_and_center(picks, None),
+                (Some(kind), Some((picks, true))) => form.pick_top_and_center(picks, Some(kind)),
+                (Some(kind), _) => form.probe_kind = kind,
+                _ => {}
+            }
+            if at != was {
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+}
+
 /// The probe's rows: what it measures, from the model or the stock box, the work offset it
 /// updates (the setup's own, shown, not chosen), the overtravel and the feed.
 fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm) {
@@ -10040,19 +10217,8 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
         tr!("ui.cam_op_probe_corner_internal"),
     ];
     let sizes = form.strategy == StrategyChoice::ProbeGeometry;
-    // Probe Geometry offers only the types that measure a size.
-    let offered: Vec<usize> = PROBE_KINDS.iter().enumerate().filter(|(_, k)| !sizes || k.measures_size()).map(|(i, _)| i).collect();
-    let labels: Vec<&str> = offered.iter().filter_map(|i| kinds.get(*i).copied()).collect();
-    let mut at = offered.iter().position(|i| *i == form.probe_kind).unwrap_or(0);
     let help = if sizes { tr!("ui.cam_op_tip_probe_size_kind") } else { tr!("ui.cam_op_tip_probe_kind") };
-    // The longest kind sets the width, so the list doesn't jump from one to the next.
-    let room = ui_kit::ContentWidth::dropdown(ui, &labels) + solidcraft_theme::Tokens::get().space_24;
-    tip(ui, help, |ui| {
-        ui_kit::with_control_room(ui, room, |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut at, &labels))
-    });
-    if let Some(i) = offered.get(at) {
-        form.probe_kind = *i;
-    }
+    draw_probe_kinds(ui, form, &kinds, p.setup(&form.setup).map(|s| bar_of(p, s)), help);
     if matches!(PROBE_KINDS.get(form.probe_kind), Some(ProbeKind::AngleX | ProbeKind::AngleY)) {
         ui_kit::status_line(ui, tr!("ui.cam_op_probe_angle_not_posted"), ui_kit::StatusTone::Warning);
     }

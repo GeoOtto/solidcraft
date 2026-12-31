@@ -30,8 +30,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, FixtureUse, JawMix, JointMiss, LEAST_GRIP, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
-    Tool, ToolKind, Toolpath, Vec3, WorkOffset,
+    Compensation, Coolant, Finding, FindingKind, FixtureUse, JawMix, JointMiss, LEAST_GRIP, Machine, Move, MoveKind, NcTime, NotTimed, Operation,
+    OperationKind, ProbeAxis, ProbeCycle, ProbeKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy, Tool, ToolKind, Toolpath, Vec3, WorkOffset,
 };
 use solidcraft_math::prelude::*;
 
@@ -548,7 +548,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         operations.push(SheetOperation {
             id: op.id.clone(),
             name: op.name.clone(),
-            strategy: strategy_words(op),
+            strategy: if sets_z_first(op, path) { format!("{}, top first", strategy_words(op)) } else { strategy_words(op) },
             orientation: orientation_words(op).to_string(),
             tool_number: tool.map(|t| t.number).or(typed.first().copied()),
             tool_id: tool_id.to_string(),
@@ -1535,6 +1535,15 @@ fn orientation_words(op: &Operation) -> &'static str {
         OperationKind::Positional { .. } => "3+2",
         OperationKind::MultiAxis(_) => "simultaneous",
     }
+}
+
+/// Whether a probing of walls touches a top before them, which its type does not say.
+fn sets_z_first(op: &Operation, path: Option<&Toolpath>) -> bool {
+    let (OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. }) = &op.kind else {
+        return false;
+    };
+    let on_top = |m: &Move| matches!(m.kind, MoveKind::Probe { cycle: ProbeCycle::Surface { axis: ProbeAxis::Z, .. }, .. });
+    p.probe != ProbeKind::SurfaceZ && path.is_some_and(|t| t.moves.iter().any(on_top))
 }
 
 fn strategy_words(op: &Operation) -> String {

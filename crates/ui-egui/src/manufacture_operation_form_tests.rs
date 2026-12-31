@@ -7749,6 +7749,35 @@ fn a_probe_measures_what_the_faces_picked_say() {
     assert_eq!(click(&mut app, &mut form, -1.0, 0.0), ProbeKind::WebX);
 }
 
+/// The top and the center of a rectangle in one toolpath, from its top alone.
+#[test]
+fn a_top_of_the_part_brings_its_walls_for_the_center() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Probe);
+    form.pick_into = PickInto::Geometry;
+    let top = top(&app);
+    let Sel::Face { index, .. } = top else { panic!("a face") };
+    run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+    live_pick(&mut app, &mut form, false);
+    let surface_z = PROBE_KINDS.iter().position(|k| *k == ProbeKind::SurfaceZ).unwrap();
+    assert_eq!(form.kinds_offered(None), [surface_z]);
+    let alone = form.geometry.clone();
+    let (picks, now) = form.top_and_center(None).expect("a block's top");
+    assert!(!now);
+    form.pick_top_and_center(picks, None);
+    super::measure_what_was_picked(&app, &mut form);
+    assert_eq!((form.geometry.len(), PROBE_KINDS[form.probe_kind]), (5, ProbeKind::RectBoss));
+    let saved = form.command(&app.session.doc).unwrap().1;
+    assert_eq!((saved["kind"]["probe"].as_str(), saved["kind"]["target"].as_array().map(Vec::len)), (Some("rect_boss"), Some(5)));
+    // And back to the top alone.
+    let (picks, now) = form.top_and_center(None).unwrap();
+    assert!(now);
+    form.pick_top_and_center(picks, Some(surface_z));
+    super::measure_what_was_picked(&app, &mut form);
+    assert_eq!((&form.geometry, form.probe_kind), (&alone, surface_z));
+}
+
 /// A saved probing opens on the type it was saved with, also where its walls would say another.
 #[test]
 fn a_saved_probing_keeps_its_type_until_its_faces_change() {

@@ -189,3 +189,43 @@ fn a_body_as_stock_is_read_beside_the_window_and_a_new_tool_axis_asks_again() {
     frames(&mut app, &ctx, |o| !o.changed);
     assert_eq!(kind(&app), ProbeKind::SurfaceZ);
 }
+
+/// With a side of the stock picked, Measure lists only what it can be measured as.
+/// And the top and the center together, from the list or by picking the faces.
+#[test]
+fn measure_lists_what_the_stock_picked_can_be_and_the_top_with_the_center() {
+    use crate::manufacture_operation_form::PROBE_KINDS;
+    let (mut app, ctx) = (on_the_fixture(), egui::Context::default());
+    let bar = open(&app).unwrap().1.stock.clone();
+    let kinds = |app: &SolveApp| -> Vec<ProbeKind> { open(app).unwrap().0.kinds_offered(Some(&bar)).into_iter().map(|i| PROBE_KINDS[i]).collect() };
+    let settle = |app: &mut SolveApp| {
+        while picks_mut(app).unwrap().changed {
+            refresh(app, Some(&ctx));
+        }
+    };
+    picks_mut(&mut app).unwrap().choose(STOCK);
+    let whole = kinds(&app);
+    assert!(whole.contains(&ProbeKind::RectBoss) && whole.contains(&ProbeKind::SurfaceZ) && !whole.contains(&ProbeKind::Bore), "{whole:?}");
+    picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock("+y"))));
+    settle(&mut app);
+    assert_eq!(kinds(&app), [ProbeKind::SurfaceY, ProbeKind::AngleY]);
+    assert!(open(&app).unwrap().0.top_and_center(Some(&bar)).is_none(), "a side is picked");
+    // The top beside it is no mistake: it is touched first.
+    picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock("+z"))));
+    settle(&mut app);
+    assert_eq!(kinds(&app), [ProbeKind::SurfaceY]);
+    // The top alone: with the center too, all five sides are picked, and back is the whole stock's top.
+    picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock("+y"))));
+    settle(&mut app);
+    assert_eq!(kinds(&app), [ProbeKind::SurfaceZ]);
+    let (picks, now) = open(&app).unwrap().0.top_and_center(Some(&bar)).unwrap();
+    assert!(!now);
+    form_mut(&mut app).unwrap().pick_top_and_center(picks, None);
+    settle(&mut app);
+    assert_eq!(PROBE_KINDS[open(&app).unwrap().0.probe_kind], ProbeKind::RectBoss);
+    let (picks, now) = open(&app).unwrap().0.top_and_center(Some(&bar)).unwrap();
+    assert!(now && picks_mut(&mut app).unwrap().picks.len() == 5);
+    form_mut(&mut app).unwrap().pick_top_and_center(picks, Some(0));
+    let form = open(&app).unwrap().0;
+    assert!(form.stock_alone() && PROBE_KINDS[form.probe_kind] == ProbeKind::SurfaceZ);
+}
