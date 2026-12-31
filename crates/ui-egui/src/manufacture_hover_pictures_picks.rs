@@ -8,8 +8,8 @@ use crate::manufacture_hover_pictures::{
     tolerance_zone,
 };
 use crate::manufacture_hover_pictures_setup::{
-    Size, ZERO, axis_pick, casting_face, casting_fill, corner_fit, flipped, folder, jaws, join_pick, joined, machine, names, one_tool, slab,
-    soft_jaws, tap, tool_size, two_mills,
+    Size, ZERO, axis_pick, casting_face, casting_fill, corner_fit, flipped, folder, jaws, join_pick, machine, names, one_tool, slab, soft_jaws, tap,
+    tool_size, two_mills,
 };
 
 // ---- What a click takes ----
@@ -156,6 +156,53 @@ fn jaw_sides(p: &Pen<'_>, both: bool) {
     p.block(9.0, 58.0, 32.0, 46.0, p.c.mark, p.c.vise_edge);
     p.block(97.0, 58.0, 32.0, 46.0, if both { p.c.mark } else { p.c.vise }, p.c.vise_edge);
     p.pointer(22.0, 74.0);
+}
+
+/// A vise from the end, `x` over: its own flat jaws, or its dovetail ones on stock with a tenon.
+fn own_jaws(p: &Pen<'_>, x: f32, dovetail: bool, fill: Color32) {
+    p.vise(x + 4.0, 104.0, 130.0, 22.0);
+    if !dovetail {
+        p.stock(x + 41.0, 40.0, 56.0, 44.0);
+        p.block(x + 9.0, 58.0, 32.0, 46.0, fill, p.c.vise_edge);
+        p.block(x + 97.0, 58.0, 32.0, 46.0, fill, p.c.vise_edge);
+        return;
+    }
+    let mid = x + 69.0;
+    p.stock(mid - 36.0, 32.0, 72.0, 34.0);
+    p.convex(&[(mid - 14.0, 66.0), (mid + 14.0, 66.0), (mid + 28.0, 86.0), (mid - 28.0, 86.0)], p.c.stock, None);
+    for s in [-1.0_f32, 1.0] {
+        let at = |d: f32| mid + s * d;
+        p.convex(&[(at(15.4), 68.0), (at(60.0), 68.0), (at(60.0), 86.0), (at(28.0), 86.0)], fill, None);
+        let (l, r) = (at(28.0).min(at(60.0)), at(28.0).max(at(60.0)));
+        p.rect(l, 85.5, r - l, 18.5, fill);
+        p.line(&[(at(15.4), 68.0), (at(60.0), 68.0), (at(60.0), 104.0), (at(28.0), 104.0), (at(28.0), 86.0), (at(15.4), 68.0)], 1.3, p.c.vise_edge);
+    }
+}
+
+/// One jaw turned end for end, so that the stock sits on its step, and a parallel at the other.
+fn on_one_step(p: &Pen<'_>) {
+    p.vise(4.0, 104.0, 130.0, 22.0);
+    p.vise(23.0, 86.0, 24.0, 18.0);
+    p.block(11.0, 62.0, 12.0, 42.0, p.c.mark, p.c.vise_edge);
+    p.vise(101.0, 62.0, 28.0, 42.0);
+    p.block(89.0, 86.0, 9.0, 18.0, p.c.shank, p.c.shank_dark);
+    p.stock(23.0, 46.0, 78.0, 40.0);
+    p.size((68.0, 86.0), (68.0, 104.0));
+}
+
+/// A vise and its stock from above: centered along the jaws, or held where a corner was joined.
+fn placed(p: &Pen<'_>, joined: bool) {
+    p.vise(14.0, 16.0, 110.0, 30.0);
+    p.vise(14.0, 92.0, 110.0, 30.0);
+    let x = if joined { 14.0 } else { 39.0 };
+    p.stock(x, 46.0, 60.0, 46.0);
+    if joined {
+        p.disc(14.0, 46.0, 6.0, p.c.mark, Some((1.6, p.c.path)));
+    } else {
+        p.dashed((69.0, 6.0), (69.0, 132.0), p.c.path);
+        p.size((14.0, 69.0), (39.0, 69.0));
+        p.size((99.0, 69.0), (124.0, 69.0));
+    }
 }
 
 /// A stop beside the part: before its joint, or joined and then `away` from the face.
@@ -344,6 +391,8 @@ const CLEARED: Picture =
 const BROKEN: Picture = Picture::Two([("ui.cam_pic.goes_on", |p| setter(p, false)), ("ui.cam_pic.stops", |p| setter(p, true))]);
 const CORRECTS: Picture =
     Picture::Two([("ui.cam_pic.corrects", |p| tolerance_zone(p, true)), ("ui.cam_pic.left_alone", |p| tolerance_zone(p, false))]);
+const CORRECTS_OR_STOPS: Picture =
+    Picture::Two([("ui.cam_pic.corrects", |p| tolerance_zone(p, true)), ("ui.cam_pic.stops", |p| tolerance_zone(p, false))]);
 const HEIGHT: Picture = Picture::Two([(forms::SMALL, |p| height_from(p, 16.0)), (forms::BIG, |p| height_from(p, 58.0))]);
 const JOINS: Picture = Picture::Two([("ui.cam_pic.click_both", |p| join_pick(p, false)), ("ui.cam_pic.joined", |p| join_pick(p, true))]);
 
@@ -364,8 +413,18 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
     ("ui.cam.fix_jaw_each_tip", Picture::Two([(forms::OFF, |p| jaw_sides(p, true)), (forms::ON, |p| jaw_sides(p, false))])),
     ("ui.cam.fix_jaw_tip", Picture::One(jaw_kinds)),
     ("ui.cam.fix_jaws_again_tip", Picture::Two([("ui.cam_pic.blank", |p| soft_jaws(p, false)), ("ui.cam_pic.cut_to_part", |p| soft_jaws(p, true))])),
+    (
+        "ui.cam.fix_jaws_auto_tip",
+        Picture::One(|p| {
+            own_jaws(p, 0.0, false, p.c.vise);
+            own_jaws(p, 142.0, true, p.c.vise);
+        }),
+    ),
+    ("ui.cam.fix_jaws_own_tip", Picture::One(|p| own_jaws(&p.middle(), 0.0, false, p.c.vise))),
+    ("ui.cam.fix_jaws_set_tip", Picture::One(|p| own_jaws(&p.middle(), 0.0, false, p.c.mark))),
     ("ui.cam.fix_joint_tip", JOINS),
     ("ui.cam.fix_move_tip", JOINS),
+    ("ui.cam.fix_on_one_step_tip", Picture::One(|p| on_one_step(&p.middle()))),
     ("ui.cam.fix_pj_away_tip", Picture::Two([("0", |p| stop_joins(p, true, 0.0)), ("ui.cam_pic.moved", |p| stop_joins(p, true, 24.0))])),
     ("ui.cam.fix_pj_flip_tip", Picture::Two([(forms::OFF, |p| turned_over(p, false)), (forms::ON, |p| turned_over(p, true))])),
     ("ui.cam.fix_pj_slide_tip", Picture::Two([("0", |p| stop_slides(p, 0.0)), ("ui.cam_pic.moved", |p| stop_slides(p, 40.0))])),
@@ -373,7 +432,7 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
         "ui.cam.fix_pj_tip",
         Picture::Two([("ui.cam_pic.click_both", |p| stop_joins(p, false, 0.0)), ("ui.cam_pic.joined", |p| stop_joins(p, true, 0.0))]),
     ),
-    ("ui.cam.fix_place_tip", Picture::Two([("0", |p| joined(p, 0.0, 0.0)), ("ui.cam_pic.joined", |p| joined(p, 24.0, 0.0))])),
+    ("ui.cam.fix_place_tip", Picture::Two([("ui.cam.fix_place_auto", |p| placed(p, false)), ("ui.cam_pic.joined", |p| placed(p, true))])),
     ("ui.cam.fix_plate_keep_tip", Picture::One(to_library)),
     ("ui.cam.fix_plate_tip", Picture::One(|p| station(p, true))),
     ("ui.cam.fix_to_library_tip", Picture::One(to_library)),
@@ -436,7 +495,7 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
         "ui.cam_op_tip_probe_kind",
         Picture::Two([("ui.cam_pic.hole", |p| forms::probe_kinds(p, true)), ("ui.cam_pic.boss", |p| forms::probe_kinds(p, false))]),
     ),
-    ("ui.cam_op_tip_probe_limit", CORRECTS),
+    ("ui.cam_op_tip_probe_limit", CORRECTS_OR_STOPS),
     ("ui.cam_op_tip_probe_stock_left", Picture::One(probe_stock)),
     ("ui.cam_op_tip_probe_update_tool", Picture::One(|p| tool_size(p, Size::Diameter))),
     ("ui.cam_op_tip_rigid", Picture::One(|p| tap(p, false))),

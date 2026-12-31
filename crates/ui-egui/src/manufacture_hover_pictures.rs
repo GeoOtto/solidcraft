@@ -375,8 +375,9 @@ fn way(p: &Pen<'_>, climb: bool) {
     p.disc(x, y, r, p.c.ground, None);
     p.mill(x, y, r);
     p.curve_arrow(&Pen::arc(x, y, r + 8.0, 205.0, 320.0), 2.4, p.c.path);
-    p.line(&[(x - 26.0 * to, 108.0), (x + 24.0 * to, 108.0)], 4.5, p.c.part_deep);
-    p.head((x + 30.0 * to, 108.0), (x, 108.0), p.c.part_deep);
+    // The way it goes, out of the cutter itself: in the stock it would read as the stock moving.
+    p.line(&[(x + (r - 4.0) * to, y - 4.0), (x + 54.0 * to, y - 4.0)], 4.5, p.c.mark);
+    p.head((x + 62.0 * to, y - 4.0), (x, y - 4.0), p.c.mark);
 }
 
 fn both_ways(p: &Pen<'_>, back: bool) {
@@ -1041,6 +1042,19 @@ fn slope(p: &Pen<'_>, from: f32, to: f32) {
             let on = angle * 1.35 >= from && angle * 1.35 <= to;
             p.line(&[*a, *b], if on { 5.0 } else { 1.6 }, if on { p.c.mark } else { p.c.part_edge });
         }
+    }
+}
+
+/// A part cut through with flats, a 60 degree slope and an upright wall: which of them, in that
+/// order, are cut.
+fn slopes(p: &Pen<'_>, on: [bool; 3]) {
+    let pts = [(0.0, 118.0), (34.0, 118.0), (34.0, 76.0), (60.0, 76.0), (84.0, 34.0), (HALF, 34.0)];
+    // A band needs its points left to right, so the wall leans by a hair.
+    let top = [(0.0, 118.0), (33.9, 118.0), (34.1, 76.0), (60.0, 76.0), (84.0, 34.0), (HALF, 34.0)];
+    p.band(&top, &top.map(|(x, _)| (x, 142.0)), p.c.part);
+    let [flat, slope, wall] = on;
+    for (w, on) in pts.windows(2).zip([flat, wall, flat, slope, flat]) {
+        p.line(w, if on { 5.0 } else { 1.6 }, if on { p.c.mark } else { p.c.part_edge });
     }
 }
 
@@ -1761,6 +1775,8 @@ const BLEND: Picture =
     Picture::Two([("ui.cam_pic.to_the_edge", |p| blend(p, 30.0, 108.0, 0.0, 0)), ("ui.cam_pic.past_the_edge", |p| blend(p, 30.0, 108.0, 20.0, 0))]);
 const LIMIT_BOX: Picture = Picture::Two([(SMALL, |p| limit_box(p, 8.0, false)), (BIG, |p| limit_box(p, 26.0, false))]);
 const LIMIT_LOOP: Picture = Picture::Two([("ui.cam_pic.on_the_line", |p| limit_loop(p, 0.0)), ("ui.cam_pic.moved_out", |p| limit_loop(p, 16.0))]);
+const SLOPE_TO: Picture = Picture::Two([("60", |p| slopes(p, [false, true, false])), ("90", |p| slopes(p, [false, true, true]))]);
+const SLOPES: Picture = Picture::Two([("0 - 30", |p| slopes(p, [true, false, false])), ("85 - 90", |p| slopes(p, [false, false, true]))]);
 const SLOPE: Picture = Picture::Two([("ui.cam_pic.steep", |p| slope(p, 52.0, 200.0)), ("ui.cam_pic.shallow", |p| slope(p, 0.0, 52.0))]);
 const BLEND_TWO: Picture = Picture::One(|p| blend(p, 46.0, 234.0, 0.0, 0));
 const FLOW: Picture = Picture::Two([("ui.cam_pic.along", |p| flow(p, true)), ("ui.cam_pic.across", |p| flow(p, false))]);
@@ -1943,8 +1959,8 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
         ]),
     ),
     ("ui.cam_op_tip_slope", SLOPE),
-    ("ui.cam_op_tip_slope_to", SLOPE),
-    ("ui.cam_op_tip_slopes", SLOPE),
+    ("ui.cam_op_tip_slope_to", SLOPE_TO),
+    ("ui.cam_op_tip_slopes", SLOPES),
     ("ui.cam_op_tip_spindle", Picture::One(|p| spin(&p.middle(), false))),
     ("ui.cam_op_tip_spiral", Picture::Two([("ui.cam_pic.steps", |p| spiral(p, false)), ("ui.cam_pic.spiral", |p| spiral(p, true))])),
     ("ui.cam_op_tip_spot_edge", Picture::Two([(OFF, |p| hole_edge(p, 0.0, false)), (ON, |p| hole_edge(p, 15.0, false))])),
@@ -2044,6 +2060,8 @@ const MORE_WORDS: &[(&str, usize)] = &[
     ("ui.cam.fix_pj_tip", 2),
     ("ui.cam.fix_run_order_tip", 2),
     ("ui.cam.fix_same_part_tip", 2),
+    ("ui.cam.machine_tip", 3),
+    ("ui.cam.manual.break_check_tip", 2),
     ("ui.cam.pick_zero_tip", 2),
     ("ui.cam.zero_away_tip", 2),
     ("ui.cam_op_tip_axis", 3),
@@ -2051,13 +2069,14 @@ const MORE_WORDS: &[(&str, usize)] = &[
     ("ui.cam_op_tip_blend_from", 2),
     ("ui.cam_op_tip_bore_bottom", 2),
     ("ui.cam_op_tip_bore_on", 2),
-    ("ui.cam_op_tip_bore_passes", 2),
+    ("ui.cam_op_tip_bore_passes", 3),
     ("ui.cam_op_tip_bore_pitch", 2),
     ("ui.cam_op_tip_boundary", 2),
     ("ui.cam_op_tip_compensation", 4),
     ("ui.cam_op_tip_corner_to_leave", 3),
     ("ui.cam_op_tip_direction", 2),
     ("ui.cam_op_tip_finish_depth", 2),
+    ("ui.cam_op_tip_finish_passes", 2),
     ("ui.cam_op_tip_follow", 2),
     ("ui.cam_op_tip_from_outside", 2),
     ("ui.cam_op_tip_group_role", 3),
@@ -2075,6 +2094,7 @@ const MORE_WORDS: &[(&str, usize)] = &[
     ("ui.cam_op_tip_past_part", 2),
     ("ui.cam_op_tip_probe_depth", 2),
     ("ui.cam_op_tip_probe_depth_value", 2),
+    ("ui.cam_op_tip_probe_limit", 2),
     ("ui.cam_op_tip_probe_offset", 2),
     ("ui.cam_op_tip_probe_size_tolerance", 2),
     ("ui.cam_op_tip_ramp_angle", 2),

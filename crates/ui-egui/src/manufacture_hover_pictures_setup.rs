@@ -245,7 +245,7 @@ fn run_order(p: &Pen<'_>, by_part: bool) {
 }
 
 /// Where a vise stands to the part, from above: moved along its jaws or across them.
-pub(crate) fn joined(p: &Pen<'_>, along: f32, across: f32) {
+fn joined(p: &Pen<'_>, along: f32, across: f32) {
     let (x, y) = (69.0 + along, 69.0 + across);
     // The jaws open as far as the part needs from the middle of the vise.
     let half = 22.0 + across;
@@ -627,13 +627,17 @@ fn move_across(p: &Pen<'_>, lit: usize) {
 }
 
 fn behind(p: &Pen<'_>, faint: bool) {
-    p.line(&[(4.0, 40.0), (40.0, 40.0)], 3.0, p.c.mark);
-    p.line(&[(98.0, 40.0), (134.0, 40.0)], 3.0, p.c.mark);
-    p.part(40.0, 16.0, 58.0, 106.0);
-    p.line(&[(4.0, 96.0), (134.0, 96.0)], 3.0, p.c.mark);
-    if faint {
-        p.line(&[(40.0, 40.0), (98.0, 40.0)], 3.0, p.c.mark.gamma_multiply(0.7));
+    p.part(40.0, 12.0, 58.0, 114.0);
+    for k in 0..4 {
+        let y = 26.0 + k as f32 * 20.0;
+        p.line(&[(4.0, y), (39.0, y)], 4.0, p.c.mark);
+        p.line(&[(99.0, y), (134.0, y)], 4.0, p.c.mark);
+        if faint {
+            p.line(&[(40.0, y), (98.0, y)], 4.0, p.c.mark.gamma_multiply(0.55));
+        }
     }
+    // One in front of the wall is drawn whole either way.
+    p.line(&[(4.0, 110.0), (134.0, 110.0)], 4.0, p.c.mark);
 }
 
 // ---- Castings and the stock's place ----
@@ -762,6 +766,14 @@ pub(crate) const PICTURES: &[(&str, Picture)] = &[
     ("ui.cam.fix_join_grip_tip", Picture::One(grip)),
     ("ui.cam.fix_join_tip", Picture::Two([("ui.cam_pic.click_both", |p| join_pick(p, false)), ("ui.cam_pic.joined", |p| join_pick(p, true))])),
     ("ui.cam.fix_offset_tip", Picture::One(|p| three_vises(p, ["G54", "G55", "G56"], false))),
+    (
+        "ui.cam.fix_on_step_tip",
+        Picture::One(|p| {
+            let p = p.middle();
+            reversed(&p, true);
+            p.size((69.0, 86.0), (69.0, 104.0));
+        }),
+    ),
     ("ui.cam.fix_parallels_tip", Picture::One(|p| on_parallels(p, true))),
     ("ui.cam.fix_reversed_tip", Picture::Two([(OFF, |p| reversed(p, false)), (ON, |p| reversed(p, true))])),
     ("ui.cam.fix_run_order_tip", Picture::Two([("ui.cam_pic.by_tool", |p| run_order(p, false)), ("ui.cam_pic.by_part", |p| run_order(p, true))])),
