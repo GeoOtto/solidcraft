@@ -2018,8 +2018,17 @@ impl Marks {
     /// Draws them at the end of `row`; the list a click asked for. With no problems the check's
     /// state is a dot (George, 2026-12-08): filled once checked as it is now and clear, a ring
     /// while it is checked or until it is. What each means is on hover.
-    fn show(&self, ui: &egui::Ui, row: egui::Rect, key: &str) -> Option<RowList> {
+    fn show(&self, ui: &egui::Ui, row: egui::Rect, key: &str, newer: &dyn Fn() -> Vec<String>) -> Option<RowList> {
         use crate::manufacture_actions::OpCheck;
+        // A fixture changed in the library is why, and what to do about it: asked for only on hover.
+        let with_why = |ui: &mut egui::Ui, words: &str| {
+            ui.label(words);
+            if self.check == Some(OpCheck::NotChecked) {
+                for name in newer() {
+                    ui.label(tr!("ui.cam.since.library", name = &name));
+                }
+            }
+        };
         let t = solidcraft_theme::Tokens::get();
         let mut asked = None;
         let mut right = row.right();
@@ -2044,7 +2053,7 @@ impl Marks {
             }
             // "Checked and clear" has no place on a red number.
             if let Some((_, _, words)) = state.as_ref().filter(|_| self.check != Some(OpCheck::Clear)) {
-                mark = mark.on_hover_text(words);
+                mark = mark.on_hover_ui(|ui| with_why(ui, words));
             }
             if now && mark.on_hover_text(tr!("ui.cam.warnings.open_tip")).clicked() {
                 asked = Some(if self.found > 0 { RowList::Found } else { RowList::Own });
@@ -2059,7 +2068,7 @@ impl Marks {
                 ui.painter().circle_stroke(at, Self::DOT, egui::Stroke::new(1.0, colour));
             }
             let spot = egui::Rect::from_center_size(at, egui::Vec2::splat(4.0 * Self::DOT));
-            ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), egui::Sense::hover()).on_hover_text(words);
+            ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), egui::Sense::hover()).on_hover_ui(|ui| with_why(ui, &words));
             Some(spot)
         } else {
             None
@@ -3096,7 +3105,7 @@ fn toolpath_row(app: &mut SolveApp, ui: &mut egui::Ui, tree: &Tree<'_>, (si, oi)
         },
         &mut eye,
     );
-    if let Some(list) = marks.show(ui, row.rect, &oid) {
+    if let Some(list) = marks.show(ui, row.rect, &oid, &|| solidcraft_engine::cmd::manufacture_fixture_files::newer_in_library(&app.session, &oid)) {
         use crate::manufacture_warnings::Of;
         w.pick = Some(Pick::Operation(oid.clone()));
         let of = if list == RowList::Found { Of::Output(id.clone()) } else { Of::Operation(oid.clone()) };

@@ -996,7 +996,7 @@ fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave(
                 cutting: false,
             };
             let (row, _) = crate::manufacture_tree_row::toolpath(ui, &row, &mut shown);
-            m.show(ui, row.rect, "op");
+            m.show(ui, row.rect, "op", &Vec::new);
         });
         out.textures_delta.clear();
         // A count stands on a round spot of its colour.

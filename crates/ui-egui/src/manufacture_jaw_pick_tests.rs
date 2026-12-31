@@ -114,6 +114,32 @@ fn a_button_puts_jaws_on_both_sides_and_each_side_can_have_its_own() {
     assert!(crate::scenario::handle_at(&button("own")).is_some());
 }
 
+/// One press takes the library's copy for every fixture of the setup that is older; one that is the
+/// same, or was changed in the design, stays.
+#[test]
+fn one_press_takes_the_librarys_copy_for_every_vise() {
+    let mut h = setup_open(false);
+    let other = FixtureDef { id: "other".into(), ..vise() };
+    typed(&mut h, |doc, f| {
+        for def in [vise(), other.clone(), vise()] {
+            add(doc, &mut f.workholding, &def);
+        }
+    });
+    // Its first draw reads the library, none here; then there is this one.
+    let ctx = egui::Context::default();
+    draw(&ctx, &mut h, Vec::new());
+    typed(&mut h, |_, f| f.workholding.library = vec![with_jaws(), other.clone()]);
+    for _ in 0..3 {
+        draw(&ctx, &mut h, Vec::new());
+    }
+    let id = |h: &_, k: usize| format!("cam:fix-use-library:{}", rows(h).uses[k].use_id());
+    let (first, second) = (id(&h, 0), id(&h, 1));
+    assert!(crate::scenario::handle_at(&second).is_none(), "nothing newer to take");
+    click(&ctx, &mut h, &first);
+    let sets: Vec<_> = rows(&h).uses.iter().map(|u| u.def.jaw_sets.len()).collect();
+    assert_eq!(sets, [2, 0, 2]);
+}
+
 /// A vise with no jaws in the library: its own with a step cut in them, or cut to the part.
 #[test]
 fn every_vise_has_gripper_and_soft_jaws_unless_a_jaw_is_part_of_its_base() {

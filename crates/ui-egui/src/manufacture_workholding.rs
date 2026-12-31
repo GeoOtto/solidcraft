@@ -1320,6 +1320,23 @@ pub(crate) fn as_in_library(u: &mut UseFields, lib: &FixtureDef) -> Vec<Frame> {
     were
 }
 
+/// The setup's other fixtures the library has changed since, as it has them now. Those changed in the
+/// design stay as they are: each has a button of its own.
+fn others_as_in_library(app: &SolveApp, f: &mut WorkholdingFields) {
+    for i in 0..f.uses.len() {
+        let Some(u) = f.uses.get_mut(i) else { continue };
+        let changed = u.piece.as_ref().is_some_and(|p| crate::manufacture_fixture_view::piece_state(app, p).0 != PieceNow::AsInLibrary);
+        if changed || only_in_design(&u.def) {
+            continue;
+        }
+        let lib = f.library.iter().find(|d| d.id == u.def.id && without_configs(d) != without_configs(&u.def));
+        if let Some(lib) = lib {
+            let (id, were) = (u.use_id().to_string(), as_in_library(u, lib));
+            build::keep_on(f, &id, &were);
+        }
+    }
+}
+
 /// One fixture's rows. True when it is to be removed.
 fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i: usize) -> bool {
     // Only a right-click's menu says the shop's value: no file is read for a form left open.
@@ -1342,6 +1359,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let last_stock = f.last_stock;
     let mut hold = None;
     let mut joints_were = None;
+    let mut the_others = false;
     let on_name = was_on.as_ref().and_then(|on| f.uses.iter().find(|o| o.use_id() == on)).map(|o| f.called(o).to_string());
     let (stock_height, bar) = (f.stock_height, f.bar_under);
     let main = holder_of(f).map(|(id, _)| id);
@@ -1413,8 +1431,11 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
                 ui_kit::text(ui, tr!("ui.cam.fix_changed"), ui_kit::Text::Note("cam_fix_changed"));
             }
         }
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false).clicked() {
+        let button = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false);
+        crate::scenario::publish_target(&format!("cam:fix-use-library:{}", u.use_id()), button.rect);
+        if button.backing_on_hover_text(tr!("ui.cam.fix_use_library_tip")).clicked() {
             joints_were = Some(as_in_library(u, lib));
+            the_others = true;
         }
     }
     // A saved setup picked fills the rows; a row changed afterwards makes it "as set here".
@@ -1667,6 +1688,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     }
     if let Some(were) = joints_were {
         build::keep_on(f, &id, &were);
+    }
+    if the_others {
+        others_as_in_library(app, f);
     }
     if moving {
         f.build.moving = Some(id.clone());
