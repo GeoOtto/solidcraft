@@ -700,7 +700,7 @@ fn solids_held(
             continue;
         }
         let fits = |(s, jaws): &(JawSet, std::sync::Arc<solidcraft_kernel::StepImport>)| jaw_version_fits(&imported, s, jaws, cancel).err();
-        if let Some(reason) = Some(&set_imports).filter(|_| !by_stamp).and_then(|sets| sets.iter().find_map(fits)) {
+        if !by_stamp && let Some(reason) = set_imports.iter().find_map(fits) {
             // Drawn where the setup has them, so kept off there, and said.
             if held != Held::ToSetup || cancel() {
                 skip(&mut out, reason);

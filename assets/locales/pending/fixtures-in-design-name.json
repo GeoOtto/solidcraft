@@ -1,33 +1,41 @@
 {
   "en": {
+    "cmd.cam.fixtures.changed_to_library": "Save Fixture to the Library",
     "cmd.cam.fixtures.save_from_design": "Save Fixture to Library",
     "cmd.cam.setup.fixtures_in_design": "Fixtures in Design"
   },
   "ar": {
+    "cmd.cam.fixtures.changed_to_library": "حفظ المثبت المعدل في المكتبة",
     "cmd.cam.fixtures.save_from_design": "حفظ المثبت في المكتبة",
     "cmd.cam.setup.fixtures_in_design": "المثبتات في التصميم"
   },
   "de": {
+    "cmd.cam.fixtures.changed_to_library": "Geändertes Spannmittel in Bibliothek speichern",
     "cmd.cam.fixtures.save_from_design": "Spannmittel in Bibliothek speichern",
     "cmd.cam.setup.fixtures_in_design": "Spannmittel in der Konstruktion"
   },
   "he": {
+    "cmd.cam.fixtures.changed_to_library": "שמירת התקן הקיבוע ששונה בספרייה",
     "cmd.cam.fixtures.save_from_design": "שמירת התקן קיבוע בספרייה",
     "cmd.cam.setup.fixtures_in_design": "התקני קיבוע בתכנון"
   },
   "ja": {
+    "cmd.cam.fixtures.changed_to_library": "変更した治具をライブラリに保存",
     "cmd.cam.fixtures.save_from_design": "治具をライブラリに保存",
     "cmd.cam.setup.fixtures_in_design": "設計内の治具"
   },
   "ko": {
+    "cmd.cam.fixtures.changed_to_library": "변경한 고정구를 라이브러리에 저장",
     "cmd.cam.fixtures.save_from_design": "고정구를 라이브러리에 저장",
     "cmd.cam.setup.fixtures_in_design": "설계의 고정구"
   },
   "vi": {
+    "cmd.cam.fixtures.changed_to_library": "Lưu đồ gá đã đổi vào thư viện",
     "cmd.cam.fixtures.save_from_design": "Lưu đồ gá vào thư viện",
     "cmd.cam.setup.fixtures_in_design": "Đồ gá trong thiết kế"
   },
   "zh": {
+    "cmd.cam.fixtures.changed_to_library": "将更改的夹具保存到库",
     "cmd.cam.fixtures.save_from_design": "将夹具保存到库",
     "cmd.cam.setup.fixtures_in_design": "设计中的夹具"
   }

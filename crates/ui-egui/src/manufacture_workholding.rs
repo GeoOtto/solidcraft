@@ -1376,17 +1376,14 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         ui_kit::text(ui, tr!("ui.cam.fix_piece_elsewhere"), ui_kit::Text::Note("cam_fix_piece_elsewhere"));
     }
     if only_here {
-        match &changed {
-            Some(PieceNow::Lost(why)) => {
-                ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Error("cam_fix_piece_lost"));
-                // It is made from its sizes again when the setup is saved.
-                if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_again"), "plus", true, false).clicked() {
-                    u.piece = None;
-                }
+        if let Some(PieceNow::Lost(why)) = &changed {
+            ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Error("cam_fix_piece_lost"));
+            // It is made from its sizes again when the setup is saved.
+            if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_again"), "plus", true, false).clicked() {
+                u.piece = None;
             }
-            // The mark at the card's top says it.
-            Some(_) | None => {}
         }
+        // Another change is said by the mark at the card's top.
         if !matches!(changed, Some(PieceNow::Lost(_))) {
             let button = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_keep"), "save", can_keep, false);
             keep = button.on_hover_text(tr!("ui.cam.fix_plate_keep_tip")).clicked();
