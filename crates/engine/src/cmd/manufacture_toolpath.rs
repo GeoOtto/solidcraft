@@ -7642,7 +7642,7 @@ fn leave_out(skipped: &mut Vec<(String, String)>, op: &Operation, why: String) {
 }
 
 /// Whether `op` probes: a probe operation, or any operation whose tool is a probe.
-fn is_probe_op(mfg: &solidcraft_doc::manufacture::Manufacture, op: &Operation) -> bool {
+pub(super) fn is_probe_op(mfg: &solidcraft_doc::manufacture::Manufacture, op: &Operation) -> bool {
     is_probing(op)
         || mfg.tool(&op.tool).is_some_and(|t| t.kind == solidcraft_doc::manufacture::model::ToolKind::Probe)
 }

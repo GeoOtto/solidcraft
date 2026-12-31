@@ -2,10 +2,11 @@ use serde_json::{Value, json};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{ClosedMesh, Obstacle};
 use solidcraft_doc::FeatureKind;
+use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel_api::Vec3;
 
 use crate::Session;
-use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate, run};
+use crate::cmd::manufacture_toolpath::tests::{add_op, face_named, floor_face, passes, plate, probe_tool, run};
 
 /// Coarse enough for a debug build: the plate's stock is 256 × 176 columns.
 const CELL: f64 = 0.25;
@@ -119,6 +120,27 @@ fn the_stock_after_a_pocket_is_a_solid_body_that_holds_the_real_stock_and_little
     assert!(s.world_state().unwrap().body(&name).is_some());
     let again = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "operation": op, "cell": CELL}));
     assert_ne!(again["body"], r["body"]);
+}
+
+/// A probe takes nothing off: the stock after the cuts behind it is made, and the stock after the
+/// probe itself is the setup's own.
+#[test]
+fn a_probe_before_the_cuts_is_no_reason_to_refuse() {
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe = json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+        "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"});
+    let probe = run(&mut s, "cam.operation.create", probe)["operation"].clone();
+    let floor = floor_face(&s);
+    let pocket = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let mut volume = |params: Value| run(&mut s, "cam.stock.to_body", params)["volume"].as_f64().unwrap();
+    let uncut = volume(json!({"setup": setup, "operation": probe, "cell": CELL}));
+    assert!(uncut > 64.0 * 44.0 * 21.0, "{uncut}");
+    for params in [json!({"setup": setup, "operation": pocket, "cell": CELL}), json!({"setup": setup, "cell": CELL})] {
+        let cut = volume(params);
+        assert!(cut < uncut - 0.8 * 20.0 * 20.0 * 6.0, "{cut} of {uncut}");
+    }
 }
 
 #[test]

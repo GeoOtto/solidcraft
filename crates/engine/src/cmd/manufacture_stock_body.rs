@@ -95,6 +95,8 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
             })?;
             paths.truncate(at + 1);
         }
+        // A probe takes nothing off: the stock after one is the stock before it.
+        paths.retain(|(id, _)| !su.operations.iter().any(|o| o.id == *id && super::manufacture_toolpath::is_probe_op(&s.doc.manufacture, o)));
         let mut runs = Vec::with_capacity(paths.len());
         for (id, t) in paths {
             let tool_id = su.operations.iter().find(|o| o.id == id).map(|o| o.tool.clone()).unwrap_or_default();
@@ -120,7 +122,10 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
         Some(n) => format!("{head} {n}"),
         None => head,
     };
-    Ok(Planned { setups, operation: operation.map(str::to_owned), bodies, label })
+    // The stock after the one asked for is the stock after the last that cuts; with none that does,
+    // the setup's own.
+    let last = setups.last().and_then(|(_, runs)| runs.last()).map(|(t, _)| t.operation.clone());
+    Ok(Planned { operation: operation.and(last), setups, bodies, label })
 }
 
 /// The stock asked for, simulated at `cell` and grown by `grow`.
