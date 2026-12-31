@@ -52,7 +52,17 @@ mod what {
 /// touches, and never takes one away. A program posted from a toolpath without one says so.
 const FIXES: &[(&str, &[&str])] = &[
     ("steep_shallow3d", &["last_pass_at_a_sharp_edge", "and_at_one_that_climbs"]),
-    ("adaptive3d", &["comes_in_past_the_holder", "tight_hole_all_round", "skin_over_the_flutes", "crumb_after_its_floor", "middle_of_a_near_ring"]),
+    (
+        "adaptive3d",
+        &[
+            "comes_in_past_the_holder",
+            "tight_hole_all_round",
+            "skin_over_the_flutes",
+            "crumb_after_its_floor",
+            "middle_of_a_near_ring",
+            "skin_off_where_the_shank_goes",
+        ],
+    ),
     // A slot of the floor that runs out to the wall was left standing.
     ("pocket2d", &["slots_out_to_the_wall"]),
     ("adaptive2d", &["slots_out_to_the_wall", "tight_hole_all_round", "crumb_after_its_floor", "middle_of_a_near_ring"]),
