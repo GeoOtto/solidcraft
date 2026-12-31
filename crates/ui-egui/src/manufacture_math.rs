@@ -43,7 +43,8 @@ fn parts(text: &str) -> Vec<(Part, std::ops::Range<usize>)> {
 }
 
 /// `text` without `unit` behind each number that is multiplied by a name or by something in
-/// parentheses: `flute_length*0.9 in` is `flute_length*0.9`. `None` where there is none. It only
+/// parentheses: `flute_length*0.9 in` is `flute_length*0.9`. `None` where there is none, or where two
+/// would come off one product. It only
 /// looks at the text: whether it then comes to a length is for the caller to see.
 fn bare_factors(text: &str, unit: &str) -> Option<String> {
     let same = |word: &str| word == "\"" && unit == "in" || unit_info(word).is_some() && unit_info(word) == unit_info(unit);
@@ -66,14 +67,16 @@ fn bare_factors(text: &str, unit: &str) -> Option<String> {
         if (after || before) && !raised {
             // The gap between the number and its unit goes with it.
             let from = i.checked_sub(1).and_then(|n| all.get(n)).map_or(range.start, |(_, number)| number.end);
-            off.push(from..range.end);
+            off.push((i, from..range.end));
         }
     }
-    if off.is_empty() {
+    // Two units in one product were both meant: that is no slip.
+    let one_product = |a: usize, b: usize| !(a..b).any(|i| matches!(part(Some(i)), Some(Part::Sign('+' | '-'))));
+    if off.is_empty() || off.windows(2).any(|w| matches!(w, [(a, _), (b, _)] if one_product(*a, *b))) {
         return None;
     }
     let mut out = text.to_owned();
-    for range in off.into_iter().rev() {
+    for (_, range) in off.into_iter().rev() {
         out.replace_range(range, "");
     }
     Some(out)
