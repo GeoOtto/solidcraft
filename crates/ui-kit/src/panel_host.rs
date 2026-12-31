@@ -53,6 +53,7 @@ pub fn panel_host_surface_reaching<R>(
     let container = panel_host_container(ui.ctx(), floating);
     let mut frame = panel_host_frame(ui.ctx(), floating);
     frame.fill = fill;
+    super::container::note_panel(ui.ctx(), bounds);
     let clip = ui.clip_rect().intersect(bounds);
     // egui clips to rectangles. This inscribed rectangle keeps arbitrary content
     // fills inside the rounded frame without changing any header hit target.

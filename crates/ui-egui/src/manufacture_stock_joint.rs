@@ -16,6 +16,7 @@ use crate::manufacture_fixture_build::{Build, beside, settle_bottoms};
 use crate::manufacture_window::{Form, shop_error, tenths};
 use crate::manufacture_workholding::{UseFields, WorkholdingFields, give_offsets, holder_of};
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Proj;
 
 /// How near a point (screen points) a click is on it.
@@ -168,7 +169,7 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, joining: &mut Opti
     if let Some(button) = &button {
         crate::scenario::publish_target(&format!("cam:fix-join:{}", u.use_id()), button.rect);
     }
-    if button.is_some_and(|b| b.on_hover_text(tr!("ui.cam.fix_join_tip")).clicked()) {
+    if button.is_some_and(|b| b.backing_on_hover_text(tr!("ui.cam.fix_join_tip")).clicked()) {
         *joining = Some(Joining { id: u.use_id().to_string(), point: None, wrong: None });
     }
     back
@@ -353,7 +354,8 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
                 crate::scenario::publish_handle(&format!("cam-jaw-{}-{}", point.end, if point.floor { "bed" } else { "top" }), *at);
                 if lit {
                     let rect = egui::Rect::from_center_size(*at, egui::vec2(2.0 * GRAB_RADIUS, 2.0 * GRAB_RADIUS));
-                    let spot = ui.interact(rect, ui.scope_id().with(("cam_jaw_point", k)), egui::Sense::click()).on_hover_text(point_name(*point));
+                    let spot =
+                        ui.interact(rect, ui.scope_id().with(("cam_jaw_point", k)), egui::Sense::click()).backing_on_hover_text(point_name(*point));
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     if spot.clicked() {
                         next = Some(Joining { point: Some(*point), wrong: None, ..j.clone() });

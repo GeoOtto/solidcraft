@@ -20,6 +20,7 @@ use crate::manufacture_setup::PickFor;
 use crate::manufacture_setup_order::SetupPart;
 use crate::manufacture_tree_row::Adds;
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 
 /// What is picked in the program tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1161,7 +1162,6 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     crate::manufacture_start_tool::give_back(app, &mut w);
     for params in std::mem::take(&mut w.asked) {
         apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)), AskedBy::List);
-
     }
     crate::frame_watch::step(app, "Manufacture files and Generate");
     let program = program(app);
@@ -1403,8 +1403,8 @@ pub(crate) fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         // Between a typed value and its toolpath there is nothing to say, and the line keeps its
         // room: the form's rows moved under the pointer as it came and went (2026-12-23).
         let saved = f.editing.as_deref().filter(|_| w.live.shown().is_none());
-        let saved = saved
-            .and_then(|op| solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&app.session).into_iter().find(|t| t.operation == op));
+        let saved =
+            saved.and_then(|op| solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&app.session).into_iter().find(|t| t.operation == op));
         if !f.probe_depth_typed {
             f.probe_depth_made = w.live.shown().filter(|(_, now)| *now).map(|(t, _)| t).or(saved.as_ref()).and_then(|t| t.probe_depth);
         }
@@ -1837,7 +1837,7 @@ fn not_in_design(answer: &Value) -> Option<String> {
 fn stock_box(ui: &mut egui::Ui, words: &str) {
     let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
     let hover = format!("{}\n{}", tr!("ui.cam.show_stock"), tr!("help.cam.show_stock"));
-    let tick = ui_kit::checkbox_icon(ui, words, "cam_stock", &mut stock).on_hover_text(hover);
+    let tick = ui_kit::checkbox_icon(ui, words, "cam_stock", &mut stock).backing_on_hover_text(hover);
     crate::scenario::publish_target("cam:show-stock", tick.rect);
     if tick.changed() {
         crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
@@ -2438,13 +2438,15 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             }
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
-        RowAction::PostProgram { program, post_as } => match crate::manufacture_nc_program::first_asked(app, "", Some(&program), Some(&program), post_as) {
-            Some((form, why)) => {
-                w.open_form(Form::Program(Box::new(form)));
-                w.error = why;
+        RowAction::PostProgram { program, post_as } => {
+            match crate::manufacture_nc_program::first_asked(app, "", Some(&program), Some(&program), post_as) {
+                Some((form, why)) => {
+                    w.open_form(Form::Program(Box::new(form)));
+                    w.error = why;
+                }
+                None => crate::manufacture_actions::post_program(app, &program, post_as),
             }
-            None => crate::manufacture_actions::post_program(app, &program, post_as),
-        },
+        }
         RowAction::PostPart { setup, part } => {
             if let Some((form, why)) = crate::manufacture_post_rest::post(app, &setup, &part) {
                 w.open_form(Form::Program(Box::new(form)));
@@ -2508,7 +2510,9 @@ pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::
         };
         let zero = match zero {
             Some(ZeroCheck::Holds) => None,
-            Some(ZeroCheck::Moved { by }) => Some(Line::words(&tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")), true)),
+            Some(ZeroCheck::Moved { by }) => {
+                Some(Line::words(&tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")), true))
+            }
             Some(ZeroCheck::Unresolved(why)) => Some(Line::words(&tr!("ui.cam.zero_unread", why = &why), true)),
             None => last.as_ref().and_then(|last| last.zeros.get(&setup.id)).cloned().flatten(),
         };
@@ -2692,13 +2696,7 @@ fn new_row(app: &SolveApp, ui: &mut egui::Ui, setup: &str, w: &mut ManufactureWi
     }
 }
 
-fn program_view(
-    app: &mut SolveApp,
-    ui: &mut egui::Ui,
-    program: &Value,
-    w: &mut ManufactureWindow,
-    run: &mut Option<(&'static str, Value)>,
-) {
+fn program_view(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut ManufactureWindow, run: &mut Option<(&'static str, Value)>) {
     put_aside(w);
     let setups = program["setups"].as_array().cloned().unwrap_or_default();
     if setups.is_empty() {

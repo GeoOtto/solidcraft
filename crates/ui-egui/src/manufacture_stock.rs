@@ -23,6 +23,7 @@ use crate::manufacture_part_stock::Given;
 use crate::manufacture_setup_art as art;
 use crate::manufacture_setup_figure::{self as figure, StockDim};
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 
 /// The stock types, in the picker's order, with their label ids.
 pub const STOCK_TYPES: &[(StockType, &str)] = &[
@@ -692,7 +693,7 @@ fn saw_cuts(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let mut retyped = Vec::new();
     let doc = &app.session.doc;
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.saw_cuts_tip"), |ui| {
-        ui_kit::text(ui, tr!("ui.cam.saw_cuts"), ui_kit::Text::Heading("cam_saw_cuts")).on_hover_text(tr!("ui.cam.saw_cuts_tip"));
+        ui_kit::text(ui, tr!("ui.cam.saw_cuts"), ui_kit::Text::Heading("cam_saw_cuts")).backing_on_hover_text(tr!("ui.cam.saw_cuts_tip"));
         let mut remove = None;
         for (i, c) in f.cuts.iter_mut().enumerate() {
             ui.push_id(("cam_saw_cut", i), |ui| {
@@ -1385,7 +1386,10 @@ fn rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
                     }
                 });
             }
-            if ui_kit::icon_label_button(ui, tr!("ui.cam.stock_draw"), "sketch", true, false).on_hover_text(tr!("help.cam.stock_draw")).clicked() {
+            if ui_kit::icon_label_button(ui, tr!("ui.cam.stock_draw"), "sketch", true, false)
+                .backing_on_hover_text(tr!("help.cam.stock_draw"))
+                .clicked()
+            {
                 draw_stock(app, f);
             }
         }

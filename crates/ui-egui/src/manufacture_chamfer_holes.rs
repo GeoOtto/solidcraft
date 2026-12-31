@@ -7,6 +7,7 @@ use solidcraft_engine::cmd::manufacture_toolpath::{WallSide, format_geometry_ref
 use solidcraft_engine::doc::{ModelState, naming};
 
 use crate::manufacture_operation_form::{OperationForm, StrategyChoice, all_holes, limit_text, measure, take_chamfer_size};
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::{SolveApp, length_input, tr, ui_kit};
 
 /// A tapped hole's chamfer goes this much (mm, .010 in) past half its thread's pitch.
@@ -230,14 +231,14 @@ pub(crate) fn tap_row(ui: &mut egui::Ui, form: &OperationForm) -> Option<Option<
     let label = tr!("ui.cam_op_tap_size");
     if form.tap_sizes.list.is_empty() {
         let gray = |ui: &mut egui::Ui| ui_kit::value_row(ui, label, tr!("ui.cam_op_tap_size_unknown"));
-        ui.scope(gray).response.on_hover_text(tr!("ui.cam_op_tip_tap_size_unknown"));
+        ui.scope(gray).response.backing_on_hover_text(tr!("ui.cam_op_tip_tap_size_unknown"));
         return None;
     }
     let words: Vec<String> = form.tap_sizes.list.iter().map(|t| format!("{} ({})", t.name, t.holes.len())).collect();
     let options: Vec<&str> = std::iter::once(tr!("ui.cam_op_tap_size_pick")).chain(words.iter().map(String::as_str)).collect();
     let was = picked_tap(form).map_or(0, |i| i + 1);
     let mut at = was;
-    ui.scope(|ui| ui_kit::choice_row(ui, label, "cam_op_tap_size", &mut at, &options)).response.on_hover_text(tr!("ui.cam_op_tip_tap_size"));
+    ui.scope(|ui| ui_kit::choice_row(ui, label, "cam_op_tap_size", &mut at, &options)).response.backing_on_hover_text(tr!("ui.cam_op_tip_tap_size"));
     (at != was).then(|| at.checked_sub(1))
 }
 

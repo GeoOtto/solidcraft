@@ -133,6 +133,7 @@ pub fn install() {
     solidcraft_ui_text::pin_system_language();
     solidcraft_ui_text::install(LOCALES);
     crate::ui_kit::install_row_names(row_name);
+    crate::ui_kit::install_tip_pictures(crate::manufacture_hover_pictures::TIPS);
 }
 
 /// How the kit's tree rows show a label: a given name with [`tr_name`], any other with [`tr_dyn`].

@@ -33,6 +33,7 @@ use solidcraft_engine::doc::manufacture_program::NcProgram;
 use crate::manufacture_check_reads::Reads;
 use crate::manufacture_playback_view::PlayMark;
 use crate::manufacture_stopping::{Ends, Work};
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::{SolveApp, manufacture_post_rest as post_rest, manufacture_post_where as post_where, tr, ui_kit};
 
 /// What the last press of either button gave, for the setup it was pressed on, and the one
@@ -1670,14 +1671,14 @@ pub(crate) fn buttons(
         let wide = |words: &str, icon: &str| ui_kit::icon_label_width(ui, words, Some(icon), false);
         let width = wide(simulate_words, "cam_simulate").max(wide(exit_words, "close"));
         if crate::manufacture_playback_view::active(ui.ctx()) {
-            let exit = ui_kit::icon_label_button_at_least(ui, exit_words, "close", true, width).on_hover_text(tr!("help.cam.playback_close"));
+            let exit = ui_kit::icon_label_button_at_least(ui, exit_words, "close", true, width).backing_on_hover_text(tr!("help.cam.playback_close"));
             crate::scenario::publish_target("cam:simulate-exit", exit.rect);
             if exit.clicked() {
                 crate::manufacture_playback_view::exit(ui.ctx());
             }
         } else {
             let mut simulate_button = ui_kit::icon_label_button_at_least(ui, simulate_words, "cam_simulate", has_operations, width)
-                .on_hover_text(tr!("manufacture.output.simulate_hover").to_string());
+                .backing_on_hover_text(tr!("manufacture.output.simulate_hover").to_string());
             crate::scenario::publish_target("cam:simulate", simulate_button.rect);
             if let Some(why) = &pick_first {
                 simulate_button = simulate_button.on_disabled_hover_text(why.to_string());

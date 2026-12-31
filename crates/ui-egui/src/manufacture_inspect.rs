@@ -20,6 +20,7 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::doc::display_units::format_length;
 use solidcraft_kernel::api::record::Vec3;
 
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::{SolveApp, ui_kit};
 
 /// The ribbon commands this file answers.
@@ -290,11 +291,11 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                         true,
                         false,
                     )
-                    .on_hover_text(tr!("ui.cam.min_radius.show_tip"));
+                    .backing_on_hover_text(tr!("ui.cam.min_radius.show_tip"));
                     if eye.clicked() {
                         lit = if on { None } else { Some(which) };
                     }
-                    let label = ui_kit::text(ui, text, kind).on_hover_text(tip);
+                    let label = ui_kit::text(ui, text, kind).backing_on_hover_text(tip);
                     if label.hovered() || eye.hovered() {
                         hovered = Some(which);
                     }

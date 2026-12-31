@@ -178,7 +178,7 @@ pub(crate) fn section_with_tip(ui: &mut egui::Ui, words: &str, tip: &str) {
     ui.add_space(Tokens::get().space_8);
     let at = ui.scope(|ui| ui_kit::section_heading(ui, words)).response.rect;
     if !tip.is_empty() {
-        ui.interact(at, ui.scope_id().with(("cam_section_tip", words)), egui::Sense::hover()).on_hover_text(tip);
+        ui.interact(at, ui.scope_id().with(("cam_section_tip", words)), egui::Sense::hover()).backing_on_hover_text(tip);
     }
     crate::scenario::publish_target(&format!("cam:op-section:{words}"), at);
 }

@@ -26,6 +26,7 @@ use crate::manufacture_setup_art as art;
 use crate::manufacture_window::Form;
 use crate::manufacture_workholding::{UseFields, WorkholdingFields, fields_of, fresh_use, read_library, seated, taken_ids};
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Proj;
 
 /// How near a joint point (screen points) a press is on it.
@@ -680,7 +681,7 @@ fn show_new_plate(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFiel
             ui_kit::choice_row(ui, tr!("ui.cam.fix_plate_across"), "cam_fix_plate_across", &mut form.across, &counts);
         },
     );
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_make"), "plus", true, false).on_hover_text(tr!("ui.cam.fix_plate_tip")).clicked() {
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_make"), "plus", true, false).backing_on_hover_text(tr!("ui.cam.fix_plate_tip")).clicked() {
         make_plate(app, f);
     }
 }

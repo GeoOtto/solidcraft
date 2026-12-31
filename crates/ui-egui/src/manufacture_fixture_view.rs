@@ -29,6 +29,7 @@ use crate::SolveApp;
 use crate::gpu::GpuScene;
 use crate::manufacture_warnings::Line;
 use crate::manufacture_window::{Form, Pick};
+use crate::ui_kit::BackingTooltipExt as _;
 
 /// The fixtures' opacity at the start, in percent: the part still reads through them, but the
 /// vise is plainly there (35 % drew it too faint to see at a glance, Bill's hands-on 2026-12-19).
@@ -587,7 +588,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         let moved = ui
             .scope_builder(place, |ui| crate::ui_kit::slider(ui, &mut opacity, LEAST_OPACITY..=100, look))
             .inner
-            .on_hover_text(tr!("ui.cam.fix_view_opacity"));
+            .backing_on_hover_text(tr!("ui.cam.fix_view_opacity"));
         if moved.changed() {
             app.preferences.cam_fixture_opacity = opacity;
             if opacity < 100 {
@@ -600,7 +601,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         let button = egui::Rect::from_min_size(slider.right_top() + egui::vec2(8.0, 0.0), egui::vec2(96.0, tokens.control_height));
         let label = if solid { tr!("ui.cam.fix_view_see_through") } else { tr!("ui.cam.fix_view_solid") };
         if crate::ui_kit::button_at(ui, "cam_fix_solid", button, label, crate::ui_kit::Button::Normal)
-            .on_hover_text(tr!("ui.cam.fix_view_solid_tip"))
+            .backing_on_hover_text(tr!("ui.cam.fix_view_solid_tip"))
             .clicked()
         {
             let back = app.preferences.cam_fixture_see_through.clamp(LEAST_OPACITY, 99);

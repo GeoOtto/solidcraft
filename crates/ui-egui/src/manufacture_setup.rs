@@ -10,6 +10,7 @@ use solidcraft_engine::doc::{Document, expr::Kind};
 use crate::manufacture_page as page;
 use crate::manufacture_setup_figure as figure;
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 
 /// The six directions an axis can point along, in design coordinates, with their labels.
 pub const DIRECTIONS: [(&str, [f64; 3]); 6] = [
@@ -1052,7 +1053,7 @@ pub(crate) fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
     let armed = f.pick == Some(what);
     ui.horizontal(|ui| {
         // Armed (waiting for the click) shows as the strong button.
-        if ui_kit::icon_label_action(ui, tr!("ui.cam.click_in_view"), Some("select"), true, armed).on_hover_text(tip).clicked() {
+        if ui_kit::icon_label_action(ui, tr!("ui.cam.click_in_view"), Some("select"), true, armed).backing_on_hover_text(tip).clicked() {
             f.pick = if armed { None } else { Some(what) };
         }
         let flip = match what {
@@ -1060,7 +1061,11 @@ pub(crate) fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
             PickFor::X => f.x_dir().is_some(),
             PickFor::Origin | PickFor::Part | PickFor::Zero | PickFor::Spot | PickFor::Stock => false,
         };
-        if flip && ui_kit::icon_label_button(ui, tr!("ui.cam.flip"), "reverse_normal", true, false).on_hover_text(tr!("ui.cam.flip_tip")).clicked() {
+        if flip
+            && ui_kit::icon_label_button(ui, tr!("ui.cam.flip"), "reverse_normal", true, false)
+                .backing_on_hover_text(tr!("ui.cam.flip_tip"))
+                .clicked()
+        {
             if what == PickFor::ToolAxis { f.flip_z() } else { f.flip_x() }
         }
     });
@@ -1242,7 +1247,7 @@ fn away_boxes(ui: &mut egui::Ui, f: &mut Placement) {
 fn bed_button(ui: &mut egui::Ui, f: &mut Placement) {
     let Some(bed) = f.bed() else { return };
     let look = if f.z_is_on(&bed) { ui_kit::Button::SmallSelected } else { ui_kit::Button::Small };
-    if ui_kit::button(ui, tr!("ui.cam.zero_z_on_bed"), look).on_hover_text(tr!("ui.cam.zero_z_on_bed_tip")).clicked() {
+    if ui_kit::button(ui, tr!("ui.cam.zero_z_on_bed"), look).backing_on_hover_text(tr!("ui.cam.zero_z_on_bed_tip")).clicked() {
         f.pick = None;
         f.missed = None;
         f.set_axis(2, bed);
@@ -1278,7 +1283,7 @@ fn other_rows(
         && let Some(was) = f.zero_was.clone()
     {
         ui_kit::text(ui, &saved_zero_words(&was), ui_kit::Text::Note("cam_zero_saved_picks"));
-        if ui_kit::button(ui, tr!("ui.cam.zero_again"), ui_kit::Button::Small).on_hover_text(tr!("ui.cam.zero_again_tip")).clicked() {
+        if ui_kit::button(ui, tr!("ui.cam.zero_again"), ui_kit::Button::Small).backing_on_hover_text(tr!("ui.cam.zero_again_tip")).clicked() {
             f.origin = match axes_rows(&was) {
                 Some((rows, _)) => {
                     f.away = f.saved_away();
@@ -1358,7 +1363,9 @@ fn show_axes(ui: &mut egui::Ui, f: &mut Placement, read: Option<&solidcraft_engi
     ui_kit::row(ui, tr!("ui.cam.spot_for"), |ui| {
         ui.horizontal(|ui| {
             for (i, name) in ["X", "Y", "Z"].into_iter().enumerate() {
-                ui.push_id(("cam_spot_axis", i), |ui| ui_kit::checkbox(ui, name, &mut f.spot_axes[i]).on_hover_text(tr!("ui.cam.spot_for_tip")));
+                ui.push_id(("cam_spot_axis", i), |ui| {
+                    ui_kit::checkbox(ui, name, &mut f.spot_axes[i]).backing_on_hover_text(tr!("ui.cam.spot_for_tip"))
+                });
             }
         });
     });
@@ -1446,7 +1453,7 @@ fn show_zero_picks(
             let fixed: Vec<Value> = fixture.datums.iter().filter(|d| !d.2).map(|d| datum_pick(&fixture.id, &d.0)).collect();
             if !fixed.is_empty()
                 && ui_kit::button(ui, tr!("ui.cam.zero_on_fixture", fixture = &fixture.name), ui_kit::Button::Small)
-                    .on_hover_text(tr!("ui.cam.zero_on_fixture_tip"))
+                    .backing_on_hover_text(tr!("ui.cam.zero_on_fixture_tip"))
                     .clicked()
             {
                 only = Some(fixed);

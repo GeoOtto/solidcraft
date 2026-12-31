@@ -24,6 +24,7 @@ use crate::length_input;
 use crate::manufacture_operation_form::format_geometry_ref;
 use crate::manufacture_window::{Form, shop_error};
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Hit;
 
 /// What the next click in the view does.
@@ -504,7 +505,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut CastingFields)
             let on = f.tool == Some(tool) || (tool == Tool::Face && f.tool == Some(Tool::From));
             let button = ui_kit::icon_label_action(ui, label, Some(icon), !f.part.is_empty() || !f.copies.is_empty(), on);
             crate::scenario::publish_target(if tool == Tool::Fill { "cam:casting:fill" } else { "cam:casting:move" }, button.rect);
-            if button.on_hover_text(tip).clicked() {
+            if button.backing_on_hover_text(tip).clicked() {
                 f.arm(if on { None } else { Some(tool) });
                 // The first tool pressed copies the part.
                 if f.tool.is_some() && f.copies.is_empty() {
@@ -531,9 +532,9 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut CastingFields)
             read_maps(app, &ctx, &f.copies);
         }
         if !f.by_hand {
-            ui_kit::checkbox(ui, tr!("ui.cam.casting_same_size"), &mut f.same_size).on_hover_text(tr!("ui.cam.casting_same_size_tip"));
+            ui_kit::checkbox(ui, tr!("ui.cam.casting_same_size"), &mut f.same_size).backing_on_hover_text(tr!("ui.cam.casting_same_size_tip"));
         }
-        if ui_kit::checkbox(ui, tr!("ui.cam.casting_by_hand"), &mut f.by_hand).on_hover_text(tr!("ui.cam.casting_by_hand_tip")).changed() {
+        if ui_kit::checkbox(ui, tr!("ui.cam.casting_by_hand"), &mut f.by_hand).backing_on_hover_text(tr!("ui.cam.casting_by_hand_tip")).changed() {
             f.picked.clear();
         }
         if f.by_hand {
@@ -541,7 +542,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut CastingFields)
             let count = f.picked.len().to_string();
             let button = ui_kit::icon_label_action(ui, &tr!("ui.cam.casting_remove_picked", count = &count), Some("delete_face"), ready, true);
             crate::scenario::publish_target("cam:casting:remove_picked", button.rect);
-            if button.on_hover_text(tr!("ui.cam.casting_remove_picked_tip")).clicked() {
+            if button.backing_on_hover_text(tr!("ui.cam.casting_remove_picked_tip")).clicked() {
                 remove_picked(app, &ctx, f);
             }
         }
@@ -582,7 +583,7 @@ fn short_rows(app: &SolveApp, ui: &mut egui::Ui, f: &CastingFields) {
         if !said.contains(&line) {
             let t = solidcraft_theme::Tokens::get();
             ui.add(egui::Label::new(egui::RichText::new(&line).size(t.font_small).color(t.warning)).wrap())
-                .on_hover_text(tr!("ui.cam.casting_short_tip"));
+                .backing_on_hover_text(tr!("ui.cam.casting_short_tip"));
             said.push(line);
         }
     }
@@ -626,7 +627,7 @@ fn move_rows(app: &mut SolveApp, ui: &mut egui::Ui, ctx: &egui::Context, f: &mut
         ui.horizontal(|ui| {
             let on = f.tool == Some(Tool::From);
             if ui_kit::icon_label_action(ui, tr!("ui.cam.casting_from"), Some("measure"), true, on)
-                .on_hover_text(tr!("ui.cam.casting_from_tip"))
+                .backing_on_hover_text(tr!("ui.cam.casting_from_tip"))
                 .clicked()
             {
                 f.tool = Some(if on { Tool::Face } else { Tool::From });
@@ -659,7 +660,7 @@ fn move_rows(app: &mut SolveApp, ui: &mut egui::Ui, ctx: &egui::Context, f: &mut
     let extra = length_input::eval(&app.session.doc, &m.extra, Kind::Length).ok().filter(|e| e.abs() > 1e-6);
     let button = ui_kit::icon_label_action(ui, tr!("ui.cam.casting_apply"), Some("offset_face"), extra.is_some() && !busy(), true);
     crate::scenario::publish_target("cam:casting:apply", button.rect);
-    let pressed = button.on_hover_text(tr!("ui.cam.casting_apply_tip")).clicked();
+    let pressed = button.backing_on_hover_text(tr!("ui.cam.casting_apply_tip")).clicked();
     if (pressed || (entered && !busy()))
         && let Some(extra) = extra
     {
@@ -692,7 +693,7 @@ fn change_rows(app: &mut SolveApp, ui: &mut egui::Ui, ctx: &egui::Context, f: &m
         });
     }
     if ui_kit::icon_label_button(ui, tr!("ui.cam.casting_start_over"), "undo", !busy(), true)
-        .on_hover_text(tr!("ui.cam.casting_start_over_tip"))
+        .backing_on_hover_text(tr!("ui.cam.casting_start_over_tip"))
         .clicked()
     {
         undo = Some(f.changes.iter().map(|c| c.change).collect());

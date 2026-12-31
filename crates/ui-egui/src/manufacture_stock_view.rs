@@ -16,6 +16,7 @@ use solidcraft_viewport::vec::Vec3Ops;
 
 use crate::SolveApp;
 use crate::gpu::Behind;
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Proj;
 
 /// Triangles drawn in one frame at most; past it the stock is drawn by its edges alone.
@@ -624,8 +625,10 @@ pub(crate) fn opacity_row(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui:
         .layout(egui::Layout::left_to_right(egui::Align::Center));
     let look = ui_kit::Slider { step: Some(1.0), format: |v| format!("{v:.0}%"), integer: true, ..Default::default() };
     let mut opacity = opacity(app);
-    let moved =
-        ui.scope_builder(place, |ui| ui_kit::slider(ui, &mut opacity, LEAST_OPACITY..=100, look)).inner.on_hover_text(tr!("ui.cam.stock_opacity"));
+    let moved = ui
+        .scope_builder(place, |ui| ui_kit::slider(ui, &mut opacity, LEAST_OPACITY..=100, look))
+        .inner
+        .backing_on_hover_text(tr!("ui.cam.stock_opacity"));
     crate::scenario::publish_target("cam:stock-opacity", moved.rect);
     if moved.changed() {
         app.preferences.cam_stock_opacity = opacity;

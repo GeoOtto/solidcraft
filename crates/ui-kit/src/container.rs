@@ -176,6 +176,72 @@ impl BackingModal {
     }
 }
 
+/// The host's pictures for text hovers.
+pub struct TipPictures {
+    /// Whether a hover saying this text has one.
+    pub has: fn(&str) -> bool,
+    /// Draws the text as a picture over fewer words, or answers false and draws nothing.
+    pub show: fn(&mut egui::Ui, &str) -> bool,
+}
+
+static TIP_PICTURES: std::sync::OnceLock<TipPictures> = std::sync::OnceLock::new();
+
+/// Install the host's hover pictures, once per process, before the first frame. Calling it again
+/// does nothing. Every text hover asks it, so no form has to pass its picture along.
+pub fn install_tip_pictures(pictures: TipPictures) {
+    if TIP_PICTURES.set(pictures).is_err() {
+        log::debug!("the hover pictures are already installed");
+    }
+}
+
+/// The body of a text hover: its picture where the host has one, else the words.
+fn tip_body(ui: &mut egui::Ui, text: WidgetText) {
+    if TIP_PICTURES.get().is_some_and(|pictures| (pictures.show)(ui, text.text())) {
+        return;
+    }
+    ui.set_max_width(ui.spacing().tooltip_width);
+    ui.label(text);
+}
+
+/// The panels drawn in this frame and the last, each with the frame it was drawn in.
+type DrawnPanels = Vec<(u64, egui::Rect)>;
+
+/// Notes where a panel stands, for [`beside_the_panel`]: docked panels share one layer, which says
+/// nothing of a panel's own place.
+pub(crate) fn note_panel(ctx: &egui::Context, bounds: egui::Rect) {
+    let now = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        let panels: &mut DrawnPanels = data.get_temp_mut_or_default(egui::Id::unique("sc_drawn_panels"));
+        panels.retain(|(frame, panel)| now.saturating_sub(*frame) <= 1 && *panel != bounds);
+        panels.push((now, bounds));
+    });
+}
+
+/// The panel at `at`, the smallest where one holds another.
+fn panel_under(ctx: &egui::Context, at: egui::Pos2) -> Option<egui::Rect> {
+    let panels: DrawnPanels = ctx.data(|data| data.get_temp(egui::Id::unique("sc_drawn_panels")))?;
+    panels.into_iter().map(|(_, panel)| panel).filter(|panel| panel.contains(at)).min_by(|a, b| a.area().total_cmp(&b.area()))
+}
+
+/// Where a hover with a picture opens: beside a tall panel at the height of its row, so the rows
+/// under the pointer stay readable. A hover without one, or outside such a panel, opens as before.
+fn beside_the_panel<'a>(r: &egui::Response, text: &str, mut tip: egui::Tooltip<'a>) -> egui::Tooltip<'a> {
+    if !tip.popup.is_open() || !TIP_PICTURES.get().is_some_and(|pictures| (pictures.has)(text)) {
+        return tip;
+    }
+    let Some(panel) = panel_under(&r.ctx, r.rect.center()).or_else(|| r.ctx.memory(|m| m.area_rect(r.layer_id.id))) else { return tip };
+    if panel.height() < panel.width() || !panel.x_range().contains(r.rect.center().x) {
+        return tip;
+    }
+    let row = egui::Rect::from_x_y_ranges(panel.x_range(), r.rect.y_range());
+    tip.popup = tip.popup.anchor(row).align(egui::RectAlign::LEFT_START).align_alternatives(&[
+        egui::RectAlign::RIGHT_START,
+        egui::RectAlign::LEFT_END,
+        egui::RectAlign::RIGHT_END,
+    ]);
+    tip
+}
+
 /// Response tooltips retain native hover/disabled/stacking behavior and share backing blur.
 pub trait BackingTooltipExt: Sized {
     fn backing_on_hover_ui(self, body: impl FnOnce(&mut egui::Ui)) -> Self;
@@ -260,10 +326,9 @@ impl BackingTooltipExt for egui::Response {
     fn backing_on_hover_text(self, text: impl Into<WidgetText>) -> Self {
         let text = text.into();
         describe_for_accessibility(&self, text.text());
-        self.backing_on_hover_ui(|ui| {
-            ui.set_max_width(ui.spacing().tooltip_width);
-            ui.label(text);
-        })
+        let tip = beside_the_panel(&self, text.text(), egui::Tooltip::for_enabled(&self));
+        show_backing_tooltip(self.id, tip, |ui| tip_body(ui, text));
+        self
     }
     fn backing_on_hover_help(self, text: impl Into<WidgetText>) -> Self {
         let text = text.into();
@@ -295,29 +360,27 @@ impl BackingTooltipExt for egui::Response {
                 egui::RectAlign::LEFT_START,
             ]);
         }
+        let tip = beside_the_panel(&self, text.text(), tip);
         show_backing_tooltip(self.id, tip, |ui| {
-            ui.set_max_width(ui.spacing().tooltip_width);
-            if avoid_footer {
+            if avoid_footer && !TIP_PICTURES.get().is_some_and(|pictures| (pictures.show)(ui, text.text())) {
+                ui.set_max_width(ui.spacing().tooltip_width);
                 ui.add(egui::Label::new(text).wrap());
-            } else {
-                ui.label(text);
+            } else if !avoid_footer {
+                tip_body(ui, text);
             }
         });
         self
     }
     fn backing_on_disabled_hover_text(self, text: impl Into<WidgetText>) -> Self {
-        self.backing_on_disabled_hover_ui(|ui| {
-            ui.set_max_width(ui.spacing().tooltip_width);
-            ui.label(text);
-        })
+        let text = text.into();
+        let tip = beside_the_panel(&self, text.text(), egui::Tooltip::for_disabled(&self));
+        show_backing_tooltip(self.id, tip, |ui| tip_body(ui, text));
+        self
     }
     fn backing_on_hover_text_at_pointer(self, text: impl Into<WidgetText>) -> Self {
         let text = text.into();
         describe_for_accessibility(&self, text.text());
-        self.backing_on_hover_ui_at_pointer(|ui| {
-            ui.set_max_width(ui.spacing().tooltip_width);
-            ui.label(text);
-        })
+        self.backing_on_hover_ui_at_pointer(|ui| tip_body(ui, text))
     }
     fn backing_on_hover_text_beside(self, beside: egui::Rect, text: impl Into<WidgetText>) -> Self {
         let text = text.into();
@@ -328,10 +391,7 @@ impl BackingTooltipExt for egui::Response {
             egui::RectAlign::RIGHT_END,
             egui::RectAlign::RIGHT_START,
         ]);
-        show_backing_tooltip(self.id, tip, |ui| {
-            ui.set_max_width(ui.spacing().tooltip_width);
-            ui.label(text);
-        });
+        show_backing_tooltip(self.id, tip, |ui| tip_body(ui, text));
         self
     }
     fn backing_show_tooltip_ui(&self, body: impl FnOnce(&mut egui::Ui)) {

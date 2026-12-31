@@ -8,6 +8,7 @@ use solidcraft_engine::doc::manufacture::SamePart;
 
 use crate::manufacture_workholding::{WorkholdingFields, holder_of};
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 
 /// What is ticked, and what the setup as last drawn says of each vise.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,7 +103,7 @@ pub(crate) fn show(ui: &mut egui::Ui, f: &mut WorkholdingFields) {
             };
             let pressed =
                 ui.push_id(("cam_same_part", v.use_id.as_str()), |ui| ui.add_enabled_ui(free, |ui| ui_kit::checkbox(ui, name, &mut on)).inner);
-            if pressed.inner.on_hover_text(tip).on_disabled_hover_text(tip).changed() {
+            if pressed.inner.backing_on_hover_text(tip).on_disabled_hover_text(tip).changed() {
                 f.same_part.on.retain(|id| *id != v.use_id);
                 if on {
                     f.same_part.on.push(v.use_id.clone());

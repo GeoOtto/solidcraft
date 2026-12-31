@@ -1400,6 +1400,10 @@ pub struct Tokens {
     pub figure_accent: Color32,
     /// Reference point in a Preferences figure: pivot, origin, pointer.
     pub figure_reference: Color32,
+    /// The pictures in the Manufacture hovers, the same in every theme as each color stands for one
+    /// thing: the ground, the part, the tool, its shank, the holder, a vise, what the setting
+    /// changes, and good.
+    pub hover_picture: [Color32; 8],
     /// X axis in a Preferences figure.
     pub figure_axis_x: Color32,
     /// Y axis in a Preferences figure.

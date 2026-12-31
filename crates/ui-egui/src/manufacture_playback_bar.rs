@@ -10,6 +10,7 @@ use super::{
     Lines, MARKS_LISTED, PlayMark, SPEEDS, State, clock, close, found_lines, lanes, lines_round, mark_places, marks_for, marks_of, open,
     play_program, press, shade, state, tick, waits_for_stock,
 };
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::{SolveApp, manufacture_rows as rows, ui_kit};
 
 /// The bar's least and most width, points: a wide screen does not pull the controls apart.
@@ -111,7 +112,7 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
                 }
                 // Only a wait worth a word: most first stocks are there at once.
                 if waits_for_stock(&st) && ui.input(|i| i.time) - st.opened > WAIT_SAID {
-                    ui_kit::text(ui, &tr!("ui.cam.stock_working"), ui_kit::Text::Note("cam_playback_stock_first"));
+                    ui_kit::text(ui, tr!("ui.cam.stock_working"), ui_kit::Text::Note("cam_playback_stock_first"));
                 }
                 in_the_open(ui, &st, &player);
                 let found = found.as_ref().map(|((list, _), left)| (list.as_slice(), left.as_slice()));
@@ -269,7 +270,7 @@ fn head(ui: &mut egui::Ui, st: &State, player: &Player, (icon, machine): (&str, 
         Some((marks, left)) => found_lines(marks, left, false, st.others).into_iter().map(|(line, _)| line).collect::<Vec<_>>().join("\n"),
     };
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
-    let button = button.on_hover_text(said);
+    let button = button.backing_on_hover_text(said);
 
     let picture = side * 0.8;
     let at = Rect::from_min_size(pos2(rect.left(), middle - picture / 2.0), vec2(picture, picture));
@@ -333,7 +334,7 @@ fn found_rows(ui: &mut egui::Ui, st: &mut State, (from, to): (f64, f64), marks: 
         };
         let line = format!("{} · {}", clock(at - from), mark.text);
         let row = ui_kit::text(ui, &line, ui_kit::Text::Report(&key, mark.red));
-        let row = ui.interact(row.rect, egui::Id::unique(&key), Sense::click()).on_hover_text(tr!("help.cam.playback_mark"));
+        let row = ui.interact(row.rect, egui::Id::unique(&key), Sense::click()).backing_on_hover_text(tr!("help.cam.playback_mark"));
         crate::scenario::publish_target(&format!("cam:playback-mark:{k}"), row.rect);
         if row.clicked() {
             st.at = at.clamp(from, to);
@@ -414,7 +415,7 @@ fn strip(
     painter.rect_filled(Rect::from_x_y_ranges(place - 1.5..=place + 1.5, bar.y_range()), t.radius_sm, t.form_ink);
     let along = |p: egui::Pos2| f64::from(((p.x - bar.left()) / bar.width().max(1.0)).clamp(0.0, 1.0)) * duration + from;
     let dragged = hover.interact_pointer_pos().filter(|_| hover.dragged() || hover.clicked());
-    hover.on_hover_text(named.unwrap_or_else(|| tr!("help.cam.playback_slider").to_string()));
+    hover.backing_on_hover_text(named.unwrap_or_else(|| tr!("help.cam.playback_slider").to_string()));
     to_mark.or_else(|| dragged.map(along))
 }
 
@@ -435,7 +436,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State, player: &Player) {
             ui_kit::icons::glyphs::transport_glyph(ui.painter(), rect.center(), if st.playing { "pause" } else { "play" }, t.on_accent);
             let label = control.label(st.playing, labels()).to_string();
             button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-            button.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked()
+            button.on_hover_cursor(egui::CursorIcon::PointingHand).backing_on_hover_text(label).clicked()
         } else {
             let at = Rect::from_center_size(rect.center(), vec2(t.space_24, t.space_24));
             control.show_as(ui, at, st.playing, "cam:playback-", labels()).clicked()
@@ -457,7 +458,7 @@ fn speed(ui: &mut egui::Ui, st: &mut State) {
         }
     });
     crate::scenario::publish_target("cam:playback-speed", button.rect);
-    button.on_hover_text(tr!("help.cam.playback_speed"));
+    button.backing_on_hover_text(tr!("help.cam.playback_speed"));
 }
 
 /// From the end: the view button, what is played and which lines show. The other of the toolpaths
@@ -505,7 +506,7 @@ fn side_by_side(ui: &mut egui::Ui, picked: &mut usize, words: &[&str], icons: &[
         button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, *words));
         let ink = if on { t.selected_ink } else { t.form_ink };
         ui.painter().galley_with_override_text_color(pos2(at.right() + t.space_4, part.center().y - text.size().y / 2.0), text, ink);
-        if button.on_hover_text(tip).clicked() {
+        if button.backing_on_hover_text(tip).clicked() {
             *picked = k;
         }
     }
@@ -538,7 +539,7 @@ fn view_button(ui: &mut egui::Ui, st: &mut State, player: &Player) {
         items.push(item("cam_playback_show_program", tr!("ui.cam.playback_program_lines"), "cam_program", !st.hide_program, ""));
     }
     if items.is_empty() {
-        button.on_hover_text(tr!("help.cam.playback_view_none"));
+        button.backing_on_hover_text(tr!("help.cam.playback_view_none"));
         return;
     }
     match ui_kit::Menu::button_items(&button, &items).map(|i| i.id).as_deref() {
@@ -584,9 +585,10 @@ fn program_lines(app: &SolveApp, ctx: &egui::Context, st: &mut State, free: Rect
         // A toolpath the program can't be followed through leaves no line to show: say so, never blank.
         let not_from_it = st.operation(&player).filter(|_| run.is_none()).and_then(|o| why_not_from_program(player.notes(), &o.name));
         if let Some(why) = not_from_it {
-            ui_kit::text(ui, &tr!("ui.cam.playback_not_from_program"), ui_kit::Text::Note("cam_playback_not_from_program")).on_hover_text(why);
+            ui_kit::text(ui, tr!("ui.cam.playback_not_from_program"), ui_kit::Text::Note("cam_playback_not_from_program")).backing_on_hover_text(why);
         } else {
-            ui_kit::text(ui, &lines_round(run, LINE_WIDE), ui_kit::Text::MonoNote("cam_playback_lines")).on_hover_text(lines_round(run, usize::MAX));
+            ui_kit::text(ui, &lines_round(run, LINE_WIDE), ui_kit::Text::MonoNote("cam_playback_lines"))
+                .backing_on_hover_text(lines_round(run, usize::MAX));
         }
     });
     crate::scenario::publish_target("cam:playback-program", card.response.rect);

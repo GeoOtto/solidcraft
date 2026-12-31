@@ -153,6 +153,7 @@ pub use container::LayoutMode;
 pub use container::SHELL_GAP;
 pub use container::Surface;
 pub use container::input_blocked;
+pub use container::{TipPictures, install_tip_pictures};
 pub use container::set_input_blocked;
 pub use dash::dashed_line;
 pub use details::*;

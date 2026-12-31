@@ -18,6 +18,7 @@ use cad_geom::det::DetMath;
 use egui::{Color32, Pos2, Stroke};
 
 use crate::SolveApp;
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Proj;
 use solidcraft_engine::cmd::manufacture_toolpath::{CutTime, DisplayPath, ShownFinding, ShownRole, ShownToolpath, shown_toolpaths};
 use solidcraft_engine::doc::manufacture::model::{FindingKind, SkipReason};
@@ -455,7 +456,7 @@ pub(crate) fn colour_key(app: &SolveApp, ui: &mut egui::Ui) {
         let place = egui::pos2(ends[1].x + KEY_GAP, spot.center().y - word.size().y * 0.5);
         crate::scenario::publish_target(&format!("cam:move-key:{}", role.index()), egui::Rect::from_min_size(place, word.size()));
         ui.painter().galley(place, word, t.text);
-        ui.interact(spot, ui.scope_id().with(("cam_move_key", role.index())), egui::Sense::hover()).on_hover_text(role_hint(role));
+        ui.interact(spot, ui.scope_id().with(("cam_move_key", role.index())), egui::Sense::hover()).backing_on_hover_text(role_hint(role));
     }
 }
 

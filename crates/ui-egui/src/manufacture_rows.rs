@@ -5,6 +5,7 @@
 use egui::{Color32, FontId, Rect, Response, Sense, pos2, vec2};
 use solidcraft_theme::Tokens;
 
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::{tr, ui_kit};
 
 /// Height of a band, points.
@@ -367,7 +368,7 @@ pub(crate) fn words_button(ui: &mut egui::Ui, shown: &str, name: &str, help: &st
     ui_kit::dropdown_indicator(ui.painter(), Rect::from_center_size(pos2(rect.right() - side / 2.0, rect.center().y), vec2(side, side)), ink);
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     crate::scenario::publish_target(target, rect);
-    button.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(help).clicked()
+    button.on_hover_cursor(egui::CursorIcon::PointingHand).backing_on_hover_text(help).clicked()
 }
 
 /// One picked thing on a line of its own: its words, and an x at the end that takes it off.

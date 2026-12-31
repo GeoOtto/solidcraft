@@ -71,6 +71,16 @@
       "#ffff55",
       "#ff55ff"
     ],
+    "hover_picture": [
+      "#000000",
+      "#55ffff",
+      "#5555ff",
+      "#ffffff",
+      "#555555",
+      "#ff55ff",
+      "#ff5555",
+      "#55ff55"
+    ],
     "toolpath_moves": [
       "#5555ff",
       "#ff5555",

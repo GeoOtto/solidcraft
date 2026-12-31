@@ -124,7 +124,7 @@ pub(crate) fn machine_row(app: &mut SolveApp, ui: &mut egui::Ui, machine: &(Stri
     if folder.is_none() && *on {
         boxed(ui, Tokens::get().warning, |ui| {
             let button =
-                ui.add_enabled_ui(can_pick, |ui| ui_kit::button(ui, &tr!("ui.cam.nc.pick_folder", machine = &machine.1), ui_kit::Button::Small));
+                ui.add_enabled_ui(can_pick, |ui| ui_kit::button(ui, tr!("ui.cam.nc.pick_folder", machine = &machine.1), ui_kit::Button::Small));
             crate::scenario::publish_target("cam:nc-first-folder", button.inner.rect);
             pick |= button.inner.clicked();
         });
