@@ -69,7 +69,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("folder; id; entry?: from cam.machines.remove → restored"),
     CommandSpec::new("cam.machines.prove", "Post Proved on Machine", crate::checked!("cam.machines.prove", prove))
-        .icon("check")
+        .icon("cam_post")
         .contract(&PROVE)
         .output(output_schema_for::<MachineProved>)
         .noundo()

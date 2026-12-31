@@ -514,7 +514,7 @@ pub fn write(was: Option<&[u8]>, change: Change<'_>) -> Result<String, String> {
 
 /// `new` with every field of `old` that this build has no place for.
 fn over(old: &Value, new: Value) -> Value {
-    const KNOWN: [&str; 14] = [
+    const KNOWN: &[&str] = &[
         "id",
         "based_on",
         "name",
