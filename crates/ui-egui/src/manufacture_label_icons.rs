@@ -476,6 +476,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.fix_cut_depth", "thicken"),
     ("ui.cam.fix_cut_into", "offset_two_sides"),
     ("ui.cam.fix_soft_height", "axis_normal_to_face"),
+    ("ui.cam.fix_soft_name", "cam_template"),
     ("ui.cam.fix_soft_thickness", "thicken"),
     ("ui.cam.fix_soft_width", "measure"),
     ("ui.cam.fix_role", "cam_fixture"),

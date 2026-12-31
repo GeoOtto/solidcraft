@@ -124,6 +124,8 @@ pub struct UseFields {
     pub group: Option<FixtureGroup>,
     /// The name to save the fixture's setup under.
     pub save_name: String,
+    /// The name to save its soft jaws under.
+    pub jaws_name: String,
     /// It stands in a place of its own on the table (a fixture with a seat then holds nothing):
     /// where, in the WCS, typed, and which way it is turned from `table_base`.
     pub table: bool,
@@ -328,6 +330,7 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
         idle: false,
         group: None,
         save_name: config.name.clone(),
+        jaws_name: String::new(),
         table: at.is_some(),
         table_x: at.map(|a| len(a.origin[0])).unwrap_or_default(),
         table_y: at.map(|a| len(a.origin[1])).unwrap_or_default(),
@@ -1664,7 +1667,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         }
     }
     // What a person sets less often, folded: egui keeps each fold as it was left.
-    let mut save = false;
+    let (mut save, mut save_jaws) = (false, false);
     let can_save = library_def.is_some() && !f.folder.is_empty();
     let (shop_height, stock_up) = (&f.parallels_height, (f.stock_height, f.bar_under));
     let sides = (f.on_sides.iter().find(|(id, _)| id == u.use_id()).map(|(_, by)| *by), f.left_on.as_slice());
@@ -1692,6 +1695,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         if can_save {
             ui_kit::text_row(ui, tr!("ui.cam.fix_save_name"), &mut u.save_name, tr!("ui.cam.fix_save_name_hint"));
             save = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_save"), "save", true, false).clicked();
+            save_jaws = jaw_pick::save_rows(ui, u);
         }
     });
     let id = u.use_id().to_string();
@@ -1761,6 +1765,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     }
     if save {
         save_config(app, f, i);
+    }
+    if save_jaws {
+        f.saved = Some((i, jaw_pick::save_blanks(app, f, i)));
     }
     if let Some(ask) = save_there {
         to_library::start(app, ui.ctx(), f, &id, ask);

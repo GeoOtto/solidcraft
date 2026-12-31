@@ -121,6 +121,57 @@ fn the_pocket_comes_out_of_a_blank_of_its_own_size() {
     }
 }
 
+/// Saved under a name with the vise, a pair of its own size is one more pair every job can pick: the
+/// same blocks where the setup's own stood, not cut, and cut to the part like them.
+#[test]
+fn a_special_pair_is_saved_with_the_vise_and_picked_like_any_other() {
+    let dir = solids_tests::folder();
+    let folder = dir.path().to_string_lossy().into_owned();
+    let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
+    let (mut s, setup) = held(dir.path(), "solid.box", block, JawCut { into: 5.0, clearance: 0.0, to: None });
+    let def = setup.workholding[0].def.clone();
+    s.execute("cam.fixtures.save", &json!({"folder": folder, "fixture": def})).unwrap();
+    let save = json!({"folder": folder, "fixture": def.id, "name": " Tall ", "fixed": {"thickness": 25, "height": 45, "width": 100}, "moving": {"thickness": 30}});
+    let answer = s.execute("cam.fixtures.soft_jaws.save", &save).unwrap();
+    let listed = s.execute("cam.fixtures.library", &json!({"folder": folder})).unwrap();
+    assert_eq!(listed["fixtures"], json!([answer["fixture"]]));
+    let vise: solidcraft_doc::manufacture::model::FixtureDef = serde_json::from_value(answer["fixture"].clone()).unwrap();
+    let set = vise.jaw_sets.last().unwrap();
+    assert!(set.name == "Tall" && set.pair.is_none() && set.model.is_some());
+    assert_eq!((&vise.model, vise.jaw_sets.len()), (&def.model, def.jaw_sets.len() + 1));
+
+    let of = |solids: &FixtureSolids| {
+        let mut all: Vec<[i64; 7]> = solids
+            .solids
+            .iter()
+            .map(|b| {
+                let e = b.solid.exact_bounds().unwrap();
+                [b.solid.volume_at(0.0).unwrap(), e.min.x, e.min.y, e.min.z, e.max.x, e.max.y, e.max.z].map(|v| (v * 1000.0).round() as i64)
+            })
+            .collect();
+        all.sort_unstable();
+        all
+    };
+    for cut in [false, true] {
+        let [mut own, mut saved] = [setup.clone(), setup.clone()];
+        put_blanks(dir.path(), &mut s, &mut own, [[25.0, 45.0, 100.0], [30.0, 0.0, 0.0]]);
+        saved.workholding[0].def = vise.clone();
+        saved.workholding[0].config.jaw_set = Some("Tall".into());
+        if !cut {
+            own.workholding[0].config.cut = None;
+            saved.workholding[0].config.cut = None;
+        }
+        let [own, saved] = [own, saved]
+            .map(|setup| if cut { self::cut(dir.path(), &s, &setup) } else { fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap() });
+        assert!(saved.unchecked.is_empty(), "{:?}", saved.unchecked);
+        assert_eq!(of(&own), of(&saved), "cut: {cut}");
+    }
+    // The name is taken now, and a vise the library doesn't have can't take a pair.
+    assert!(s.execute("cam.fixtures.soft_jaws.save", &save).unwrap_err().to_string().contains("already has jaws named"));
+    let other = json!({"folder": folder, "fixture": "none", "name": "A"});
+    assert!(s.execute("cam.fixtures.soft_jaws.save", &other).is_err());
+}
+
 /// The hard jaw's screws go with it, what it is bolted to stays, and a vise drawn with its jaws in
 /// one piece with something else is left out with why.
 #[test]

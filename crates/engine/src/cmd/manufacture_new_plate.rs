@@ -125,7 +125,12 @@ pub(super) fn made_from(model: &ModelRef) -> Option<std::result::Result<Arc<Step
 
 /// `bodies` as the text of a STEP file named `name`.
 fn step_of(name: &str, bodies: &[Body]) -> std::result::Result<String, String> {
-    let bodies = bodies.iter().zip(body_names(bodies.len())).map(|(body, name)| ExportBody { name, body, color: None }).collect();
+    step_named(name, bodies.iter().zip(body_names(bodies.len())))
+}
+
+/// Bodies with their names as the text of a STEP file named `name`.
+pub(super) fn step_named<'a>(name: &str, bodies: impl Iterator<Item = (&'a Body, String)>) -> std::result::Result<String, String> {
+    let bodies = bodies.map(|(body, name)| ExportBody { name, body, color: None }).collect();
     let product = ExportProduct { name: name.to_string(), bodies, children: Vec::new() };
     solidcraft_kernel::step_export_products(&[product], 0, &StepHeader { file_name: name.to_string(), ..StepHeader::default() })
         .map_err(|e| e.to_string())

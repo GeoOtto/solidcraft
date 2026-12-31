@@ -241,6 +241,11 @@ fn soft_jaws_take_the_sizes_typed_for_both_or_for_each() {
     let mut again = use_fields(&doc, u.def.clone(), &config_of(&doc, &u).unwrap(), None);
     as_in_library(&mut again, &with_own_jaws());
     assert_eq!((now(&again), lit(&again)[0]), (now(&u), Some(Offer::Soft)));
+    // Saved with the vise, they are one of its pairs, still cut to the part.
+    let saved = JawSet { name: "Tall".into(), pair: None, ..set_on(&u).unwrap().clone() };
+    wear_saved(&mut u, saved);
+    assert_eq!((lit(&u), u.cut), ([Some(Offer::Soft), Some(Offer::Set("Tall"))], true));
+    assert!(u.def.jaw_sets.iter().all(|j| blanks_of(j).is_none()) && config_of(&doc, &u).unwrap().jaw_set.as_deref() == Some("Tall"));
 }
 
 /// George, 2026-12-30: "The grip and above vise bottom should be next to eachother".

@@ -540,7 +540,7 @@ pub(super) fn change_library<T>(cmd: &str, folder: &str, mut change: impl FnMut(
 }
 
 /// `was` against the entry as it is now.
-fn same_as_listed(id: &str, now: Option<&FixtureDef>, was: Option<&str>) -> std::result::Result<(), String> {
+pub(super) fn same_as_listed(id: &str, now: Option<&FixtureDef>, was: Option<&str>) -> std::result::Result<(), String> {
     match (now, was) {
         (None, None) => Ok(()),
         (Some(_), None) => Err(format!("the library already has a fixture {id:?}; edit that one, or give this one another id")),

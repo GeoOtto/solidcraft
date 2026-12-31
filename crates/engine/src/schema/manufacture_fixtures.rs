@@ -271,6 +271,44 @@ pub struct FixturePlateToLibraryParams {
     pub component: Option<u64>,
 }
 
+/// One soft jaw's size, mm; 0 is the usual one for the vise.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SoftJawSize {
+    #[serde(default)]
+    pub thickness: f64,
+    #[serde(default)]
+    pub height: f64,
+    /// Along the jaw.
+    #[serde(default)]
+    pub width: f64,
+}
+
+/// Save a pair of soft jaws of the shop's own size with a vise of the library, uncut: they are then
+/// one more pair of jaws every job can pick for it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SoftJawsSaveParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The vise's id in the library.
+    pub fixture: String,
+    /// What the jaws are called.
+    pub name: String,
+    #[serde(default)]
+    pub fixed: SoftJawSize,
+    #[serde(default)]
+    pub moving: SoftJawSize,
+}
+
+/// What `cam.fixtures.soft_jaws.save` answers.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SoftJawsSaved {
+    /// The vise as the library has it now.
+    #[schemars(with = "Value")]
+    pub fixture: Value,
+}
+
 /// Put a library fixture that was changed in the design in the library: as a new one, or for the one
 /// it was.
 #[derive(Debug, Deserialize, JsonSchema)]

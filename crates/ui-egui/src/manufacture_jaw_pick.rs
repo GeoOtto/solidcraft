@@ -3,6 +3,7 @@
 //! has for it. With "Different jaw on each side" ticked, a box for each jaw (George, 2026-12-30: "you
 //! put in the vice, and then you can pick the 2 vice jaws") lists the jaws it can have.
 
+use serde_json::json;
 use solidcraft_engine::cmd::manufacture_jaw_versions::{
     NotCut, STEP, blanks_of, dovetail_of, fit, fit_blanks, fit_step, gripper_step, own_jaws_can_be_cut, sides_of, step_of,
 };
@@ -10,13 +11,14 @@ use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::{FixtureDef, FixtureUse, JawBlank, JawGrip, JawSet};
 
+use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_fixture_hover::What;
 use crate::manufacture_fixture_rows::{self as fixture_rows, Asked, Fixture};
 use crate::manufacture_page as page;
 use crate::manufacture_setup_art as art;
-use crate::manufacture_workholding::{CUT_INTO, TURNS, UseFields, follow};
-use crate::ui_kit;
+use crate::manufacture_workholding::{CUT_INTO, TURNS, UseFields, WorkholdingFields, follow, read_library};
+use crate::ui_kit::{self, BackingTooltipExt as _};
 
 /// The boxes for the two soft jaws' sizes, the fixed one's and the moving one's: thickness, height
 /// and width, each as typed and as last shown ([`follow`]).
@@ -204,6 +206,54 @@ fn size_rows(ui: &mut egui::Ui, doc: &Document, u: &mut UseFields, each: bool) {
     }
     if blanks_on(u) != Some(&now) {
         put_blanks(u, &now);
+    }
+}
+
+/// The name for the soft jaws on `u` and the button that saves them with the vise: whether it was
+/// pressed.
+pub(crate) fn save_rows(ui: &mut egui::Ui, u: &mut UseFields) -> bool {
+    if blanks_on(u).is_none() {
+        return false;
+    }
+    ui_kit::text_row(ui, tr!("ui.cam.fix_soft_name"), &mut u.jaws_name, tr!("ui.cam.fix_soft_name_hint"));
+    let button = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_soft_save"), "save", true, false);
+    crate::scenario::publish_target(&format!("cam:fix-soft-save:{}", u.use_id()), button.rect);
+    button.backing_on_hover_text(tr!("ui.cam.fix_soft_save_tip")).clicked()
+}
+
+/// Saves the soft jaws of fixture `i` with its vise in the library, uncut, and puts the saved ones on
+/// in their place.
+///
+/// # Errors
+/// Why they weren't saved, in shop words.
+pub(crate) fn save_blanks(app: &mut SolveApp, f: &mut WorkholdingFields, i: usize) -> Result<(), String> {
+    let Some(u) = f.uses.get(i) else { return Ok(()) };
+    let Some([fixed, moving]) = typed_sizes(&app.session.doc, u)? else { return Ok(()) };
+    let name = u.jaws_name.trim().to_string();
+    if name.is_empty() {
+        return Err(tr!("ui.cam.fix_soft_needs_name").to_string());
+    }
+    let size = |b: &JawBlank| json!({"thickness": b.thickness, "height": b.height, "width": b.width});
+    let p = json!({"folder": f.folder, "fixture": u.def.id, "name": name, "fixed": size(&fixed), "moving": size(&moving)});
+    let shop_error = |e: String| crate::manufacture_window::shop_error(&e).to_string();
+    let answer = app.session.execute("cam.fixtures.soft_jaws.save", &p).map_err(|e| shop_error(e.to_string()))?;
+    let def: FixtureDef = serde_json::from_value(answer["fixture"].clone()).map_err(|e| e.to_string())?;
+    if let (Some(u), Some(set)) = (f.uses.get_mut(i), def.jaw_sets.into_iter().find(|j| j.name == name)) {
+        wear_saved(u, set);
+    }
+    let folder = f.folder.clone();
+    read_library(app, f, &folder);
+    Ok(())
+}
+
+/// `u` holds with the library's jaws `set` instead of its own of the same size, cut as they were.
+fn wear_saved(u: &mut UseFields, set: JawSet) {
+    let name = set.name.clone();
+    u.def.jaw_sets.retain(|j| j.name != name);
+    u.def.jaw_sets.push(set);
+    if put_on(u, [Some(&name); 2]) {
+        u.jaws_name.clear();
+        u.blank_was = None;
     }
 }
 
