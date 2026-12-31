@@ -1,6 +1,6 @@
 //! A vise's jaws are picked by the same buttons on every vise, on both sides or on one.
 
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixturePart, JawMix, JawSet, PartRole, Seat, SetupFinding};
+use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixturePart, JawMix, JawSet, OwnJaw, PartRole, Seat, SetupFinding};
 
 use super::*;
 use crate::manufacture_fixture_build::add;
@@ -160,11 +160,12 @@ fn every_vise_has_gripper_and_soft_jaws_unless_a_jaw_is_part_of_its_base() {
     assert_eq!(lit(&again)[0], Some(Offer::Gripper));
     as_in_library(&mut again, &with_own_jaws());
     assert_eq!(lit(&again)[0], Some(Offer::Gripper));
-    // Soft jaws are cut from the vise's own, whole again with any other button.
+    // Soft jaws go on in place of the vise's own, off again with any other button.
     assert!(pick(&doc, &mut u, Offer::Soft) && lit(&u) == [Some(Offer::Soft), None]);
     let c = config_of(&doc, &u).unwrap();
-    assert!(c.cut.is_some_and(|c| (c.into - CUT_INTO).abs() < 1e-9 && c.clearance == 0.0) && c.jaw_set.is_none());
-    assert!(u.def.jaw_sets.is_empty(), "the step is gone");
+    assert!(c.cut.is_some_and(|c| (c.into - CUT_INTO).abs() < 1e-9 && c.clearance == 0.0) && c.jaw_set.is_some());
+    assert!(u.def.jaw_sets.len() == 1 && blanks_on(&u).is_some(), "the step is gone");
+    assert_eq!(offers(&u.def).len(), 4, "they are no set of their own");
     assert!(pick(&doc, &mut u, Offer::Automatic) && !u.cut && lit(&u) == [Some(Offer::Automatic), None]);
     // Not where it doesn't hold the stock.
     assert!(about(&doc, &u, Offer::Soft, false).is_err());
@@ -178,6 +179,68 @@ fn every_vise_has_gripper_and_soft_jaws_unless_a_jaw_is_part_of_its_base() {
     // With plain jaws in the library, those are what gets cut.
     let mut u = fields(FixtureDef { jaw_sets: vec![set("Tall", JawGrip::Plain, 40.0)], ..vise() });
     assert!(pick(&doc, &mut u, Offer::Soft) && lit(&u) == [Some(Offer::Soft), Some(Offer::Set("Tall"))]);
+}
+
+/// George, 2026-12-31: "we should be able to change the size of them in case we made special ones for
+/// it". One size for both jaws, or each its own; a box left alone shows the usual size.
+#[test]
+fn soft_jaws_take_the_sizes_typed_for_both_or_for_each() {
+    crate::i18n::install();
+    let doc = Document::default();
+    let mut u = use_fields(&doc, with_own_jaws(), &crate::manufacture_workholding::plain_config(), None);
+    assert!(pick(&doc, &mut u, Offer::Soft));
+    let own = OwnJaw { back: 15.0, bottom: 0.0, height: 40.0, width: 150.0, middle: 0.0, takes: vec!["Fixed".into()] };
+    // As the setup drawn reads it off the vise's model.
+    let drawn = |u: &UseFields| {
+        let mut on: FixtureUse = serde_json::from_value(serde_json::json!({"def": u.def, "config": config_of(&doc, u).unwrap()})).unwrap();
+        let read = blanks_on(u).unwrap().clone().map(|b| JawBlank { own: Some(own.clone()), ..b });
+        on.config.jaw_set = fit_blanks(&mut on.def, &read).ok();
+        on
+    };
+    let now = |u: &UseFields| blanks_on(u).unwrap().each_ref().map(|b| sizes(b).map(|mm| (mm * 10.0).round() / 10.0));
+    let from = drawn(&u);
+    take_blanks(&mut u, &from);
+    assert_eq!(now(&u), [[25.4, 50.8, 150.0]; 2]);
+
+    let ctx = egui::Context::default();
+    let frame = |u: &mut UseFields, each: bool| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| size_rows(ui, &doc, u, each));
+        out.textures_delta.clear();
+    };
+    frame(&mut u, false);
+    let in_mm = |mm: f64| length_input::shown(&doc, mm);
+    assert_eq!(u.blank[0].clone().map(|(typed, _)| typed), [25.4, 50.8, 150.0].map(in_mm));
+    // One box for both jaws.
+    u.blank[0][0].0 = in_mm(38.1);
+    frame(&mut u, false);
+    assert_eq!(now(&u), [[38.1, 50.8, 150.0]; 2]);
+    // Each its own.
+    frame(&mut u, true);
+    u.blank[1][2].0 = in_mm(101.6);
+    frame(&mut u, true);
+    assert_eq!(now(&u), [[38.1, 50.8, 150.0], [38.1, 50.8, 101.6]]);
+    // One that doesn't read is said, not passed over; the jaws stay as they were.
+    let was = std::mem::replace(&mut u.blank[0][1].0, "two".into());
+    frame(&mut u, true);
+    assert!(config_of(&doc, &u).is_err() && now(&u)[0][1] == 50.8);
+    u.blank[0][1].0 = was;
+    // A cleared one goes back to its size; pressed again, Soft jaws keep theirs.
+    u.blank[0][0].0.clear();
+    frame(&mut u, true);
+    assert_eq!(u.blank[0][0].0, in_mm(38.1));
+    assert!(pick(&doc, &mut u, Offer::Soft));
+    assert_eq!(now(&u)[1], [38.1, 50.8, 101.6]);
+    // The other buttons leave nothing of them on the vise, and Soft jaws brings them back.
+    for other in [Offer::Gripper, Offer::Automatic, Offer::Own] {
+        assert!(pick(&doc, &mut u, other) && blanks_on(&u).is_none() && !u.cut);
+        assert!(u.def.jaw_sets.iter().all(|j| blanks_of(j).is_none()), "{other:?}");
+        assert!(pick(&doc, &mut u, Offer::Soft));
+        assert_eq!(now(&u), [[38.1, 50.8, 150.0], [38.1, 50.8, 101.6]]);
+    }
+    // Opened again and taken from the library again, they keep their sizes.
+    let mut again = use_fields(&doc, u.def.clone(), &config_of(&doc, &u).unwrap(), None);
+    as_in_library(&mut again, &with_own_jaws());
+    assert_eq!((now(&again), lit(&again)[0]), (now(&u), Some(Offer::Soft)));
 }
 
 /// George, 2026-12-30: "The grip and above vise bottom should be next to eachother".

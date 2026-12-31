@@ -475,6 +475,9 @@ const LABELS: &[(&str, &str)] = &[
     // Fixtures in a setup.
     ("ui.cam.fix_cut_depth", "thicken"),
     ("ui.cam.fix_cut_into", "offset_two_sides"),
+    ("ui.cam.fix_soft_height", "axis_normal_to_face"),
+    ("ui.cam.fix_soft_thickness", "thicken"),
+    ("ui.cam.fix_soft_width", "measure"),
     ("ui.cam.fix_role", "cam_fixture"),
     ("ui.cam.fix_place", "move"),
     ("ui.cam.fix_place_to_part", "joint"),

@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use solidcraft_cam_fixture::zero_places::VisePlace;
 use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
 use solidcraft_doc::manufacture::model::{
-    FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, RunOrder, Setup, SetupFinding, Stock, StockRule, Vec3, WorkOffset, ZeroPick,
+    FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, JawBlank, RunOrder, Setup, SetupFinding, Stock, StockRule, Vec3, WorkOffset, ZeroPick,
 };
 
 use super::CommandSpec;
@@ -117,6 +117,9 @@ pub struct TemplateJaws {
     /// The vise's own jaws with a gripper step cut in them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub step: bool,
+    /// Soft jaws as blanks of these sizes in place of the vise's own, the fixed side's and the moving side's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blank: Option<Box<[JawBlank; 2]>>,
 }
 
 /// A template file. Fields a newer build wrote are kept, on read and on write.
@@ -358,10 +361,13 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
             jaws: None,
         };
         let jaws_on = match (&w.jaws, &w.config.jaw_set) {
-            (Some(j), _) if j.step => {
-                let step = fixture::pair::fit_step(&mut new.def).ok();
-                new.config.jaw_set.clone_from(&step);
-                step.is_some()
+            (Some(TemplateJaws { step, blank, .. }), _) if *step || blank.is_some() => {
+                let made = match blank {
+                    Some(sizes) => fixture::soft_blank::fit_blanks(&mut new.def, sizes),
+                    None => fixture::pair::fit_step(&mut new.def),
+                };
+                new.config.jaw_set = made.ok();
+                new.config.jaw_set.is_some()
             }
             (Some(j), _) => fixture::pair::put_on(&mut new, j.fixed.as_deref(), j.moving.as_deref()),
             (None, Some(name)) => new.def.jaw_sets.iter().any(|j| &j.name == name),
@@ -731,7 +737,13 @@ pub(super) fn template_of(setup: &Setup, id: String, name: String) -> Template {
                     fixture: u.def.id.clone(),
                     id: u.id.clone(),
                     config: FixtureConfig { jaw_set: u.config.jaw_set.clone().filter(|_| two.is_none()), ..u.config.clone() },
-                    jaws: two.map(|p| TemplateJaws { fixed: p.fixed.clone(), moving: p.moving.clone(), step: p.step.is_some() }),
+                    jaws: two.map(|p| TemplateJaws {
+                        fixed: p.fixed.clone(),
+                        moving: p.moving.clone(),
+                        step: p.step.is_some(),
+                        // The hard jaw each goes in place of is read off the vise again.
+                        blank: p.blank.clone().map(|b| Box::new(b.map(|b| JawBlank { own: None, ..b }))),
+                    }),
                     at: u.at,
                     offset: u.offset,
                     idle: u.idle,

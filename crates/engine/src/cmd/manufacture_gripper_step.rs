@@ -16,17 +16,27 @@ use solidcraft_kernel_api::record::{Loop2, Plane, Region2, Vec2};
 const CLEAR: f64 = 1.0;
 
 /// Said of a vise whose jaws, as its model draws them, have no metal where the step goes.
-pub(super) const MISSES: &str = "its own jaws have no metal where the gripper step is cut";
+const MISSES: &str = "its own jaws have no metal where the gripper step is cut";
 
-/// Which own jaw of `def` body `name` is on, with a step cut in it by `set`: `Some(true)` for the
-/// moving one.
+/// Which own jaw of `def` body `name` is on, with a step cut in it or a soft blank put in its place by
+/// `set`: `Some(true)` for the moving one.
 pub(super) fn jaw_with_step(def: &FixtureDef, set: Option<&JawSet>, name: &str) -> Option<bool> {
-    set.and_then(pair::step_of)?;
+    set.filter(|s| changes_own_jaws(s))?;
     let on = |role: PartRole| def.parts.iter().any(|p| p.role == role && p.bodies.iter().any(|b| b == name));
     [(PartRole::FixedJaw, false), (PartRole::MovingJaw, true)].into_iter().find(|(role, _)| on(*role)).map(|(_, moving)| moving)
 }
 
-/// A jaw's body less the step.
+/// Whether `set` cuts the vise's own jaws or puts blanks in their place.
+pub(super) fn changes_own_jaws(set: &JawSet) -> bool {
+    pair::step_of(set).is_some() || solidcraft_cam_fixture::soft_blank::blanks_of(set).is_some()
+}
+
+/// Why a set that [`changes_own_jaws`] changed no jaw of the model.
+pub(super) fn misses(set: &JawSet) -> &'static str {
+    if pair::step_of(set).is_some() { MISSES } else { super::manufacture_soft_blank::MISSES }
+}
+
+/// A jaw's body less the step, or the blank in its place.
 #[derive(Clone)]
 pub(super) struct Stepped {
     /// `None` when the step takes all of it (a screw in the corner).
@@ -41,11 +51,17 @@ static CUT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 const KEPT: usize = 64;
 
 /// `body`, named `name` in the model with hash `sha256`, less the step `set` cuts in the fixed or
-/// the `moving` jaw of `def`: in the model's own frame.
+/// the `moving` jaw of `def`, or the soft blank it puts there: in the model's own frame.
 ///
 /// # Errors
 /// The kernel's refusal, in words.
 pub(super) fn cut_in(def: &FixtureDef, set: &JawSet, moving: bool, (sha256, name): (&str, &str), body: &Body) -> Result<Stepped, String> {
+    if solidcraft_cam_fixture::soft_blank::blanks_of(set).is_some() {
+        return match super::manufacture_soft_blank::in_place_of(def, set, moving, name, body) {
+            None => Ok(Stepped { body: Some(body.clone()), cut: false }),
+            Some(put) => put.map(|body| Stepped { body, cut: true }),
+        };
+    }
     let refused = |e: &dyn std::fmt::Display| format!("the gripper step can't be cut in {name:?}: {e}");
     let cut = pair::step_cut(def, set, moving, CLEAR).ok_or_else(|| refused(&"its seat or its slide can't be used"))?;
     let same = |k: &&Kept| k.0 == sha256 && k.1 == name && k.2 == cut;

@@ -22,8 +22,8 @@ use solidcraft_engine::cmd::manufacture_stock_holding::CUT_TO_SIZE;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::{
-    DesignPiece, FixtureAvoid, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, JawSet, JawsTurned, Mount,
-    Opening, Parallels, QuarterTurn, ReversedJaws, Seat, SetupFinding, WorkOffset,
+    DesignPiece, FixtureAvoid, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawBlank, JawCut, JawGrip, JawSet,
+    JawsTurned, Mount, Opening, Parallels, QuarterTurn, ReversedJaws, Seat, SetupFinding, WorkOffset,
 };
 use solidcraft_theme::Tokens;
 
@@ -72,6 +72,10 @@ pub struct UseFields {
     pub cut: bool,
     pub cut_into: String,
     pub cut_clearance: String,
+    /// The sizes of soft jaws that go on in place of the vise's own.
+    pub blank: jaw_pick::SizeBoxes,
+    /// Those that were on before other jaws were picked: Soft jaws puts them on again.
+    pub blank_was: Option<[JawBlank; 2]>,
     /// Which jaws are turned end for end: 0 none, 1 both, 2 the fixed jaw, 3 the moving one.
     pub reversed: usize,
     /// What turning does to them, as the setup last drawn or saved read it off the model.
@@ -288,6 +292,8 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
         cut: config.cut.is_some(),
         cut_into: config.cut.map(|c| len(c.into)).unwrap_or_default(),
         cut_clearance: config.cut.map(|c| len(c.clearance)).unwrap_or_default(),
+        blank: jaw_pick::SizeBoxes::default(),
+        blank_was: None,
         reversed: config.reversed.as_ref().map_or(0, |r| match (r.fixed, r.moving) {
             (true, true) => 1,
             (true, false) => 2,
@@ -557,6 +563,8 @@ pub(crate) fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, 
     let opt = |v: &str| if v.trim().is_empty() { Ok(None) } else { mm(v).map(Some) };
     // A box still showing the jaws' own size is the jaws' own: sent blank.
     let own = |v: &str, shown: &str| if v.trim() == shown.trim() { Ok(None) } else { opt(v) };
+    // The sizes are in the jaws already; a box that doesn't read is said.
+    jaw_pick::typed_sizes(doc, u)?;
     let seat = u.def.seat.is_some() || !u.def.jaw_sets.is_empty();
     let parallels = if seat && u.parallels {
         Some(Parallels {
@@ -971,13 +979,15 @@ fn rise_of(u: &UseFields) -> f64 {
     turned.filter(|r| r.is_finite() && *r < whole).unwrap_or(0.0)
 }
 
-/// Takes from the setup as drawn how each reversed jaw turns, for the grip its box shows.
+/// Takes from the setup as drawn how each reversed jaw turns, for the grip its box shows, and the
+/// sizes of soft jaws nobody typed.
 pub(crate) fn take_turns(f: &mut WorkholdingFields, made: &[FixtureUse]) {
     for u in &mut f.uses {
-        let drawn = made.iter().find(|m| m.use_id() == u.use_id()).and_then(|m| m.config.reversed.as_ref());
-        if let Some(r) = drawn.filter(|r| r.turns != u.turns) {
+        let Some(drawn) = made.iter().find(|m| m.use_id() == u.use_id()) else { continue };
+        if let Some(r) = drawn.config.reversed.as_ref().filter(|r| r.turns != u.turns) {
             u.turns.clone_from(&r.turns);
         }
+        jaw_pick::take_blanks(u, drawn);
     }
 }
 
@@ -1321,11 +1331,14 @@ pub(crate) fn as_in_library(u: &mut UseFields, lib: &FixtureDef) -> Vec<Frame> {
     let were = std::mem::take(&mut u.def.stations);
     let named = u.jaw_set.checked_sub(1).and_then(|k| u.def.jaw_sets.get(k)).map(|j| j.name.clone());
     let stepped = u.jaw_set.checked_sub(1).and_then(|k| u.def.jaw_sets.get(k)).is_some_and(|j| step_of(j).is_some());
+    let blanks = jaw_pick::blanks_on(u).cloned();
     let jaws = sides_of(&u.def, named.as_deref()).map(|n| n.map(str::to_string));
     u.def = FixtureDef { configs, ..lib.clone() };
     // The jaws that were on go on again, as the library has them now.
     if stepped && jaw_pick::put_step(u) {
         // A step cut in the vise's own jaws is cut again.
+    } else if blanks.is_some_and(|b| jaw_pick::put_blanks(u, &b)) {
+        // Soft jaws of their own size stay that size.
     } else if named.is_some() {
         jaw_pick::put_on(u, [jaws[0].as_deref(), jaws[1].as_deref()]);
     }

@@ -400,6 +400,7 @@ mod manufacture_scribe;
 mod manufacture_shape_print;
 mod manufacture_shop_defaults;
 mod manufacture_silhouette;
+mod manufacture_soft_blank;
 pub mod manufacture_soft_jaw_piece;
 pub mod manufacture_soft_jaws;
 pub mod manufacture_stick_out;

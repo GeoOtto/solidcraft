@@ -4,18 +4,23 @@
 //! put in the vice, and then you can pick the 2 vice jaws") lists the jaws it can have.
 
 use solidcraft_engine::cmd::manufacture_jaw_versions::{
-    NotCut, STEP, dovetail_of, fit, fit_step, gripper_step, own_jaws_can_be_cut, sides_of, step_of,
+    NotCut, STEP, blanks_of, dovetail_of, fit, fit_blanks, fit_step, gripper_step, own_jaws_can_be_cut, sides_of, step_of,
 };
 use solidcraft_engine::doc::Document;
-use solidcraft_engine::doc::manufacture::model::{FixtureDef, JawGrip, JawSet};
+use solidcraft_engine::doc::expr::Kind;
+use solidcraft_engine::doc::manufacture::model::{FixtureDef, FixtureUse, JawBlank, JawGrip, JawSet};
 
 use crate::length_input;
 use crate::manufacture_fixture_hover::What;
 use crate::manufacture_fixture_rows::{self as fixture_rows, Asked, Fixture};
 use crate::manufacture_page as page;
 use crate::manufacture_setup_art as art;
-use crate::manufacture_workholding::{CUT_INTO, TURNS, UseFields};
+use crate::manufacture_workholding::{CUT_INTO, TURNS, UseFields, follow};
 use crate::ui_kit;
+
+/// The boxes for the two soft jaws' sizes, the fixed one's and the moving one's: thickness, height
+/// and width, each as typed and as last shown ([`follow`]).
+pub(crate) type SizeBoxes = [[(String, String); 3]; 2];
 
 /// The vise with "Different jaw on each side" ticked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +120,93 @@ pub(crate) fn put_step(u: &mut UseFields) -> bool {
     true
 }
 
+/// The soft jaws of a size of their own on `u`, the fixed one and the moving one.
+pub(crate) fn blanks_on(u: &UseFields) -> Option<&[JawBlank; 2]> {
+    set_on(u).and_then(blanks_of)
+}
+
+/// Puts soft jaws of sizes `blanks` on `u` in place of its own; a size of 0 is the usual one. False,
+/// with `u` as it was, when they can't go on.
+pub(crate) fn put_blanks(u: &mut UseFields, blanks: &[JawBlank; 2]) -> bool {
+    let Ok(name) = fit_blanks(&mut u.def, blanks) else { return false };
+    wear(u, Some(&name));
+    true
+}
+
+/// Takes from the setup as drawn the hard jaws the soft ones of `u` go in place of, and with them the
+/// sizes nobody typed.
+pub(crate) fn take_blanks(u: &mut UseFields, drawn: &FixtureUse) {
+    let made = drawn.def.jaw_sets.iter().find(|j| Some(&j.name) == drawn.config.jaw_set.as_ref()).and_then(blanks_of);
+    let (Some(made), Some(now)) = (made, blanks_on(u)) else { return };
+    if made != now {
+        put_blanks(u, &made.clone());
+    }
+}
+
+/// Three sizes of a soft jaw: its thickness, height and width.
+fn sizes(b: &JawBlank) -> [f64; 3] {
+    [b.thickness, b.height, b.width]
+}
+
+/// The boxes left alone show the sizes the soft jaws of `u` have.
+fn follow_sizes(doc: &Document, u: &mut UseFields) {
+    let Some(now) = blanks_on(u).map(|b| [sizes(&b[0]), sizes(&b[1])]) else { return };
+    for ((typed, shown), mm) in u.blank.as_flattened_mut().iter_mut().zip(now.as_flattened()) {
+        // Not known before the setup is first drawn.
+        follow(typed, shown, (*mm > 0.0).then(|| length_input::shown(doc, *mm)));
+    }
+}
+
+/// The sizes typed on `u`, for the soft jaws on it.
+///
+/// # Errors
+/// A box that doesn't read as a length.
+pub(crate) fn typed_sizes(doc: &Document, u: &UseFields) -> Result<Option<[JawBlank; 2]>, String> {
+    let Some(mut out) = blanks_on(u).cloned() else { return Ok(None) };
+    for (b, boxes) in out.iter_mut().zip(&u.blank) {
+        for (size, (typed, shown)) in [&mut b.thickness, &mut b.height, &mut b.width].into_iter().zip(boxes) {
+            if typed != shown {
+                *size = if typed.trim().is_empty() { 0.0 } else { length_input::eval(doc, typed, Kind::Length).map_err(|e| e.to_string())? };
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The size boxes of the soft jaws on `u`: one line for both, or with `each` one for each jaw.
+fn size_rows(ui: &mut egui::Ui, doc: &Document, u: &mut UseFields, each: bool) {
+    follow_sizes(doc, u);
+    let names = sides(u);
+    let id = u.use_id().to_string();
+    for k in 0..if each { 2 } else { 1 } {
+        if each {
+            ui_kit::text(ui, &names[k], ui_kit::Text::Note(if k == 0 { "cam_fix_size_fixed" } else { "cam_fix_size_moving" }));
+        }
+        page::in_line::<3>(ui, |ui, i| {
+            let (label, tip, called) = [
+                (tr!("ui.cam.fix_soft_thickness"), tr!("ui.cam.fix_soft_thickness_tip"), "thickness"),
+                (tr!("ui.cam.fix_soft_height"), tr!("ui.cam.fix_soft_height_tip"), "height"),
+                (tr!("ui.cam.fix_soft_width"), tr!("ui.cam.fix_soft_width_tip"), "width"),
+            ][i];
+            let (typed, shown) = &mut u.blank[k][i];
+            let row = ui.scope(|ui| page::typed_in(ui, |ui| ui_kit::with_row_label_tooltip(ui, tip, |ui| ui_kit::expr_row(ui, label, typed))));
+            crate::scenario::publish_target(&format!("cam:fix-soft:{id}:{}:{called}", if k == 0 { "fixed" } else { "moving" }), row.response.rect);
+            // Nothing is left blank: a cleared box goes back to the usual size.
+            if !row.inner && typed.trim().is_empty() {
+                typed.clone_from(shown);
+            }
+        });
+    }
+    let Ok(Some(mut now)) = typed_sizes(doc, u) else { return };
+    if !each {
+        let [fixed, moving] = &mut now;
+        (moving.thickness, moving.height, moving.width) = (fixed.thickness, fixed.height, fixed.width);
+    }
+    if blanks_on(u) != Some(&now) {
+        put_blanks(u, &now);
+    }
+}
+
 /// The jaws of the library soft jaws are cut from on `u`: the plain ones on it, else the vise's own
 /// (`None`), else the first plain ones.
 fn blank(u: &UseFields) -> Result<Option<String>, NotCut> {
@@ -131,6 +223,9 @@ fn blank(u: &UseFields) -> Result<Option<String>, NotCut> {
 /// Puts `offer` on both jaws of `u`. False, with `u` as it was, for one it can't have.
 pub(crate) fn pick(doc: &Document, u: &mut UseFields, offer: Offer<'_>) -> bool {
     let mut cut = false;
+    if let Some(on) = blanks_on(u).cloned() {
+        u.blank_was = Some(on);
+    }
     let done = match offer {
         Offer::Automatic => {
             let done = put_on(u, [None, None]);
@@ -142,13 +237,18 @@ pub(crate) fn pick(doc: &Document, u: &mut UseFields, offer: Offer<'_>) -> bool 
             Some(name) => put_on(u, [Some(&name); 2]),
             None => put_step(u),
         },
-        Offer::Soft => match blank(u) {
-            Ok(name) => {
-                cut = true;
-                put_on(u, [name.as_deref(); 2])
+        Offer::Soft => {
+            cut = true;
+            match blank(u) {
+                Ok(Some(name)) => put_on(u, [Some(&name); 2]),
+                // In place of the vise's own, of the size they last had here, else the usual one.
+                Ok(None) => {
+                    let sizes = u.blank_was.clone().unwrap_or_default();
+                    put_blanks(u, &sizes)
+                }
+                Err(_) => false,
             }
-            Err(_) => false,
-        },
+        }
         Offer::Set(name) => {
             // Plain jaws picked while soft jaws are on are the ones to cut; a second press leaves them whole.
             let plain = u.def.jaw_sets.iter().any(|j| j.name == name && j.grips.is_plain());
@@ -267,9 +367,10 @@ fn sides(u: &UseFields) -> [String; 2] {
 pub(crate) fn show(ui: &mut egui::Ui, doc: &Document, u: &mut UseFields, open: &mut Option<Open>, folder: &str, holds: bool) {
     let id = u.use_id().to_string();
     let [fixed, moving] = jaws_on(u);
-    let differ = fixed != moving;
-    let each = differ || open.as_ref().is_some_and(|o| o.id == id);
-    if each {
+    let blanks = blanks_on(u).map(|b| [sizes(&b[0]), sizes(&b[1])]);
+    let differ = fixed != moving || blanks.is_some_and(|[a, b]| a != b);
+    let mut each = differ || open.as_ref().is_some_and(|o| o.id == id);
+    if each && blanks.is_none() {
         one_each(ui, u, open, folder);
     } else {
         let def = u.def.clone();
@@ -297,14 +398,17 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &Document, u: &mut UseFields, open: &
             pick(doc, u, *offer);
         }
     }
+    let soft = blanks_on(u).is_some();
     // With no jaws of the library there is nothing to put on one side only.
-    if u.def.slide.is_none() || listed(&u.def).next().is_none() {
+    if u.def.slide.is_none() || (!soft && listed(&u.def).next().is_none()) {
         return;
     }
     if ui_kit::checkbox_row_with_help(ui, "cam_fix_jaw_each", tr!("ui.cam.fix_jaw_each"), each, tr!("ui.cam.fix_jaw_each_tip")) {
         if each {
             // The fixed jaw's goes on both.
-            if differ {
+            if soft {
+                u.blank[1] = Default::default();
+            } else if differ {
                 let fixed = jaws_on(u)[0].map(str::to_string);
                 put_on(u, [fixed.as_deref(); 2]);
             }
@@ -312,6 +416,10 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &Document, u: &mut UseFields, open: &
         } else {
             *open = Some(Open { id, list: None, wrong: false, reveal: false });
         }
+        each = !each;
+    }
+    if soft {
+        size_rows(ui, doc, u, each);
     }
 }
 

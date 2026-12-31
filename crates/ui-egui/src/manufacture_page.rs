@@ -257,6 +257,17 @@ pub(crate) fn pair<T>(ui: &mut egui::Ui, ctx: &mut T, left: impl FnOnce(&mut egu
     });
 }
 
+/// `N` boxes in one line, each label over its box; `add` draws the one asked for.
+pub(crate) fn in_line<const N: usize>(ui: &mut egui::Ui, mut add: impl FnMut(&mut egui::Ui, usize)) {
+    ui_kit::with_labels_above(ui, |ui| {
+        ui.columns(N, |cells| {
+            for (k, cell) in cells.iter_mut().enumerate() {
+                add(cell, k);
+            }
+        });
+    });
+}
+
 /// Whether the box with the keyboard is in `rect`.
 fn has_keyboard(ui: &egui::Ui, rect: Rect) -> bool {
     ui.ctx().memory(|m| m.focused()).and_then(|f| ui.ctx().read_response(f)).is_some_and(|r| rect.contains(r.rect.center()))

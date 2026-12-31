@@ -439,6 +439,21 @@ fn two_picked_jaws_go_on_every_vise_of_the_setup_and_into_its_template() {
     let mut d = with_part(70.0);
     assert_eq!(run(&mut d, "cam.setup.from_template", json!({"folder": path(&dir), "template": "step"}))["findings"], json!([]));
     assert!(only_setup(&d).workholding.iter().all(has_step), "{:?}", only_setup(&d).workholding);
+    // Soft jaws of a size of their own: the sizes go along, and the vise's own jaws are read again.
+    let mut soft: FixtureDef = serde_json::from_value(one.clone()).unwrap();
+    let blank = |thickness| solidcraft_doc::manufacture::model::JawBlank { thickness, height: 50.0, width: 110.0, own: None };
+    let name = solidcraft_cam_fixture::soft_blank::fit_blanks(&mut soft, &[blank(25.0), blank(30.0)]).unwrap();
+    run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": uses(&json!(soft), &name)}));
+    let blanks = |s: &Session| -> Vec<_> {
+        let set = |u: &FixtureUse| u.def.jaw_sets.iter().find(|j| Some(&j.name) == u.config.jaw_set.as_ref()).cloned();
+        only_setup(s).workholding.iter().map(|u| set(u).and_then(|j| j.pair?.blank)).collect()
+    };
+    assert!(blanks(&s).iter().all(|b| b.as_ref().is_some_and(|b| b[1].thickness == 30.0)), "{:?}", blanks(&s));
+    run(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "Blanks"}));
+    assert!(!std::fs::read_to_string(dir.path().join("templates/blanks.json")).unwrap().contains("takes"));
+    let mut e = with_part(70.0);
+    assert_eq!(run(&mut e, "cam.setup.from_template", json!({"folder": path(&dir), "template": "blanks"}))["findings"], json!([]));
+    assert_eq!(blanks(&e), blanks(&s));
     // One set on both sides again: no pick of two is left on either.
     run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": uses(&one, "Step")}));
     assert!(only_setup(&s).workholding.iter().all(|u| u.def.jaw_sets.len() == 2 && u.config.jaw_set.as_deref() == Some("Step")));

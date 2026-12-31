@@ -25,6 +25,7 @@ pub mod pair;
 pub mod place;
 pub mod reversed;
 pub mod saved;
+pub mod soft_blank;
 pub mod zero_places;
 
 use serde_json::{Map, Value};
@@ -393,6 +394,24 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
             }
             if let Some(f) = &p.moving_frame {
                 frame("jaw set's moving frame", f)?;
+            }
+            for b in p.blank.iter().flat_map(|b| b.iter()) {
+                // 0 is a size nobody typed yet.
+                for (what, mm) in [("thickness", b.thickness), ("height", b.height), ("width", b.width)] {
+                    length("a soft jaw's size", mm)?;
+                    if mm < 0.0 {
+                        return Err(format!("jaw set `{}`: a soft jaw's {what} must be more than 0", j.name));
+                    }
+                }
+                if let Some(own) = &b.own {
+                    for mm in [own.back, own.bottom, own.height, own.width, own.middle] {
+                        length("a hard jaw's size", mm)?;
+                    }
+                    items("bodies of a hard jaw", own.takes.len())?;
+                    for n in &own.takes {
+                        text("body name", n)?;
+                    }
+                }
             }
             if let Some(step) = &p.step {
                 positive("the step's depth", step.deep)?;

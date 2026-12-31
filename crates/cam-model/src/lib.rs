@@ -38,7 +38,7 @@ pub mod zero;
 pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
     ChangedPart, DesignPiece, DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, HeldShape,
-    JawCut, JawTurn, JawsTurned, ReversedJaws, JawGrip, JawMix, JawPair, JawPoint, JawSet, JawStep, JointMiss, LEAST_GRIP, ModelRef, Mount, Opening, Parallels, PartPoint, PartRole, PieceChild, PieceJoint, PieceRead, QuarterTurn, Seat, SetupFinding, Slide, SoftJawNote, StockAxis, StockJoint, Tenon,
+    JawBlank, JawCut, JawTurn, JawsTurned, ReversedJaws, JawGrip, JawMix, JawPair, JawPoint, JawSet, JawStep, JointMiss, LEAST_GRIP, ModelRef, Mount, Opening, OwnJaw, Parallels, PartPoint, PartRole, PieceChild, PieceJoint, PieceRead, QuarterTurn, Seat, SetupFinding, Slide, SoftJawNote, StockAxis, StockJoint, Tenon,
     holding_use,
 };
 pub use formula::{FieldFormula, FieldKind};

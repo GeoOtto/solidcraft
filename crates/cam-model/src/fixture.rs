@@ -259,6 +259,42 @@ pub struct JawPair {
     /// no gripper jaws (`cam_fixture::pair::gripper_step`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<JawStep>,
+    /// Both are blanks of a size of their own in place of the vise's hard jaws, the fixed side's and
+    /// the moving side's (`cam_fixture::soft_blank`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blank: Option<Box<[JawBlank; 2]>>,
+}
+
+/// A soft jaw before anything is cut in it: a plain block. mm; a size of 0 is one nobody typed yet,
+/// filled in from the vise's own jaw.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JawBlank {
+    /// From its back, which bolts on, to the face the stock meets.
+    #[serde(default)]
+    pub thickness: f64,
+    #[serde(default)]
+    pub height: f64,
+    /// Along the jaw.
+    #[serde(default)]
+    pub width: f64,
+    /// The hard jaw it goes in place of, as read off the vise's model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<OwnJaw>,
+}
+
+/// A vise's own hard jaw, by the face that grips and the vise's floor. mm.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OwnJaw {
+    /// How far its back is behind its face.
+    pub back: f64,
+    /// Where its bottom is, up from the vise's floor (below 0: under it).
+    pub bottom: f64,
+    pub height: f64,
+    pub width: f64,
+    /// Where its middle is along the jaw, from the seat.
+    pub middle: f64,
+    /// The bodies of the vise's model that come off with it: itself first, then its screws.
+    pub takes: Vec<String>,
 }
 
 /// A step cut along the top inner edge of a jaw: the stock stands on its floor and is held by the

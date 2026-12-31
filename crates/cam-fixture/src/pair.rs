@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 
-use solidcraft_cam_model::{DovetailRule, FixtureDef, FixtureUse, Frame, JawGrip, JawMix, JawPair, JawSet, JawStep, PartRole, Seat};
+use solidcraft_cam_model::{DovetailRule, FixtureDef, FixtureUse, Frame, JawGrip, JawMix, JawPair, JawSet, JawStep, PartRole, Seat, Slide};
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::place::{FRAME_TOL, TENON_ANGLE_TOL, TENON_HEIGHT_TOL, rigid};
@@ -125,6 +125,7 @@ pub fn pair(def: &FixtureDef, fixed: Option<&str>, moving: Option<&str>) -> Opti
             moving_model: m.set.and_then(|s| s.model.clone()),
             moving_frame: m.set.and_then(|s| s.frame),
             step: None,
+            blank: None,
         }),
     })
 }
@@ -248,6 +249,17 @@ impl StepCut {
     }
 }
 
+/// Where the face of the fixed or the `moving` jaw is along the slide from the seat, as the model is
+/// drawn: the seat is on the fixed jaw's face, or midway between two jaws that both move.
+pub(crate) fn jaw_at(slide: &Slide, moving: bool) -> f64 {
+    match (slide.centering, moving) {
+        (true, false) => -slide.model_opening / 2.0,
+        (true, true) => slide.model_opening / 2.0,
+        (false, false) => 0.0,
+        (false, true) => slide.model_opening,
+    }
+}
+
 /// What step `set` takes out of the fixed or the `moving` jaw of `def`, as its model shows them.
 /// `clear`: how far past the jaw's face and over its top the cut is open, mm.
 #[must_use]
@@ -256,13 +268,7 @@ pub fn step_cut(def: &FixtureDef, set: &JawSet, moving: bool, clear: f64) -> Opt
     let (own, slide) = (rigid(&def.seat?.frame, "seat").ok()?, def.slide?);
     let axis = Vec3::new(slide.axis[0], slide.axis[1], slide.axis[2]);
     let floor = rigid(&set.seat?.frame, "seat").ok()?.shift;
-    // The seat is on the fixed jaw's face, or midway between two jaws that both move.
-    let out = match (slide.centering, moving) {
-        (true, false) => -slide.model_opening / 2.0,
-        (true, true) => slide.model_opening / 2.0,
-        (false, false) => 0.0,
-        (false, true) => slide.model_opening,
-    };
+    let out = jaw_at(&slide, moving);
     let into = if moving { axis } else { -axis };
     // Up and back at 45 degrees from the edge at the jaw's top.
     let (edge, foot) = (step.back, step.back + step.deep);
@@ -384,6 +390,9 @@ pub fn picked(u: &FixtureUse) -> Option<[Option<&str>; 2]> {
 #[must_use]
 pub fn words(u: &FixtureUse, set: &JawSet) -> Option<String> {
     let p = set.pair.as_ref()?;
+    if p.blank.is_some() {
+        return crate::soft_blank::blank_words(set);
+    }
     if let Some(step) = p.step {
         let (deep, back) = (crate::place::inch(step.deep), crate::place::inch(step.back));
         return Some(format!("its own, a gripper step cut in both: {deep} deep, edge {back} back, 45° undercut"));

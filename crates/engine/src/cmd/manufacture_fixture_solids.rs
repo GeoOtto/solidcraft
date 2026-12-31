@@ -30,7 +30,7 @@ use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_files::Stamps;
-use super::manufacture_gripper_step::{cut_in as cut_step, jaw_with_step};
+use super::manufacture_gripper_step::{changes_own_jaws, cut_in as cut_step, jaw_with_step, misses};
 use super::manufacture_same_part::same_part;
 
 /// Common volume over which a part body counts as reaching into the workholding, mm³.
@@ -796,8 +796,11 @@ fn solids_held(
                 }
             }
         }
-        if why.is_none() && set.is_some_and(|s| step_of(s).is_some()) && stepped != [true; 2] {
-            why = Some(super::manufacture_gripper_step::MISSES.into());
+        if why.is_none()
+            && let Some(set) = set.filter(|s| changes_own_jaws(s))
+            && stepped != [true; 2]
+        {
+            why = Some(misses(set).into());
         }
         // What a person changed in the design, for what the library has of it.
         let changed = !super::manufacture_fixture_from_file::changed_parts(u).is_empty();

@@ -136,6 +136,10 @@ fn a_vise_corrected_in_the_library_is_said_until_the_setup_takes_it() {
     run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": stepped}));
     assert!(s.doc.manufacture.setup(&setup).unwrap().workholding[0].def.jaw_sets.iter().any(|j| j.pair.is_some()));
     assert_eq!(said(&s, &setup), []);
+    let blanks = solidcraft_cam_fixture::soft_blank::fit_blanks(&mut stepped[0].def, &Default::default()).unwrap();
+    stepped[0].config.jaw_set = Some(blanks);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": stepped}));
+    assert_eq!(said(&s, &setup), []);
     run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": was}));
     def["seat"]["frame"]["origin"] = json!([0, 25, 50]);
     add(&def);
@@ -400,8 +404,19 @@ fn a_setup_zero_goes_on_a_vises_named_places_and_never_moves_by_itself() {
     plate.parts.truncate(1);
     let at = Frame { origin: [200.0, 0.0, -80.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
     let vise_use = s.doc.manufacture.setups[0].workholding[0].clone();
-    let plate_use =
-        solidcraft_doc::manufacture::model::FixtureUse { id: "plate-1".into(), def: plate, config: vise_use.config.clone(), at: Some(at), offset: None, idle: false, group: None, joined: None, joint: None, piece: None, jaws: None };
+    let plate_use = solidcraft_doc::manufacture::model::FixtureUse {
+        id: "plate-1".into(),
+        def: plate,
+        config: vise_use.config.clone(),
+        at: Some(at),
+        offset: None,
+        idle: false,
+        group: None,
+        joined: None,
+        joint: None,
+        piece: None,
+        jaws: None,
+    };
     for order in [vec![plate_use.clone(), vise_use.clone()], vec![vise_use.clone(), plate_use.clone()], vec![vise_use.clone()]] {
         run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": order}));
         assert_eq!(
@@ -415,7 +430,10 @@ fn a_setup_zero_goes_on_a_vises_named_places_and_never_moves_by_itself() {
     // A datum the fixture no longer has, and a face picked on a model there is no folder for.
     for (pick, says) in [
         (datum("jaw-top"), "has no datum"),
-        (json!({"on": "fixture", "fixture": "vise-2", "body": "Fixed", "geometry": {"kind": "face", "name": "f1"}}), "no fixture library folder is set"),
+        (
+            json!({"on": "fixture", "fixture": "vise-2", "body": "Fixed", "geometry": {"kind": "face", "name": "f1"}}),
+            "no fixture library folder is set",
+        ),
     ] {
         let e = s.execute("cam.setup.update", &json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [pick]}}})).unwrap_err();
         assert!(e.to_string().contains(says), "{e}");
@@ -441,19 +459,28 @@ fn a_zero_on_a_centering_vises_jaws_follows_each_jaw() {
     fixed["on_fixed_jaw"] = json!(true);
     let mut moving = plane("moving-jaw", [0.0, 25.0, 50.0], [0.0, 1.0, 0.0]);
     moving["moves_with_jaw"] = json!(true);
-    def["datums"] = json!([fixed, moving, plane("middle", seat, [0.0, 1.0, 0.0]), plane("bed", seat, [0.0, 0.0, 1.0]), plane("center", seat, [1.0, 0.0, 0.0])]);
+    def["datums"] =
+        json!([fixed, moving, plane("middle", seat, [0.0, 1.0, 0.0]), plane("bed", seat, [0.0, 0.0, 1.0]), plane("center", seat, [1.0, 0.0, 0.0])]);
     let use_ = json!({"id": "vise-2", "def": def, "config": {}});
     let datum = |d: &str| json!({"on": "datum", "fixture": "vise-2", "datum": d});
     // A 70 mm stock: the jaws open 20 mm past the drawing, 10 mm each.
     let stock = json!({"kind": "box", "min": [0, 0, -30], "max": [60, 70, 0]});
-    let made = run(&mut s, "cam.setup.create", json!({"stock": stock, "workholding": [use_], "wcs": {"origin_at": {"at": "picks", "picks": [datum("middle"), datum("bed"), datum("center")]}}}));
+    let made = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock": stock, "workholding": [use_], "wcs": {"origin_at": {"at": "picks", "picks": [datum("middle"), datum("bed"), datum("center")]}}}),
+    );
     let id = made["setup"].clone();
     let origin = |s: &Session| s.doc.manufacture.setups[0].wcs.origin;
     // The middle line stays with the stock's middle.
     let o = origin(&s);
     assert!((o[0] - 30.0).abs() < 1e-9 && (o[1] - 35.0).abs() < 1e-9 && (o[2] + 30.0).abs() < 1e-9, "middle: {o:?}");
     for (jaw, y) in [("fixed-jaw", 0.0), ("moving-jaw", 70.0)] {
-        run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [datum(jaw), datum("bed"), datum("center")]}}}));
+        run(
+            &mut s,
+            "cam.setup.update",
+            json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [datum(jaw), datum("bed"), datum("center")]}}}),
+        );
         let o = origin(&s);
         assert!((o[0] - 30.0).abs() < 1e-9 && (o[1] - y).abs() < 1e-9 && (o[2] + 30.0).abs() < 1e-9, "{jaw}: {o:?}");
     }
@@ -496,7 +523,14 @@ fn the_library_check_lists_each_fixture_still_lacking_something() {
     let dir = folder();
     std::fs::write(dir.path().join("vise.step"), "ISO-10303-21;").unwrap();
     let at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
-    let datum = |name: &str| FixtureDatum { id: name.to_lowercase().replace(' ', "-"), name: name.into(), kind: DatumKind::Plane, frame: at, moves_with_jaw: false, on_fixed_jaw: false };
+    let datum = |name: &str| FixtureDatum {
+        id: name.to_lowercase().replace(' ', "-"),
+        name: name.into(),
+        kind: DatumKind::Plane,
+        frame: at,
+        moves_with_jaw: false,
+        on_fixed_jaw: false,
+    };
     let mut done = vise();
     done.id = "done".into();
     done.model.sha256 = hash_of(b"ISO-10303-21;");

@@ -75,6 +75,120 @@ fn a_block_leaves_its_own_pocket_in_each_jaw() {
     assert!((solids.solids.iter().find(|s| s.body == "Body").unwrap().solid.volume_at(0.0).unwrap() - 120.0 * 130.0 * 50.0).abs() < 1e-3);
 }
 
+/// Puts blanks of `sizes` on the vise of `setup`, their hard jaws read off its model.
+fn put_blanks(dir: &std::path::Path, s: &mut Session, setup: &mut Setup, sizes: [[f64; 3]; 2]) {
+    use solidcraft_doc::manufacture::model::JawBlank;
+    s.cam_fixture_folder = Some(dir.to_string_lossy().into_owned());
+    let u = &mut setup.workholding[0];
+    let blanks = sizes.map(|[thickness, height, width]| JawBlank { thickness, height, width, own: None });
+    u.config.jaw_set = solidcraft_cam_fixture::soft_blank::fit_blanks(&mut u.def, &blanks).ok();
+    super::super::manufacture_soft_blank::settle(s, &mut setup.workholding);
+}
+
+/// Blanks of a size of their own stand where the hard jaws do, and the pocket comes out of them;
+/// what nobody typed is the usual size for that vise.
+#[test]
+fn the_pocket_comes_out_of_a_blank_of_its_own_size() {
+    let dir = solids_tests::folder();
+    let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
+    let (mut s, setup) = held(dir.path(), "solid.box", block, JawCut { into: 5.0, clearance: 0.0, to: None });
+    for (sizes, made) in [
+        ([[25.0, 45.0, 100.0]; 2], [[25.0, 45.0, 100.0]; 2]),
+        ([[25.0, 45.0, 100.0], [30.0, 50.0, 110.0]], [[25.0, 45.0, 100.0], [30.0, 50.0, 110.0]]),
+        // The hard jaws are 20 thick, 40 tall and 120 wide.
+        ([[0.0; 3]; 2], [[25.4, 50.8, 120.0]; 2]),
+    ] {
+        let mut setup = setup.clone();
+        put_blanks(dir.path(), &mut s, &mut setup, sizes);
+        let (solids, _) = cut_with_notes(dir.path(), &s, &setup);
+        assert!(solids.unchecked.is_empty() && solids.solids.len() == 3, "{:?}", solids.unchecked);
+        let jaw = |n: &str| &solids.solids.iter().find(|s| s.body == n).unwrap().solid;
+        for (n, [thick, tall, wide]) in ["Fixed", "Moving"].into_iter().zip(made) {
+            let b = jaw(n).exact_bounds().unwrap();
+            let size = b.max - b.min;
+            assert!((size.x - wide).abs() < 1e-6 && (size.y - thick).abs() < 1e-6 && (size.z - tall).abs() < 1e-6, "{n}: {size:?}");
+            // 60 long and 5 into the jaw, as deep as this jaw's top is over the part's bottom.
+            let deep = b.max.z + 30.0;
+            let left = jaw(n).volume_at(0.0).unwrap();
+            assert!((thick * tall * wide - left - 300.0 * deep).abs() < 1e-3, "{n}: {left}");
+        }
+        // Their faces are 5 into the part from each side, and they stand on the same floor.
+        let [f, m] = ["Fixed", "Moving"].map(|n| jaw(n).exact_bounds().unwrap());
+        assert!((f.max.y - 5.0).abs() < 1e-6 && (m.min.y - 45.0).abs() < 1e-6, "{f:?} {m:?}");
+        assert!((f.min.z - m.min.z).abs() < 1e-6, "{f:?} {m:?}");
+        // The lower of the two holds the 10 asked for.
+        assert!((f.max.z.min(m.max.z) + 20.0).abs() < 1e-6, "{f:?} {m:?}");
+    }
+}
+
+/// The hard jaw's screws go with it, what it is bolted to stays, and a vise drawn with its jaws in
+/// one piece with something else is left out with why.
+#[test]
+fn a_blank_takes_the_hard_jaws_screws_off_and_leaves_what_it_bolts_to() {
+    let dir = solids_tests::folder();
+    let vise = |blocks: &[(&str, [i32; 3], [i32; 3])]| {
+        let mut s = Session::default();
+        for (name, corner, size) in blocks {
+            let block = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name});
+            s.execute("solid.box", &block).unwrap();
+        }
+        let path = dir.path().join("vise.step");
+        s.execute("file.export", &json!({"path": path.to_string_lossy()})).unwrap();
+        crate::cmd::manufacture_fixture_solids::sha256_hex(&std::fs::read(&path).unwrap())
+    };
+    let hash = vise(&[
+        ("Body", [-60, -80, 0], [120, 210, 50]),
+        ("Fixed", [-60, -20, 50], [120, 20, 40]),
+        ("Carrier", [-60, -60, 50], [120, 40, 38]),
+        ("Moving", [-60, 50, 50], [120, 20, 40]),
+        ("Screw", [30, 55, 65], [10, 15, 10]),
+    ]);
+    let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
+    let (mut s, mut setup) = held_in(&hash, "solid.box", block, JawCut { into: 5.0, clearance: 0.0, to: None });
+    for (part, more) in setup.workholding[0].def.parts.iter_mut().skip(1).zip(["Carrier", "Screw"]) {
+        part.bodies.push(more.into());
+    }
+    put_blanks(dir.path(), &mut s, &mut setup, [[0.0; 3]; 2]);
+    let (solids, _) = cut_with_notes(dir.path(), &s, &setup);
+    let mut there: Vec<&str> = solids.solids.iter().map(|b| b.body.as_str()).collect();
+    there.sort_unstable();
+    assert_eq!(there, ["Body", "Carrier", "Fixed", "Moving"], "{:?}", solids.unchecked);
+    // The blank's back stands on the carrier, as the hard jaw's did.
+    let [front, back] = ["Fixed", "Carrier"].map(|n| solids.solids.iter().find(|b| b.body == n).unwrap().solid.exact_bounds().unwrap());
+    assert!((front.min.y - back.max.y).abs() < 1e-6, "{front:?} {back:?}");
+
+    // A hard jaw down in a slot of the bed: only what stands where it stood goes down there.
+    setup.workholding[0].def.model.sha256 = vise(&[
+        ("Body", [-60, -80, 0], [120, 210, 47]),
+        ("Rail", [-60, 0, 47], [120, 50, 3]),
+        ("Fixed", [-60, -20, 47], [120, 20, 43]),
+        ("Moving", [-60, 50, 47], [120, 20, 43]),
+    ]);
+    setup.workholding[0].def.parts[0].bodies.push("Rail".into());
+    setup.workholding[0].def.parts[1].bodies.pop();
+    setup.workholding[0].def.parts[2].bodies.pop();
+    let cut = setup.workholding[0].config.cut.take();
+    put_blanks(dir.path(), &mut s, &mut setup, [[25.0, 53.0, 120.0]; 2]);
+    let solids = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+    let one = |n: &str| &solids.solids.iter().find(|b| b.body == n).unwrap().solid;
+    for n in ["Fixed", "Moving"] {
+        // 5 in front of the hard jaw's face, 3 deep in the slot.
+        assert!((one(n).volume_at(0.0).unwrap() - 120.0 * (25.0 * 53.0 - 5.0 * 3.0)).abs() < 1e-3, "{n}");
+    }
+    let [fixed, rail] = ["Fixed", "Rail"].map(one);
+    assert!(solidcraft_kernel::boolean(fixed, rail, BoolOp::Intersect).unwrap().is_none(), "in the bed");
+    setup.workholding[0].config.cut = cut;
+    setup.workholding[0].def.parts[0].bodies.pop();
+
+    // Nothing at the fixed jaw's face.
+    setup.workholding[0].def.model.sha256 =
+        vise(&[("Body", [-60, -80, 0], [120, 210, 50]), ("Fixed", [-60, -60, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]);
+    put_blanks(dir.path(), &mut s, &mut setup, [[0.0; 3]; 2]);
+    let solids = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.solids.is_empty() && solids.unchecked[0].reason.contains("can't be told from the rest"), "{:?}", solids.unchecked);
+}
+
 #[test]
 fn a_round_part_leaves_its_round_and_the_pocket_follows_the_part() {
     let dir = solids_tests::folder();
