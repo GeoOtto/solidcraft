@@ -86,6 +86,7 @@ fn the_switch_is_kept_with_the_toolpath_and_follows_the_part() {
     measure(&mut app, &mut form);
     act(&mut app, &mut form, Asked::Turn(true));
     assert_eq!(form.geometry.len(), 3);
+    assert_eq!(form.note, None, "nobody asked for a count by size");
     form.geometry.retain(|r| *r != first);
     measure(&mut app, &mut form);
     follow(&mut app, &mut form);

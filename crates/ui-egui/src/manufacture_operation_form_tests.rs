@@ -1306,7 +1306,8 @@ fn a_new_drilling_picks_every_hole_its_drill_fits() {
     form.tool = "dr5".into();
     holes_for_tool(&mut app, &mut form);
     assert!(form.geometry.is_empty());
-    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_no_hole_for_tool", size = "5 mm").as_ref()));
+    // Nothing is wrong, so nothing is said in sight: the row's hover has it.
+    assert_eq!((form.note.as_deref(), form.auto_holes_said.as_str()), (None, tr!("ui.cam_op_no_hole_for_tool", size = "5 mm").as_ref()));
     form.tool = "dr8".into();
     holes_for_tool(&mut app, &mut form);
     assert_eq!(form.geometry.len(), 1);
@@ -3877,6 +3878,38 @@ fn holes_of_the_same_diameter_or_in_a_range_come_in_one_press() {
     assert!(form.shown.rows.iter().any(|r| r.label.contains('5')), "{:?}", form.shown.rows.iter().map(|r| &r.label).collect::<Vec<_>>());
 }
 
+/// Holes picked by hand say nothing under By size; a drill really too big for one says so on that
+/// hole's own row, and a tap drill in a hole drawn at the thread's inside diameter doesn't.
+#[test]
+fn a_drill_too_big_for_a_hole_is_said_on_its_row_alone() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.cylinder", json!({"diameter": 5, "height": 20, "base": [32, 8, 0], "operation": "cut", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    let mut drill = |app: &mut SolveApp, id: &str, size: f64| {
+        let mut t = end_mill();
+        (t["id"], t["number"], t["kind"], t["diameter"], t["shaft_diameter"]) = (json!(id), json!(7), json!("drill"), json!(size), json!(size));
+        t["tip_angle"] = json!(118f64.to_radians());
+        run(app, "cam.tools.add", json!({"tools": [t]}));
+    };
+    for (id, size) in [("just", 5.1), ("over", 5.6), ("far", 8.0)] {
+        drill(&mut app, id, size);
+    }
+    add_holes(&mut app, &mut form, |_| true);
+    assert_eq!((form.geometry.len(), form.note.as_deref()), (2, None), "nothing is said of holes that came in");
+    refresh_shown(&app, &mut form);
+    let mut marked = |id: &str| -> Vec<String> {
+        form.tool = id.into();
+        form.shown.rows.iter().filter_map(|r| drill_too_big(&app.session.doc, &form, r)).map(|(words, _)| words).collect()
+    };
+    assert_eq!(marked("just"), Vec::<String>::new());
+    let over = marked("over");
+    assert!(over.len() == 1 && over[0].contains("0.6 mm"), "{over:?}");
+    assert_eq!(marked("far").len(), 1, "the 8 mm hole takes it");
+    form.hole_chamfer = true;
+    assert!(form.shown.rows.iter().all(|r| drill_too_big(&app.session.doc, &form, r).is_none()), "a chamfer of the holes is wider than them");
+}
+
 /// A .625 x .375 deep counterbore bored with a 1 in deep hole (Bill's check, 2026-12-23): the Bottom
 /// box says each goes to its own until a depth is typed, and holes of one depth show it.
 #[test]
@@ -5720,14 +5753,14 @@ fn a_tap_sets_its_cycle_and_picks_its_tap_drill_holes() {
     assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_tap_holes_no_pitch")));
     assert_eq!(take(&mut app, &mut form, "m12"), ("tap", vec![]));
     let none = tr!("ui.cam_op_no_hole_for_tap", size = "12 mm", from = "10.096 mm", to = "10.47 mm").to_string();
-    assert_eq!(form.note, Some(none));
+    assert_eq!((form.note.clone(), form.auto_holes_said.clone()), (None, none));
     // The size boxes hold what it looked for, not the tap's own size (Bill, 2026-12-26).
     form.follow_values(&app.session.doc, false);
     assert_eq!((form.hole_from.as_str(), form.hole_to.as_str()), ("10.096 mm", "10.47 mm"));
     app.session.doc_mut().units = "in".into();
     assert_eq!(take(&mut app, &mut form, "dr6").0, "drill");
     take(&mut app, &mut form, "m12");
-    let said = form.note.clone().unwrap_or_default();
+    let said = form.auto_holes_said.clone();
     assert!(said.contains(".3975 in") && said.contains(".4122 in"), "{said}");
     app.session.doc_mut().units = "mm".into();
 

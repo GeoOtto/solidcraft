@@ -132,14 +132,8 @@ pub(crate) fn drill_for_holes(app: &mut SolveApp, program: &serde_json::Value, f
     let its = offered(&shop, p, machine, form.strategy, free).into_iter().filter(|(rank, t)| in_cart(t, &cart) || *rank <= IN_MACHINE);
     if let Some((_, t)) = its.min_by_key(|(rank, t)| (!in_cart(t, &cart), *rank, t.tool.number)) {
         lend(app, program, form, crate::manufacture_tool_picker::linked(&t.record, &t.library));
-        return;
     }
-    let size = crate::length_input::shown(&doc, size);
-    form.note = Some(if cart.is_empty() {
-        tr!("ui.cam_op_no_drill_for_holes", size = &size).to_string()
-    } else {
-        tr!("ui.cam_op_no_drill_for_holes_cart", size = &size).to_string()
-    });
+    // With no drill of their size the tool stays: a hole it is too big for says so on its own row.
 }
 
 /// Takes the tools [`settle`] put in the job out of it again where no toolpath was saved with them

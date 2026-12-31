@@ -38,12 +38,12 @@ fn a_chamfer_takes_its_holes_by_diameter() {
     let size = |r: f64| move |d: f64| (d - 2.0 * r).abs() < 1e-3;
     add_by_diameter(&mut app, &mut form, size(2.0));
     assert_eq!(radii(&app, &form), [2.0, 2.0], "{:?} {:?}", form.geometry, form.note);
-    assert!(form.note.as_deref().is_some_and(|n| n.starts_with("Holes added: 2.") && n.contains("Holes left out: 1.")), "{:?}", form.note);
+    assert!(form.note.as_deref().is_some_and(|n| n.starts_with("Holes left out: 1.")), "{:?}", form.note);
     assert_eq!(form.note_tone(), crate::ui_kit::StatusTone::Warning);
     assert_eq!(form.diameters.len(), 2, "which offers the others of that diameter");
     add_by_diameter(&mut app, &mut form, |d| d > 7.0);
     assert_eq!(radii(&app, &form), [2.0, 2.0, 4.0]);
-    assert_eq!((form.note.as_deref(), form.note_tone()), (Some("Holes added: 1."), crate::ui_kit::StatusTone::Dim), "nothing is wrong");
+    assert_eq!(form.note, None, "nothing is wrong");
     add_by_diameter(&mut app, &mut form, |d| d > 7.0);
     assert_eq!((form.note.as_deref(), form.note_tone()), (Some("Holes added: 0."), crate::ui_kit::StatusTone::Warning));
     let kind = form.command(&app.session.doc).unwrap().1["kind"].clone();

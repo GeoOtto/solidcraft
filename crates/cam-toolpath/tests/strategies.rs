@@ -14253,3 +14253,27 @@ fn the_floor_wide_rings_leave_is_what_no_ring_reaches() {
     }
     assert!(found > 3, "{found} leave floor");
 }
+
+/// A tap drill is a little over a hole drawn at the thread's inside diameter, and a drill named in
+/// the other unit is off by its rounding: both fit. More than that opens the hole up.
+#[test]
+fn a_tap_drill_fits_a_hole_drawn_at_the_thread_s_inside_diameter() {
+    use solidcraft_cam_toolpath::drill::{DrillFit, drill_fit};
+    const IN: f64 = 25.4;
+    // The usual tap drill and the thread's least inside diameter: 4-40, 6-32, 10-32, 1/4-20, 1/2-13
+    // in inches, then M3, M6 and M12.
+    for (drill, hole) in [(0.089, 0.0813), (0.1065, 0.0997), (0.159, 0.1517), (0.201, 0.1959), (0.4219, 0.4167)] {
+        assert_eq!(drill_fit(drill * IN, hole * IN), DrillFit::Fits, "{drill} in {hole}");
+    }
+    for (drill, hole) in [(2.5, 2.459), (5.0, 4.917), (10.2, 10.106), (5.0, 5.00126), (4.0, 6.0)] {
+        assert_eq!(drill_fit(drill, hole), DrillFit::Fits, "{drill} in {hole}");
+    }
+    // The next letter or 64th up from a half inch hole's own drill is more than a rounding.
+    assert_eq!(drill_fit(0.531 * IN, 0.5 * IN), DrillFit::Opens);
+    assert_eq!(drill_fit(5.6, 5.0), DrillFit::Opens);
+    assert_eq!(drill_fit(7.0, 5.0), DrillFit::FarTooBig);
+    for bad in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        assert_eq!(drill_fit(5.0, bad), DrillFit::Fits);
+        assert_eq!(drill_fit(bad, 5.0), DrillFit::Fits);
+    }
+}

@@ -7994,7 +7994,7 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
     let shown = |mm: f64| length_input::shown(&app.session.doc, mm);
     let limit = |mm: f64| limit_text(&app.session.doc, mm, true);
     let size = shown(tool.diameter);
-    // No hole its size is a thing to see, and so is a tap's guess; holes found are told in the hover.
+    // A tap's guess is a thing to see; holes found, and that there are none, are told in the hover.
     if form.auto_holes {
         form.note = picked_by_size(app, form, &tool);
         form.auto_holes_said = said_for_tool(form, taps, &size);
@@ -8004,18 +8004,22 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
             let (mid, within) = ((least + most) / 2.0, (most - least) / 2.0);
             solidcraft_engine::cmd::manufacture_plane::tilted_hole(&st, &app.session, &form.setup, form.plane(), mid, within)
         });
-        form.note = Some(match (tilted, sizes) {
-            (Some(t), Some((least, most))) if taps => {
-                let size = format!("{}–{}", limit(least), limit(most));
-                tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string()
-            }
-            (Some(t), _) => tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string(),
+        form.note = tilted.map(|t| {
+            let size = match sizes {
+                Some((least, most)) if taps => format!("{}–{}", limit(least), limit(most)),
+                _ => size.clone(),
+            };
+            tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string()
+        });
+        // No hole its size is nothing wrong: the empty Holes row asks for them, and says this in its hover.
+        form.auto_holes_said = match (tilted, sizes) {
+            (Some(_), _) => String::new(),
             (None, None) => tr!("ui.cam_op_tap_holes_no_pitch").to_string(),
             (None, Some((least, most))) if taps => {
                 tr!("ui.cam_op_no_hole_for_tap", size = &size, from = &limit(least), to = &limit(most)).to_string()
             }
             _ => tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string(),
-        });
+        };
     }
 }
 
@@ -8198,7 +8202,7 @@ pub(crate) fn on_bosses(form: &OperationForm) -> bool {
     matches!(form.strategy, StrategyChoice::Bore | StrategyChoice::ThreadMill) && !form.internal
 }
 
-/// Add to the picks every hole whose diameter passes `keep`, and say how many came in.
+/// Add to the picks every hole whose diameter passes `keep`.
 pub(crate) fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) -> bool) {
     if form.strategy == StrategyChoice::Chamfer {
         return chamfer_holes::add_by_diameter(app, form, keep);
@@ -8209,26 +8213,30 @@ pub(crate) fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl
             form.geometry.push(r);
         }
     }
-    let added = form.geometry.len() - before;
-    let count = added.to_string();
-    let mut note =
-        if on_bosses(form) { tr!("ui.cam_op_bosses_added", count = &count) } else { tr!("ui.cam_op_holes_added", count = &count) }.to_string();
+    let none = form.geometry.len() == before;
     measure(app, form);
-    form.plain_note = (added > 0).then(|| note.clone());
-    if let Some(small) = opened_up(&app.session.doc, form, form.geometry.get(before..).unwrap_or_default()) {
-        note = format!("{note} {small}");
-    }
-    form.note = Some(note);
+    // The ones that came in are listed: only a press that found none has something to say.
+    form.note = none.then(|| if on_bosses(form) { tr!("ui.cam_op_bosses_added", count = "0") } else { tr!("ui.cam_op_holes_added", count = "0") }.to_string());
 }
 
-/// What is said of the holes in `added` a drill bigger than them opens up: a range typed too wide
-/// takes such holes.
-pub(crate) fn opened_up(doc: &Document, form: &OperationForm, added: &[String]) -> Option<String> {
+/// Whether the form's drill is too big for the hole of `row`: what its row says then, and the whole
+/// sentence for its hover. Not of a drilling that only chamfers.
+pub(crate) fn drill_too_big(doc: &Document, form: &OperationForm, row: &PickRow) -> Option<(String, String)> {
+    use solidcraft_cam_toolpath::drill::{DrillFit, drill_fit};
+    if form.strategy != StrategyChoice::Drill || form.hole_chamfer || row.kind != RowKind::Hole {
+        return None;
+    }
     let tool = doc.manufacture.tool(&form.tool).filter(|t| t.kind == ToolKind::Drill)?;
-    let least = tool.diameter - DRILL_FITS;
-    let small = added.iter().filter(|r| form.diameters.iter().any(|(d, mm)| d == *r && *mm < least)).count();
-    let size = length_input::shown(doc, tool.diameter);
-    (small > 0).then(|| tr!("ui.cam_op_holes_added_small", count = &small.to_string(), size = &size).to_string())
+    let pick = row.refs.iter().find_map(|i| form.geometry.get(*i))?;
+    let hole = form.diameters.iter().find(|(r, _)| r == pick).map(|(_, mm)| *mm)?;
+    if drill_fit(tool.diameter, hole) == DrillFit::Fits {
+        return None;
+    }
+    let over = length_input::shown(doc, tool.diameter - hole);
+    Some((
+        tr!("ui.cam_op_row_drill_over", row = &row.label, over = &over).to_string(),
+        tr!("ui.cam_op_tip_drill_over", drill = &length_input::shown(doc, tool.diameter), hole = &length_input::shown(doc, hole), over = &over).to_string(),
+    ))
 }
 
 /// What a Tool axis row asks of the work plane.
@@ -8993,7 +9001,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             _ => tr!("ui.cam_op_pick_how"),
         };
         // Holes the form picked by itself are told in the hover, not warned about.
-        let picked = if form.auto_holes { form.auto_holes_said.as_str() } else { "" };
+        let picked = if form.auto_holes || form.auto_holes_none { form.auto_holes_said.as_str() } else { "" };
         let help = format!("{help}\n{how}\n{picked}");
         match geometry {
             // The band over it says what is picked.
@@ -9063,7 +9071,16 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                     }
                     line
                 }
-                None => crate::manufacture_rows::picked(ui, row.kind.icon(), &row.label, tr!("ui.cam_op_pick_remove")),
+                None => {
+                    let remove = tr!("ui.cam_op_pick_remove");
+                    match drill_too_big(&app.session.doc, form, row) {
+                        Some((words, why)) => {
+                            let front = crate::manufacture_rows::Front::Picture("warning");
+                            crate::manufacture_rows::picked_with(ui, front, false, &words, &why, remove, None)
+                        }
+                        None => crate::manufacture_rows::picked(ui, row.kind.icon(), &row.label, remove),
+                    }
+                }
             };
             if line.removed {
                 press = Press::Remove(i);

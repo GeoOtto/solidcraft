@@ -96,7 +96,7 @@ fn picked_so_far(form: &OperationForm) -> Option<bool> {
     (!form.geometry.is_empty()).then_some(form.modelled_chamfer_angle.is_some())
 }
 
-/// Puts `new`'s edges with the picks and says how many holes came in, and which didn't.
+/// Puts `new`'s edges with the picks and says which holes didn't come in.
 fn take(app: &mut SolveApp, form: &mut OperationForm, new: Tops) {
     let before = form.geometry.len();
     for edge in &new.edges {
@@ -105,12 +105,15 @@ fn take(app: &mut SolveApp, form: &mut OperationForm, new: Tops) {
         }
     }
     let count = if form.geometry.len() == before { 0 } else { new.taken };
-    let mut said = tr!("ui.cam_op_holes_added", count = &count.to_string()).to_string();
-    form.plain_note = (count > 0).then(|| said.clone());
+    // The ones that came in are listed: only a press that found none says how many.
+    let mut said = Vec::new();
+    if count == 0 {
+        said.push(tr!("ui.cam_op_holes_added", count = "0").to_string());
+    }
     if let Some(size) = new.modelled.filter(|_| count > 0) {
         take_chamfer_size(app, form, size);
         if let Some(modelled) = form.note.take() {
-            said = format!("{said} {modelled}");
+            said.push(modelled);
         }
     }
     for (left, why) in [
@@ -118,11 +121,11 @@ fn take(app: &mut SolveApp, form: &mut OperationForm, new: Tops) {
         (new.other, tr!("ui.cam_op_chamfer_holes_other", count = &new.other.to_string())),
     ] {
         if left > 0 {
-            said = format!("{said} {why}");
+            said.push(why.to_string());
         }
     }
     measure(app, form);
-    form.note = Some(said);
+    form.note = (!said.is_empty()).then(|| said.join(" "));
 }
 
 /// Adds the top edges of every hole whose diameter passes `keep`.

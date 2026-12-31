@@ -6,7 +6,7 @@ use solidcraft_engine::cmd::manufacture_plane::Plane;
 use solidcraft_engine::doc::manufacture::model::{Operation, SameSize};
 
 use crate::manufacture_chamfer_holes as chamfer_holes;
-use crate::manufacture_operation_form::{Geometry, OperationForm, StrategyChoice, all_holes, measure, on_bosses, opened_up, whole_button};
+use crate::manufacture_operation_form::{Geometry, OperationForm, StrategyChoice, all_holes, measure, on_bosses, whole_button};
 use crate::{SolveApp, tr, ui_kit};
 
 /// What the holes were last filled up from.
@@ -131,11 +131,6 @@ pub(crate) fn follow(app: &mut SolveApp, form: &mut OperationForm) {
         measure(app, form);
         // Taken out in `measure` for being of the other kind, they were nobody's to leave out.
         form.all_of_size.picks.clone_from(&form.geometry);
-        let count = added.to_string();
-        let said = if on_bosses(form) { tr!("ui.cam_op_bosses_added", count = &count) } else { tr!("ui.cam_op_holes_added", count = &count) };
-        let small = opened_up(&app.session.doc, form, form.geometry.get(form.geometry.len().saturating_sub(added)..).unwrap_or_default());
-        form.plain_note = small.is_none().then(|| said.to_string());
-        form.note = Some(small.map_or_else(|| said.to_string(), |small| format!("{said} {small}")));
     }
 }
 
