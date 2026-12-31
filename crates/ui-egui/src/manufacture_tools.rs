@@ -48,6 +48,13 @@ const KINDS: &[ToolKind] = &[
     ToolKind::Other,
 ];
 
+/// Whether it matters for a tool of this kind if it cuts at its middle: not for one made to go down a
+/// hole, nor for a probe.
+fn asks_centre(kind: ToolKind) -> bool {
+    use ToolKind as K;
+    !matches!(kind, K::Drill | K::SpotDrill | K::CenterDrill | K::CounterSink | K::CounterBore | K::Reamer | K::BoringBar | K::Tap | K::Probe)
+}
+
 /// Coolants in the Coolant list's order.
 const COOLANTS: &[Coolant] = &[Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air, Coolant::AirThroughTool];
 
@@ -1187,8 +1194,11 @@ pub fn show(
     // The settings a tool seldom needs.
     ui_kit::section(ui, "cam_tool_form_more", tr!("ui.cam_tools_group_more"), false, |ui| {
         ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut f.plunge_feed);
-        let centre = [tr!("ui.cam_tool_centre_cutting_unknown"), tr!("ui.cam_tool_centre_cutting_yes"), tr!("ui.cam_tool_centre_cutting_no")];
-        ui_kit::choice_row(ui, tr!("ui.cam_tool_centre_cutting"), "cam_tool_centre_cutting", &mut f.centre_cutting, &centre);
+        // Said of a tool it means nothing for, it stays to be seen.
+        if asks_centre(f.kind()) || f.centre_cutting != 0 {
+            let centre = [tr!("ui.cam_tool_centre_cutting_unknown"), tr!("ui.cam_tool_centre_cutting_yes"), tr!("ui.cam_tool_centre_cutting_no")];
+            ui_kit::choice_row(ui, tr!("ui.cam_tool_centre_cutting"), "cam_tool_centre_cutting", &mut f.centre_cutting, &centre);
+        }
         ui_kit::checkbox(ui, tr!("ui.cam_tool_manual_change"), &mut f.manual_tool_change);
     });
     crate::manufacture_window::form_buttons(ui, || f.command(doc, program), run, error)

@@ -748,3 +748,20 @@ fn saving_a_tool_as_it_was_changes_none_of_its_numbers() {
     f.plunge_feed = "36.6".into();
     assert!(close(&params(&f, &program)["presets"][0]["plunge_feed"], 36.6 * 25.4), "a typed feed is kept as typed");
 }
+
+/// Whether a tool cuts at its middle is asked of the ones it matters for; one with an answer in its
+/// record shows it whatever it is.
+#[test]
+fn cutting_at_the_middle_is_not_asked_of_a_drill() {
+    let (yes, no): (Vec<ToolKind>, Vec<ToolKind>) = KINDS.iter().partition(|k| asks_centre(**k));
+    assert!([ToolKind::FlatEndMill, ToolKind::FaceMill, ToolKind::Other].iter().all(|k| yes.contains(k)));
+    assert!([ToolKind::Drill, ToolKind::Tap, ToolKind::Probe].iter().all(|k| no.contains(k)));
+    // Hidden, it is still "not said", and an answer is kept.
+    let program = json!({"tools": []});
+    let mut f = ToolForm::new(&inch_doc(), &program);
+    f.kind = KINDS.iter().position(|k| *k == ToolKind::Drill).unwrap();
+    (f.diameter, f.tip_angle, f.flute_length, f.stick_out) = ("0.5".into(), "118 deg".into(), "1".into(), "1.5".into());
+    assert!(params(&f, &program)["centre_cutting"].is_null());
+    f.centre_cutting = 2;
+    assert_eq!(params(&f, &program)["centre_cutting"], json!(false));
+}
