@@ -4210,13 +4210,12 @@ pub fn finish_rename(app: &mut SolveApp, text: Option<&str>, commit: bool) -> Re
 }
 
 /// How the workspace menu shows one of SolidCraft's workspaces ([`Target::Workspace`]): the slug of
-/// its handle (`workspace:menu:<slug>`), the message ids of its description and of its tab list,
-/// and its accent ramp (`None`: the main accent).
+/// its handle (`workspace:menu:<slug>`) and the message ids of its description and of its tab
+/// list.
 struct WorkspaceStyle {
     slug: &'static str,
     description: &'static str,
     tabs: &'static str,
-    ramp: Option<solidcraft_theme::AccentRamp>,
 }
 
 fn workspace_style(item: &Item) -> Option<WorkspaceStyle> {
@@ -4225,20 +4224,20 @@ fn workspace_style(item: &Item) -> Option<WorkspaceStyle> {
             slug: "plugin",
             description: if item.enabled { "ui.plugin_workspace.description" } else { "ui.plugin_workspace.unavailable" },
             tabs: "ui.plugin_workspace.tabs",
-            ramp: None,
         });
     }
-    let (slug, description, tabs, ramp) = match item.label.as_str() {
-        "Design" => ("design", "ui.workspace_design_description", "ui.workspace_design_tabs", None),
-        "Render" => ("render", "ui.workspace_render_description", "ui.workspace_render_tabs", Some(solidcraft_theme::AccentRamp::Render)),
-        "Drawing" => ("drawing", "ui.workspace_drawing_description", "ui.workspace_drawing_tabs", None),
+    let (slug, description, tabs) = match item.label.as_str() {
+        "Design" => ("design", "ui.workspace_design_description", "ui.workspace_design_tabs"),
+        "Render" => ("render", "ui.workspace_render_description", "ui.workspace_render_tabs"),
+        "Drawing" => ("drawing", "ui.workspace_drawing_description", "ui.workspace_drawing_tabs"),
         _ => return None,
     };
-    Some(WorkspaceStyle { slug, description, tabs, ramp })
+    Some(WorkspaceStyle { slug, description, tabs })
 }
 
-/// The workspace menu's rows: its heading, then each workspace as a large row with its
-/// description, its ribbon tabs and a Current badge on the one you are in.
+/// The workspace menu's rows: its heading, then each workspace by its icon and name alone, the
+/// one you are in marked Current. What a workspace is for and its ribbon tabs are said on hover
+/// (George, 2026-12-20: no explanations in the menus, they pop up on hover).
 fn workspace_rows(list: Vec<Item>) -> Vec<Item> {
     let mut rows = vec![Item::heading(tr!("ui.ribbon_workspace"))];
     rows.extend(list.into_iter().map(|mut item| {
@@ -4250,12 +4249,13 @@ fn workspace_rows(list: Vec<Item>) -> Vec<Item> {
             .map(|label| solidcraft_ui_text::tr_label(label.trim()))
             .collect::<Vec<_>>()
             .join(" · ");
-        let badge = (item.shortcut == "current").then(|| tr!("ui.workspace_current").to_string());
-        item.detail(crate::ui_kit::ItemDetail {
-            lines: vec![solidcraft_ui_text::tr_by_id(style.description).to_string(), tabs],
-            badge,
-            ramp: style.ramp,
-        })
+        let about = format!("{}\n{tabs}", solidcraft_ui_text::tr_by_id(style.description));
+        // A disabled row keeps its reason first.
+        item.tip = Some(match item.tip.take() {
+            Some(why) => format!("{why}\n\n{about}"),
+            None => about,
+        });
+        item
     }));
     rows
 }
@@ -6224,9 +6224,16 @@ mod workspace_menu_tests {
         let menu = Menu::level_rect(&h.ctx, egui::Id::unique("sc_context_menu"), 0).unwrap();
         let width = menu.width() - Menu::frame().total_margin().sum().x;
         assert!(rows.iter().all(|row| (row.width() - width).abs() <= 1.0), "workspace rows use the shared measured menu width");
-        // Each workspace is a large row with its description and tabs, not a compact list row.
+        // Each workspace is a plain row, its name and icon alone: what it is for is on hover.
         let large = crate::ui_kit::ItemDetail::row_height(2);
-        assert!(rows.iter().all(|row| (row.height() - large).abs() <= 0.5), "workspace rows are large rows: {rows:?}");
+        assert!(rows.iter().all(|row| row.height() < large - 0.5), "workspace rows are plain rows: {rows:?}");
+        let list = workspace_rows(items(&h.app, &Target::Workspace));
+        let design = list.iter().find(|i| i.id == "ui.workspace.design").unwrap();
+        assert!(design.detail.is_none());
+        assert!(
+            design.tip.as_deref().is_some_and(|tip| tip.starts_with(solidcraft_ui_text::tr_by_id("ui.workspace_design_description"))),
+            "{design:?}"
+        );
         assert_eq!(items(&h.app, &Target::Workspace).len(), 3, "only the workspaces there are");
         assert!(rect_of("workspace:menu:animation").is_none(), "a planned workspace has no row");
         h.step(&json!({"click":{"handle":"workspace:menu:render"}})).unwrap();
