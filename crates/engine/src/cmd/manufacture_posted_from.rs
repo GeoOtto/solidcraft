@@ -76,7 +76,7 @@ const FIXES: &[(&str, &[&str])] = &[
 ];
 
 /// The same for what writes the program itself.
-const POST_FIXES: &[&str] = &["feed_at_every_start"];
+const POST_FIXES: &[&str] = &["feed_at_every_start", "flat_plane_before_comp"];
 
 /// Why a posted program is not what the design makes now.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

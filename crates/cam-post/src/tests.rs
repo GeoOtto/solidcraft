@@ -4976,3 +4976,17 @@ fn the_first_cut_of_every_toolpath_has_its_feed() {
     let long = path("Long", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0), line(p(2.0, 0.0, 1.0), 10.0)]);
     assert_block(&run(&vf2(), &[cut("Face", "em"), long]), &["G01 X1. F10.", "X2."]);
 }
+
+/// An upright arc leaves G18 on; cutter comp works in G17, so it goes back on before G41.
+#[test]
+fn comp_comes_on_in_the_flat_plane_after_an_upright_arc() {
+    let mut moves = square(0.25);
+    let [x, y, z] = moves[1].to.map(|v| v / IN);
+    let over = arc(p(x, y, z), p(x + 0.1, y, z), [0.0, 1.0, 0.0], true, 10.0);
+    moves.splice(2..2, [line(p(x + 0.2, y, z), 10.0), over]);
+    let text = post_comp(Compensation::Wear, path("Contour", "em", 5000.0, moves), &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    let lines: Vec<&str> = text.lines().collect();
+    let g18 = lines.iter().position(|l| l.contains("G18")).unwrap_or_else(|| panic!("no upright arc\n{text}"));
+    let g41 = lines.iter().position(|l| l.contains("G41")).unwrap_or_else(|| panic!("no G41\n{text}"));
+    assert!(g18 < g41 && lines.get(g41 - 1) == Some(&"G17"), "{text}");
+}

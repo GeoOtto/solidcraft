@@ -1660,6 +1660,8 @@ impl<'a> Haas<'a> {
                 continue;
             }
             if let Some((_, code)) = plan.lead_ins.iter().find(|(at, _)| *at == i) {
+                // An upright arc before it leaves G18 or G19 on; comp works in G17.
+                self.flat_plane();
                 self.comp_word = Some(vec![(*code).to_string(), format!("D{}", tool.diameter_offset)]);
             } else if plan.lead_outs.contains(&i) {
                 self.comp_word = Some(vec!["G40".to_string()]);
