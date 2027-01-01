@@ -1683,10 +1683,10 @@ fn a_shank_beside_a_wall_that_leans_in_by_a_hair_is_not_said_to_rub_by_a_cell() 
         let (may, note) = beside(&stock_of(&s, &su, vec![walls(lean)]));
         assert!(may > 0 && may + note == straight, "leaning in by {lean}: {may} and {note} of {straight}");
     }
-    // Leaning in by .010 in, the shank is that much past the skin: it rubs.
+    // Leaning in by .010 in a level, the wall five levels up is .050 in into the shank: driven in.
     let found = stock_of(&s, &su, vec![walls(0.254)]);
-    let rubs: Vec<_> = holding(&found).into_iter().filter(|i| i.kind == "shank_rubs_stock" && !i.may_touch).collect();
-    assert!(rubs.len() > 100, "{} {:?}", rubs.len(), rubs.first());
+    let sure: Vec<_> = holding(&found).into_iter().filter(|i| !i.may_touch).collect();
+    assert!(sure.len() > 100 && sure.iter().all(|i| i.kind == "shank_hits_stock"), "{} {:?}", sure.len(), sure.first());
 }
 
 /// Levels cut twice, 4 either side of the way of a last cut deeper than the flutes, so that the two
