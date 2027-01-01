@@ -1,5 +1,7 @@
 # SolidCraft CAM: shared interfaces
 
+> **Checked 2027-01-01.** Names, branches and owners below are from December 2026. Who does what now, and which rules changed, is in `cam-plan/README.md`, *Where this stands*. Where the two differ, that page is right.
+
 Owner: the CAM integrator thread ("Build Fusion-style CAM in SolidCraft for ProShop"). Every
 workstream builds against these and changes them only by a pull request into `cam` that the
 integrator merges. Roadmap: https://claude.ai/artifact/P8enKK6r651eznQwkAfk5V

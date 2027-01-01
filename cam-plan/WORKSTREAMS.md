@@ -1,5 +1,7 @@
 # SolidCraft CAM: parallel workstreams
 
+> **Checked 2027-01-01.** Names, branches and owners below are from December 2026. Who does what now, and which rules changed, is in `cam-plan/README.md`, *Where this stands*. Where the two differ, that page is right.
+
 Each brief below is self-contained. Every stream first reads `AGENTS.md`, `cam-plan/INTERFACES.md`
 and `crates/cam-model`, works on its own branch off `cam` (named `cam-<stream>`: git cannot hold `cam/<stream>` beside `cam`), and opens pull requests into `cam`.
 The integrator thread owns `crates/cam-model`, this folder and the roadmap

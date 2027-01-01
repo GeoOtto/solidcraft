@@ -12,7 +12,7 @@ The table is in `cam-plan/README.md`. The **coordinator** (the project chat's Cl
 - His call: what the screen shows, which machine or job a trial uses, any shop rule, anything that reaches a real machine. Yours: how it is built and how it is proved.
 - Every default is measured, from a published source (a Haas manual, a tool maker's catalogue), or his word. Say which.
 - **No blank defaults** (George, 2026-12-17: "Also every parameter should have default values, driven by something that makes sense. Nothing should default to be blank"). Every field on every form, op, setup, tool and template opens with a value driven by something sensible (the tool, the stock, the setup, the machine, the material, or a shop default), never empty. A value the user typed always wins; when the driving value changes, a field the user never touched follows it.
-- **Toolpaths default to a toolpath** (George, 2026-12-05: "As a rule of thumb I would always like the tool paths to default to create a toolpath"). A strategy makes the toolpath for everything it can cut safely, and names each problem spot as a finding on the result, for example a corner over the engagement limit, a hole too small for the chamfer, or a piece with no room to enter, which is left uncut. It refuses only when it can make nothing at all, or when a value is invalid. This does not relax the safety refusals in the post and simulation. Details are in INTERFACES.
+- **Toolpaths default to a toolpath** (George, 2026-12-05: "As a rule of thumb I would always like the tool paths to default to create a toolpath"). A strategy makes the toolpath for everything it can cut safely, and names each problem spot as a finding on the result, for example a corner over the engagement limit, a hole too small for the chamfer, or a piece with no room to enter, which is left uncut. It refuses only when it can make nothing at all, or when a value is invalid. Since 2026-12-08 the same holds for Simulate and Post: they go through with warnings, and the programmer takes the responsibility. Where INTERFACES still describes a refusal, this line is newer.
 - Roles do not post decision cards themselves unless their thread has the card tool. Otherwise send the card text to the coordinator: the question, two to four options each with one consequence, your pick first with its reason.
 
 ## Upstream's rules still hold
@@ -21,7 +21,7 @@ The table is in `cam-plan/README.md`. The **coordinator** (the project chat's Cl
 - Layers: kernel operations in `solidcore/`, one feature's math in its own crate that reaches the kernel only through `kernel-api` (skill `.agents/skills/solidcraft-layers/SKILL.md`). The CAM crates are the ones `cam-plan/INTERFACES.md` lists; nobody adds another without the integrator.
 - Everything is a command with an I/O schema; programmatic calls never open dialogs (skill `.agents/skills/solidcraft-commands/SKILL.md`).
 - Model decisions use exact geometry. Where a CAM strategy honestly needs a mesh or a voxel/dexel stock (3D surfacing, simulation), the integrator writes down the rule first, so `cargo xtask mesh-decisions` is never fought.
-- New UI text in `assets/locales/pending/`, UK English in the app (upstream's rule), sorted lists, theme colours, one camera path.
+- New UI text in `assets/locales/pending/`, US spelling in the app (George, 2026-12-07; upstream's own `en` text is already US), sorted lists, theme colours, one camera path.
 - Before every push: `cargo xtask ci`.
 
 ## Independence (applies to CAM in particular)
@@ -51,6 +51,10 @@ Until a producer's work is merged, a consumer builds against hand-made values of
 - A toolpath is proved by tests on reference parts with analytic expectations: the tool stays in the stock, never gouges, stepovers and depths are as asked.
 - A program is proved by simulation (stock removal, then holder and fixture, then the whole machine from Stage 3), and by reading the posted G-code against the Haas manual.
 - Nothing goes to a real machine without George's word, and the first cut of each new kind of toolpath is run as he decides (single block, feed held, cutting air). A 5-axis program never leaves the computer without the machine simulation passing.
+
+## Working without these threads
+
+Everything above holds for a programmer or another AI tool too. The coordinator's part is then George's own: he says what comes next and carries a change from the one who made it to the one who reviews it. A hand-over names the full commit, what it is for, each test with its result, and what was not tested. This repository is public: no customer names, part numbers, part shapes, shop speeds or private notes in code, tests, commits or pull requests.
 
 ## Talking to the other roles
 
