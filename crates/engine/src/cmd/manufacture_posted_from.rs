@@ -70,7 +70,9 @@ const FIXES: &[(&str, &[&str])] = &[
     // A cutter with a corner radius left strips standing between its passes.
     ("face", &["flat_of_the_cutter"]),
     // A side, corner or angle of a changed stock was probed where it had been cut away.
-    ("probe", &["side_of_a_changed_stock"]),
+    // So was the top a side skimmed in an earlier setup makes, with nothing said of it, and a clamp
+    // or stock at another vise of the setup was not kept clear of.
+    ("probe", &["side_of_a_changed_stock", "top_that_was_skimmed", "clear_in_every_vise"]),
 ];
 
 /// The same for what writes the program itself.

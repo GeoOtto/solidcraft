@@ -502,13 +502,22 @@ fn timing_of_a_probing_checked_against_three_vises() {
         su.workholding.push(more);
     }
     let sides = [ZeroPick::Stock { geometry: face("-x") }, ZeroPick::Stock { geometry: face("+x") }];
-    let began = std::time::Instant::now();
-    let (op, t) = made(&mut s, "web_x", &sides, None);
-    println!("made, the vises read: {:.2} s, {} cycles", began.elapsed().as_secs_f64(), cycles(&t).len());
-    for again in ["first", "kept"] {
-        let began = std::time::Instant::now();
-        let hits = said(&s, &op, &t);
-        println!("checked, {again}: {:.2} s, {hits} hits", began.elapsed().as_secs_f64());
+    for run_in_all in [false, true] {
+        let su = &mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[0];
+        for (k, v) in su.workholding.iter_mut().enumerate() {
+            v.offset = Some(solidcraft_doc::manufacture::model::WorkOffset::Standard { number: 54 + k as u8 });
+        }
+        let others = ["left", "right"].map(|id| solidcraft_doc::manufacture::model::RunOn { use_id: id.into(), offset_place: None });
+        su.run_on = others.into_iter().filter(|_| run_in_all).collect();
+        println!("run in {} of the three vises", su.runs().len());
+        for read in ["the vises read", "the vises known"] {
+            let began = std::time::Instant::now();
+            let (op, t) = made(&mut s, "web_x", &sides, None);
+            println!("made, {read}: {:.2} s, {} cycles", began.elapsed().as_secs_f64(), cycles(&t).len());
+            let began = std::time::Instant::now();
+            let hits = said(&s, &op, &t);
+            println!("checked: {:.2} s, {hits} hits", began.elapsed().as_secs_f64());
+        }
     }
 }
 
