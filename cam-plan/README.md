@@ -1,8 +1,25 @@
-# SolidCraft CAM: start here
+# Millmold CAM: start here
 
 This branch (`cam` on GeoOtto/solidcraft, George's fork of tangency-labs/solidcraft) is where machining CAM is built for Millennium Mold & Tool, so it works with the shop's ProShop tools. Upstream's `AGENTS.md` and its skills still rule every line of code here. This folder adds what the CAM work needs on top.
 
 Read in this order: upstream `AGENTS.md`, then this file, then `cam-plan/ROLE-RULES.md`, then `cam-plan/INTERFACES.md` and your stream's brief in `cam-plan/WORKSTREAMS.md`, then your own role file in `.claude/agents/`. The shared types live in `crates/cam-model`.
+
+## Where this stands (2027-01-01)
+
+- The program is called **Millmold** in every shop build (`--features shop-build`, or `preview` for a Preview). A plain build still calls itself SolidCraft and must not be handed out.
+- Built: the Manufacture workspace, setups, tool libraries, 2D and 3D toolpaths, drilling and threads, 3+2, in-process stock, Simulate with part, holder and fixture checks, Haas and Mazak posts, setup sheets, fixtures, probing and print reading. Not built: simultaneous 5-axis.
+- **Two lines of code.** `cam` is the main version. The Previews come from `cam-preview-next-small-*`, which left `cam` on 2026-12-18 and is ahead of it. Much of the same work is in both under different commits, so don't merge one into the other: version 1.0 joins them by taking the Preview line's content plus what only `cam` has.
+- No program from Millmold has been cut on a machine yet. The first one waits for George's word and runs single block.
+
+### Rules that changed since these pages were written
+
+| Was | Now |
+|---|---|
+| The post and the simulation refuse what isn't safe | Generate, Simulate and Post always go through, with warnings that name the spot (2026-12-08). Only an invalid value, or nothing at all to cut, stops them |
+| UK English in the app | US spelling in everything a person reads (2026-12-07) |
+| Ramps and lead-ins as the strategy likes | No ramp unless one is set (2026-12-08). Exception: 2D Pocket, 2D Adaptive and 3D Adaptive ramp at 2 degrees into a closed pocket, with a gray note (2026-12-31) |
+| "Operation" on screen | "Toolpath" (2026-12-23). Saved files and command ids keep their names |
+| Every finding shown as a warning | Red for a hit, a broken tool or a ruined part; orange for a shank rub; yellow for what needs a look; gray notes for what is expected (2026-12-31) |
 
 ## What is being built
 
@@ -16,7 +33,9 @@ The roadmap (stages, what George sees at each gate, his open decisions) is the C
 
 ## Workstreams and their roles
 
-Each workstream runs in its own thread, in parallel. A role file says what it owns and how it proves its work.
+The roles are jobs, not people or a particular tool: a programmer, or any AI assistant that reads files, can take one. One rule holds for all: whoever makes a change doesn't review it.
+
+Jobs with open work on 2027-01-01: joining and versions (Iggy, who took over from Ida), review (Vera), 2D toolpaths and holes (Theo), 3D toolpaths (Sully), stock, Simulate and the checks (Simone), posts, probing, setup sheets and the ProShop link (Paul), toolpath forms, tool lists and print reading (Fern), setups, vises and fixtures (Felix). Wren's, Tess's and Lou's jobs went to them, the builder now writes the plan, and nobody holds machines and 5-axis (Finn). The table below is the first split.
 
 | Role | Stream | File | Owns |
 |---|---|---|---|
